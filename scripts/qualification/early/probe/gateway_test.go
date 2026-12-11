@@ -1,0 +1,287 @@
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMeterAdmitsOnlyWhatFitsAnOpenStep(t *testing.T) {
+	m := &meter{}
+	if m.admit(false, 0) == nil {
+		t.Fatal("a request with no step open was admitted")
+	}
+	if err := m.begin(10, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if m.begin(1, 1, 1) == nil {
+		t.Fatal("a second step opened while one is open")
+	}
+	for i, c := range []struct {
+		write bool
+		body  int64
+		ok    bool
+	}{
+		{true, 11, false}, // bytes past the allowance
+		{true, 10, true},  // bytes exactly at it
+		{true, 0, false},  // a second write past one
+		{false, 1, false}, // any byte past the allowance, write or not
+		{false, 0, true},  // the second request, exactly at the allowance
+		{false, 0, false}, // a third
+	} {
+		if err := m.admit(c.write, c.body); (err == nil) != c.ok {
+			t.Fatalf("case %d: admit(%v, %d) = %v, want admitted %v", i, c.write, c.body, err, c.ok)
+		}
+	}
+	if b, w, r := m.end(); b != 10 || w != 1 || r != 2 {
+		t.Fatalf("use %d %d %d, want 10 1 2: a refused request is charged nothing", b, w, r)
+	}
+	if m.admit(false, 0) == nil {
+		t.Fatal("a request after the step closed was admitted")
+	}
+}
+
+func TestMeterIdle(t *testing.T) {
+	m := &meter{last: time.Now().Add(-idleLimit - time.Second)}
+	if !m.idle() {
+		t.Fatal("no step for longer than the limit is not idle")
+	}
+	_ = m.begin(1, 1, 1)
+	m.last = time.Now().Add(-idleLimit - time.Second)
+	if m.idle() {
+		t.Fatal("an open step is idle")
+	}
+	m.end()
+	if m.idle() {
+		t.Fatal("a step that just closed is idle")
+	}
+}
+
+func TestGatewayScope(t *testing.T) {
+	g := &gateway{bucket: "b", prefix: "p/run1-x/"}
+	for _, c := range []struct {
+		method, target, key string
+		ok                  bool
+	}{
+		{"GET", "/b/p/run1-x/0000/a.ltx", "p/run1-x/0000/a.ltx", true},
+		{"PUT", "/b/p/run1-x/frontier.json?x-id=PutObject", "p/run1-x/frontier.json", true},
+		{"HEAD", "/b/p/run1-x/a?x-id=HeadObject", "p/run1-x/a", true},
+		{"GET", "/b?list-type=2&prefix=p/run1-x/0000/&start-after=p/run1-x/0000/1", "", true},
+		{"GET", "/b/?list-type=2&prefix=p/run1-x/&continuation-token=t&max-keys=5", "", true},
+		{"GET", "/b/p/run2-x/a", "", false},           // another run's prefix
+		{"GET", "/b/p/run1-xy/a", "", false},          // a prefix that only starts like it
+		{"GET", "/b/p/run1-x/../run2-x/a", "", false}, // dot segments
+		{"GET", "/b/p/run1-x/./a", "", false},         // dot segments
+		{"GET", "/c/p/run1-x/a", "", false},           // another bucket
+		{"GET", "/bb/p/run1-x/a", "", false},          // a bucket that only starts like it
+		{"DELETE", "/b/p/run1-x/a", "", false},        // retain-all
+		{"POST", "/b/p/run1-x/a?uploads", "", false},  // multipart
+		{"POST", "/b?delete", "", false},              // batch delete
+		{"PATCH", "/b/p/run1-x/a", "", false},         // any other method
+		{"PUT", "/b/p/run1-x/a?partNumber=1&uploadId=u", "", false},
+		{"PUT", "/b/p/run1-x/a?x-id=CopyObject", "", false}, // an x-id it does not name
+		{"PUT", "/b/p/run1-x/a?x-id=PutObject&x-id=PutObject", "", false},
+		{"GET", "/b/p/run1-x/a?acl", "", false},
+		{"GET", "/b?list-type=2&prefix=p/", "", false},        // a listing above the run prefix
+		{"GET", "/b?list-type=1&prefix=p/run1-x/", "", false}, // ListObjects v1
+		{"GET", "/b?list-type=2", "", false},
+		{"GET", "/b?list-type=2&prefix=p/run1-x/&versions", "", false},
+		{"PUT", "/b?list-type=2&prefix=p/run1-x/", "", false},
+		{"GET", "/b", "", false},
+	} {
+		r := httptest.NewRequest(c.method, c.target, nil)
+		key, refusal := g.scope(r)
+		if (refusal == "") != c.ok || c.ok && key != c.key {
+			t.Errorf("%s %s: key %q refusal %q, want admitted %v key %q", c.method, c.target, key, refusal, c.ok, c.key)
+		}
+	}
+}
+
+type seen struct {
+	mu   sync.Mutex
+	reqs []*http.Request
+	body [][]byte
+}
+
+func testGateway(t *testing.T) (*gateway, *seen, *httptest.Server) {
+	s := &seen{}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.reqs, s.body = append(s.reqs, r), append(s.body, b)
+		s.mu.Unlock()
+		w.Header().Set("ETag", `"e"`)
+		fmt.Fprint(w, "upstream")
+	}))
+	t.Cleanup(up.Close)
+	u, _ := url.Parse(up.URL + "/base")
+	g := &gateway{meter: &meter{}, up: upstream{endpoint: u, region: "auto", keyID: "KID", secret: "SECRET"},
+		bucket: "b", prefix: "p/", client: up.Client(), logf: t.Logf}
+	return g, s, httptest.NewServer(g)
+}
+
+func TestGatewayForwardsSignedAndCharges(t *testing.T) {
+	g, s, srv := testGateway(t)
+	defer srv.Close()
+	_ = g.meter.begin(100, 5, 5)
+	req, _ := http.NewRequest("PUT", srv.URL+"/b/p/a b?x-id=PutObject", strings.NewReader("hello"))
+	req.Header.Set("If-Match", `"etag"`)
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=litestream-placeholder")
+	req.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	req.Header.Set("X-Amz-Meta-Litestream-Timestamp", "1")
+	req.Header.Set("User-Agent", "not-forwarded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(got) != "upstream" || resp.Header.Get("ETag") != `"e"` {
+		t.Fatalf("response %d %q %q, want upstream's", resp.StatusCode, got, resp.Header.Get("ETag"))
+	}
+	if len(s.reqs) != 1 {
+		t.Fatalf("%d upstream requests, want 1", len(s.reqs))
+	}
+	r := s.reqs[0]
+	sum := sha256.Sum256([]byte("hello"))
+	auth := r.Header.Get("Authorization")
+	switch {
+	case r.Method != "PUT" || r.URL.EscapedPath() != "/base/b/p/a%20b" || r.URL.RawQuery != "x-id=PutObject":
+		t.Errorf("upstream target %s %s?%s", r.Method, r.URL.EscapedPath(), r.URL.RawQuery)
+	case string(s.body[0]) != "hello" || r.ContentLength != 5:
+		t.Errorf("upstream body %q length %d", s.body[0], r.ContentLength)
+	case r.Header.Get("X-Amz-Content-Sha256") != hex.EncodeToString(sum[:]):
+		t.Errorf("payload hash %q is not the body's SHA-256", r.Header.Get("X-Amz-Content-Sha256"))
+	case !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential=KID/") || strings.Contains(auth, "placeholder"):
+		t.Errorf("upstream Authorization %q is not the gateway's own signature", auth)
+	case !strings.Contains(auth, "SignedHeaders=host;if-match;x-amz-content-sha256;x-amz-date;x-amz-meta-litestream-timestamp,"):
+		t.Errorf("signed headers in %q", auth)
+	case r.Header.Get("If-Match") != `"etag"` || r.Header.Get("User-Agent") == "not-forwarded":
+		t.Errorf("forwarded headers If-Match %q User-Agent %q", r.Header.Get("If-Match"), r.Header.Get("User-Agent"))
+	}
+	if b, w, rr := g.meter.end(); b != 5 || w != 1 || rr != 1 {
+		t.Errorf("charged %d %d %d, want 5 1 1", b, w, rr)
+	}
+}
+
+func TestGatewayRefusesUnsentAndUncharged(t *testing.T) {
+	g, s, srv := testGateway(t)
+	defer srv.Close()
+	do := func(method, target string, length int64, body string) int {
+		req, _ := http.NewRequest(method, srv.URL+target, strings.NewReader(body))
+		if length >= 0 {
+			req.ContentLength = length
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := do("GET", "/b/p/a", -1, ""); code != http.StatusServiceUnavailable {
+		t.Errorf("no step open: status %d, want 503", code)
+	}
+	_ = g.meter.begin(maxObject+10, 5, 5)
+	for _, c := range []struct {
+		method, target string
+		length         int64
+		body           string
+		want           int
+	}{
+		{"GET", "/b/q/a", -1, "", 403},
+		{"DELETE", "/b/p/a", -1, "", 403},
+		{"POST", "/b/p/a?uploads", -1, "", 403},
+	} {
+		if code := do(c.method, c.target, c.length, c.body); code != c.want && !(c.want == 0 && code == 403) {
+			t.Errorf("%s %s: status %d, want %d", c.method, c.target, code, c.want)
+		}
+	}
+	for _, n := range []int64{maxObject + 1, -1} { // over the single-object cap, or of unknown length: refused before any is read
+		r := httptest.NewRequest("PUT", "/b/p/a", strings.NewReader("x"))
+		r.ContentLength = n
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("PUT of Content-Length %d: status %d, want 403", n, w.Code)
+		}
+	}
+	if len(s.reqs) != 0 {
+		t.Fatalf("%d refused requests reached the upstream", len(s.reqs))
+	}
+	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+		t.Fatalf("refusals charged %d %d %d", b, w, r)
+	}
+}
+
+func TestControlProtocol(t *testing.T) {
+	dir := t.TempDir()
+	ln, err := net.Listen("unix", filepath.Join(dir, "m.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &meter{}
+	quit := make(chan struct{})
+	go control(ln, m, func() { close(quit) })
+	dial := func() (net.Conn, *bufio.Reader) {
+		c, err := net.Dial("unix", filepath.Join(dir, "m.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, bufio.NewReader(c)
+	}
+	say := func(c net.Conn, r *bufio.Reader, s string) string {
+		fmt.Fprintln(c, s)
+		l, _ := r.ReadString('\n')
+		return strings.TrimSpace(l)
+	}
+	c, r := dial()
+	for _, bad := range []string{"open 1 1", "open -1 1 1", "open 1 1 x", "open 01 1 1x", "close"} {
+		if got := say(c, r, bad); !strings.HasPrefix(got, "err") {
+			t.Errorf("%q answered %q, want an error", bad, got)
+		}
+	}
+	if got := say(c, r, "open 7 1 2"); got != "ok" {
+		t.Fatalf("open answered %q", got)
+	}
+	c2, r2 := dial()
+	if got := say(c2, r2, "open 1 1 1"); !strings.HasPrefix(got, "err") {
+		t.Errorf("a second step opened beside the first: %q", got)
+	}
+	_ = m.admit(true, 7)
+	if got := say(c, r, "close"); got != "used 7 1 1" {
+		t.Errorf("close answered %q", got)
+	}
+	if got := say(c, r, "open 1 1 1"); got != "ok" {
+		t.Fatalf("reopen answered %q", got)
+	}
+	c.Close() // a step whose probe is gone closes
+	for i := 0; i < 100 && m.admit(false, 0) == nil; i++ {
+		m.mu.Lock()
+		m.usedR = 0
+		m.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m.admit(false, 0) == nil {
+		t.Error("a step stayed open after its connection ended")
+	}
+	if got := say(c2, r2, "quit"); got != "bye" {
+		t.Errorf("quit answered %q", got)
+	}
+	select {
+	case <-quit:
+	case <-time.After(time.Second):
+		t.Error("quit did not stop the daemon")
+	}
+}

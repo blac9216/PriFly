@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Local proof for the Q13 probe (scripts/qualification/early/probe.sh) against s3-standin.go, a local
+# S3-compatible stand-in that checks SigV4: no R2, no credential, and never a Q13 PASS. Group "accept" runs
+# publication.sh over the fixed procedure with the real probe, the pinned Litestream daemon and the runner's
+# date and sleep on the virtual clock of test-publication.sh, and compares the trace with what the stand-in
+# received. Group "refusals" calls the probe and its gateway directly. Litestream: LITESTREAM names the 0.5.20
+# executable, or the pinned release archive is downloaded and checked. EARLY may name a scratch copy of
+# scripts/qualification/early (mutant pass), with the repository's go.mod beside it as for the original;
+# ONLY may list the groups to run. Prints one ok line per case and "N failed".
+# shellcheck disable=SC2016  # jq filters and shim bodies expand later
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EARLY="${EARLY:-$HERE/../../../scripts/qualification/early}"
+ARCHIVE_SHA256=4e1688865b0b3e064de9ca3c6b4145389c4835b05c416e584f034b9c3bf424f6  # litestream-0.5.20-linux-x86_64.tar.gz
+work="$(mktemp -d "${TMPDIR:-/tmp}/prifly-q13-probe.XXXXXX")"
+export TMPDIR="$work" Q13_PROBE_STATE="$work/state"
+cleanup() { "$EARLY/probe.sh" stop >/dev/null 2>&1 || true; [[ -z "${SPID:-}" ]] || kill -- "-$SPID" 2>/dev/null || true
+  if ((fails)); then echo "kept $work for inspection"; else rm -rf -- "$work"; fi; }
+fails=0
+trap cleanup EXIT
+group() { [[ -z "${ONLY:-}" || " $ONLY " == *" $1 "* ]]; }
+ok() { if "${@:2}" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+no() { if "${@:2}" >/dev/null 2>&1; then echo "FAIL $1"; fails=$((fails + 1)); else echo "ok   $1"; fi; }
+
+if [[ -z "${LITESTREAM:-}" ]]; then
+  curl -fsSL -o "$work/ls.tgz" https://github.com/benbjohnson/litestream/releases/download/v0.5.20/litestream-0.5.20-linux-x86_64.tar.gz
+  echo "$ARCHIVE_SHA256  $work/ls.tgz" | sha256sum -c --quiet && tar -xzf "$work/ls.tgz" -C "$work" litestream
+  LITESTREAM="$work/litestream"
+fi
+go build -o "$work/standin" "$HERE/s3-standin.go"
+"$EARLY/probe.sh" build >/dev/null 2>"$work/build.err" || { cat "$work/build.err"; exit 1; }
+setsid "$work/standin" "$work/port" "$work/s3" probe-key probe-secret q13-bucket 2>"$work/standin.err" & SPID=$!
+for _ in $(seq 100); do [[ -s "$work/port" ]] && break; sleep 0.1; done
+export Q13_BUCKET_REF=bucket:example Q13_S3_ENDPOINT="http://127.0.0.1:$(cat "$work/port")" Q13_S3_BUCKET=q13-bucket \
+  Q13_S3_KEY_ID=probe-key Q13_S3_SECRET=probe-secret Q13_LITESTREAM="$LITESTREAM"
+mkdir "$work/vclock"
+printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; c=$((c + 7)); echo "$c" >"$VCLOCK"; printf "%d.%03d000000\n" $((c / 1000)) $((c % 1000))' >"$work/vclock/date"
+printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; s="${1/./}"; echo $((c + 10#$s)) >"$VCLOCK"' >"$work/vclock/sleep"
+chmod +x "$work"/vclock/*
+P="$EARLY/probe.sh"
+log="$work/s3/requests.log"
+
+if group accept; then
+  d="$work/accept"; mkdir -p "$d"; echo 1789000000000 >"$d/clock"; echo '{"bytes":0,"requests":0}' >"$d/ledger.json"
+  set +e
+  timeout -k 5 1500 env PATH="$work/vclock:$PATH" VCLOCK="$d/clock" bash "$EARLY/publication.sh" --manifest "$HERE/manifest.json" \
+    --probe "$P" --ledger "$d/ledger.json" --work "$d/work" >"$d/out" 2>"$d/err"; echo $? >"$d/rc"
+  set -e
+  t="$d/work/trace.jsonl"
+  ok "the runner's trace with the probe is accepted (exit 0)" grep -qx 0 "$d/rc"
+  ok "the verdict is feasibility evidence, never a Q13 PASS" grep -qxF "VERDICT: every run meets the fixed publication thresholds; feasibility evidence only, not a Q13 PASS" "$d/out"
+  ok "every command of all three runs published" jq -se 'map(select(.ev == "cmd")) | length == 450 and all(.[]; .outcome == "published")' "$t"
+  ok "the trace binds the probe wrapper's SHA-256" jq -se --arg s "$(sha256sum "$P" | cut -c1-64)" '.[0].probeSha256 == $s' "$t"
+  ok "three fresh lineages and prefixes from one generator at 48-52 MiB" jq -se 'map(select(.ev == "run")) | length == 3 and (map(.lineage) | unique | length == 3)
+    and (map(.prefix) | unique | length == 3) and (map(.generator) | unique | length == 1) and all(.[]; .dbBytes >= 50331648 and .dbBytes <= 54525952 and .seed == 9216)' "$t"
+  # The stand-in's log is what arrived; the trace is what the probe reported. Plan calls report no use, so the
+  # fixture, command and renewal lines must account every request, every PUT and every uploaded byte.
+  sum='map(select(.ev == "run" or .ev == "cmd" or .ev == "grant" or .ev == "plan") | {b: (.bytes // 0), w: (.writes // 0), r: (.requests // 0)})
+    | {b: (map(.b) | add), w: (map(.w) | add), r: (map(.r) | add)}'
+  arrived="$(awk '{r++} $1 == "PUT" {w++; b += $4} END {printf "{\"b\":%d,\"w\":%d,\"r\":%d}", b, w, r}' "$log")"
+  ok "trace use equals what the stand-in received: requests, PUTs, uploaded bytes" jq -se --argjson a "$arrived" "$sum == \$a" "$t"
+  ok "plan calls report no remote use" jq -se 'all(.[] | select(.ev == "plan"); .bytes == 0 and .requests == 0)' "$t"
+  no "the stand-in refused no signature" grep -q ' 403 ' "$log"
+  no "no DELETE or POST reached the stand-in" grep -qE '^(DELETE|POST) ' "$log"
+  ok "every key and listing that reached the stand-in is under a run's prefix" awk -v p="$(jq -r '.r2.prefix' "$HERE/manifest.json")" \
+    'NF != 4 || index($2, p) != 1 {exit 1} END {exit NR < 1000}' "$log"
+  ok "every run renewed its grant through a published renewal" jq -se 'map(select(.ev == "grant" and .ticket)) | group_by(.run) | length == 3 and all(.[]; any(.[]; .outcome == "published"))' "$t"
+  ok "each run's frontier ends at its last sequence" jq -se 'map(select(.ev == "cmd" or .ticket)) | group_by(.run) | all(map(.casSeq) | max == length)' "$t"
+  ok "the ledger file is the prior use plus every charge" jq -se --slurpfile l "$d/ledger.json" '$l[0] == {bytes: (map(.bytes // 0) | add), requests: (map(.requests // 0) | add)}' "$t"
+  "$P" stop
+fi
+
+if group refusals; then
+  A="300000000 64 2048"
+  # A fixture of its own, so the cases below run against a live run daemon without a runner.
+  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" 100000000 16 256 >"$work/f7" 2>&1
+  ok "a direct fixture step reports its identity and use" jq -e '.lineage != "" and .writes == 2 and .dbBytes >= 50331648' "$work/f7"
+  before=$(wc -l <"$log")
+  no "an artifact past its byte allowance fails" "$P" artifact 7 1 attempt-result 1048576 1048575 64 2048
+  ok "and sends nothing: a refused upload never reaches the store" test "$(grep -c '^PUT ' <(tail -n +"$((before + 1))" "$log"))" -eq 0
+  no "an artifact past its request allowance fails" "$P" artifact 7 2 attempt-result 1048576 2000000 64 1
+  no "an artifact past its write allowance fails" "$P" artifact 7 3 attempt-result 1048576 2000000 0 2048
+  # Litestream's own background requests (listings, compaction) share whichever step is open, so a step's
+  # use is at least, not exactly, its own.
+  ok "an artifact inside its allowance succeeds and reports its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | jq -e '.bytes >= 1048576 and .writes >= 1 and .requests >= 2'"
+  no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
+  no "a commit out of sequence is refused" "$P" commit 7 2 1 $A
+  no "a commit for a command with no uploaded artifact is refused" "$P" commit 7 1 2 $A
+  ok "commit 1 then sync" sh -c "'$P' commit 7 1 1 $A >/dev/null && '$P' sync 7 1 $A >'$work/s7'"
+  tx=$(jq -r .txid "$work/s7")
+  no "a CAS skipping a sequence is refused" "$P" cas 7 2 "$tx" $A
+  no "a restore of a TXID that is not 16 hex digits is refused" "$P" restore 7 1 "${tx:1}" $A
+  ok "a restore of the synced TXID reads sequence 1 and its payload" sh -c "'$P' restore 7 1 $tx $A | jq -e '.restoredSeq == 1 and .integrity == \"ok\" and .restoreTxid == \"$tx\"'"
+  no "a plan for a payload over 128 MiB is refused" "$P" plan 7 attempt-result 134217729 0 0 0
+  no "a plan for an unknown kind is refused" "$P" plan 7 bogus 1 0 0 0
+  no "a fixture whose bucket reference is not the operator's is refused" "$P" fixture 8 bucket:other q13-refusals/run8/ 9216 "$work/run8" $A
+  no "and it created nothing" test -e "$work/run8"
+  printf '#!/bin/sh\necho 0.5.20\n' >"$work/not-litestream" && chmod +x "$work/not-litestream"
+  no "a fixture with another executable that reports 0.5.20 is refused" env Q13_LITESTREAM="$work/not-litestream" "$P" fixture 8 bucket:example q13-refusals/run8/ 9216 "$work/run8" $A
+  no "a fixture into an existing directory is refused" "$P" fixture 9 bucket:example q13-refusals/run9/ 9216 "$work/run7" $A
+  lpid=$(pgrep -f "replicate -config $work/run7/litestream.yml" | head -n1)
+  ok "Litestream runs with no operator variable in its environment" sh -c "test -n '$lpid' && ! tr '\\0' '\\n' </proc/$lpid/environ | grep -q '^Q13_'"
+  ok "the probe binary is built with CGO_ENABLED=0" sh -c "go version -m '$TMPDIR/prifly-q13-probe-$(sed -n 's/^SOURCES=//p' "$P")' | grep -q 'CGO_ENABLED=0'"
+  # The gateway itself, with a step open on its control socket and a request a probe step would never send.
+  # Litestream's background requests may share the step, so what is pinned here is the refusal and that the
+  # refused key never arrived; the charging rule is pinned in probe/gateway_test.go.
+  port=$(cat "$work/run7/port")
+  gw() { python3 - "$work/run7/m.sock" "$port" "$@" <<'EOF'
+import socket, sys, urllib.request
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
+f.write("open 1000000 10 10\n"); f.flush(); assert f.readline().strip() == "ok"
+req = urllib.request.Request("http://127.0.0.1:%s%s" % (sys.argv[2], sys.argv[4]), method=sys.argv[3], data=(b"x" if sys.argv[3] in ("PUT", "POST") else None))
+try: code = urllib.request.urlopen(req).status
+except urllib.error.HTTPError as e: code = e.code
+f.write("close\n"); f.flush(); used = f.readline().split()
+sys.exit(0 if code == 403 else 1)
+EOF
+  }
+  before=$(wc -l <"$log")
+  ok "the gateway refuses an object outside the run prefix" gw GET /q13-bucket/q13-refusals/run6/x
+  ok "the gateway refuses a prefix escape by dot segments" gw GET /q13-bucket/q13-refusals/run7/../run6/x
+  ok "the gateway refuses another bucket" gw GET /other-bucket/q13-refusals/run7/x
+  ok "the gateway refuses DELETE" gw DELETE /q13-bucket/q13-refusals/run7/frontier.json
+  ok "the gateway refuses POST (multipart, batch delete)" gw POST "/q13-bucket/q13-refusals/run7/x?uploads"
+  ok "the gateway refuses a PUT with a query it does not name" gw PUT "/q13-bucket/q13-refusals/run7/x?partNumber=1"
+  ok "the gateway refuses a listing outside the run prefix" gw GET "/q13-bucket?list-type=2&prefix=q13-refusals/"
+  no "none of the refused requests reached the store" grep -qE '(run6|other-bucket|run7/x|^DELETE|^POST)' <(tail -n +"$((before + 1))" "$log")
+  "$P" stop
+  ok "stop ends the run daemon and its Litestream" test ! -e "$work/run7/port"
+  cp -r "$EARLY" "$work/early" && mkdir -p "$work/tree/scripts/qualification" && mv "$work/early" "$work/tree/scripts/qualification/early" && cp "$EARLY/../../../go."{mod,sum} "$work/tree/"
+  echo '// changed' >>"$work/tree/scripts/qualification/early/probe/main.go"
+  set +e; "$work/tree/scripts/qualification/early/probe.sh" declare >/dev/null 2>&1; rc=$?; set -e
+  ok "probe.sh refuses sources it does not bind (exit 3)" test "$rc" -eq 3
+fi
+echo "$fails failed"
+((fails == 0))
