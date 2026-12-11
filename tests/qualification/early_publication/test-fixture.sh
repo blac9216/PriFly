@@ -117,7 +117,7 @@ for f in bytes writes requests reservedBytes reservedWrites reservedRequests; do
   edit "fixture step without $f" 1 "REJECT LEDGER run 2 n 0: fixture step records no remote use" "$(runfield 2 ".$f = 0")"
 done
 edit "renewal without use" 1 "REJECT LEDGER run 1 n 0: publication records no remote use" "$renewal"'.writes = 0 else . end)'
-# A ticket is charged in full before the first step and a failure keeps that charge (P12b L75), so a failed
+# A ticket is charged in full before the first step and a failure keeps that charge (P12b L76), so a failed
 # entry that took a ticket records that reservation exactly, whether or not its clocks show it reached the
 # remote. Command 5 is a warm-up command, so its failure alone leaves the run meeting the thresholds: with
 # the reservation rule removed each case below is the trace of #333, which passes at ≥1 unit apiece. chain5
