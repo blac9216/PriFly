@@ -434,12 +434,18 @@ RW="${RW:-$HERE/../../.github/workflows/probe-reaper.yml}"  # RW may name a scra
 jobkeys() {  # file, job -> the job's own keys (four spaces in), comments dropped, one per line
   awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} in_j && /^    [a-z-]+:/' "$1" | sed 's/^ *//'
 }
-jobshape() {  # file, job -> the job's key names, then each step's key names (comments dropped), one line each
-  awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} !in_j {next}
-    /^    [A-Za-z0-9_-]+:/ {k = $1; sub(/:$/, "", k); job = job (job == "" ? "" : " ") k; next}
-    /^      - [A-Za-z0-9_-]+:/ {if (s != "") steps[++n] = s; k = $2; sub(/:$/, "", k); s = k; next}
-    /^        [A-Za-z0-9_-]+:/ {k = $1; sub(/:$/, "", k); s = s " " k}
-    END {if (s != "") steps[++n] = s; print "job: " job; for (i = 1; i <= n; i++) print "step: " steps[i]}' "$1"
+jobshape() {  # file, job -> the job's keys, then each step's keys, each as written up to its first colon, with (N) for
+  # the N lines nested under it (a block's or a mapping's lines, or a plain scalar's continuation); comments and
+  # blank lines dropped
+  awk -v j="  $2:" '/^ *#/ || /^ *$/ {next} $0 == j {in_j = 1; next} /^  [^ ]/ {in_j = 0} !in_j {next}
+    function key(t) {i = index(t, ":"); return i ? substr(t, 1, i - 1) : t}
+    function flush() {if (k != "") {w = k (c ? "(" c ")" : ""); if (n) st[n] = st[n] (st[n] == "" ? "" : " ") w; else job = job (job == "" ? "" : " ") w}; k = ""; c = 0}
+    {match($0, /^ */); ind = RLENGTH}
+    ind == 4 {flush(); k = key(substr($0, 5)); next}
+    ind == 6 && /^      - / {flush(); n++; st[n] = ""; k = key(substr($0, 9)); next}
+    ind == 8 && n {flush(); k = key(substr($0, 9)); next}
+    {c++}
+    END {flush(); print "job: " job; for (i = 1; i <= n; i++) print "step: " st[i]}' "$1"
 }
 jobruns() {  # file, job -> each run: of the job as written, a block scalar's lines below it two spaces in
   awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} !in_j {next}
@@ -449,13 +455,16 @@ jobruns() {  # file, job -> each run: of the job as written, a block scalar's li
 same "teardown job: the probe-reaper environment, after run, always, for the two paid probes" \
   "needs: run|if: always() && (inputs.probe == 'q12' || inputs.probe == 'q13')|environment: probe-reaper" \
   "$(jobkeys "$WF" teardown | grep -E '^(needs|if|environment):' | paste -sd'|')"
-# Every key name of the two deletion jobs and of each of their steps, so an if:, continue-on-error or
-# working-directory added to the job or to a step is red too.
+# Every key of the two deletion jobs and of each of their steps, as written up to its colon, and the number of
+# lines nested under each. Every line of either job that is not blank or a comment is one of these keys or is
+# counted under one, so an if:, continue-on-error or working-directory added to a job or a step is red in any
+# spelling ("if", 'if', a space before the colon), and so is a line folded into a key's value or added to a block.
+# A nested line changed in place (an env: value) is not read here.
 same "teardown job: its keys and its steps' keys" \
-  "job: needs if runs-on environment timeout-minutes permissions steps|step: name uses with|step: name env run" \
+  "job: needs if runs-on environment timeout-minutes permissions(2) steps|step: name uses with(1)|step: name env(3) run" \
   "$(jobshape "$WF" teardown | paste -sd'|')"
 same "probe-reaper.yml: the reap job's keys and its steps' keys" \
-  "job: runs-on environment timeout-minutes permissions steps|step: name uses with|step: name env run" \
+  "job: runs-on environment timeout-minutes permissions(2) steps|step: name uses with(1)|step: name env(4) run(6)" \
   "$(jobshape "$RW" reap | paste -sd'|')"
 same "teardown job: its one run step is teardown.sh --run for this run" 'run: bash scripts/live/teardown.sh --run "$GITHUB_RUN_ID"' \
   "$(jobruns "$WF" teardown)"
