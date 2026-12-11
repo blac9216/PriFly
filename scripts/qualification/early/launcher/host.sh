@@ -10,8 +10,8 @@
 # bridge at start (measured with Docker 29.9.3) and its containers need no network; builds both attempt images on the
 # outer engine from attempt.Dockerfile and the npm lockfiles; and loads the writer image into Worker
 # Docker. It prints what it set up (versions, protocol, image IDs, cgroup mode) for the bundle.
-# down: stops the HerdR server and Worker Docker.
-# Usage: host.sh up|down
+# down: stops the HerdR server and Worker Docker. engine: only up's outer-engine access step, alone.
+# Usage: host.sh up|down|engine
 # Environment: HERDR_SOCKET, MF_ENGINE_SOCKET; PRIFLY_ATTEMPT_BASE replaces env.sh's ATTEMPT_BASE (only for a
 # local proof behind a TLS-intercepting proxy, whose CA the pinned base lacks; the base used is printed).
 # Root-owned steps use sudo -n when this user is not root.
@@ -20,7 +20,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=env.sh
 source "$HERE/env.sh"
-[[ $# -eq 1 && ("$1" == up || "$1" == down) ]] || { echo "usage: host.sh up|down" >&2; exit 2; }
+[[ $# -eq 1 && ("$1" == up || "$1" == down || "$1" == engine) ]] || { echo "usage: host.sh up|down|engine" >&2; exit 2; }
 die() { echo "host: $*" >&2; exit 1; }
 for v in HERDR_SOCKET MF_ENGINE_SOCKET; do [[ -n "${!v:-}" ]] || die "$v is not set"; done
 SUDO=(); (($(id -u) == 0)) || SUDO=(sudo -n)
@@ -28,6 +28,13 @@ E=(docker -H "unix://$MF_ENGINE_SOCKET") W=(docker -H "unix://$WORKER_SOCKET")
 HHOME="$LAUNCHER_HOME/herdr-home" WROOT="${PRIFLY_WORKER_ROOT:-/var/lib/prifly-worker}"
 WRUN="$(dirname "$WORKER_SOCKET")"
 hc() { HERDR_SOCKET_PATH="$HERDR_SOCKET" "$HERDR_BIN" "$@"; }
+# This user reaches the outer engine, if it cannot already, through one ACL entry on the socket for this
+# uid alone: never a mode change, and never the docker group, both of which would reach other users.
+engine_access() {
+  "${E[@]}" version >/dev/null 2>&1 || "${SUDO[@]}" setfacl -m "u:$(id -u):rw" "$MF_ENGINE_SOCKET"
+  "${E[@]}" version >/dev/null || die "the outer engine at $MF_ENGINE_SOCKET is not reachable"
+}
+if [[ "$1" == engine ]]; then engine_access; exit 0; fi
 
 if [[ "$1" == down ]]; then
   hc server stop >/dev/null 2>&1 || true
@@ -56,8 +63,7 @@ jq -e --arg v "$HERDR_VERSION" --argjson p "$HERDR_PROTOCOL" '.running and .vers
   <<<"$status" >/dev/null || die "the HerdR server reports $(jq -c '{version, protocol}' <<<"$status")"
 [[ "$(stat -c %a "$HERDR_SOCKET")" == 600 ]] || die "the HerdR socket is not mode 600"
 
-"${E[@]}" version >/dev/null 2>&1 || "${SUDO[@]}" setfacl -m "u:$(id -u):rw" "$MF_ENGINE_SOCKET"
-"${E[@]}" version >/dev/null || die "the outer engine at $MF_ENGINE_SOCKET is not reachable"
+engine_access
 
 if ! "${W[@]}" version >/dev/null 2>&1; then
   "${SUDO[@]}" mkdir -p "$WRUN" "$WROOT"

@@ -14,7 +14,9 @@
 #   is checked alone: refusals, probe outcomes both ways, result's wait failure, the three writers (the
 #   detached one a session leader re-parented to the container's init), stop by label after launch's state
 #   is gone, stop's leftover report (through a docker shim that drops removals), inventory's count, and
-#   the private tmpfs home, probe refusing an answer that is neither outcome (a docker shim), and
+#   the private tmpfs home, the run directory's and credential copy's modes, probe refusing an answer that
+#   is neither outcome (a docker shim), result refusing a link or FIFO the attempt planted (a canary file),
+#   launch failing for an attempt that ends after its marker, host.sh's engine ACL step (shims), and
 #   that a canary credential reaches the attempt's /prifly/cred but no output, no container configuration
 #   and not the HerdR server's environment.
 # A run on stand-in images is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
@@ -75,6 +77,20 @@ check "host.sh refuses a HerdR binary that does not match its pinned SHA-256" 1 
   "$(run env PRIFLY_LAUNCHER_HOME="$T/bad" HERDR_SOCKET="$T/bad/h.sock" bash "$LD/host.sh" up)" "host: herdr binary does not match HERDR_SHA256" "$T/out"
 same "the HerdR server reports the pinned version and protocol" '0.9.5 22' "$(hc status server --json | jq -r '"\(.version) \(.protocol)"')"
 same "the HerdR socket is mode 600" 600 "$(stat -c %a "$HERDR_SOCKET")"
+# host.sh's engine access step, through shims: docker fails its first version call (as for a user outside
+# the docker group), sudo and setfacl record their argv. The step must grant this uid alone through one ACL
+# entry, through sudo -n unless root; with the engine already reachable it runs nothing privileged.
+mkdir -p "$T/shim-acl"; real_docker="$(command -v docker)"
+printf '%s\n' '#!/usr/bin/env bash' "if [[ \" \$* \" == *' version '* && ! -e $T/shim-acl/once ]]; then : >$T/shim-acl/once; exit 1; fi" "exec $real_docker \"\$@\"" >"$T/shim-acl/docker"
+printf '%s\n' '#!/usr/bin/env bash' "echo \"sudo \$*\" >>$T/shim-acl/log" '[[ "$1" == -n ]] && shift' 'exec "$@"' >"$T/shim-acl/sudo"
+printf '%s\n' '#!/usr/bin/env bash' "echo \"setfacl \$*\" >>$T/shim-acl/log" >"$T/shim-acl/setfacl"
+chmod +x "$T/shim-acl/docker" "$T/shim-acl/sudo" "$T/shim-acl/setfacl"
+acl="setfacl -m u:$(id -u):rw $MF_ENGINE_SOCKET"; (($(id -u) == 0)) || acl="sudo -n $acl|$acl"
+check "host.sh engine: an unreachable engine is granted to this user" 0 "$(run env PATH="$T/shim-acl:$PATH" bash "$LD/host.sh" engine)" "" "$T/out"
+same "through exactly one ACL entry for this uid" "$acl" "$(paste -sd'|' "$T/shim-acl/log" 2>/dev/null)"
+rm -f "$T/shim-acl/log"
+check "host.sh engine: a reachable engine" 0 "$(run env PATH="$T/shim-acl:$PATH" bash "$LD/host.sh" engine)" "" "$T/out"
+same "needs nothing privileged" 0 "$(cat "$T/shim-acl/log" 2>/dev/null | wc -l)"
 wpid="$(cat "$(dirname "$PRIFLY_WORKER_SOCKET")/dockerd.pid")"
 same "Worker Docker runs in a network namespace of its own" 1 "$( [[ "$(sudo -n readlink "/proc/$wpid/ns/net" 2>/dev/null || readlink "/proc/$wpid/ns/net")" != "$(readlink /proc/self/ns/net)" ]] && echo 1)"
 
@@ -165,7 +181,7 @@ refuse "no effort" "launcher: launch refused: no model or effort for claude-code
 refuse "relative workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" ws
 refuse "missing workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" "$w/none"
 refuse "workspace with a space" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" "$(ws 'a b')"
-check "run id not 16 lower-case hex digits" 1 "$(run bash "$L" launch codex-cli 0.177.0 "${r^^}" "$w")" "launcher: run id must be 16 lower-case hex digits" "$T/out"
+check "run id not 16 lower-case hex digits" 1 "$(run bash "$L" launch codex-cli 0.177.0 0123456789ABCDEF "$w")" "launcher: run id must be 16 lower-case hex digits" "$T/out"
 check "usage: a verb with the wrong argument count" 2 "$(run bash "$L" stop)" "" "$T/out"
 check "usage: an unknown verb" 2 "$(run bash "$L" restart "$r")" "" "$T/out"
 check "no HERDR_SOCKET" 1 "$(run env HERDR_SOCKET= bash "$L" inventory "$r")" "launcher: HERDR_SOCKET is not set" "$T/out"
@@ -176,6 +192,8 @@ r="$(new)"; w="$(ws "codex-cli-$r")"
 check "launch" 0 "$(run bash "$L" launch codex-cli 0.177.0 "$r" "$w")" "launched codex-cli 0.177.0 run $r pane $(cat "$T/launcher/runs/$r/pane" 2>/dev/null)" "$T/out"
 check "a run id is claimed once" 1 "$(run bash "$L" launch codex-cli 0.177.0 "$r" "$w")" "launcher: launch refused: run $r was claimed before" "$T/out"
 c="$(cat "$T/launcher/runs/$r/cid")"
+same "the run directory is mode 700 and its credential copy mode 600" "700 600" \
+  "$(stat -c %a "$T/launcher/runs/$r") $(stat -c %a "$T/launcher/runs/$r/cred")"
 same "the attempt runs as this user, with no capability and no new privileges" "$(id -u):$(id -g) [ALL] [no-new-privileges]" \
   "$("${E[@]}" container inspect --format '{{.Config.User}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$c")"
 same "the attempt: tini as init, no restart, 1024 pids, 2 CPUs, 4 GiB" "true no 1024 2000000000 4294967296" \
@@ -234,11 +252,31 @@ check "result waits for a submission made 4s after the start" 0 "$(run bash "$L"
 same "that result is the run's" "$r fixed" "$(jq -r '"\(.run) \(.status)"' "$T/out" 2>/dev/null)"
 bash "$L" stop "$r" >/dev/null 2>&1
 
+# An attempt that ends right after its start marker, as a harness refusing its credential would.
+r="$(new)"
+check "launch fails when the attempt ends after its marker" 1 "$(run env MF_CODEX_MODEL=stand-in-exit bash "$L" launch codex-cli 0.177.0 "$r" "$(ws "exit-$r")")" \
+  "launcher: launch: the attempt is not running" "$T/out"
+bash "$L" stop "$r" >/dev/null 2>&1
+
 # result's wait failure prints the pane; stop's leftover report; stop of a run never launched.
 r="$(new)"
 MF_CLAUDE_MODEL=stand-in-silent bash "$L" launch claude-code 2.1.341 "$r" "$(ws "silent-$r")" >/dev/null 2>&1
 check "result: no result within the wait" 1 "$(run env PRIFLY_RESULT_WAIT_S=2 bash "$L" result "$r")" "launcher: no result from run $r within 2s; its pane shows:" "$T/out"
 same "result's failure shows the attempt's pane" 1 "$(grep -c "stand-in for claude-code, model stand-in-silent" "$T/out")"
+# The attempt can write its result directory: result must not read through a link it plants there, nor
+# block on a FIFO. The canary is a mode-600 file of the launcher's, as secrets.env is on the live host.
+printf 'canary-c1-9d27\n' >"$T/launcher/secret"; chmod 600 "$T/launcher/secret"
+c="$(cat "$T/launcher/runs/$r/cid")"
+"${E[@]}" exec -u "$(id -u):$(id -g)" "$c" ln -s "$T/launcher/secret" /prifly/result/result.json
+check "result refuses a result.json the attempt made a link to a launcher file" 1 "$(run bash "$L" result "$r")" \
+  "launcher: result: run $r's result.json is not a regular file of at most 64 KiB" "$T/out"
+same "and prints none of that file" 0 "$(grep -c canary-c1-9d27 "$T/out")"
+"${E[@]}" exec -u "$(id -u):$(id -g)" "$c" sh -c 'rm /prifly/result/result.json && mkfifo /prifly/result/result.json'
+check "result refuses a FIFO without blocking on it" 1 "$(run timeout 20 bash "$L" result "$r")" \
+  "launcher: result: run $r's result.json is not a regular file of at most 64 KiB" "$T/out"
+"${E[@]}" exec -u "$(id -u):$(id -g)" "$c" sh -c 'rm /prifly/result/result.json && head -c 65537 /dev/zero | tr "\\0" x >/prifly/result/result.json'
+check "result refuses a result.json over 64 KiB" 1 "$(run bash "$L" result "$r")" \
+  "launcher: result: run $r's result.json is not a regular file of at most 64 KiB" "$T/out"
 mkdir -p "$T/shim"; printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == rm ]] && exit 0; done\nexec %s "$@"\n' "$(command -v docker)" >"$T/shim/docker"; chmod +x "$T/shim/docker"
 check "stop reports what it left" 1 "$(run env PATH="$T/shim:$PATH" bash "$L" stop "$r")" \
   "launcher: stop: run $r still has attempt containers, Worker Docker containers and HerdR workspaces: 1 0 0" "$T/out"

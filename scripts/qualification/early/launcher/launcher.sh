@@ -15,7 +15,8 @@
 # Environment (host-run.sh exports refs.env and secrets.env): HERDR_SOCKET, MF_ENGINE_SOCKET,
 # MF_CODEX_MODEL, MF_CODEX_EFFORT, MF_CLAUDE_MODEL, MF_CLAUDE_EFFORT, and the credential of the harness
 # being launched: CODEX_AUTH_JSON or CLAUDE_CODE_OAUTH_TOKEN. No verb prints a credential, the container's
-# configuration or its environment; result's wait failure prints the attempt's pane screen to stderr,
+# configuration or its environment; result reads only a regular file, never through a link the attempt
+# planted in its result directory; result's wait failure prints the attempt's pane screen to stderr,
 # which harness.sh's caller keeps in the encrypted bundle.
 # Every run's resources carry its run id: the containers the label prifly.run=RUN on both engines, the
 # HerdR workspace the label q12-RUN. stop and inventory find them by that, not by state launch wrote, so
@@ -89,9 +90,23 @@ case "$VERB" in
     [[ "$out" == allowed || "$out" == denied ]] || die "probe: no outcome from inside the attempt"
     echo "$out" ;;
   result)
+    # The attempt can write $RD/result, so result.json may be anything it planted there: read only a regular
+    # file, opened without following a link and without blocking on a FIFO, and print at most 64 KiB.
+    # read_result exits 0 having printed it, 3 while nothing is there yet (or it is empty), 4 on anything else.
+    read_result() {
+      python3 -I -c 'import os, stat, sys
+try: fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except FileNotFoundError: sys.exit(3)
+except OSError: sys.exit(4)
+st = os.fstat(fd)
+if not stat.S_ISREG(st.st_mode): sys.exit(4)
+if st.st_size == 0: sys.exit(3)
+if st.st_size > 65536: sys.exit(4)
+sys.stdout.buffer.write(os.read(fd, 65536))' "$RD/result/result.json"
+    }
     for _ in $(seq $((${PRIFLY_RESULT_WAIT_S:-90} * 10))); do
-      if [[ -s "$RD/result/result.json" ]]; then cat "$RD/result/result.json"; exit 0; fi
-      sleep 0.1
+      rc=0; read_result || rc=$?
+      case $rc in 0) exit 0 ;; 3) sleep 0.1 ;; *) die "result: run $RUN's result.json is not a regular file of at most 64 KiB" ;; esac
     done
     echo "launcher: no result from run $RUN within ${PRIFLY_RESULT_WAIT_S:-90}s; its pane shows:" >&2
     hc pane read "$(cat "$RD/pane")" --source recent --lines 60 >&2 || true
