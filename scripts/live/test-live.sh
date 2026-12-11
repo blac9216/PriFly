@@ -573,27 +573,38 @@ same "teardown job: the probe-reaper environment, after run, always, for the two
 # lines nested under each. Every line of either job that is not blank or a comment is one of these keys or is
 # counted under one, so an if:, continue-on-error or working-directory added to a job or a step is red in any
 # spelling ("if", 'if', a space before the colon), and so is a line folded into a key's value or added to a block.
-# A nested line changed in place is not read here; the env: values of the deletion steps are read by stepenv below.
+# A nested line changed in place is not read here; each step's env: entries are read by stepenv below.
 same "teardown job: its keys and its steps' keys" \
   "job: needs if runs-on environment timeout-minutes permissions(2) steps|step: name uses with(1)|step: name env(3) run" \
   "$(jobshape "$WF" teardown | paste -sd'|')"
 same "probe-reaper.yml: the reap job's keys and its steps' keys" \
   "job: runs-on environment timeout-minutes permissions(2) steps|step: name uses with(1)|step: name env(4) run(6)" \
   "$(jobshape "$RW" reap | paste -sd'|')"
-# Each step's env: entries as written (#410), one per line, prefixed by the step's number in the job, with any line
-# nested deeper than an entry joined to it. A wrong AWS_REGION makes teardown.sh's final "none remains" check pass
-# with nothing found, so the deletion steps' region and security group must be the run step's: the run step launches
-# the host in that region and adds the ingress rule to that group. AWS_ROLE_ARN is the same vars name in each step,
-# but not the same role: vars.AWS_ROLE_ARN resolves per environment, to the paid-host role in live-probe and to the
-# delete-only role in probe-reaper, so it is pinned by name only.
+# Each step's env: entries (#410), one per line, prefixed by the step's number in the job. Every line under a step is
+# accounted for: an entry is a plain name at ten spaces under a step key spelled exactly env:, and a line nested deeper
+# than an entry is joined to it. Any other spelling of a step key that is not a plain lower-case name and a colon
+# (env :, "env":, an escape), an env key with anything after its colon (a flow mapping, an anchor, a tag), an entry
+# whose name is not plain, and a line under env: that is not an entry or joined to one (an entry at another indent)
+# each print "N: unread: LINE", so none of them can hide an entry. Lines under any other step key are not read.
+# A wrong AWS_REGION makes teardown.sh's final "none remains" check pass with nothing found, so the deletion steps'
+# region and security group must be those of the step that runs run-live.sh: it launches the host in that region and
+# adds the ingress rule to that group. AWS_ROLE_ARN is the same vars name in each step, but not the same role:
+# vars.AWS_ROLE_ARN resolves per environment, to the paid-host role in live-probe and to the delete-only role in
+# probe-reaper, so it is pinned by name only.
 stepenv() {  # file, job
   awk -v j="  $2:" '/^ *#/ || /^ *$/ {next} $0 == j {in_j = 1; next} /^  [^ ]/ {in_j = 0} !in_j {next}
     function flush() {if (e != "") print n ": " e; e = ""}
+    function stepkey(t) {flush(); env = 0
+      if (t !~ /^[a-z-]+:( |$)/ || (t ~ /^env:/ && t != "env:")) print n ": unread: " t; else env = (t == "env:")}
     {match($0, /^ */); ind = RLENGTH; t = substr($0, ind + 1)}
-    ind == 6 && /^      - / {flush(); n++; env = 0; next}
-    ind <= 8 {flush(); env = (ind == 8 && t == "env:"); next}
-    env && ind == 10 {flush(); e = t; next}
-    env {e = e " " t}
+    ind < 6 {flush(); env = 0; steps = (ind == 4 && t == "steps:"); next}
+    !steps {next}
+    ind == 6 && /^      - / {flush(); n++; stepkey(substr($0, 9)); next}
+    ind == 8 {stepkey(t); next}
+    ind < 8 {flush(); env = 0; print n ": unread: " t; next}
+    env && ind == 10 && t ~ /^[A-Za-z_][A-Za-z0-9_]*:( |$)/ {flush(); e = t; next}
+    env && ind > 10 && e != "" {e = e " " t; next}
+    env {flush(); print n ": unread: " t}
     END {flush()}' "$1"
 }
 same "teardown job: its step's env: entries, as written" \
@@ -602,10 +613,16 @@ same "teardown job: its step's env: entries, as written" \
 same "probe-reaper.yml: the reap step's env: entries, as written" \
   "2: AWS_REGION: \${{ vars.AWS_REGION }}|2: AWS_ROLE_ARN: \${{ vars.AWS_ROLE_ARN }}|2: PROBE_SECURITY_GROUP: \${{ vars.PROBE_SECURITY_GROUP }}|2: DRY_RUN: \${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}" \
   "$(stepenv "$RW" reap | paste -sd'|')"
-# The run job's own entries for the two names (in any quoting of the name), each once, against the teardown step's.
-same "live-probe.yml: the run step takes AWS_REGION and PROBE_SECURITY_GROUP from the teardown step's vars names" \
+# The run job: exactly one step runs run-live.sh (its run: key, as a step key, written exactly so), and that step's
+# entries named AWS_REGION or PROBE_SECURITY_GROUP, with every unread line of that step, are the teardown step's two.
+# Entries of the run job's other steps are not compared, so a copy of the two lines in another step is no stand-in.
+launch_step="$(awk -v j="  run:" '/^ *#/ || /^ *$/ {next} $0 == j {in_j = 1; next} /^  [^ ]/ {in_j = 0} !in_j {next}
+  /^      - / {n++} /^      (- |  )run: bash scripts\/live\/run-live\.sh / {print n}' "$WF" | paste -sd' ')"
+same "live-probe.yml: one step of the run job runs run-live.sh" 4 "$launch_step"
+same "live-probe.yml: the step that runs run-live.sh takes AWS_REGION and PROBE_SECURITY_GROUP from the teardown step's vars names" \
   "$(stepenv "$WF" teardown | grep -E '^[0-9]+: (AWS_REGION|PROBE_SECURITY_GROUP):' | sed 's/^[0-9]*: //' | paste -sd'|')" \
-  "$(stepenv "$WF" run | sed 's/^[0-9]*: //' | grep -E "^[\"']?(AWS_REGION|PROBE_SECURITY_GROUP)[\"']? *:" | paste -sd'|')"
+  "$(stepenv "$WF" run | grep -E "^$launch_step: (unread: |AWS_REGION:|PROBE_SECURITY_GROUP:)" | sed 's/^[0-9]*: //' | paste -sd'|')"
+same "live-probe.yml: no line under a step of the run job is unread" "" "$(stepenv "$WF" run | grep ': unread: ' | paste -sd'|')"
 same "teardown job: its one run step is teardown.sh --run for this run" 'run: bash scripts/live/teardown.sh --run "$GITHUB_RUN_ID"' \
   "$(jobruns "$WF" teardown)"
 same "probe-reaper.yml: the reap job names the probe-reaper environment" "environment: probe-reaper" \
