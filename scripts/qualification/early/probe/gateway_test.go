@@ -619,8 +619,10 @@ func TestGatewayGivesBackTheSlotOnEveryPath(t *testing.T) {
 	u := newSlowUpstream(t)
 	u.unblock() // the upstream answers at once
 	g := u.gateway(t, t.Logf)
-	put := func(g *gateway, body string, length int64) int {
-		r := httptest.NewRequest("PUT", "/b/p/a", strings.NewReader(body))
+	put := func(g *gateway, body string, length int64) int { // a PUT left waiting for a slot gives up after 2 s
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		r := httptest.NewRequest("PUT", "/b/p/a", strings.NewReader(body)).WithContext(ctx)
 		r.ContentLength = length
 		w := httptest.NewRecorder()
 		g.ServeHTTP(w, r)
