@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# The paid part of live-probe.yml's run job, probe q12 or q13, on the GitHub runner after the owner approved
+# the live-probe environment. Order: refuse unless the probe's launcher (#221) or probe (#229) is in this tree;
+# mint the two R2 key sets; read and check the run's ledger; assume the live-probe role through OIDC; create
+# the tagged host (a dry run first) that terminates itself at the run's hours; open port 22 to this runner's
+# own address only (the rule's description carries the run and its expiry); send the tree, references and credentials; pre-charge the ledger; run host-run.sh; copy
+# its results back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
+# Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
+# Environment: from live-probe.yml (pinned settings, the live-probe environment's variables and secrets).
+# Only the step names and exits reach stdout (the job log); every command's output goes to DIR/run-live.out,
+# which is bundled and encrypted. Exit: host-run.sh's exit; 20 refused before any host existed; any other
+# non-zero exit once a host may exist (teardown removes it).
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+[[ $# -eq 10 && "$1 $3 $5 $7 $9" == "--probe --hours --issue --work --out" ]] ||
+  { echo "usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR" >&2; exit 2; }
+PROBE="$2" HOURS="$4" ISSUE="$6" WORK="$8" OUT="${10}" RUN="$GITHUB_RUN_ID"
+refuse() { echo "REFUSED: $*" >&3; echo "REFUSED: $*"; exit 20; }
+mkdir -p "$WORK" "$OUT" "$WORK/store"; chmod 700 "$WORK"
+exec 3>&1 >"$OUT/run-live.out" 2>&1
+step() { echo "$1" >&3; echo "== $1"; }
+
+case "$PROBE" in
+  q12) EXE="${LIVE_LAUNCHER:-}" what="launcher (#221)" ;;
+  q13) EXE="${LIVE_PROBE:-}" what="probe (#229)" ;;
+  *) refuse "run-live.sh runs q12 or q13 only" ;;
+esac
+[[ -n "$EXE" && -x "$ROOT/$EXE" ]] || refuse "no $what is pinned in live-probe.yml, so no host is created"
+[[ "$HOURS" =~ ^[1-4]$ && "$ISSUE" =~ ^[1-9][0-9]*$ ]] || refuse "hours and issue"
+# A spend needs a budget pass of this attempt: "Re-run failed jobs" keeps an earlier attempt's budget result.
+[[ -n "${BUDGET_ATTEMPT:-}" && "$BUDGET_ATTEMPT" == "${GITHUB_RUN_ATTEMPT:-}" ]] ||
+  refuse "budget admitted attempt '${BUDGET_ATTEMPT:-}', not this attempt ${GITHUB_RUN_ATTEMPT:-}; re-run all jobs"
+for v in AWS_REGION AWS_ROLE_ARN PROBE_AMI_PARAMETER PROBE_SECURITY_GROUP INSTANCE_TYPE STEP_DEADLINE_MS; do
+  [[ -n "${!v:-}" ]] || refuse "$v is not set"
+done
+A=$((4 * STEP_DEADLINE_MS / 1000 + 2))
+store="$WORK/store" keys="$WORK/job-keys.env" hostkeys="$WORK/host-keys.env"
+
+step "mint R2 keys (host prefix, ledger prefix)"
+bash "$HERE/r2-mint.sh" --scope job --issue "$ISSUE" --run "$RUN" --hours "$HOURS" --out "$keys" >&3
+bash "$HERE/r2-mint.sh" --scope host --issue "$ISSUE" --run "$RUN" --hours "$HOURS" --out "$hostkeys" >&3
+
+step "read and check the ledger"
+if [[ "$PROBE" == q12 ]]; then
+  bash "$HERE/r2-ledger.sh" get harness.json --store "$store" --keys "$keys"
+  bash "$HERE/ledger.sh" check-harness --store "$store" --allowance-s "$A" || refuse "harness-time ledger"
+else
+  bash "$HERE/r2-ledger.sh" get p12a.json --store "$store" --keys "$keys"
+  bash "$HERE/ledger.sh" check-p12a --store "$store" --procedure "$ROOT/scripts/qualification/early/publication.json" || refuse "P12a ledger"
+fi
+
+step "assume the live-probe role (OIDC)"
+export AWS_WEB_IDENTITY_TOKEN_FILE="$WORK/oidc-token" AWS_ROLE_SESSION_NAME="prifly-live-probe-$RUN" AWS_DEFAULT_REGION="$AWS_REGION"
+bash "$HERE/oidc.sh" --token-file "$AWS_WEB_IDENTITY_TOKEN_FILE" >&3
+aws sts get-caller-identity --query Arn --output text
+
+step "create the host"
+ssh-keygen -q -t ed25519 -N '' -C "prifly-run-$RUN" -f "$WORK/ssh-key"
+ami="$(aws ssm get-parameters --names "$PROBE_AMI_PARAMETER" --query 'Parameters[0].Value' --output text)"
+[[ "$ami" =~ ^ami-[0-9a-f]+$ ]] || refuse "the image parameter $PROBE_AMI_PARAMETER did not resolve"
+echo "image: $ami"
+root_dev="$(aws ec2 describe-images --image-ids "$ami" --query 'Images[0].RootDeviceName' --output text)"
+cat >"$WORK/user-data.sh" <<UD
+#!/bin/bash
+shutdown -h +$((HOURS * 60))
+install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.ssh
+echo '$(cat "$WORK/ssh-key.pub")' >>/home/ubuntu/.ssh/authorized_keys
+chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys && chmod 600 /home/ubuntu/.ssh/authorized_keys
+UD
+# One tag: the roles' policies condition launch and termination on the key prifly-probe, so the run id and
+# its hours share its value. The default VPC's default subnet gives the host a public address.
+launch=(ec2 run-instances --image-id "$ami" --instance-type "$INSTANCE_TYPE" --count 1
+  --security-group-ids "$PROBE_SECURITY_GROUP"
+  --instance-initiated-shutdown-behavior terminate --metadata-options HttpTokens=required
+  --block-device-mappings "DeviceName=$root_dev,Ebs={VolumeSize=80,VolumeType=gp3,DeleteOnTermination=true}"
+  --user-data "file://$WORK/user-data.sh"
+  --tag-specifications "ResourceType=instance,Tags=[{Key=prifly-probe,Value=$RUN:$HOURS}]")
+set +e; aws "${launch[@]}" --dry-run 2>"$WORK/dry-run.err"; set -e
+grep -q DryRunOperation "$WORK/dry-run.err" || { cat "$WORK/dry-run.err"; refuse "the run-instances dry run did not answer DryRunOperation"; }
+iid="$(aws "${launch[@]}" --query 'Instances[0].InstanceId' --output text)"
+echo "instance: $iid"
+aws ec2 wait instance-running --instance-ids "$iid"
+ip="$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)"
+
+step "open port 22 to this runner only"
+me="$(curl -fsS --proto '=https' https://checkip.amazonaws.com | tr -d '[:space:]')"
+[[ "$me" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "FAILED: this runner's egress address" >&3; exit 1; }
+bash "$HERE/oidc.sh" --token-file "$AWS_WEB_IDENTITY_TOKEN_FILE" >&3
+aws ec2 authorize-security-group-ingress --group-id "$PROBE_SECURITY_GROUP" \
+  --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$me/32,Description=prifly-run-$RUN-expires-$(($(date +%s) + HOURS * 3600))}]"
+
+step "send the tree, references and credentials"
+S=(-i "$WORK/ssh-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORK/known_hosts"
+  -o ConnectTimeout=10 -o ServerAliveInterval=30)
+for _ in $(seq 30); do ssh "${S[@]}" "ubuntu@$ip" true && break; sleep 10; done
+ssh "${S[@]}" "ubuntu@$ip" 'mkdir -p -m 700 ~/prifly/tree ~/prifly/out'
+git -C "$ROOT" archive --format=tar HEAD | ssh "${S[@]}" "ubuntu@$ip" 'tar -C ~/prifly/tree -xf -'
+{
+  for v in LIVE_LAUNCHER LIVE_PROBE STEP_DEADLINE_MS OBSERVE_MS HERDR_SOCKET MF_ENGINE_SOCKET MF_WORKSPACE_ROOT \
+    MF_BOOTSTRAP_IDENTITY_REF MF_CODEX_MODEL MF_CODEX_EFFORT MF_CODEX_ACCOUNT_REF MF_CLAUDE_MODEL MF_CLAUDE_EFFORT \
+    MF_CLAUDE_ACCOUNT_REF MF_CRED_R2 MF_CRED_CODEX MF_CRED_CLAUDE MF_AUTHORIZATION_REF MF_BUCKET_REF; do
+    printf '%s=%q\n' "$v" "${!v:-}"
+  done
+  printf 'MF_HOST_RESERVATION_REF=%q\nMF_HOST_REF=%q\nMF_PREFIX=%q\n' "p1a:$iid:run-$RUN" "aws-ec2:$iid" "prifly-$ISSUE-$RUN/"
+} >"$WORK/refs.env"
+ssh "${S[@]}" "ubuntu@$ip" 'cat >~/prifly/refs.env' <"$WORK/refs.env"
+( umask 077
+  cat "$hostkeys"
+  printf 'CLAUDE_CODE_OAUTH_TOKEN=%q\nCODEX_AUTH_JSON=%q\n' "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${CODEX_AUTH_JSON:-}"
+) | ssh "${S[@]}" "ubuntu@$ip" 'umask 077; cat >~/prifly/secrets.env'
+
+step "pre-charge the ledger"
+if [[ "$PROBE" == q12 ]]; then
+  bash "$HERE/ledger.sh" precharge-harness --store "$store" --allowance-s "$A" --prior "$WORK/harness-prior.json"
+  bash "$HERE/r2-ledger.sh" put harness.json --store "$store" --keys "$keys"
+else
+  bash "$HERE/ledger.sh" precharge-p12a --store "$store" --procedure "$ROOT/scripts/qualification/early/publication.json" --prior "$WORK/p12a-prior.json"
+  bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
+  ssh "${S[@]}" "ubuntu@$ip" 'cat >~/prifly/ledger.json' <"$WORK/p12a-prior.json"
+fi
+
+step "run on the host"
+set +e
+# shellcheck disable=SC2029  # PROBE is q12 or q13, checked above, expanded here on purpose
+ssh "${S[@]}" "ubuntu@$ip" "bash ~/prifly/tree/scripts/live/host-run.sh --probe $PROBE --out ~/prifly/out"
+rc=$?; set -e
+echo "host-run exit: $rc" >&3
+mkdir -p "$OUT/host"
+ssh "${S[@]}" "ubuntu@$ip" 'tar -C ~/prifly/out -cf - .' | tar -C "$OUT/host" -xf - || echo "copying the host's results failed"
+
+step "settle the ledger"
+if [[ "$PROBE" == q12 ]]; then
+  if [[ -s "$OUT/host/harness-time.json" ]]; then
+    bash "$HERE/ledger.sh" settle-harness --store "$store" --prior "$WORK/harness-prior.json" --seconds "$(jq -r .seconds "$OUT/host/harness-time.json")"
+    bash "$HERE/r2-ledger.sh" put harness.json --store "$store" --keys "$keys"
+  else
+    echo "harness.sh's exit was not seen: the 3600 s plus ${A}s pre-charge stands"
+  fi
+  bash "$HERE/r2-ledger.sh" get p12a.json --store "$store" --keys "$keys"
+  bash "$HERE/ledger.sh" add-requests --store "$store" --requests $(($(cat "$store/.requests") + 1))
+  bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
+elif [[ ($rc -eq 0 || $rc -eq 1) && -s "$OUT/host/ledger-final.json" ]]; then
+  bash "$HERE/ledger.sh" settle-p12a --store "$store" --final "$OUT/host/ledger-final.json" --requests $(($(cat "$store/.requests") + 1))
+  bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
+else
+  echo "publication.sh did not exit normally: the full envelope charge stands until an owner-approved inventory (P12b)"
+fi
+cp "$store"/*.json "$OUT/" 2>/dev/null || true
+exit "$rc"

@@ -48,9 +48,9 @@ Target."
 ## Live-run inputs and blockers
 
 A live check or live provisioning step needs three named inputs for its exact target.
-Machine-local `*.local.md` guidance supplies each one as a `<Input>: <reference>` line.
-The reference is a pointer, never a secret value; credentials themselves never appear in
-issues, logs, scratch, or committed files.
+Machine-local `*.local.md` guidance supplies each one as a `<Input>: <reference>` line,
+except on the workflow route below. The reference is a pointer, never a secret value;
+credentials themselves never appear in issues, logs, scratch, or committed files.
 
 | Input | What it names |
 |---|---|
@@ -70,6 +70,39 @@ a future execution release may supply it, otherwise Q01 reports the missing auth
 dependent run waits"; "Unsupported prerequisites are blocked/UNKNOWN, never PASS". Q01
 ([#109](https://github.com/blac9216/PriFly/issues/109)) owns the executable preflight
 that will replace this manual reading.
+
+### Workflow route for the Q12 and Q13 live probes
+
+The Q12 ([#221](https://github.com/blac9216/PriFly/issues/221)) and Q13
+([#229](https://github.com/blac9216/PriFly/issues/229)) live probes run through the gated
+`live-probe` workflow ([`.github/workflows/live-probe.yml`](../../.github/workflows/live-probe.yml),
+[#387](https://github.com/blac9216/PriFly/issues/387)) on a disposable rented host under P1a
+([#385](https://github.com/blac9216/PriFly/issues/385)), not through `*.local.md` files. There
+the three inputs are:
+
+| Input | Where the workflow takes it from |
+|---|---|
+| `Live account` | The `live-probe` GitHub environment's secrets, named in the manifest's `credential_refs`, and the `live-probe` AWS role, assumed through OIDC with no stored key. |
+| `Live environment` | The host the run creates, recorded in the manifest's `host_reservation_ref` as `p1a:<instance id>:run-<run id>`, and the R2 prefix `prifly-<issue>-<run id>/`. |
+| `Live authorization` | The owner's approval of the run in the `live-probe` environment, plus the [#38 authorization](https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065) the manifest's `test_mutation_authorization_ref` links. |
+
+`scripts/live/manifest.sh` builds the manifest on the host from environment variables that
+hold references only, and `preflight.sh` must exit 0 on it before the runner starts. A
+reference the environment does not define is left out, so `preflight.sh` holds the run
+rather than a value being guessed. The environments, the AWS roles and budget, and the
+secrets come from the owner's setup session. Until that session, and until the #221
+launcher or #229 probe is pinned in the workflow, a `q12` or `q13` dispatch refuses before
+any key or host exists. The free paths are `rehearsal` (the fake launcher and fake probe
+through the same manifest, ledger and encryption steps, with a local ledger and no host,
+role or key) and
+`q12-derive`. The run job's own scripts print step names, exit codes, refusal reasons and the
+encrypted bundle's SHA-256 to the public log. Runner, launcher and probe output, traces and
+the derive record go into the bundle, encrypted to the owner's key. The budget figures, the
+derive job's record (tool versions, digests and help text, with no harness signed in) and
+the instance ids teardown acts on are public.
+
+`scripts/docs/check-ci-agreement.sh` reads only `go-checks.yml` and `docs-checks.yml`, so
+`live-probe.yml` and `probe-reaper.yml` are outside every CI agreement control.
 
 ## Evidence locations
 
