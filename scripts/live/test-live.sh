@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Local proof for scripts/live/: the budget check, the budget runs list (through a gh shim), both ledgers, the
 # harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder, the SSH host-key
-# pin and the Q13 probe's host wiring (#400), each on local files; the three probe-host deletion lines as
-# live-probe.yml, probe-reaper.yml and run-live.sh write them, and teardown.sh through an aws shim (#401); then
+# pin, the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
+# the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
+# deletion steps' env: entries (#410), and teardown.sh through an aws shim (#401); then
 # one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare, R2, GitHub API,
 # harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
@@ -376,6 +377,32 @@ LI "a relative directory is refused" 2 "usage: litestream-install.sh --into DIR 
 same "litestream-install: the pin is the source register's archive digest (S67)" 1 \
   "$(grep -cF "archive's SHA-256 is \`$(sed -n 's/^SHA256=//p' "$LIVE/litestream-install.sh")\`" "$HERE/../../docs/reference/source-register.md")"
 
+# --- age-install.sh (#410): the same shape through its own curl shim. The stand-in archive also holds an
+# age-plugin-x and an age-inspect, as the release's does, so an extraction of every member has something to reach.
+mkdir -p "$work/agebin" "$work/aga/age"
+for x in age age-keygen age-plugin-x age-inspect; do printf '#!/bin/sh\necho stand-in %s\n' "$x" >"$work/aga/age/$x"; chmod +x "$work/aga/age/$x"; done
+tar -C "$work/aga" -czf "$work/aga.tgz" age
+printf '#!/usr/bin/env bash\nwhile [[ $# -gt 1 ]]; do [[ "$1" == -o ]] && out="$2"; shift; done\necho "$1" >>"%s"\ncp %q "$out"\n' \
+  "$work/age-urls" "$work/aga.tgz" >"$work/agebin/curl"; chmod +x "$work/agebin/curl"
+AI() {  # name, want exit, script, into -> runs it with --path-file $work/age-path
+  : >"$work/age-path"
+  set +e; env PATH="$work/agebin:$PATH" bash "$3" --path-file "$work/age-path" --into "$4" >"$work/out" 2>&1; rc=$?; set -e
+  check "age-install: $1" "$2" "$rc" "" "$work/out"
+}
+: >"$work/age-urls"
+AI "a stand-in archive is not the pinned one, and refuses" 1 "$LIVE/age-install.sh" "$work/ai1"
+same "age-install: nothing is extracted from it, and no PATH line is written" "absent|" \
+  "$([[ -e "$work/ai1/age" ]] && echo present || echo absent)|$(cat "$work/age-path")"
+same "age-install: the archive is the v1.3.2 release's" \
+  "https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz" "$(cat "$work/age-urls")"
+sed "s/^SHA256=.*/SHA256=$(sha256sum <"$work/aga.tgz" | cut -c1-64)/" "$LIVE/age-install.sh" >"$work/ai-standin.sh"
+AI "an archive with the pinned digest is extracted" 0 "$work/ai-standin.sh" "$work/ai2"
+same "age-install: only age and age-keygen are extracted, and their directory is the PATH line" \
+  "age|age-keygen|$work/ai2/age|stand-in age|stand-in age-keygen" \
+  "$(ls -A "$work/ai2/age" | LC_ALL=C sort | paste -sd'|')|$(cat "$work/age-path")|$("$work/ai2/age/age")|$("$work/ai2/age/age-keygen")"
+same "age-install: the pin is the source register's archive digest (S76)" 1 \
+  "$(grep '^\*\*S76 — ' "$HERE/../../docs/reference/source-register.md" | grep -cF "\`age-$(sed -n 's/^VERSION=//p' "$LIVE/age-install.sh")-linux-amd64.tar.gz\`, whose SHA-256 is \`$(sed -n 's/^SHA256=//p' "$LIVE/age-install.sh")\`")"
+
 # q13-probe-env.sh: the command runs with its arguments, and exactly PATH, HOME and the probe's Q13_* names
 # reach it (read from /proc, as exec gave them), each from its source.
 QE_ENV=(MF_BUCKET_REF=r2-bucket:prifly MF_PREFIX=prifly-400-7/ R2_ENDPOINT=https://acct.r2.cloudflarestorage.com R2_BUCKET=prifly-probe
@@ -546,13 +573,39 @@ same "teardown job: the probe-reaper environment, after run, always, for the two
 # lines nested under each. Every line of either job that is not blank or a comment is one of these keys or is
 # counted under one, so an if:, continue-on-error or working-directory added to a job or a step is red in any
 # spelling ("if", 'if', a space before the colon), and so is a line folded into a key's value or added to a block.
-# A nested line changed in place (an env: value) is not read here.
+# A nested line changed in place is not read here; the env: values of the deletion steps are read by stepenv below.
 same "teardown job: its keys and its steps' keys" \
   "job: needs if runs-on environment timeout-minutes permissions(2) steps|step: name uses with(1)|step: name env(3) run" \
   "$(jobshape "$WF" teardown | paste -sd'|')"
 same "probe-reaper.yml: the reap job's keys and its steps' keys" \
   "job: runs-on environment timeout-minutes permissions(2) steps|step: name uses with(1)|step: name env(4) run(6)" \
   "$(jobshape "$RW" reap | paste -sd'|')"
+# Each step's env: entries as written (#410), one per line, prefixed by the step's number in the job, with any line
+# nested deeper than an entry joined to it. A wrong AWS_REGION makes teardown.sh's final "none remains" check pass
+# with nothing found, so the deletion steps' region and security group must be the run step's: the run step launches
+# the host in that region and adds the ingress rule to that group. AWS_ROLE_ARN is the same vars name in each step,
+# but not the same role: vars.AWS_ROLE_ARN resolves per environment, to the paid-host role in live-probe and to the
+# delete-only role in probe-reaper, so it is pinned by name only.
+stepenv() {  # file, job
+  awk -v j="  $2:" '/^ *#/ || /^ *$/ {next} $0 == j {in_j = 1; next} /^  [^ ]/ {in_j = 0} !in_j {next}
+    function flush() {if (e != "") print n ": " e; e = ""}
+    {match($0, /^ */); ind = RLENGTH; t = substr($0, ind + 1)}
+    ind == 6 && /^      - / {flush(); n++; env = 0; next}
+    ind <= 8 {flush(); env = (ind == 8 && t == "env:"); next}
+    env && ind == 10 {flush(); e = t; next}
+    env {e = e " " t}
+    END {flush()}' "$1"
+}
+same "teardown job: its step's env: entries, as written" \
+  '2: AWS_REGION: ${{ vars.AWS_REGION }}|2: AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}|2: PROBE_SECURITY_GROUP: ${{ vars.PROBE_SECURITY_GROUP }}' \
+  "$(stepenv "$WF" teardown | paste -sd'|')"
+same "probe-reaper.yml: the reap step's env: entries, as written" \
+  "2: AWS_REGION: \${{ vars.AWS_REGION }}|2: AWS_ROLE_ARN: \${{ vars.AWS_ROLE_ARN }}|2: PROBE_SECURITY_GROUP: \${{ vars.PROBE_SECURITY_GROUP }}|2: DRY_RUN: \${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}" \
+  "$(stepenv "$RW" reap | paste -sd'|')"
+# The run job's own entries for the two names (in any quoting of the name), each once, against the teardown step's.
+same "live-probe.yml: the run step takes AWS_REGION and PROBE_SECURITY_GROUP from the teardown step's vars names" \
+  "$(stepenv "$WF" teardown | grep -E '^[0-9]+: (AWS_REGION|PROBE_SECURITY_GROUP):' | sed 's/^[0-9]*: //' | paste -sd'|')" \
+  "$(stepenv "$WF" run | sed 's/^[0-9]*: //' | grep -E "^[\"']?(AWS_REGION|PROBE_SECURITY_GROUP)[\"']? *:" | paste -sd'|')"
 same "teardown job: its one run step is teardown.sh --run for this run" 'run: bash scripts/live/teardown.sh --run "$GITHUB_RUN_ID"' \
   "$(jobruns "$WF" teardown)"
 same "probe-reaper.yml: the reap job names the probe-reaper environment" "environment: probe-reaper" \
