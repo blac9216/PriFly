@@ -582,12 +582,12 @@ same "probe-reaper.yml: the reap job's keys and its steps' keys" \
   "$(jobshape "$RW" reap | paste -sd'|')"
 # Each step's env: entries (#410), one per line, prefixed by the step's number in the job. Every step key line and
 # every line under an env: key is accounted for: an entry is a plain name at ten spaces under a step key spelled
-# exactly env:, and a line nested deeper than an entry is joined to it. Each of these prints "N: unread: LINE" instead, so none of them can hide an entry: a
-# step key not written as a plain lower-case name and a colon (env :, "env":, an escape), an env key with anything
-# after its colon (a flow mapping, an anchor, a tag), a second env: key in the same step, a line under a step
-# indented less than its keys, an entry whose name is not plain, and a line under env: that is neither an entry nor
-# joined to one (an entry at another indent).
-# Lines under any other step key are not read.
+# exactly env:, and a line nested deeper than an entry is joined to it. Each of these prints "N: unread: LINE"
+# instead, so none of them can hide an entry: a step key not written as a plain lower-case name and a colon (env :,
+# "env":, an escape), an env key with anything after its colon (a flow mapping, an anchor, a tag), a second env: key
+# in the same step, a line under a step indented less than its keys, an entry whose name is not plain, and a line
+# under env: that is neither an entry nor joined to one (an entry at another indent). Lines under any other step key
+# are not read.
 # A wrong AWS_REGION makes teardown.sh's final "none remains" check pass with nothing found, so the deletion steps'
 # region and security group must be those of the step that runs run-live.sh: it launches the host in that region and
 # adds the ingress rule to that group. AWS_ROLE_ARN is the same vars name in each step, but not the same role:
