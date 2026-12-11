@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -564,5 +565,45 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 	}
 	if b, w, r := g.meter.end(); b != 15 || w != 3 || r != 3 {
 		t.Errorf("charged %d %d %d, want 15 3 3: the abandoned PUT is charged nothing", b, w, r)
+	}
+}
+
+// A PUT waiting for a write slot whose request context ends (the server shutting down, or an HTTP/2 client
+// going away) is neither read, forwarded nor charged.
+func TestGatewayWaitEndsWithTheRequestContext(t *testing.T) {
+	u := newSlowUpstream(t)
+	g := u.gateway(t, t.Logf)
+	g.writes <- struct{}{} // both slots taken
+	g.writes <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	body := &readFlag{r: strings.NewReader("hello")}
+	r := httptest.NewRequest("PUT", "/b/p/a", body).WithContext(ctx)
+	done := make(chan struct{})
+	go func() { g.ServeHTTP(httptest.NewRecorder(), r); close(done) }()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a waiting PUT outlived its request's context")
+	}
+	if p, _ := u.count(); p != 0 || body.read.Load() {
+		t.Errorf("%d upstream PUTs, body read %v; want none and unread", p, body.read.Load())
+	}
+	if b, w, rr := g.meter.end(); b != 0 || w != 0 || rr != 0 {
+		t.Errorf("charged %d %d %d, want nothing", b, w, rr)
+	}
+}
+
+func TestUpstreamFromEnvReadsTheSessionToken(t *testing.T) {
+	t.Setenv("Q13_S3_ENDPOINT", "https://acct.r2.cloudflarestorage.com")
+	t.Setenv("Q13_S3_KEY_ID", "KID")
+	t.Setenv("Q13_S3_SECRET", "SECRET")
+	for _, token := range []string{"TOKEN", ""} {
+		t.Setenv("Q13_S3_SESSION_TOKEN", token)
+		up, err := upstreamFromEnv()
+		if err != nil || up.token != token || up.keyID != "KID" || up.secret != "SECRET" || up.region != "auto" {
+			t.Errorf("Q13_S3_SESSION_TOKEN=%q: upstream %+v, %v", token, up, err)
+		}
 	}
 }
