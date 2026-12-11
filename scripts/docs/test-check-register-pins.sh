@@ -350,8 +350,9 @@ reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
 echo \" #\"; VERSION=v0.0.1"
 check_case 'a trailing # inside quotes does not hide a reset' 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
 reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
-echo \"\$VERSION \${SHA256}\"   # reads VERSION and SHA256 only"
-check_case 'reads and a quote-free trailing comment are not refused' 0 'check-register-pins: 32 restated pins match'
+echo \"\$VERSION \${SHA256}\" '\$VERSION'
+NOTE=plain   # reads VERSION and SHA256 only"
+check_case 'reads, and a plain assignment comment naming a pin, are not refused' 0 'check-register-pins: 32 restated pins match'
 reset_fixture; sub "$probe" "$F1L" "$F1L
 	var litestreamSHA256 string = \"$(flip "$LS_X")\""
 check_case 'litestreamSHA256 shadowed by var fails' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256 string"
@@ -405,6 +406,40 @@ s = s.replace(old, "        name: x" + chr(13) + '        "use' + chr(92) + 'x73
 open(p, "w", encoding="utf-8", newline="").write(s)
 PY
 check_case 'a lone carriage return starts a line the reader reads' 1 "a quoted, explicit (? or :) or alias mapping key is not read: \"use"
+
+# --- review round 2, C5: bash comments, quote and escape removal, Go name lists before a type ---
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+echo done   # a comment on a line that is not a plain assignment names VERSION"
+check_case 'a comment on a command line is read' 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+true a\\ #; VERSION=v0.0.1"
+check_case 'a # after an escaped space does not hide a reset (X1)' 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+true \${PATH:+ #}; VERSION=v0.0.1"
+check_case 'a # inside \${...} does not hide a reset (X2)' 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
+reset_fixture; sub "$env" "HERDR_SHA256=$HD_S" "HERDR_SHA256=$HD_S
+NOTE=a\\ #; HERDR_SHA256=$(flip "$HD_S")"
+check_case 'an escaped space in an assignment does not start a comment (X5)' 1 "$m scripts/qualification/early/launcher/env.sh:8: names HERDR_SHA256 outside its one definition"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+printf -v VERSIO\\N %s v0.0.1"
+check_case 'a name spelled with a backslash is read (X3)' 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+declare \"VER\"SION=v0.0.1"
+check_case 'a name spelled across quotes is read (X4)' 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+declare \$'VER\\x53ION=v0.0.1'"
+check_case "a \$'...' string in a pin file fails (X6)" 1 "$m scripts/live/age-install.sh:13: a \$' or \$\" string is not read in a pin file"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+echo \$\"VERSION\""
+check_case "a \$\"...\" string in a pin file fails" 1 "$m scripts/live/age-install.sh:13: a \$' or \$\" string is not read in a pin file"
+reset_fixture; sub "$probe" "got != litestreamSHA256 {" "func(litestreamSHA256, _ string) bool { return got != litestreamSHA256 }(\"$(flip "$LS_X")\", \"\") {"
+check_case 'a parameter list naming litestreamSHA256 before a type fails (G4)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'if got := hex.EncodeToString(h.Sum(nil)); func(litestreamSHA256, _ string)"
+reset_fixture; sub "$probe" "$F1L" "$F1L
+	var litestreamSHA256, _ string"
+check_case 'a var list naming litestreamSHA256 before a type fails (G6)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256, _ string'"
+reset_fixture; sub "$probe" "$F1L" "$F1L
+	var litestreamSHA256 (string)"
+check_case 'a name followed by ( fails' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256 (string)'"
 
 echo "test-check-register-pins: $passed cases passed, $failed failed"
 ((failed == 0))

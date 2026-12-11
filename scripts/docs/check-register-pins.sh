@@ -20,8 +20,11 @@
 #     one row that states its pair. A module row that states no h1: is not checked, and is named in
 #     the output.
 # A pin is its one plain NAME=value line (shell) or one string constant (Go). Any other line of a pin
-# file that names a shell pin as a bare word (not after $ or {), and any declaration or assignment of a
-# Go pin's name in the probe package's non-test files, is refused: either can change the value used.
+# file that names a shell pin as a bare word (not after $ or {, once quotes and backslashes are deleted;
+# a line holding $' or $" is refused outright; a trailing comment is set aside only on a plain
+# NAME=value line), and any declaration or assignment of a Go pin's name in the probe package's non-test
+# files (the name, alone or first in a list of names, before an assignment, a type or "("), is refused:
+# either can change the value used.
 # Fails closed: a missing file, a missing or repeated row, a missing or repeated pin, or a malformed
 # value on either side is a failure, not a pass. Every finding is printed; exit 1 if there is any.
 # Restatements this script does not read are listed in docs/process/testing.md's row for it.
@@ -142,14 +145,20 @@ def shell_pin(rel, text, name, rx):
 def shell_names(rel, text, names):
     """Refuse every line, other than a name's one plain definition, that names a pin as a bare word:
     any spelling that sets it (read, printf -v, for-in, export, a second assignment after ; or &&)
-    names it without the $ or { a read carries. Full-line comments, and a trailing comment that holds
-    no quote character, are not read."""
+    names it without the $ or { a read carries. Bash removes quotes and backslashes before a builtin
+    sees a name, so both are deleted from the line before the search, and a line holding $' or $" (whose
+    escapes can spell any name) is refused outright. Full-line comments are not read; a trailing comment
+    is dropped only on a plain NAME=value line whose value holds no quote, backslash, $, { or `."""
     if text is None:
         return
     for n, l in enumerate(text.split("\n"), 1):
         if l.lstrip().startswith("#"):
             continue
-        code = re.sub(r"\s#[^'\"]*$", "", l)
+        if "$'" in l or '$"' in l:
+            fail(f"{rel}:{n}: a $' or $\" string is not read in a pin file: '{l.strip()}'")
+            continue
+        m = re.fullmatch(r"([A-Za-z_]\w*=[^\s\\'\"$`{]*)\s+#.*", l)
+        code = re.sub(r"[\\'\"]", "", m.group(1) if m else l)
         for name in names:
             if re.fullmatch(name + r"=(\S*)(\s+#.*)?", l):
                 continue
@@ -189,12 +198,12 @@ agree("Litestream", "archive SHA-256",
       valid("Litestream", "the Litestream row", "archive SHA-256", arch and arch[1], HEX64),
       shell_pin(LS, ls_t, "SHA256", HEX64), f"{LS} SHA256")
 PROBE_DIR = os.path.dirname(PROBE)
-GO_DECL_AFTER = re.compile(r"\s*((,\s*[\w.]+\s*)*(:=|[-+*/%&|^]?=(?!=))|[A-Za-z_\[*])")
+GO_DECL_AFTER = re.compile(r"\s*(,\s*[\w.]+\s*)*(:=|[-+*/%&|^]?=(?!=)|[A-Za-z_\[*(])")
 def go_shadows(name):
     """Refuse, in every non-test .go file of the probe package, any use of name other than its one
-    definition line in main.go that declares or assigns it: the name followed by an assignment (alone or
-    as the first of a comma-separated list of names, as in name, _ :=) or by a type, which is how every
-    var, const, parameter, result, receiver and type-parameter declaration spells it. Full-line //
+    definition line in main.go that declares or assigns it: the name, alone or first in a comma-separated
+    list of names, followed by an assignment (name, _ :=) or by a type or ( (name, _ string), which is how
+    every var, const, parameter, result, receiver and type-parameter declaration spells it. Full-line //
     comments are not read."""
     for gp in sorted(glob.glob(os.path.join(root, PROBE_DIR, "*.go"))):
         if gp.endswith("_test.go"):
