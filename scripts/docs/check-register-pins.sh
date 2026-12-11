@@ -295,24 +295,27 @@ if not wfs:
     fail(f"no workflow files in {os.path.join(root, '.github/workflows')}")
 for p in wfs:
     rel = os.path.relpath(p, root)
-    with open(p, encoding="utf-8") as f:
-        for n, l in enumerate(f.read().split("\n"), 1):
-            if l.lstrip().startswith("#"):
-                continue
-            if QUOTED_KEY.search(l) or COMPLEX_KEY.match(l) or ALIAS_KEY.match(l):
-                fail(f"{rel}:{n}: a quoted, explicit (? or :) or alias mapping key is not read: {l.strip()}")
-                continue
-            if not re.search(r"\buses['\"]?\s*:", l):
-                continue
-            m = re.fullmatch(r"\s*(-\s+)?uses:\s+(\S+?)(\s+#.*)?\s*", l)
-            v = m and m.group(2)
-            if v and len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
-                v = v[1:-1]
-            a = v and re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})", v)
-            if not a:
-                fail(f"{rel}:{n}: uses: line is not 'uses: owner/repo@<40-hex commit>': {l.strip()}")
-                continue
-            uses.setdefault(a.group(1), []).append((f"{rel}:{n}", a.group(2)))
+    with open(p, encoding="utf-8") as f:  # universal newlines: a lone CR ends a line here too
+        wtext = f.read()
+    if any(c in wtext for c in "\x85\u2028\u2029"):
+        fail(f"{rel}: holds a NEL, LS or PS character, which a YAML 1.1 loader reads as a line break")
+    for n, l in enumerate(wtext.split("\n"), 1):
+        if l.lstrip().startswith("#"):
+            continue
+        if QUOTED_KEY.search(l) or COMPLEX_KEY.match(l) or ALIAS_KEY.match(l):
+            fail(f"{rel}:{n}: a quoted, explicit (? or :) or alias mapping key is not read: {l.strip()}")
+            continue
+        if not re.search(r"\buses['\"]?\s*:", l, re.I):
+            continue
+        m = re.fullmatch(r"\s*(-\s+)?uses:\s+(\S+?)(\s+#.*)?\s*", l)
+        v = m and m.group(2)
+        if v and len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
+            v = v[1:-1]
+        a = v and re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})", v)
+        if not a:
+            fail(f"{rel}:{n}: uses: line is not 'uses: owner/repo@<40-hex commit>': {l.strip()}")
+            continue
+        uses.setdefault(a.group(1), []).append((f"{rel}:{n}", a.group(2)))
 action_rows = {}
 for cells, _ in rows:
     m = re.match(r"`([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)`", cells[0])

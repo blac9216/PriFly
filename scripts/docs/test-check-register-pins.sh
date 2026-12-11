@@ -383,5 +383,28 @@ check_case 'an alias used as a key fails' 1 "probe-reaper.yml:40: a quoted, expl
 reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        with: { \"use\\x73\": actions/checkout@$Z40 }"
 check_case 'a quoted key inside a flow mapping fails' 1 "probe-reaper.yml:40: a quoted, explicit (? or :) or alias mapping key is not read"
 
+reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        Uses: actions/checkout@$Z40"
+check_case 'a uses key in another case is refused, not skipped' 1 "probe-reaper.yml:40: uses: line is not 'uses: owner/repo@<40-hex commit>'"
+reset_fixture; python3 -I - "$wfd/probe-reaper.yml" "$CO" "$Z40" <<'PY'
+import sys
+p, co, z = sys.argv[1:4]
+s = open(p, encoding="utf-8").read()
+old = "        uses: actions/checkout@" + co + " # v7.0.1"
+assert s.count(old) == 1
+s = s.replace(old, "        uses: actions/checkout@" + co + " # v7.0.1" + chr(0x2028) + '        "use' + chr(92) + 'x73": actions/checkout@' + z)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_case 'a line separator inside a workflow line fails' 1 "probe-reaper.yml: holds a NEL, LS or PS character"
+reset_fixture; python3 -I - "$wfd/probe-reaper.yml" "$CO" "$Z40" <<'PY'
+import sys
+p, co, z = sys.argv[1:4]
+s = open(p, encoding="utf-8").read()
+old = "        uses: actions/checkout@" + co + " # v7.0.1"
+assert s.count(old) == 1
+s = s.replace(old, "        name: x" + chr(13) + '        "use' + chr(92) + 'x73": actions/checkout@' + z)
+open(p, "w", encoding="utf-8", newline="").write(s)
+PY
+check_case 'a lone carriage return starts a line the reader reads' 1 "a quoted, explicit (? or :) or alias mapping key is not read: \"use"
+
 echo "test-check-register-pins: $passed cases passed, $failed failed"
 ((failed == 0))
