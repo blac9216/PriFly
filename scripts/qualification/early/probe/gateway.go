@@ -40,17 +40,21 @@ import (
 // its own that reaches Litestream: it signs each forwarded request with the operator's key, and with the key's
 // session token when one is set (R2's temporary credentials, sent as x-amz-security-token), which only it reads.
 // At most two PUTs are in flight (P12b's 2 forwarded writes): a PUT takes one of two write slots before its body
-// is read and gives it back when its handling ends, once the upstream's answer has been relayed (or the PUT was
-// refused or failed), and a third PUT waits for a slot rather than being refused. It waits only while its client is still there: the wait ends, with nothing read and nothing charged,
-// when the request's context ends or the client's connection is no longer established (net/http does not end
-// the context of an HTTP/1.1 request whose body is unread when its client goes away, so the gateway reads the
-// connection's TCP state). GET, HEAD and refused requests take no slot.
+// is read and gives it back when its handling ends (its body was short, it did not fit the step, the upstream
+// call failed, or the upstream's answer has been relayed), and a third PUT waits for a slot rather than being
+// refused. GET, HEAD, and a PUT refused before its body is read (scope, size), take no slot. A waiting PUT waits
+// only while its client is there: the wait ends, with nothing read and nothing charged, when the request's
+// context ends or, checked every goneEvery, the client's TCP connection is no longer established. (net/http
+// does not end the context of an HTTP/1.1 request whose body is unread when its client goes away, so the gateway
+// reads the connection's TCP state.) A client that closes while part of its body is still unsent is not seen
+// while it waits (its connection stays established); once it has a slot, its body is read, and it is charged
+// and forwarded only if the whole body arrives.
 
 const (
-	maxObject = 128 << 20        // P12b control/recovery grant: single object ≤128 MiB
-	maxWrites = 2                // P12b: at most 2 forwarded writes in flight
-	idleLimit = 10 * time.Minute // no step for this long ends the daemon
-	goneEvery = 50 * time.Millisecond
+	maxObject = 128 << 20             // P12b control/recovery grant: single object ≤128 MiB
+	maxWrites = 2                     // P12b: at most 2 forwarded writes in flight
+	idleLimit = 10 * time.Minute      // no step for this long ends the daemon
+	goneEvery = 50 * time.Millisecond // how often a PUT waiting for a write slot checks that its client is there
 )
 
 // meter is one step's allowance and its use. Between steps nothing is admitted.
@@ -235,7 +239,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.logf("abandoned %s %s: the client went away while it waited for a write slot; nothing read or charged", r.Method, r.URL)
 			return
 		}
-		defer func() { <-g.writes }() // on every path out: refused, unadmitted, failed upstream, or answered
+		defer func() { <-g.writes }() // on every way out: a short body, no room in the step, a failed upstream call, or an answer
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxObject+1))
 	if err != nil || int64(len(body)) != max(r.ContentLength, 0) {
