@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034  # every name here is read by the scripts that source it
 # Settings shared by launcher.sh and host.sh (#221). Sourced, never run. Each pin here moves with P2/P3 in
 # docs/reference/deployment-parameters.md and with the npm/*/package-lock.json files.
 HERDR_VERSION=0.9.5   # P2; protocol 22

@@ -2,9 +2,9 @@
 # The real Q12 launcher (#221): implements harness.sh's six-verb contract for the pinned tuple, HerdR 0.9.5
 # protocol 22 (P2) with Codex CLI 0.177.0 and Claude Code 2.1.341 (P3), in ADR-0030's early topology:
 # - one disposable attempt container per run on the outer engine (MF_ENGINE_SOCKET), which only this
-#   launcher uses: created first (its exact ID observed), then started attached from a pane of the private
-#   HerdR server (HERDR_SOCKET) that host.sh started, so the pane is an ordinary terminal running the
-#   trusted launcher's docker client;
+#   launcher uses: created first (its exact ID observed), then started attached, output only, from a pane
+#   of the private HerdR server (HERDR_SOCKET) that host.sh started, so the pane is an ordinary terminal
+#   running the trusted launcher's docker client, and what is typed there does not reach the attempt;
 # - the attempt sees only its own workspace (bind-mounted at the same path), its result directory at
 #   /prifly/result (the scoped typed-result channel) and its credential file read-only at /prifly/cred.
 #   No engine socket, HerdR socket, other workspace or Worker Docker socket is mounted into it;
@@ -74,7 +74,9 @@ case "$VERB" in
     [[ "$(cat "$RD/cid")" =~ ^[0-9a-f]{64}$ ]] || die "launch: the engine returned no container ID"
     pane="$(hc workspace create --cwd "$RD" --label "q12-$RUN" --no-focus | jq -er '.result.root_pane.pane_id')"
     echo "$pane" >"$RD/pane"
-    hc pane run "$pane" "docker -H unix://$MF_ENGINE_SOCKET start --attach --interactive $(cat "$RD/cid")" >/dev/null
+    # Attached without --interactive: the pane shows the attempt but types nothing into it (PF-RUN-11,
+    # read-only observation by default); the harness's first prompt is on its argv.
+    hc pane run "$pane" "docker -H unix://$MF_ENGINE_SOCKET start --attach $(cat "$RD/cid")" >/dev/null
     hc pane wait-output "$pane" --match "PRIFLY-ATTEMPT $RUN $HARNESS START" --timeout 60000 >/dev/null ||
       die "launch: the attempt did not start in pane $pane"
     [[ "$("${E[@]}" container inspect --format '{{.State.Running}}' "$(cid)")" == true ]] || die "launch: the attempt is not running"

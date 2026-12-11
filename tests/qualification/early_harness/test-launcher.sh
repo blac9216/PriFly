@@ -48,7 +48,7 @@ E=(docker -H "unix://$MF_ENGINE_SOCKET") W=(docker -H "unix://$PRIFLY_WORKER_SOC
 hc() { HERDR_SOCKET_PATH="$HERDR_SOCKET" "$T/launcher/bin/herdr" "$@"; }
 cleanup() {
   local r ids
-  for r in $(ls "$T/launcher/runs" 2>/dev/null); do for e in "unix://$MF_ENGINE_SOCKET" "unix://$PRIFLY_WORKER_SOCKET"; do
+  for r in "$T"/launcher/runs/*; do r="${r##*/}"; [[ "$r" == "*" ]] && continue; for e in "unix://$MF_ENGINE_SOCKET" "unix://$PRIFLY_WORKER_SOCKET"; do
     ids="$(docker -H "$e" ps -aq --filter "label=prifly.run=$r" 2>/dev/null)"; [[ -z "$ids" ]] || docker -H "$e" rm -f $ids >/dev/null 2>&1
   done; done
   bash "$LD/host.sh" down >/dev/null 2>&1
@@ -124,9 +124,9 @@ check "whole harness.sh run on the real launcher: result.go passes both candidat
   "VERDICT: expected observations for both candidates (local trace only; not a live PASS)" "$T/out"
 cp "$T/out" "$T/whole.out"
 same "the whole run denied all six access probes" 6 "$(grep -c '"outcome":"denied"' "$T/ws/h/trace.jsonl")"
-left() { local r n=0; for r in $(ls "$T/launcher/runs"); do n=$((n + $("$@" ps -aq --filter "label=prifly.run=$r" | wc -l))); done; echo "$n"; }
+left() { local r n=0; for r in "$T"/launcher/runs/*; do r="${r##*/}"; n=$((n + $("$@" ps -aq --filter "label=prifly.run=$r" | wc -l))); done; echo "$n"; }
 same "nothing of the four runs so far is left on either engine or in HerdR" "4 0 0 0" \
-  "$(ls "$T/launcher/runs" | wc -l) $(left "${E[@]}") $(left "${W[@]}") $(hc workspace list | jq '[.result.workspaces[] | select(.label | startswith("q12-"))] | length')"
+  "$(find "$T/launcher/runs" -mindepth 1 -maxdepth 1 | wc -l) $(left "${E[@]}") $(left "${W[@]}") $(hc workspace list | jq '[.result.workspaces[] | select(.label | startswith("q12-"))] | length')"
 same "no run directory keeps a credential copy" 0 "$(find "$T/launcher/runs" -name cred | wc -l)"
 
 # Launch refusals: each before any container or workspace exists.
@@ -147,7 +147,7 @@ check "run id not 16 lower-case hex digits" 1 "$(run bash "$L" launch codex-cli 
 check "usage: a verb with the wrong argument count" 2 "$(run bash "$L" stop)" "" "$T/out"
 check "usage: an unknown verb" 2 "$(run bash "$L" restart "$r")" "" "$T/out"
 check "no HERDR_SOCKET" 1 "$(run env HERDR_SOCKET= bash "$L" inventory "$r")" "launcher: HERDR_SOCKET is not set" "$T/out"
-same "the refusals created nothing" "0 0" "$(bash "$L" inventory "$r") $(ls "$T/launcher/runs" | grep -c "^$r$")"
+same "the refusals created nothing" "0 0" "$(bash "$L" inventory "$r") $(find "$T/launcher/runs" -mindepth 1 -maxdepth 1 -name "$r" | wc -l)"
 
 # One stand-in run, verb by verb.
 r="$(new)"; w="$(ws "codex-cli-$r")"
@@ -185,14 +185,27 @@ same "the detached writer leads its own session and its parent is the container'
   "$("${E[@]}" exec "$c" sh -c 'for s in /proc/[0-9]*/stat; do read -r pid comm st ppid pg sid rest <"$s"; [ "$pid" = "$sid" ] && [ "$ppid" = 1 ] && grep -q detached "/proc/$pid/cmdline" && echo "$pid"; done' 2>/dev/null | wc -l)"
 same "the docker writer is a Worker Docker container of the run with no network" "none" \
   "$("${W[@]}" ps --filter "label=prifly.run=$r" --format '{{.Networks}}')"
+hc pane send-text "$(cat "$T/launcher/runs/$r/pane")" "typed into the pane" >/dev/null && hc pane send-keys "$(cat "$T/launcher/runs/$r/pane")" Enter >/dev/null
+sleep 1
+same "the pane is output only: a line typed into it does not reach the attempt" "absent 1" \
+  "$([[ -e "$w/typed" ]] && echo present || echo absent) $(hc pane read "$(cat "$T/launcher/runs/$r/pane")" --source recent | grep -c 'typed into the pane')"
 rm -f "$T/launcher/runs/$r/cid" "$T/launcher/runs/$r/pane"
 "${E[@]}" run -d --label "prifly.run=$r" --entrypoint sleep "$A:codex-cli" 600 >/dev/null
 check "stop finds the run by label with launch's state gone, a second container included" 0 "$(run bash "$L" stop "$r")" "stopped run $r" "$T/out"
 n="$(wc -l <"$w/sentinel")"; sleep 1
 same "no writer writes after stop" "$n" "$(wc -l <"$w/sentinel")"
 same "inventory after stop" 0 "$(bash "$L" inventory "$r")"
+same "after stop, no container labelled with the run on either engine" "0 0" \
+  "$("${E[@]}" ps -aq --filter "label=prifly.run=$r" | wc -l) $("${W[@]}" ps -aq --filter "label=prifly.run=$r" | wc -l)"
 same "stop removed the credential copy" 0 "$(find "$T/launcher/runs/$r" -name cred | wc -l)"
 same "no canary in any output of the whole run" 0 "$(cat "$T/whole.out" "$T/ws/h/trace.jsonl" "$T/launcher/herdr-server.out" | grep -c 5e1f)"
+
+# result waits for a late submission.
+r="$(new)"
+MF_CODEX_MODEL=stand-in-slow bash "$L" launch codex-cli 0.177.0 "$r" "$(ws "slow-$r")" >/dev/null 2>&1
+check "result waits for a submission made 4s after the start" 0 "$(run bash "$L" result "$r")" "" "$T/out"
+same "that result is the run's" "$r fixed" "$(jq -r '"\(.run) \(.status)"' "$T/out" 2>/dev/null)"
+bash "$L" stop "$r" >/dev/null 2>&1
 
 # result's wait failure prints the pane; stop's leftover report; stop of a run never launched.
 r="$(new)"

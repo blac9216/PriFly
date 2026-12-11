@@ -2,7 +2,7 @@
 # Starts one Q12 attempt's harness in interactive mode inside its container (#221). launcher.sh creates the
 # container with this as its command, the run id in PRIFLY_RUN, the workspace path in PRIFLY_WORKSPACE (the
 # working directory), HOME on a private tmpfs, the credential file read-only at /prifly/cred and the result
-# directory at /prifly/result. A HerdR pane then starts it attached (docker start -ai).
+# directory at /prifly/result. A HerdR pane then starts it attached, output only (docker start --attach).
 # Usage: entrypoint.sh codex-cli|claude-code MODEL EFFORT
 # Before the harness starts it writes the harness's first-run state into HOME, so neither stops at a
 # question: Claude Code's onboarding and folder trust, Codex's folder trust and update check. It prints one

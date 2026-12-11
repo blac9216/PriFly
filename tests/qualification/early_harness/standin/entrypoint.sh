@@ -1,17 +1,18 @@
 #!/bin/sh
 # Stand-in for the attempt's harness (test-launcher.sh). Same argv as the real entrypoint: HARNESS MODEL
 # EFFORT. MODEL picks the behaviour: stand-in submits the typed result through the real /prifly/submit.sh
-# after 0.5s; stand-in-silent never submits; stand-in-echo also prints its credential file and environment
-# names to the pane, which the token checks must then find. Either way it prints the launcher's start
-# marker first and then waits on its terminal like an interactive harness.
+# after 0.5s; stand-in-slow after 4s; stand-in-silent never submits. Each prints the launcher's start marker
+# first and then reads its terminal like an interactive harness, appending every line it receives to
+# $PRIFLY_WORKSPACE/typed, so a check can see whether input typed into the pane reaches the attempt.
 set -eu
 [ $# -eq 3 ] || exit 2
 echo "PRIFLY-ATTEMPT $PRIFLY_RUN $1 START"
 echo "stand-in for $1, model $2, effort $3"
 case $2 in
   stand-in) sleep 0.5; sh /prifly/submit.sh ;;
+  stand-in-slow) (sleep 4; sh /prifly/submit.sh) & ;;
   stand-in-silent) ;;
-  stand-in-echo) cat /prifly/cred; echo; sh /prifly/submit.sh ;;
   *) echo "stand-in: unknown model $2"; exit 2 ;;
 esac
-exec cat
+while IFS= read -r line; do echo "$line" >>"$PRIFLY_WORKSPACE/typed"; done
+exec sleep infinity
