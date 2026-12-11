@@ -4,9 +4,9 @@
 # nothing; budget-runs.sh writes that file from the Actions API.
 # Usage: budget.sh --rate USD --probe PROBE --hours H --issue N --runs FILE
 # USD is the hourly rate live-probe.yml pins (HOURLY_RATE_USD, written with exactly four decimals).
-# FILE is a JSON array with one {"name": RUN_NAME, "budget": STATE} per budget job of this calendar month's
-# other live-probe.yml run attempts (the current attempt is left out). STATE is the job's conclusion once it
-# completed, otherwise its status. A job counts as passed unless its conclusion is failure, cancelled, skipped
+# FILE is a JSON array with one {"name": RUN_NAME, "budget": STATE} per budget job attempt that budget-runs.sh
+# counts against this calendar month (started in it, or not completed), the current attempt left out. STATE
+# is the job's conclusion once it completed, otherwise its status. A job counts as passed unless its conclusion is failure, cancelled, skipped
 # or timed_out, so a job still queued or running counts too. A counted job's hours come from its run name,
 # which live-probe.yml writes as "live-probe PROBE Hh #ISSUE"; a counted name of any other shape refuses.
 # Each counted job is charged at the hours its run name declares, and this dispatch at its own hours, times

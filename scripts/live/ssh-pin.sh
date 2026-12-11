@@ -15,7 +15,7 @@
 # to it (UpdateHostKeys defaults to no). The private host key is readable on the host through IMDS and by any
 # account principal allowed ec2:DescribeInstanceAttribute; it protects one run, whose host already holds that
 # run's secrets. Exit: 0; 2 on usage, a malformed address, or a host-key.pub that is not ed25519; any other
-# non-zero if ssh-keygen fails.
+# non-zero if ssh-keygen fails or a file cannot be read or written.
 set -euo pipefail
 usage() { echo "usage: ssh-pin.sh keys --work DIR --run RUN --hours H | pin --work DIR --ip IP" >&2; exit 2; }
 case "${1:-}" in

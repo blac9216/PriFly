@@ -121,15 +121,22 @@ BR() {  # name, now (ISO), want exit, want exact output JSON (compact), [want cr
   [[ -z "${5:-}" ]] || same "budget-runs: $1, lists runs created from $5" "$5" \
     "$(sed -n 's/.*created=>=\([0-9-]*\) .*/\1/p' "$work/gh.log" | sort -u | paste -sd,)"
 }
-# 11 December (the window starts 30 October): run 11 was created on 30 November and admitted on 1 December
-# behind the concurrency group; run 10 was created and admitted on 5 November, then re-run with "Re-run all
-# jobs" on 3 December; run 9, created on 31 October, was re-run on its thirtieth day and admitted on
-# 1 December; run 12 is November's alone; run 13 is an earlier month's run whose re-run is still queued, and
-# run 14's is running; run 15 completed with no start time, and run 17 with no conclusion; run 16 has a December test job but a November
-# budget job; run 900 is this run, whose attempt 1 counts and whose attempt 2 (the one listing) does not.
-# Run 8, created on 29 October, is outside the window and is never listed.
+# The window: GitHub allows a re-run up to 30 days after a run's initial run, and that re-run can wait behind
+# a run in the concurrency group that is itself waiting up to 30 days for the owner's approval, so a budget
+# job can start about 61 days after its run was created. budget-runs.sh lists runs from 64 days before the
+# month's first day.
+# 11 December (the window starts 28 September): run 7, created on 2 October, was re-run on its thirtieth day
+# and its budget job started on 1 December, behind a run waiting for approval; run 11 was created on
+# 30 November and admitted on 1 December behind the concurrency group; run 10 was created and admitted on
+# 5 November, then re-run with "Re-run all jobs" on 3 December; run 9, created on 31 October, was re-run and
+# admitted on 1 December; run 12 is November's alone; run 13 is an earlier month's run whose re-run is still
+# queued and run 14's is running; run 18's re-run is waiting and run 19's pending, each with a November start
+# time; run 15 completed with no start time, and run 17 with no conclusion; run 16 has a December test job but
+# a November budget job; run 900 is this run, whose attempt 1 counts and whose attempt 2 (the one listing)
+# does not. Run 8, created on 27 September, is outside the window and is never listed.
 {
-  printf '[%s]\n' "$(paste -sd, <<<"$(run 8 'live-probe q12 4h #221' 2026-10-29T23:59:59Z
+  printf '[%s]\n' "$(paste -sd, <<<"$(run 7 'live-probe q12 2h #221' 2026-10-02T10:00:00Z
+    run 8 'live-probe q12 4h #221' 2026-09-27T23:59:59Z
     run 9 'live-probe q12 4h #221' 2026-10-31T23:00:00Z
     run 10 'live-probe q12 4h #221' 2026-11-05T10:00:00Z
     run 11 'live-probe q13 3h #229' 2026-11-30T23:58:00Z
@@ -139,7 +146,10 @@ BR() {  # name, now (ISO), want exit, want exact output JSON (compact), [want cr
     run 15 'live-probe q12 3h #221' 2026-12-02T08:00:00Z
     run 16 'live-probe q12 4h #221' 2026-11-25T08:00:00Z
     run 17 'live-probe q13 3h #229' 2026-12-04T08:00:00Z
+    run 18 'live-probe q13 3h #229' 2026-11-10T08:00:00Z
+    run 19 'live-probe q12 2h #221' 2026-11-11T08:00:00Z
     run 900 'live-probe q13 3h #229' 2026-12-11T09:00:00Z)")"
+  { job 7 1 completed success 2026-10-02T10:00:05Z; job 7 2 completed success 2026-12-01T06:00:00Z; } | jq -s .
   job 8 2 completed success 2026-12-01T01:00:00Z | jq -s .
   { job 9 1 completed failure 2026-10-31T23:00:05Z; job 9 2 completed success 2026-12-01T01:00:00Z; } | jq -s .
   { job 10 1 completed success 2026-11-05T10:00:05Z; job 10 2 completed success 2026-12-03T09:00:00Z; job 10 2 completed success 2026-12-03T09:01:00Z run; } | jq -s .
@@ -150,29 +160,38 @@ BR() {  # name, now (ISO), want exit, want exact output JSON (compact), [want cr
   job 15 1 completed success - | jq -s .
   { job 16 1 completed success 2026-11-30T23:59:59Z; job 16 1 completed success 2026-12-01T00:00:00Z run; } | jq -s .
   job 17 1 completed - 2026-12-04T08:00:05Z | jq -s .
+  { job 18 1 completed success 2026-11-10T08:00:05Z; job 18 2 waiting - 2026-11-30T22:00:00Z; } | jq -s .
+  { job 19 1 completed success 2026-11-11T08:00:05Z; job 19 2 pending - 2026-11-30T22:30:00Z; } | jq -s .
   { job 900 1 completed failure 2026-12-11T09:00:05Z; job 900 2 in_progress - 2026-12-11T10:00:00Z; } | jq -s .
 } | db
 BR "a month's admissions: by budget-job start, not run creation" 2026-12-11T12:00:00Z 0 "$(jq -nc '[
-  ["q12 4h #221", "success"], ["q12 4h #221", "success"], ["q13 3h #229", "success"], ["q13 3h #229", "queued"],
-  ["q12 2h #221", "in_progress"], ["q12 3h #221", "success"], ["q13 3h #229", "unknown"], ["q13 3h #229", "failure"]]
-  | map({name: "live-probe \(.[0])", budget: .[1]})')" 2026-10-30
-same "budget-runs: and budget.sh charges them 4 + 4 + 3 + 3 + 2 + 3 + 3 hours (the failed attempt is not)" \
-  "earlier admitted this month: 7 budget job(s), 22 instance-hour(s), worst case USD 8.8704" \
+  ["q12 2h #221", "success"], ["q12 4h #221", "success"], ["q12 4h #221", "success"], ["q13 3h #229", "success"],
+  ["q13 3h #229", "queued"], ["q12 2h #221", "in_progress"], ["q12 3h #221", "success"], ["q13 3h #229", "unknown"],
+  ["q13 3h #229", "waiting"], ["q12 2h #221", "pending"], ["q13 3h #229", "failure"]]
+  | map({name: "live-probe \(.[0])", budget: .[1]})')" 2026-09-28
+same "budget-runs: and budget.sh charges them 2 + 4 + 4 + 3 + 3 + 2 + 3 + 3 + 3 + 2 hours (the failed attempt is not)" \
+  "earlier admitted this month: 10 budget job(s), 29 instance-hour(s), worst case USD 11.6928" \
   "$(bash "$LIVE/budget.sh" --rate 0.4032 --probe q12 --hours 2 --issue 221 --runs "$work/br.json" | sed -n 2p)"
-BR "the same runs, read on 30 November (window from 30 September)" 2026-11-30T23:59:59Z 0 "$(jq -nc '[
+BR "the same runs, read on 30 November (window from 29 August)" 2026-11-30T23:59:59Z 0 "$(jq -nc '[
   ["q12 4h #221", "success"], ["q12 2h #221", "success"], ["q13 3h #229", "success"],
   ["q13 3h #229", "queued"], ["q12 2h #221", "cancelled"], ["q12 2h #221", "in_progress"], ["q12 3h #221", "success"],
-  ["q12 4h #221", "success"]] | map({name: "live-probe \(.[0])", budget: .[1]})')" 2026-09-30
-# 1 March: a run created on 29 January can be re-run until 28 February and admitted as late as 1 March, so
-# the window reaches past February into January. Run 21, created on 27 January, is outside it.
+  ["q12 4h #221", "success"], ["q13 3h #229", "success"], ["q13 3h #229", "waiting"], ["q12 2h #221", "success"],
+  ["q12 2h #221", "pending"]] | map({name: "live-probe \(.[0])", budget: .[1]})')" 2026-08-29
+# 1 March (the window starts 27 December): run 20, created on 29 January, was re-run and admitted on
+# 1 March; run 22, created on 30 December, was re-run on its thirtieth day and admitted on 1 March behind a
+# run waiting for approval; run 21, created on 26 December, is outside the window.
 {
-  printf '[%s,%s]\n' "$(run 20 'live-probe q12 4h #221' 2027-01-29T10:00:00Z)" "$(run 21 'live-probe q13 3h #229' 2027-01-27T10:00:00Z)"
+  printf '[%s,%s,%s]\n' "$(run 20 'live-probe q12 4h #221' 2027-01-29T10:00:00Z)" "$(run 21 'live-probe q13 3h #229' 2026-12-26T10:00:00Z)" \
+    "$(run 22 'live-probe q13 3h #229' 2026-12-30T10:00:00Z)"
   { job 20 1 completed success 2027-01-29T10:00:05Z; job 20 2 completed success 2027-03-01T08:00:00Z; } | jq -s .
   job 21 2 completed success 2027-03-01T09:00:00Z | jq -s .
+  { job 22 1 completed success 2026-12-30T10:00:05Z; job 22 2 completed success 2027-03-01T06:00:00Z; } | jq -s .
 } | db
-BR "1 March counts a 29 January run admitted on 1 March" 2027-03-01T12:00:00Z 0 '[{"name":"live-probe q12 4h #221","budget":"success"}]' 2027-01-28
-BR "31 March still counts it" 2027-03-31T23:59:59Z 0 '[{"name":"live-probe q12 4h #221","budget":"success"}]' 2027-01-28
-BR "1 April does not" 2027-04-01T00:00:00Z 0 '[]' 2027-02-28
+BR "1 March counts a 29 January run admitted on 1 March, and a 30 December one" 2027-03-01T12:00:00Z 0 \
+  '[{"name":"live-probe q12 4h #221","budget":"success"},{"name":"live-probe q13 3h #229","budget":"success"}]' 2026-12-27
+BR "31 March still counts them" 2027-03-31T23:59:59Z 0 \
+  '[{"name":"live-probe q12 4h #221","budget":"success"},{"name":"live-probe q13 3h #229","budget":"success"}]' 2026-12-27
+BR "1 April does not" 2027-04-01T00:00:00Z 0 '[]' 2027-01-27
 # Paging: 101 runs, and one run with 101 budget jobs, are all read.
 {
   jq -nc '[range(101) | {id: (1000 + .), display_title: "live-probe q12 2h #221", created_at: "2026-12-02T00:00:00Z"}]'
@@ -380,12 +399,13 @@ for a in "keys --work $sp --run 77 --hours 0" "keys --work $sp --run 77" "pin --
 done
 # run-live.sh: every ssh call reads only that configuration, the address is pinned before the first one, and
 # no trust-on-first-use option remains in scripts/live/.
-same "run-live: no accept-new or StrictHostKeyChecking=no in scripts/live (this file aside)" 0 \
-  "$(for f in "$LIVE"/*.sh; do [[ "$f" == */test-live.sh ]] || cat "$f"; done | grep -ciE 'accept-new|stricthostkeychecking[= ]*(no|off)' || true)"
+same "run-live: no accept-new or StrictHostKeyChecking=no, off or false in scripts/live (this file aside)" 0 \
+  "$(for f in "$LIVE"/*.sh; do [[ "$f" == */test-live.sh ]] || cat "$f"; done | grep -ciE 'accept-new|stricthostkeychecking[= ]*(no|off|false)' || true)"
 same "run-live: the ssh options are the pinned configuration alone" 1 "$(grep -cxF 'S=(-F "$WORK/ssh-config")' "$LIVE/run-live.sh")"
-# Each ssh command word (not in a comment) and the word after it: every one must be "${S[@]}", and there are 8.
-same "run-live: every ssh call passes those options" '8 "${S[@]}"' \
-  "$(grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE '(^|[^-[:alnum:]_/."])ssh +[^ ]+' | sed -E 's/^.*ssh +//' | sort | uniq -c | sed -E 's/^ +//')"
+# Each ssh command word (not in a comment) and the two words after it: every call must be exactly
+# ssh "${S[@]}" "ubuntu@$ip", so no option can follow the configuration, and there are 8.
+same "run-live: every ssh call is ssh \"\${S[@]}\" \"ubuntu@\$ip\" and nothing more before the command" '8 "${S[@]}" "ubuntu@$ip"' \
+  "$(grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE '(^|[^-[:alnum:]_/."])ssh( +[^ ]+){0,2}' | sed -E 's/^.*ssh +//' | sort | uniq -c | sed -E 's/^ +//')"
 same "run-live: keys, then pin, then the first ssh call" "keys pin ssh" \
   "$(grep -noE 'ssh-pin\.sh" (keys|pin)|ssh "\$\{S\[@\]\}"' "$LIVE/run-live.sh" | sort -t: -k1,1n | awk -F'[: "]+' '{print ($2 ~ /ssh-pin/) ? $3 : "ssh"}' | uniq | paste -sd' ' | cut -d' ' -f1-3)"
 
@@ -398,8 +418,11 @@ wfjobs() {  # pattern -> the jobs (sorted, unique) holding a line that matches i
 same "live-probe.yml: only run and teardown hold id-token or write-all" "run teardown" "$(wfjobs 'id-token|write-all')"
 same "live-probe.yml: rehearse.sh runs in the rehearse job alone" "rehearse" "$(wfjobs 'scripts/live/rehearse\.sh')"
 same "live-probe.yml: run-live.sh runs in the run job alone" "run" "$(wfjobs 'scripts/live/run-live\.sh')"
-same "live-probe.yml: the rehearse job names the live-probe environment and contents: read" "environment: live-probe|contents: read" \
-  "$(awk '/^  rehearse:/ {j = 1; next} /^  [A-Za-z0-9_-]+:/ {j = 0} j && /^    (environment|  contents|permissions)/' "$WF" | sed 's/^ *//' | grep -v '^permissions:$' | paste -sd'|')"
+# The rehearse job's environment line and its whole permissions block, so a second permission is red too.
+same "live-probe.yml: the rehearse job names the live-probe environment and contents: read only" \
+  "environment: live-probe|permissions:|contents: read" \
+  "$(awk '/^  rehearse:/ {j = 1; next} /^  [A-Za-z0-9_-]+:/ {j = 0} !j {next}
+    /^    permissions:/ {p = 1; print; next} p && /^      / {print; next} {p = 0} /^    environment:/' "$WF" | sed 's/^ *//' | paste -sd'|')"
 
 # --- rehearse.sh: the whole free path ---
 set +e; PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e

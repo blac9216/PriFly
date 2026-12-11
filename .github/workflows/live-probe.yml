@@ -17,7 +17,7 @@
 #   permissions takes no expression (GitHub's docs), so one job could not drop it for the rehearsal alone.
 # - Spend: budget refuses an hours value above the probe's P1a maximum and a month whose instance-hour worst
 #   case would pass USD 20, at the rate pinned below (HOURLY_RATE_USD). A month's admissions are the budget job
-#   attempts that started in it or have not completed, of runs created from 32 days before it began, so a run
+#   attempts that started in it or have not completed, of runs created from 64 days before it began, so a run
 #   created late in the previous month and a "Re-run all jobs" of an earlier month's run are counted (#395,
 #   scripts/live/budget-runs.sh). The host terminates itself at the
 #   run's hours (shutdown with InstanceInitiatedShutdownBehavior=terminate); teardown and the hourly reaper

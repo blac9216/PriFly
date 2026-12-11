@@ -3,11 +3,12 @@
 # (UTC) by any live-probe.yml run, except the current attempt's own. P1a charges a run to the month whose
 # budget job admitted it, so an attempt counts when its budget job started in this month, or has not completed
 # yet (queued, waiting or running). Hours a run spends after the month ends stay with the month that admitted
-# it. The runs searched are those created on or after the day 32 days before this month's first day: a run
+# it. The runs searched are those created on or after the day 64 days before this month's first day: a run
 # created in an earlier month can still be admitted in this one, behind the concurrency group or through
-# "Re-run all jobs", and GitHub allows a re-run up to 30 days after the initial run (its docs; two days are
-# slack for a re-run that waits behind the concurrency group). From 1 March that reaches back past February
-# into January. The name is the run's display_title, which is the run-name live-probe.yml writes. Reads
+# "Re-run all jobs". GitHub allows a re-run up to 30 days after the initial run, and the re-run can wait
+# behind a run that holds the concurrency group while it waits up to 30 days for the owner's approval (both
+# from GitHub's docs, not measured), so a budget job can start about 61 days after its run was created; the
+# rest is slack. The name is the run's display_title, which is the run-name live-probe.yml writes. Reads
 # through the Actions API with gh and the job's GITHUB_TOKEN (actions: read); it holds no other credential.
 # Usage: budget-runs.sh --out FILE    (environment: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GH_TOKEN)
 # Each list is read 100 entries a page until a page comes back short. A run with no budget job yet (one still
@@ -18,7 +19,7 @@ set -euo pipefail
 OUT="$2" now="$(date -u +%s)" tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 month="$(date -u -d "@$now" +%Y-%m)"
-from="$(date -u -d "$month-01 -32 days" +%Y-%m-%d)"
+from="$(date -u -d "$month-01 -64 days" +%Y-%m-%d)"
 page=1
 while :; do
   gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/live-probe.yml/runs" \
