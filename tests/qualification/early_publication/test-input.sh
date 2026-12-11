@@ -18,7 +18,7 @@ jq -nc '("a" * 64) as $h
   {ev: "trace", schema: "prifly/qualification/early-publication-trace/v1", procedureSha256: $h, runnerSha256: $h,
    evaluatorSha256: $h, probeSha256: $h, manifestSha256: $h, priorBytes: 0, priorRequests: 0},
   {ev: "run", run: 1, t0: 1000000, grant: 0, prefix: "q13/run1/", lineage: "lineage-1", generator: "gen-v1", seed: 9216,
-   litestream: "0.5.17", dbBytes: 52428800, bytes: 52494336, writes: 2, requests: 9},
+   litestream: "0.5.20", dbBytes: 52428800, bytes: 52494336, writes: 2, requests: 9},
   {ev: "grant", run: 1, t: 1000000, deadline: 1600000},
   (lane(1590000) + {ev: "grant", run: 1, t: 1591100, deadline: 2191100, outcome: "published", reason: "", bytes: 65536, writes: 3,
    requests: 25, reservedBytes: 66560, reservedWrites: 4, reservedRequests: 28,
