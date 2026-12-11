@@ -30,7 +30,8 @@
 # job control, the abort cleanup ignores INT, TERM and HUP, and so may whatever started the
 # runner, and uutils timeout 0.10.0 passes an ignored disposition on to the launcher, where
 # TERM at D then cannot end it and the call takes the KILL (exit 137, not 124). bash cannot
-# do this reset itself: bash 5.3 keeps INT ignored in a background subshell after trap -.
+# do this reset itself: bash 5.3 keeps INT ignored in a background subshell after trap -
+# when the shell that starts it has INT ignored, as the abort cleanup does.
 # The runner waits on the call with the wait builtin, so an INT, TERM or HUP reaches the
 # runner's trap at once, not when the call returns. A call ends
 # only with its process group empty, whichever timeout is on PATH (uutils timeout signals only
