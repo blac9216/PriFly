@@ -285,10 +285,10 @@ that was not verified is `UNKNOWN`.
 **S54 — govulncheck and the Go vulnerability database.** [`golang.org/x/vuln` v1.8.0](https://pkg.go.dev/golang.org/x/vuln@v1.8.0), its [license classification](https://pkg.go.dev/golang.org/x/vuln@v1.8.0?tab=licenses) and [checksum-database record](https://sum.golang.org/lookup/golang.org/x/vuln@v1.8.0), and the [database module index](https://vuln.go.dev/index/modules.json), read 16 September 2026. A clean result is bounded by the database's modification time and govulncheck's source-mode reachability analysis. It is not proof that no vulnerability exists.
 
 ### source-s55
-**S55 — `modernc.org/sqlite` v1.59.0.** [Package documentation](https://pkg.go.dev/modernc.org/sqlite@v1.59.0), [license classification](https://pkg.go.dev/modernc.org/sqlite@v1.59.0?tab=licenses) and [module proxy record](https://proxy.golang.org/modernc.org/sqlite/@v/v1.59.0.info), read 16 September 2026. Candidate identity and license only; not qualification evidence.
+**S55 — `modernc.org/sqlite` v1.64.0.** [Package documentation](https://pkg.go.dev/modernc.org/sqlite@v1.64.0), [license classification](https://pkg.go.dev/modernc.org/sqlite@v1.64.0?tab=licenses) and [module proxy record](https://proxy.golang.org/modernc.org/sqlite/@v/v1.64.0.info) (time 2026-12-01, origin `gitlab.com/cznic/sqlite` at `6a88625bbbb68b6e93f486ee2a6b04e00126e683`), read 11 December 2026. Candidate identity and license only; not qualification evidence.
 
 ### source-s56
-**S56 — Litestream v0.5.17.** [Official release](https://github.com/benbjohnson/litestream/releases/tag/v0.5.17) and [license at the tag](https://github.com/benbjohnson/litestream/blob/v0.5.17/LICENSE), classified by the GitHub license API at ref `v0.5.17`, read 16 September 2026. Candidate identity and license only. [S34](#source-s34) and [S35](#source-s35) describe its behavior; neither source is qualification evidence.
+**S56 — Litestream v0.5.20.** [Official release](https://github.com/benbjohnson/litestream/releases/tag/v0.5.20) and [license at the tag](https://github.com/benbjohnson/litestream/blob/v0.5.20/LICENSE), the Apache License 2.0 text, read 11 December 2026. The tag is lightweight and names commit `f0d0c5de5cb274932a64e719302478e2710988ba` (`git ls-remote` of the official repository). Candidate identity and license only. [S34](#source-s34) and [S35](#source-s35) describe its behavior; neither source is qualification evidence.
 
 ### source-s57
 **S57 — Pinned GitHub Actions.** [`actions/checkout` license](https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/LICENSE) at the commit `.github/workflows/` pins, classified by the GitHub license API at that ref, read 16 September 2026 and re-read 17 September 2026. `actions/setup-go` was also pinned and classified MIT on 16 September 2026; since [#170](https://github.com/blac9216/PriFly/issues/170) no workflow uses it ([S58](#source-s58)).
@@ -389,13 +389,15 @@ over to a changed `go.mod`, toolchain or database.
 
 ### Candidate dependencies — not qualified
 
-| Candidate | Version named by D3 | License | Status |
+| Candidate | Version named by P4 | License | Status |
 |---|---|---|---|
-| `modernc.org/sqlite` (SQLite driver through `database/sql`) | v1.59.0 — P4: "`modernc.org/sqlite` candidate v1.59.0 (observed package documentation)" | BSD-3-Clause ([S55](#source-s55)) | candidate — not qualified. Not in `go.mod`. |
-| Litestream (separate replication daemon) | v0.5.17 — C3: "daemon Litestream v0.5.17 is separate"; source commit `ccd326c175b583b5e82893a6078f06dcef5fba3f` per the [#40 research](https://github.com/blac9216/PriFly/issues/40#issuecomment-5699701092) | Apache-2.0 ([S56](#source-s56)) | candidate — not qualified. Not installed, built or run by this repository. |
+| `modernc.org/sqlite` (SQLite driver through `database/sql`) | v1.64.0 — P4: "`modernc.org/sqlite` candidate v1.64.0 (observed package documentation)" | BSD-3-Clause ([S55](#source-s55)) | candidate — not qualified. Not in `go.mod`. |
+| Litestream (separate replication daemon) | v0.5.20 — P4: "Litestream 0.5.20 daemon"; source commit `f0d0c5de5cb274932a64e719302478e2710988ba`, the commit the lightweight tag names ([S56](#source-s56)) | Apache-2.0 ([S56](#source-s56)) | candidate — not qualified. Not installed, built or run by this repository. |
 
-Versions come from [D3 contracts](https://github.com/blac9216/PriFly/issues/38#issuecomment-5701520946)
-C3 and [profile](https://github.com/blac9216/PriFly/issues/38#issuecomment-5701521177) P4. Nothing
+Versions come from [profile](https://github.com/blac9216/PriFly/issues/38#issuecomment-5701521177)
+P4 as moved by [owner decision H](https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065) (#386); the
+[D3 contracts](https://github.com/blac9216/PriFly/issues/38#issuecomment-5701520946) C3 Litestream
+version is the one P4 replaced. Nothing
 here admits either candidate. P4 fixes the path to admission: "Pin transitive SQLite/Go module
 versions and hashes after compatibility build" and "V03/V10/V12 are admission evidence".
 Qualification is owned by Q02 ([#110](https://github.com/blac9216/PriFly/issues/110), V03/V10/V12)
