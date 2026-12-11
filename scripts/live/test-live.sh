@@ -581,8 +581,8 @@ same "probe-reaper.yml: the reap job's keys and its steps' keys" \
   "job: runs-on environment timeout-minutes permissions(2) steps|step: name uses with(1)|step: name env(4) run(6)" \
   "$(jobshape "$RW" reap | paste -sd'|')"
 # Each step's env: entries (#410), one per line, prefixed by the step's number in the job. Every step key line and
-# every line under an env: key is accounted for: an entry is a plain name at ten spaces under a step key spelled exactly env:, and a line nested deeper
-# than an entry is joined to it. Each of these prints "N: unread: LINE" instead, so none of them can hide an entry: a
+# every line under an env: key is accounted for: an entry is a plain name at ten spaces under a step key spelled
+# exactly env:, and a line nested deeper than an entry is joined to it. Each of these prints "N: unread: LINE" instead, so none of them can hide an entry: a
 # step key not written as a plain lower-case name and a colon (env :, "env":, an escape), an env key with anything
 # after its colon (a flow mapping, an anchor, a tag), a second env: key in the same step, a line under a step
 # indented less than its keys, an entry whose name is not plain, and a line under env: that is neither an entry nor
