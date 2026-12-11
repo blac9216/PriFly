@@ -28,6 +28,9 @@ case "$PROBE" in
 esac
 [[ -n "$EXE" && -x "$ROOT/$EXE" ]] || refuse "no $what is pinned in live-probe.yml, so no host is created"
 [[ "$HOURS" =~ ^[1-4]$ && "$ISSUE" =~ ^[1-9][0-9]*$ ]] || refuse "hours and issue"
+# A spend needs a budget pass of this attempt: "Re-run failed jobs" keeps an earlier attempt's budget result.
+[[ -n "${BUDGET_ATTEMPT:-}" && "$BUDGET_ATTEMPT" == "${GITHUB_RUN_ATTEMPT:-}" ]] ||
+  refuse "budget admitted attempt '${BUDGET_ATTEMPT:-}', not this attempt ${GITHUB_RUN_ATTEMPT:-}; re-run all jobs"
 for v in AWS_REGION AWS_ROLE_ARN PROBE_AMI_PARAMETER PROBE_SECURITY_GROUP INSTANCE_TYPE STEP_DEADLINE_MS; do
   [[ -n "${!v:-}" ]] || refuse "$v is not set"
 done

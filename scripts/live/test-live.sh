@@ -36,16 +36,19 @@ runs '[]'
 budget "a rehearsal at 0 hours is admitted" rehearsal 0 0 "ADMITTED"
 budget "a rehearsal costs nothing" rehearsal 0 0 "this dispatch: rehearsal, 0 instance-hour(s), worst case USD 0.0000"
 budget "the rate is the one given" rehearsal 0 0 "rate: USD 0.4032 per instance-hour (pinned in live-probe.yml)"
-RATE_USD=1.0005 budget "a rate with an integer part" q12 1 0 "this dispatch: q12, 1 instance-hour(s), worst case USD 1.0005"
+RATE_USD=1.0005 budget "a rate with an integer part" q12 2 0 "this dispatch: q12, 2 instance-hour(s), worst case USD 2.0010"
 for r in 0.403 .4032 0.40320 0.0000 '' 01.0000; do
   RATE_USD=$r budget "a malformed rate '$r' refuses" q12 1 20 "REFUSED: the rate must $([[ $r == 0.0000 ]] && echo be above zero || echo be US dollars with exactly four decimals)"
 done
 budget "q12 above 4 hours" q12 5 20 "REFUSED: hours 5 is above the q12 maximum of 4"
 budget "q13 above 3 hours" q13 4 20 "REFUSED: hours 4 is above the q13 maximum of 3"
 budget "q13 at 3 hours" q13 3 0 "ADMITTED"
+budget "q13 below its 3-hour minimum" q13 2 20 "REFUSED: a q13 run needs at least 3 hours"
+budget "q12 below its 2-hour minimum" q12 1 20 "REFUSED: a q12 run needs at least 2 hours"
+budget "q12 at its 2-hour minimum" q12 2 0 "ADMITTED"
 budget "a rehearsal above 0 hours" rehearsal 1 20 "REFUSED: hours 1 is above the rehearsal maximum of 0"
 budget "q12-derive above 0 hours" q12-derive 1 20 "REFUSED: hours 1 is above the q12-derive maximum of 0"
-budget "q12 at 0 hours" q12 0 20 "REFUSED: a q12 run needs at least 1 hour"
+budget "q12 at 0 hours" q12 0 20 "REFUSED: a q12 run needs at least 2 hours"
 budget "hours with a leading zero" q12 04 20 "REFUSED: hours must be a whole number without a leading zero"
 budget "an unknown probe" q14 1 20 "REFUSED: probe must be rehearsal, q12-derive, q12 or q13"
 budget "an issue that is not a number" q12 1 20 "REFUSED: issue must be an issue number" "38 x"
@@ -56,25 +59,26 @@ runs "$(passed 46 "live-probe q12 1h #221")"
 RATE_USD=0.4000 budget "a month exactly at the cap is admitted (50 hours at USD 0.4000)" q12 4 0 "ADMITTED"
 budget "46 earlier hours plus 4 is over the cap" q12 4 20 "REFUSED: the month's instance-hour worst case would exceed USD 20.0000"
 budget "46 earlier hours plus 3 is admitted" q13 3 0 "earlier admitted this month: 46 budget job(s), 46 instance-hour(s), worst case USD 18.5472"
-runs "[$(passed 12 "live-probe q12 4h #221" | jq -c '.[]' | paste -sd,)]"
-budget "a run counts at its own hours: 12 earlier 4-hour runs are 48 hours" q12 1 0 "earlier admitted this month: 12 budget job(s), 48 instance-hour(s), worst case USD 19.3536"
+runs "$(passed 11 "live-probe q12 4h #221")"
+budget "a run counts at its own hours: 11 earlier 4-hour runs are 44 hours" q12 2 0 "earlier admitted this month: 11 budget job(s), 44 instance-hour(s), worst case USD 17.7408"
+runs "$(passed 12 "live-probe q12 4h #221")"
 budget "48 earlier hours plus 2 is over" q12 2 20 "REFUSED: the month's instance-hour worst case would exceed USD 20.0000"
 for s in failure cancelled skipped timed_out; do
   runs "$(passed 30 "live-probe q12 4h #221" "$s")"
   budget "a budget job that ended $s is not counted" q12 4 0 "earlier admitted this month: 0 budget job(s), 0 instance-hour(s), worst case USD 0.0000"
 done
-for s in in_progress queued waiting pending unknown; do
+for s in in_progress queued waiting pending unknown action_required neutral; do
   runs "$(passed 1 "live-probe q13 3h #229" "$s")"
   budget "a budget job $s is counted" q12 4 0 "earlier admitted this month: 1 budget job(s), 3 instance-hour(s), worst case USD 1.2096"
 done
 runs '[{"name": "live-probe q12 4h #221 extra", "budget": "success"}]'
-budget "a counted run whose name does not parse refuses" q12 1 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
+budget "a counted run whose name does not parse refuses" q12 2 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
 runs '[{"name": "something else", "budget": "failure"}]'
-budget "an uncounted run's name is not read" q12 1 0 "ADMITTED"
+budget "an uncounted run's name is not read" q12 2 0 "ADMITTED"
 runs '{"name": "live-probe q12 4h #221", "budget": "success"}'
-budget "a runs file that is not an array" q12 1 20 "REFUSED: the runs file is not an array of {name, budget} strings"
+budget "a runs file that is not an array" q12 2 20 "REFUSED: the runs file is not an array of {name, budget} strings"
 runs '[{"name": "live-probe q12 4h #221"}]'
-budget "a job without its budget state" q12 1 20 "REFUSED: the runs file is not an array of {name, budget} strings"
+budget "a job without its budget state" q12 2 20 "REFUSED: the runs file is not an array of {name, budget} strings"
 
 # --- ledger.sh ---
 L() { set +e; bash "$LIVE/ledger.sh" "$@" >"$work/out" 2>&1; rc=$?; set -e; }
@@ -158,6 +162,7 @@ tg() { jq -nc --arg v "$1$([[ $2 == - ]] || echo ":$2")" '[{Key: "prifly-probe",
   inst i-stopped $((now - 10 * 3600)) stopped "$(tg 6 1)"; echo ,
   inst i-gone $((now - 10 * 3600)) terminated "$(tg 7 1)"; echo ,
   inst i-going $((now - 10 * 3600)) shutting-down "$(tg 8 1)"; echo ,
+  inst i-shape $((now - 60)) running "$(tg x 4)"; echo ,
   inst i-other $((now - 10 * 3600)) running '[{"Key":"Name","Value":"x"}]'
   echo ']},{"Instances":['
   jq -nc --arg id i-frac --argjson tags "$(tg 9 1)" '{InstanceId: $id, LaunchTime: "2027-01-15T06:00:00.000Z", State: {Name: "running"}, Tags: $tags}'
@@ -167,7 +172,7 @@ rule() { jq -nc --arg id "$1" --argjson e "$2" --arg x "$3" '{SecurityGroupRuleI
 jq -n "{SecurityGroupRules: [$(rule sgr-old false $now),$(rule sgr-new false $((now + 1))),$(rule sgr-untagged false -),$(rule sgr-bad false 1e9),$(rule sgr-other false "=ssh admin"),$(rule sgr-egress true -)]}" >"$work/rules.json"
 bash "$LIVE/reap.sh" --instances "$work/instances.json" --rules "$work/rules.json" --now "$now" >"$work/out" 2>&1; rc=$?
 same "reap: exactly the aged, unreadably tagged and stopped hosts, and every ingress rule not live" \
-  "0 instance i-aged|instance i-notag|instance i-zero|instance i-big|instance i-stopped|instance i-frac|rule sgr-old|rule sgr-untagged|rule sgr-bad|rule sgr-other" \
+  "0 instance i-aged|instance i-notag|instance i-zero|instance i-big|instance i-stopped|instance i-shape|instance i-frac|rule sgr-old|rule sgr-untagged|rule sgr-bad|rule sgr-other" \
   "$rc $(paste -sd'|' "$work/out")"
 
 # --- bundle.sh ---
@@ -205,6 +210,20 @@ for c in MF_HOST_RESERVATION_REF:10 MF_CRED_CLAUDE:11 MF_AUTHORIZATION_REF:12 MF
 done
 M MF_PREFIX=prifly-221-9
 check "manifest: a malformed prefix is invalid, not guessed" 4 "$rc" "" "$work/out"
+
+# --- run-live.sh: the refusals before any key, AWS call or host ---
+RL() {  # name, want line, env assignments...
+  set +e; env -i PATH="$PATH" HOME="$work" GITHUB_RUN_ID=7 "${@:3}" bash "$LIVE/run-live.sh" --probe q13 --hours 3 --issue 229 \
+    --work "$work/rl" --out "$work/rlo" >"$work/out" 2>&1; rc=$?; set -e
+  check "run-live: $1" 20 "$rc" "$2" "$work/out"
+  same "run-live: $1, before any key is minted" absent "$([[ -e "$work/rl/job-keys.env" ]] && echo present || echo absent)"
+}
+RL "no probe pinned" "REFUSED: no probe (#229) is pinned in live-probe.yml, so no host is created" LIVE_PROBE= GITHUB_RUN_ATTEMPT=1 BUDGET_ATTEMPT=1
+RL "a budget pass of an earlier attempt" "REFUSED: budget admitted attempt '1', not this attempt 2; re-run all jobs" \
+  LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=1
+RL "no budget pass handed on" "REFUSED: budget admitted attempt '', not this attempt 2; re-run all jobs" \
+  LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2
+RL "the same attempt passes that check" "REFUSED: AWS_REGION is not set" LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=2
 
 # --- rehearse.sh: the whole free path ---
 set +e; PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e

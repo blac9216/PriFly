@@ -23,6 +23,11 @@
 # - Paid probes are inert until their executable lands: LIVE_LAUNCHER (#221) and LIVE_PROBE (#229) are empty
 #   here, and scripts/live/run-live.sh refuses before minting a key or creating a host while the one its
 #   probe needs is empty or not executable in this tree. rehearsal and q12-derive cost nothing.
+# - Re-runs: every spend must pass budget in its own attempt. "Re-run failed jobs" re-runs run and teardown
+#   but keeps the earlier attempt's budget result, so budget outputs the attempt it admitted, and the run job's
+#   first step (and run-live.sh) refuse unless it is the current attempt. Whether GitHub hands a kept job's
+#   output on as its old value or as empty, it differs from the new attempt, so this fails closed either way.
+#   Re-run a paid probe with "Re-run all jobs".
 # - Concurrency: one group, no cancel-in-progress. GitHub keeps one run going and one pending, and a newer
 #   dispatch cancels the older pending run; it is not a queue.
 # - scripts/docs/check-ci-agreement.sh reads only go-checks.yml and docs-checks.yml, so this file and
@@ -83,6 +88,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      attempt: ${{ steps.cap.outputs.attempt }}
     steps:
       - name: Check out (no credentials kept)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,6 +100,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/live/budget-runs.sh --out "$RUNNER_TEMP/runs.json"
       - name: Refuse an over-maximum hours value or an over-cap month
+        id: cap
         env:
           PROBE: ${{ inputs.probe }}
           HOURS: ${{ inputs.hours }}
@@ -101,6 +109,7 @@ jobs:
           set -o pipefail
           bash scripts/live/budget.sh --rate "$HOURLY_RATE_USD" --probe "$PROBE" --hours "$HOURS" --issue "$ISSUE" --runs "$RUNNER_TEMP/runs.json" |
             tee -a "$GITHUB_STEP_SUMMARY"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   derive:
     needs: budget
@@ -144,6 +153,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Refuse unless budget admitted this attempt (re-run all jobs, never only the failed ones)
+        env:
+          BUDGET_ATTEMPT: ${{ needs.budget.outputs.attempt }}
+        run: |
+          [[ -n "$BUDGET_ATTEMPT" && "$BUDGET_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] ||
+            { echo "REFUSED: budget admitted attempt '$BUDGET_ATTEMPT', not this attempt $GITHUB_RUN_ATTEMPT; re-run all jobs"; exit 20; }
       - name: Install pinned age (verify SHA-256, then extract)
         run: bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"
       - name: Fetch the derive record (rehearsal)
@@ -169,6 +184,7 @@ jobs:
           PROBE: ${{ inputs.probe }}
           HOURS: ${{ inputs.hours }}
           ISSUE: ${{ inputs.issue }}
+          BUDGET_ATTEMPT: ${{ needs.budget.outputs.attempt }}
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
           PROBE_SECURITY_GROUP: ${{ vars.PROBE_SECURITY_GROUP }}
