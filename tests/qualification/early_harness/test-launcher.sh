@@ -260,13 +260,13 @@ check "launch fails when the attempt ends after its marker" 1 "$(run env MF_CODE
 # That attempt wrote terminal queries before it ended (#404). Once it has ended, no shell reads the pane:
 # a command typed there with Enter must create nothing, and the pane must still be open showing the
 # attempt's screen. The terminal's answers can reach a shell's line before or after the typed text, so a
-# first Enter ends whatever they left, the command follows "true;" and ends in "#", and the check counts
-# anything at all in a directory of its own.
+# first Enter ends whatever they left before it, and the check counts anything at all in a directory of
+# its own, a file whose name they lengthened included.
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
 for _ in $(seq 30); do [[ "$("${E[@]}" container inspect --format '{{.State.Running}}' "$(cat "$T/launcher/runs/$r/cid")" 2>/dev/null)" == false ]] && break; sleep 1; done
 mkdir "$T/pane-shell"; sleep 2
 hc pane send-keys "$p" Enter >/dev/null 2>&1; sleep 1
-hc pane send-text "$p" "true; touch $T/pane-shell/typed #" >/dev/null 2>&1 && hc pane send-keys "$p" Enter >/dev/null 2>&1
+hc pane send-text "$p" "touch $T/pane-shell/typed" >/dev/null 2>&1 && hc pane send-keys "$p" Enter >/dev/null 2>&1
 sleep 2
 same "after the attempt ends, no shell reads its pane: a command typed there creates nothing" 0 \
   "$(find "$T/pane-shell" -mindepth 1 | wc -l)"
