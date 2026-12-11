@@ -67,6 +67,9 @@ permissions:
   contents: read
 env:
   INSTANCE_TYPE: m7i.2xlarge       # P1a's instance type (#385); a change is a profile change
+  # the host image: the current Ubuntu 24.04 amd64 image, read from AWS's public SSM parameter at launch and
+  # recorded in the bundle (the live-probe role may read /aws/service/* parameters)
+  PROBE_AMI_PARAMETER: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
   HOURLY_RATE_USD: '0.4032'        # its on-demand hourly rate, for the budget job; a change is a profile change
   LIVE_LAUNCHER: ''                # path in this tree of the Q12 launcher (#221); empty refuses q12
   LIVE_PROBE: ''                   # path in this tree of the Q13 probe (#229); empty refuses q13
@@ -168,14 +171,12 @@ jobs:
           ISSUE: ${{ inputs.issue }}
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
-          PROBE_AMI: ${{ vars.PROBE_AMI }}
-          PROBE_SUBNET: ${{ vars.PROBE_SUBNET }}
           PROBE_SECURITY_GROUP: ${{ vars.PROBE_SECURITY_GROUP }}
           HERDR_SOCKET: ${{ vars.HERDR_SOCKET }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           R2_PARENT_ACCESS_KEY_ID: ${{ vars.R2_PARENT_ACCESS_KEY_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          R2_PARENT_TOKEN: ${{ secrets.R2_PARENT_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
           MF_ENGINE_SOCKET: ${{ vars.MF_ENGINE_SOCKET }}
@@ -188,7 +189,7 @@ jobs:
           MF_CLAUDE_MODEL: ${{ vars.MF_CLAUDE_MODEL }}
           MF_CLAUDE_EFFORT: ${{ vars.MF_CLAUDE_EFFORT }}
           MF_CLAUDE_ACCOUNT_REF: ${{ vars.MF_CLAUDE_ACCOUNT_REF }}
-          MF_CRED_R2: CLOUDFLARE_API_TOKEN
+          MF_CRED_R2: R2_PARENT_TOKEN
           MF_CRED_CODEX: CODEX_AUTH_JSON
           MF_CRED_CLAUDE: CLAUDE_CODE_OAUTH_TOKEN
         run: bash scripts/live/run-live.sh --probe "$PROBE" --hours "$HOURS" --issue "$ISSUE" --work "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/bundle/run"

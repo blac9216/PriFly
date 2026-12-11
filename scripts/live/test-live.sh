@@ -147,7 +147,7 @@ iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S+00:00; }
 inst() {  # id, launch epoch, state, tags json
   jq -nc --arg id "$1" --arg t "$(iso "$2")" --arg s "$3" --argjson tags "$4" '{InstanceId: $id, LaunchTime: $t, State: {Name: $s}, Tags: $tags}'
 }
-tg() { jq -nc --arg r "$1" --arg h "$2" '[{Key: "prifly-probe-run", Value: $r}] + (if $h == "-" then [] else [{Key: "prifly-max-hours", Value: $h}] end)'; }
+tg() { jq -nc --arg v "$1$([[ $2 == - ]] || echo ":$2")" '[{Key: "prifly-probe", Value: $v}]'; }
 {
   echo '{"Reservations":[{"Instances":['
   inst i-aged $((now - 4 * 3600)) running "$(tg 1 4)"; echo ,
@@ -163,11 +163,11 @@ tg() { jq -nc --arg r "$1" --arg h "$2" '[{Key: "prifly-probe-run", Value: $r}] 
   jq -nc --arg id i-frac --argjson tags "$(tg 9 1)" '{InstanceId: $id, LaunchTime: "2027-01-15T06:00:00.000Z", State: {Name: "running"}, Tags: $tags}'
   echo ']}]}'
 } >"$work/instances.json"
-rule() { jq -nc --arg id "$1" --argjson e "$2" --arg x "$3" '{SecurityGroupRuleId: $id, IsEgress: $e, Tags: (if $x == "-" then [] else [{Key: "prifly-expires", Value: $x}] end)}'; }
-jq -n "{SecurityGroupRules: [$(rule sgr-old false $now),$(rule sgr-new false $((now + 1))),$(rule sgr-untagged false -),$(rule sgr-bad false 1e9),$(rule sgr-egress true -)]}" >"$work/rules.json"
+rule() { jq -nc --arg id "$1" --argjson e "$2" --arg x "$3" '{SecurityGroupRuleId: $id, IsEgress: $e} + (if $x == "-" then {} elif ($x | startswith("=")) then {Description: $x[1:]} else {Description: "prifly-run-9-expires-\($x)"} end)'; }
+jq -n "{SecurityGroupRules: [$(rule sgr-old false $now),$(rule sgr-new false $((now + 1))),$(rule sgr-untagged false -),$(rule sgr-bad false 1e9),$(rule sgr-other false "=ssh admin"),$(rule sgr-egress true -)]}" >"$work/rules.json"
 bash "$LIVE/reap.sh" --instances "$work/instances.json" --rules "$work/rules.json" --now "$now" >"$work/out" 2>&1; rc=$?
-same "reap: exactly the aged, untagged, unreadable and stopped hosts, and the stale ingress rules" \
-  "0 instance i-aged|instance i-notag|instance i-zero|instance i-big|instance i-stopped|instance i-frac|rule sgr-old|rule sgr-untagged|rule sgr-bad" \
+same "reap: exactly the aged, unreadably tagged and stopped hosts, and every ingress rule not live" \
+  "0 instance i-aged|instance i-notag|instance i-zero|instance i-big|instance i-stopped|instance i-frac|rule sgr-old|rule sgr-untagged|rule sgr-bad|rule sgr-other" \
   "$rc $(paste -sd'|' "$work/out")"
 
 # --- bundle.sh ---
@@ -191,14 +191,14 @@ mf=(MF_HOST_RESERVATION_REF=p1a:i-0abc:run-9 MF_HOST_REF=aws-ec2:i-0abc MF_ENGIN
   MF_WORKSPACE_ROOT=/home/ubuntu/prifly/work MF_BUCKET_REF=r2-bucket:prifly MF_PREFIX=prifly-221-9/
   MF_BOOTSTRAP_IDENTITY_REF=bootstrap:owner MF_CODEX_MODEL=model:a MF_CODEX_EFFORT=effort:high
   MF_CODEX_ACCOUNT_REF=account:codex MF_CLAUDE_MODEL=model:b MF_CLAUDE_EFFORT=effort:high
-  MF_CLAUDE_ACCOUNT_REF=account:claude MF_CRED_R2=CLOUDFLARE_API_TOKEN MF_CRED_CODEX=CODEX_AUTH_JSON
+  MF_CLAUDE_ACCOUNT_REF=account:claude MF_CRED_R2=R2_PARENT_TOKEN MF_CRED_CODEX=CODEX_AUTH_JSON
   MF_CRED_CLAUDE=CLAUDE_CODE_OAUTH_TOKEN MF_AUTHORIZATION_REF=https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065)
 M() { set +e; env "${mf[@]}" "$@" bash "$LIVE/manifest.sh" --out "$work/m.json" >"$work/out" 2>&1; rc=$?; set -e; }
 M
 check "manifest: every reference named passes preflight" 0 "$rc" "VERDICT: every reference named; operator attestation and live checks remain UNKNOWN" "$work/out"
 same "manifest: harness versions are the schema's constants" "0.154.0 2.1.268" \
   "$(jq -r '[.subscription_tuples[] | {(.harness): .harness_version}] | add | "\(.["codex-cli"]) \(.["claude-code"])"' "$work/m.json")"
-same "manifest: credential refs name environment secrets" "github-environment-secret:CLOUDFLARE_API_TOKEN" "$(jq -r '.credential_refs.r2 | "\(.mechanism):\(.ref)"' "$work/m.json")"
+same "manifest: credential refs name environment secrets" "github-environment-secret:R2_PARENT_TOKEN" "$(jq -r '.credential_refs.r2 | "\(.mechanism):\(.ref)"' "$work/m.json")"
 for c in MF_HOST_RESERVATION_REF:10 MF_CRED_CLAUDE:11 MF_AUTHORIZATION_REF:12 MF_PREFIX:13 MF_CODEX_MODEL:13; do
   M "${c%%:*}="
   check "manifest: an empty ${c%%:*} holds (exit ${c#*:})" "${c#*:}" "$rc" "VERDICT: held; no probe may run until every missing input is named" "$work/out"

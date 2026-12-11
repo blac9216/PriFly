@@ -3,8 +3,9 @@
 # environment, which has no required reviewer, with the delete-only probe-reaper role assumed through OIDC.
 # Usage:
 #   teardown.sh --run RUN_ID
-#       terminates every instance tagged prifly-probe-run=RUN_ID, revokes the probe group's ingress rules with
-#       that tag, waits for the instances to terminate, and fails unless none of them is left in any other state
+#       terminates every instance whose prifly-probe tag is RUN_ID:HOURS, revokes the probe group's ingress
+#       rules described prifly-run-RUN_ID-expires-EPOCH, waits for the instances to terminate, and fails
+#       unless none of them is left in any other state
 #   teardown.sh --reap [--dry-run]
 #       lists the probe hosts and ingress rules reap.sh selects (aged or unreadable tags), and removes them
 #       unless --dry-run
@@ -26,14 +27,13 @@ bash "$HERE/oidc.sh" --token-file "$AWS_WEB_IDENTITY_TOKEN_FILE"
 live='Name=instance-state-name,Values=pending,running,stopping,stopped'
 
 if [[ "$MODE" == run ]]; then
-  mapfile -t ids < <(aws ec2 describe-instances --filters "Name=tag:prifly-probe-run,Values=$RUN" "$live" \
+  mapfile -t ids < <(aws ec2 describe-instances --filters "Name=tag:prifly-probe,Values=$RUN:*" "$live" \
     --query 'Reservations[].Instances[].InstanceId' --output text | tr '\t' '\n' | grep . || true)
-  # shellcheck disable=SC2016  # the backticks are a JMESPath literal
-  mapfile -t rules < <(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$PROBE_SECURITY_GROUP" \
-    "Name=tag:prifly-probe-run,Values=$RUN" --query 'SecurityGroupRules[?IsEgress==`false`].SecurityGroupRuleId' \
-    --output text | tr '\t' '\n' | grep . || true)
+  aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$PROBE_SECURITY_GROUP" --output json >"$work/rules.json"
+  mapfile -t rules < <(jq -r --arg p "prifly-run-$RUN-expires-" '.SecurityGroupRules[]
+    | select(.IsEgress == false and ((.Description // "") | startswith($p))) | .SecurityGroupRuleId' "$work/rules.json")
 else
-  aws ec2 describe-instances --filters Name=tag-key,Values=prifly-probe-run "$live" --output json >"$work/instances.json"
+  aws ec2 describe-instances --filters Name=tag-key,Values=prifly-probe "$live" --output json >"$work/instances.json"
   aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$PROBE_SECURITY_GROUP" --output json >"$work/rules.json"
   bash "$HERE/reap.sh" --instances "$work/instances.json" --rules "$work/rules.json" --now "$(date +%s)" >"$work/reap"
   mapfile -t ids < <(sed -n 's/^instance //p' "$work/reap")
@@ -50,7 +50,7 @@ if ((${#ids[@]})); then
 fi
 if [[ "$MODE" == run ]]; then
   bash "$HERE/oidc.sh" --token-file "$AWS_WEB_IDENTITY_TOKEN_FILE"
-  left="$(aws ec2 describe-instances --filters "Name=tag:prifly-probe-run,Values=$RUN" \
+  left="$(aws ec2 describe-instances --filters "Name=tag:prifly-probe,Values=$RUN:*" \
     'Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped' \
     --query 'length(Reservations[].Instances[])' --output text)"
   [[ "$left" == 0 ]] || { echo "teardown: $left instance(s) tagged with run $RUN are not terminated"; exit 1; }

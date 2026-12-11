@@ -3,7 +3,7 @@
 # the live-probe environment. Order: refuse unless the probe's launcher (#221) or probe (#229) is in this tree;
 # mint the two R2 key sets; read and check the run's ledger; assume the live-probe role through OIDC; create
 # the tagged host (a dry run first) that terminates itself at the run's hours; open port 22 to this runner's
-# own address only; send the tree, references and credentials; pre-charge the ledger; run host-run.sh; copy
+# own address only (the rule's description carries the run and its expiry); send the tree, references and credentials; pre-charge the ledger; run host-run.sh; copy
 # its results back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
 # Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
 # Environment: from live-probe.yml (pinned settings, the live-probe environment's variables and secrets).
@@ -28,7 +28,7 @@ case "$PROBE" in
 esac
 [[ -n "$EXE" && -x "$ROOT/$EXE" ]] || refuse "no $what is pinned in live-probe.yml, so no host is created"
 [[ "$HOURS" =~ ^[1-4]$ && "$ISSUE" =~ ^[1-9][0-9]*$ ]] || refuse "hours and issue"
-for v in AWS_REGION AWS_ROLE_ARN PROBE_AMI PROBE_SUBNET PROBE_SECURITY_GROUP INSTANCE_TYPE STEP_DEADLINE_MS; do
+for v in AWS_REGION AWS_ROLE_ARN PROBE_AMI_PARAMETER PROBE_SECURITY_GROUP INSTANCE_TYPE STEP_DEADLINE_MS; do
   [[ -n "${!v:-}" ]] || refuse "$v is not set"
 done
 A=$((4 * STEP_DEADLINE_MS / 1000 + 2))
@@ -54,7 +54,10 @@ aws sts get-caller-identity --query Arn --output text
 
 step "create the host"
 ssh-keygen -q -t ed25519 -N '' -C "prifly-run-$RUN" -f "$WORK/ssh-key"
-root_dev="$(aws ec2 describe-images --image-ids "$PROBE_AMI" --query 'Images[0].RootDeviceName' --output text)"
+ami="$(aws ssm get-parameters --names "$PROBE_AMI_PARAMETER" --query 'Parameters[0].Value' --output text)"
+[[ "$ami" =~ ^ami-[0-9a-f]+$ ]] || refuse "the image parameter $PROBE_AMI_PARAMETER did not resolve"
+echo "image: $ami"
+root_dev="$(aws ec2 describe-images --image-ids "$ami" --query 'Images[0].RootDeviceName' --output text)"
 cat >"$WORK/user-data.sh" <<UD
 #!/bin/bash
 shutdown -h +$((HOURS * 60))
@@ -62,13 +65,14 @@ install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.ssh
 echo '$(cat "$WORK/ssh-key.pub")' >>/home/ubuntu/.ssh/authorized_keys
 chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys && chmod 600 /home/ubuntu/.ssh/authorized_keys
 UD
-tags="{Key=prifly-probe-run,Value=$RUN},{Key=prifly-max-hours,Value=$HOURS},{Key=prifly-issue,Value=$ISSUE}"
-launch=(ec2 run-instances --image-id "$PROBE_AMI" --instance-type "$INSTANCE_TYPE" --count 1
-  --network-interfaces "DeviceIndex=0,SubnetId=$PROBE_SUBNET,Groups=$PROBE_SECURITY_GROUP,AssociatePublicIpAddress=true"
+# One tag: the roles' policies condition launch and termination on the key prifly-probe, so the run id and
+# its hours share its value. The default VPC's default subnet gives the host a public address.
+launch=(ec2 run-instances --image-id "$ami" --instance-type "$INSTANCE_TYPE" --count 1
+  --security-group-ids "$PROBE_SECURITY_GROUP"
   --instance-initiated-shutdown-behavior terminate --metadata-options HttpTokens=required
   --block-device-mappings "DeviceName=$root_dev,Ebs={VolumeSize=80,VolumeType=gp3,DeleteOnTermination=true}"
   --user-data "file://$WORK/user-data.sh"
-  --tag-specifications "ResourceType=instance,Tags=[$tags]" "ResourceType=volume,Tags=[$tags]")
+  --tag-specifications "ResourceType=instance,Tags=[{Key=prifly-probe,Value=$RUN:$HOURS}]")
 set +e; aws "${launch[@]}" --dry-run 2>"$WORK/dry-run.err"; set -e
 grep -q DryRunOperation "$WORK/dry-run.err" || { cat "$WORK/dry-run.err"; refuse "the run-instances dry run did not answer DryRunOperation"; }
 iid="$(aws "${launch[@]}" --query 'Instances[0].InstanceId' --output text)"
@@ -81,8 +85,7 @@ me="$(curl -fsS --proto '=https' https://checkip.amazonaws.com | tr -d '[:space:
 [[ "$me" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "FAILED: this runner's egress address" >&3; exit 1; }
 bash "$HERE/oidc.sh" --token-file "$AWS_WEB_IDENTITY_TOKEN_FILE" >&3
 aws ec2 authorize-security-group-ingress --group-id "$PROBE_SECURITY_GROUP" \
-  --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$me/32,Description=prifly-run-$RUN}]" \
-  --tag-specifications "ResourceType=security-group-rule,Tags=[{Key=prifly-probe-run,Value=$RUN},{Key=prifly-expires,Value=$(($(date +%s) + HOURS * 3600))}]"
+  --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$me/32,Description=prifly-run-$RUN-expires-$(($(date +%s) + HOURS * 3600))}]"
 
 step "send the tree, references and credentials"
 S=(-i "$WORK/ssh-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORK/known_hosts"

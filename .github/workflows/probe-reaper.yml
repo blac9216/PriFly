@@ -6,9 +6,10 @@
 # Dispositions:
 # - Runs in the probe-reaper environment (no reviewer, deploys from main only) with the delete-only
 #   probe-reaper role, assumed through OIDC (scripts/live/oidc.sh); no stored key.
-# - scripts/live/reap.sh selects every host tagged prifly-probe-run whose launch time plus its
-#   prifly-max-hours has passed (or whose tag is unreadable), and every ingress rule on the probe group whose
-#   prifly-expires has passed (or is missing). A dispatch defaults to a dry run, which only lists them.
+# - scripts/live/reap.sh selects every host tagged prifly-probe (RUN_ID:HOURS) whose launch time plus its
+#   hours has passed (or whose tag value is unreadable), and every ingress rule on the probe group whose
+#   description's expiry has passed (or whose description is not prifly-run-RUN_ID-expires-EPOCH). A
+#   dispatch defaults to a dry run, which only lists them.
 # - Outside every CI agreement control: scripts/docs/check-ci-agreement.sh reads only go-checks.yml and
 #   docs-checks.yml.
 name: probe-reaper
