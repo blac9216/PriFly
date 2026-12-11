@@ -434,17 +434,16 @@ RW="${RW:-$HERE/../../.github/workflows/probe-reaper.yml}"  # RW may name a scra
 jobkeys() {  # file, job -> the job's own keys (four spaces in), comments dropped, one per line
   awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} in_j && /^    [a-z-]+:/' "$1" | sed 's/^ *//'
 }
-jobruns() {  # file, job -> each run: of the job, a block scalar's lines joined with |
+jobruns() {  # file, job -> each run: of the job as written, a block scalar's lines below it two spaces in
   awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} !in_j {next}
-    b && /^          / {sub(/^          /, ""); s = s "|" $0; next} b {print s; b = 0}
-    /^        run: \|$/ {b = 1; s = "run: |"; next} /^        run: / {sub(/^ */, ""); print}
-    END {if (b) print s}' "$1"
+    b && /^          / {sub(/^          /, "  "); print; next} {b = 0}
+    /^        run: / {sub(/^ */, ""); print; b = ($0 == "run: |")}' "$1"
 }
 same "teardown job: the probe-reaper environment, after run, always, for the two paid probes" \
   "needs: run|if: always() && (inputs.probe == 'q12' || inputs.probe == 'q13')|environment: probe-reaper" \
   "$(jobkeys "$WF" teardown | grep -E '^(needs|if|environment):' | paste -sd'|')"
 same "teardown job: its one run step is teardown.sh --run for this run" 'run: bash scripts/live/teardown.sh --run "$GITHUB_RUN_ID"' \
-  "$(jobruns "$WF" teardown | paste -sd'#')"
+  "$(jobruns "$WF" teardown)"
 same "probe-reaper.yml: the reap job names the probe-reaper environment" "environment: probe-reaper" \
   "$(jobkeys "$RW" reap | grep -E '^environment:' | paste -sd'|')"
 # The on: block's own lines: a schedule of one hourly cron, and a dispatch.
@@ -453,13 +452,16 @@ same "probe-reaper.yml: on: an hourly schedule and a dispatch" "schedule:|- cron
 same "probe-reaper.yml: only a dispatch can ask for a dry run" \
   "DRY_RUN: \${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}" \
   "$(grep -E '^ *DRY_RUN:' "$RW" | sed 's/^ *//' | paste -sd'|')"
-# The reap step's script, run with a stand-in teardown.sh that prints its arguments: a schedule's DRY_RUN
-# (false) reaps, a dispatch's dry run (true) only lists.
+# The reap job's one run step, run with a stand-in teardown.sh that prints its arguments: a schedule's DRY_RUN
+# (false) reaps, a dispatch's dry run (true) only lists, and the step summary gets the same line.
+same "probe-reaper.yml: the reap job has one run step, a block" "run: |" "$(jobruns "$RW" reap | grep -v '^  ' | paste -sd'#')"
 mkdir -p "$work/rp/scripts/live"; printf 'echo "teardown.sh $*"\n' >"$work/rp/scripts/live/teardown.sh"
-jobruns "$RW" reap | grep '^run: |' | sed 's/^run: |//' | tr '|' '\n' >"$work/rp/step.sh"
+jobruns "$RW" reap | sed -n 's/^  //p' >"$work/rp/step.sh"
 for d in false:--reap true:"--reap --dry-run"; do
-  set +e; (cd "$work/rp" && DRY_RUN="${d%%:*}" GITHUB_STEP_SUMMARY="$work/rp/summary" bash step.sh) >"$work/out" 2>&1; rc=$?; set -e
-  same "probe-reaper.yml: DRY_RUN=${d%%:*} runs teardown.sh ${d#*:}" "0 teardown.sh ${d#*:}" "$rc $(paste -sd'|' "$work/out")"
+  rm -f "$work/rp/summary"
+  set +e; (cd "$work/rp" && DRY_RUN="${d%%:*}" GITHUB_STEP_SUMMARY="$work/rp/summary" timeout 20 bash step.sh </dev/null) >"$work/out" 2>&1; rc=$?; set -e
+  same "probe-reaper.yml: DRY_RUN=${d%%:*} runs teardown.sh ${d#*:}" "0 teardown.sh ${d#*:}|teardown.sh ${d#*:}" \
+    "$rc $(paste -sd'|' "$work/out")|$(cat "$work/rp/summary" 2>/dev/null)"
 done
 same "run-live: the host is launched to terminate, not stop, when it shuts itself down" "--instance-initiated-shutdown-behavior terminate" \
   "$(awk '/^ *#/ {next} /^launch=\(/ {l = 1} l {print} l && /\)$/ {l = 0}' "$LIVE/run-live.sh" | grep -oE -- '--instance-initiated-shutdown-behavior +[^ ]+' | paste -sd'|')"
