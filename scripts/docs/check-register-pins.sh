@@ -189,13 +189,13 @@ agree("Litestream", "archive SHA-256",
       valid("Litestream", "the Litestream row", "archive SHA-256", arch and arch[1], HEX64),
       shell_pin(LS, ls_t, "SHA256", HEX64), f"{LS} SHA256")
 PROBE_DIR = os.path.dirname(PROBE)
-GO_DECL_BEFORE = re.compile(r"\b(var|const|func|type)\s+$")
 GO_DECL_AFTER = re.compile(r"\s*((,\s*[\w.]+\s*)*(:=|[-+*/%&|^]?=(?!=))|[A-Za-z_\[*])")
 def go_shadows(name):
     """Refuse, in every non-test .go file of the probe package, any use of name other than its one
-    definition line in main.go that declares or assigns it: after var, const, func or type, or before an
-    assignment (alone or as the first of a comma-separated list of names, as in name, _ :=) or a type.
-    Full-line // comments are not read."""
+    definition line in main.go that declares or assigns it: the name followed by an assignment (alone or
+    as the first of a comma-separated list of names, as in name, _ :=) or by a type, which is how every
+    var, const, parameter, result, receiver and type-parameter declaration spells it. Full-line //
+    comments are not read."""
     for gp in sorted(glob.glob(os.path.join(root, PROBE_DIR, "*.go"))):
         if gp.endswith("_test.go"):
             continue
@@ -208,7 +208,7 @@ def go_shadows(name):
             if grel == PROBE and re.fullmatch(r'\s*(const\s+)?' + name + r'\s*=\s*"[^"]*"\s*', l):
                 continue
             for m in re.finditer(r"\b" + name + r"\b", l):
-                if GO_DECL_BEFORE.search(l[:m.start()]) or GO_DECL_AFTER.match(l[m.end():]):
+                if GO_DECL_AFTER.match(l[m.end():]):
                     fail(f"{grel}:{n}: declares or assigns {name} outside its one definition: '{l.strip()}'")
 def go_const(name, rx):
     if probe_t is None:
