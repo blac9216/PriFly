@@ -428,6 +428,18 @@ func within(cond func() bool) bool {
 	return cond()
 }
 
+// recv waits up to ten seconds for a status, so a mutant that holds a request fails the test instead of hanging it.
+func recv(t *testing.T, ch chan int) int {
+	t.Helper()
+	select {
+	case code := <-ch:
+		return code
+	case <-time.After(10 * time.Second):
+		t.Fatal("a request did not return")
+		return 0
+	}
+}
+
 // readFlag is a request body that records whether anything read it.
 type readFlag struct {
 	r    io.Reader
@@ -484,7 +496,7 @@ func TestGatewayHoldsAtMostTwoWritesInFlight(t *testing.T) {
 	u.release <- struct{}{}
 	u.release <- struct{}{}
 	for i := range done {
-		if code := <-done[i]; code != 200 {
+		if code := recv(t, done[i]); code != 200 {
 			t.Errorf("PUT %d: status %d", i, code)
 		}
 	}
@@ -550,7 +562,7 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 		u.release <- struct{}{}
 	}
 	for range 2 {
-		if code := <-held; code != 200 {
+		if code := recv(t, held); code != 200 {
 			t.Errorf("held PUT: status %d", code)
 		}
 	}
