@@ -14,7 +14,9 @@ func runBundle(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "prifly: want bundle inspect <bundle-dir> (got %s)\n\n%s", quoteArgs(args), usage)
 		return 2
 	}
-	diags, manifestSHA256 := bundle.Inspect(args[1])
+	// No trust profile source exists yet, so every external producer/reviewer
+	// binding is refused as untrusted.
+	diags, manifestSHA256 := bundle.Inspect(args[1], nil)
 	for _, d := range diags {
 		fmt.Fprintln(stdout, d)
 	}
