@@ -12,7 +12,9 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/prifly-early-preflight-tests.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
 # name|exit|line|python statement mutating the complete example manifest m; it may also set
-# raw (manifest text), args (extra preflight arguments) and leak (text output must not contain)
+# raw (manifest text), args (extra preflight arguments), leak (text output must not contain)
+# and stack (a soft stack limit in KiB for preflight, set with ulimit -Ss; a case whose limit
+# cannot be set exits 99 and fails)
 CASES=$(cat <<'EOF'
 complete example|0|VERDICT: every reference named|pass
 host reservation absent|10|HOLD: host_reservation_ref missing|del m['host_reservation_ref']
@@ -76,7 +78,7 @@ value under secret-shaped key|4|INVALID: credential_refs.r2.<redacted-key>.inner
 harness null with wrong version|4|INVALID: subscription_tuples: no entry matches {"harness": {"const": "codex-cli"}|m['subscription_tuples'][0]['harness'] = None; m['subscription_tuples'][0]['harness_version'] = '9.9.9'
 newline key forges no verdict|4|INVALID: x\nVERDICT: every reference named; operator attestation and live checks remain UNKNOWN\ny: field not allowed|m['x\nVERDICT: every reference named; operator attestation and live checks remain UNKNOWN\ny'] = 1
 duplicate key|4|INVALID: host_reservation_ref: duplicate key|leak = 'gh' + 'p_fake'; raw = '{"host_reservation_ref": "' + leak + '", ' + json.dumps(m)[1:]
-deep nesting|2|preflight: cannot read manifest|raw = '[' * 100000 + ']' * 100000
+deep nesting|2|while decoding a JSON array|raw = '[' * 100000 + ']' * 100000; stack = 8192
 nesting over the bound|2|nested more than 32 levels deep|raw = '[' * 33 + ']' * 33
 authorization trailing BOM|4|INVALID: test_mutation_authorization_ref: does not match|m['test_mutation_authorization_ref'] += '\ufeff'
 authorization with ECMA non-space|0|VERDICT: every reference named|m['test_mutation_authorization_ref'] += '\x1c'
@@ -130,10 +132,10 @@ run_cases() {
   local preflight="$1" schema="$2" only="${3:-}" failed=0 name want line stmt got
   while IFS='|' read -r name want line stmt; do
     [[ -z "$only" || ",$only," == *",$name,"* ]] || continue
-    rm -f -- "$work/m.json" "$work/m.args" "$work/m.leak"
+    rm -f -- "$work/m.json" "$work/m.args" "$work/m.leak" "$work/m.stack"
     python3 - "$work/m.json" "$stmt" <<'PY' || { echo "SETUP-ERROR: $name" >&2; exit 2; }
 import json, os, sys
-W, raw, args, leak = os.path.dirname(sys.argv[1]), None, [], ''
+W, raw, args, leak, stack = os.path.dirname(sys.argv[1]), None, [], '', ''
 m = {"schema": "prifly/qualification/early-environment/v1",
      "host_reservation_ref": "reservation:example-placeholder",
      "isolated_host": {"host_ref": "host:example.invalid", "engine_socket_path": "/run/prifly-example/engine.sock",
@@ -150,10 +152,10 @@ m = {"schema": "prifly/qualification/early-environment/v1",
      "envelope": {"ref": "docs/reference/deployment-parameters.md P12a", "scope": "shared-cumulative"}}
 exec(sys.argv[2])
 open(sys.argv[1], 'w').write(raw if raw is not None else json.dumps(m))
-open(W + '/m.args', 'w').write(''.join(a + '\n' for a in args)); open(W + '/m.leak', 'w').write(leak)
+open(W + '/m.args', 'w').write(''.join(a + '\n' for a in args)); open(W + '/m.leak', 'w').write(leak); open(W + '/m.stack', 'w').write(str(stack))
 PY
     got=0; mapfile -t extra <"$work/m.args"
-    bash "$preflight" --manifest "$work/m.json" --schema "$schema" "${extra[@]}" >"$work/out" 2>&1 || got=$?
+    (s="$(cat "$work/m.stack")"; [[ -z "$s" ]] || ulimit -Ss "$s" || exit 99; exec bash "$preflight" --manifest "$work/m.json" --schema "$schema" "${extra[@]}") >"$work/out" 2>&1 || got=$?
     if [[ "$got" == "$want" ]] && grep -qF -- "$line" "$work/out" && ! { [[ -s "$work/m.leak" ]] && grep -qFf "$work/m.leak" "$work/out"; }; then
       echo "PASS: $name (exit $got; $(sha256sum "$work/m.json" | cut -c1-12))"
     else
