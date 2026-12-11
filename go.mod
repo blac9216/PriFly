@@ -1,6 +1,6 @@
 module github.com/blac9216/PriFly
 
-go 1.27.1
+go 1.27.5
 
 require (
 	filippo.io/age v1.3.2
