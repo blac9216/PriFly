@@ -3,11 +3,16 @@
 # the input versions of HerdR, Codex CLI and Claude Code into DIR, records each version and digest, their
 # --help output, the container engine's argv and API version, and the cgroup mode. No harness is signed in.
 # Usage: derive.sh --herdr V --codex V --claude V --out DIR
-# Sources: HerdR from its GitHub release asset herdr-linux-x86_64 at tag vV (its install page publishes no
-# checksum, so the digest recorded here is the first-seen one); Codex CLI and Claude Code from npm
-# (@openai/codex, @anthropic-ai/claude-code), recording the registry's dist.integrity and the sha256 of the
-# installed entry point. The provisional launcher argv for #221 is drafted from this record; this job does
-# not invent one. Output: DIR/versions.json and DIR/help/, DIR/engine.txt, DIR/cgroup.txt.
+# Sources: HerdR from its GitHub release asset herdr-linux-x86_64 at tag vV. herdr.dev/latest.json, the
+# manifest HerdR's install script and `herdr update` read, publishes a SHA-256 per asset for the current
+# release and, under its releases object, for some earlier ones (0.8.0, 0.8.2 and 0.9.0 to 0.9.5 on
+# 2026-12-11), but this script does not read it: the digest recorded here is the downloaded asset's. Whoever
+# moves env.sh's HERDR_SHA256 from this record compares that digest by hand with the manifest's entry for
+# the derived version, where it has one (S70 in docs/reference/source-register.md). Codex CLI and
+# Claude Code from npm (@openai/codex, @anthropic-ai/claude-code), recording the registry's dist.integrity
+# and the sha256 of the installed entry point. The provisional launcher argv for #221 is drafted from this
+# record; this job does not invent one.
+# Output: DIR/versions.json and DIR/help/, DIR/engine.txt, DIR/cgroup.txt.
 # Exit: 0; non-zero when an install failed, or 1 when a tool does not report its input version.
 set -euo pipefail
 [[ $# -eq 8 && "$1 $3 $5 $7" == "--herdr --codex --claude --out" ]] ||
