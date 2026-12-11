@@ -325,7 +325,7 @@ mf=(MF_HOST_RESERVATION_REF=p1a:i-0abc:run-9 MF_HOST_REF=aws-ec2:i-0abc MF_ENGIN
 M() { set +e; env "${mf[@]}" "$@" bash "$LIVE/manifest.sh" --out "$work/m.json" >"$work/out" 2>&1; rc=$?; set -e; }
 M
 check "manifest: every reference named passes preflight" 0 "$rc" "VERDICT: every reference named; operator attestation and live checks remain UNKNOWN" "$work/out"
-same "manifest: harness versions are the schema's constants" "0.154.0 2.1.268" \
+same "manifest: harness versions are the schema's constants" "0.177.0 2.1.341" \
   "$(jq -r '[.subscription_tuples[] | {(.harness): .harness_version}] | add | "\(.["codex-cli"]) \(.["claude-code"])"' "$work/m.json")"
 same "manifest: credential refs name environment secrets" "github-environment-secret:R2_PARENT_TOKEN" "$(jq -r '.credential_refs.r2 | "\(.mechanism):\(.ref)"' "$work/m.json")"
 for c in MF_HOST_RESERVATION_REF:10 MF_CRED_CLAUDE:11 MF_AUTHORIZATION_REF:12 MF_PREFIX:13 MF_CODEX_MODEL:13; do

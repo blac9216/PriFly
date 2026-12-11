@@ -1,0 +1,5 @@
+{
+  "name": "prifly-q12-attempt-codex-cli",
+  "private": true,
+  "dependencies": {"@openai/codex": "0.177.0"}
+}

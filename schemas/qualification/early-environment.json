@@ -35,8 +35,8 @@
       "maxItems": 2,
       "items": {"$ref": "#/$defs/tuple"},
       "allOf": [
-        {"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "codex-cli"}, "harness_version": {"const": "0.154.0"}}}},
-        {"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "claude-code"}, "harness_version": {"const": "2.1.268"}}}}
+        {"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "codex-cli"}, "harness_version": {"const": "0.177.0"}}}},
+        {"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "claude-code"}, "harness_version": {"const": "2.1.341"}}}}
       ]
     },
     "credential_refs": {

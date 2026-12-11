@@ -187,7 +187,7 @@ for ms in 0300 3e2 1000000 "" "$ARABIC300"; do
 done
 check "refusals never called the launcher" 0 "$(find "$work"/held-manifest "$work"/work-* "$work"/observe-ms-* "$work"/step-deadline-ms-* -name calls | wc -l)" "" /dev/null
 probe "dry-run procedure" ok 300 0 "STEP observe sentinel for 300ms after stop" "pass" --dry-run
-check "dry-run lists both candidates without calling the launcher" "0 2" "$(find "$work/dry-run-procedure" -name calls | wc -l) $(grep -c '^STEP launch \(codex-cli 0.154.0\|claude-code 2.1.268\) ' "$work/dry-run-procedure/out")" "" /dev/null
+check "dry-run lists both candidates without calling the launcher" "0 2" "$(find "$work/dry-run-procedure" -name calls | wc -l) $(grep -c '^STEP launch \(codex-cli 0.177.0\|claude-code 2.1.341\) ' "$work/dry-run-procedure/out")" "" /dev/null
 settle
 echo "failures: $fails"
 ((fails == 0))

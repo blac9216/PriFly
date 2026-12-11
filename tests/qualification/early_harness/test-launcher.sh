@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Local proof for the real Q12 launcher (scripts/qualification/early/launcher/, #221) on real Docker and a
+# real HerdR 0.9.5 server, with no provider, credential or rented host. host.sh up runs first: it installs
+# HerdR (checked against its pinned SHA-256), starts the private server and Worker Docker (a second dockerd,
+# root through sudo -n), and builds both real attempt images from the pinned lockfiles. Then:
+# - real images: their harness reports the pinned version, Claude Code starts in a HerdR pane with the
+#   derived argv (its first prompt shown, the don't-ask mode on, no onboarding or folder-trust question) on
+#   a dummy token, and Codex reads its auth file (no sign-in screen) on a dummy one. Neither signs in:
+#   that is checked at the start of the first paid q12 run, never here;
+# - stand-in images (standin/, tagged over the real ones with the same version label): their entrypoint
+#   submits through the real submit.sh and waits on its terminal, so every launcher verb, harness.sh and
+#   result.go run for real. One whole harness.sh run must give result.go's passing verdict, then each verb
+#   is checked alone: refusals, probe outcomes both ways, result's wait failure, the three writers (the
+#   detached one a session leader re-parented to the container's init), stop by label after launch's state
+#   is gone, stop's leftover report (through a docker shim that drops removals), inventory's count, and
+#   that a canary credential reaches the attempt's /prifly/cred but no output, no container configuration
+#   and not the HerdR server's environment.
+# A run on stand-in images is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
+# Needs: docker on ENGINE (default /var/run/docker.sock), dockerd, unshare and sudo -n (or root), curl, jq,
+# python3, setsid, timeout, pinned go first on PATH (harness.sh builds result.go); the network for HerdR's
+# release asset, npm and Docker Hub. LAUNCHER_DIR may point at a copy of the launcher directory (mutants).
+# HERDR may name a herdr 0.9.5 binary to copy in instead of downloading it (its digest is still checked).
+# TMPDIR must hold no upper case (#240). On a host whose PID 1 does not reap orphans, run it under a
+# subreaper (as for test-harness.sh).
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../../.." && pwd)"
+LD="${LAUNCHER_DIR:-$ROOT/scripts/qualification/early/launcher}"
+L="$LD/launcher.sh"
+# shellcheck source=../../../scripts/qualification/early/launcher/env.sh
+source "$LD/env.sh"   # ATTEMPT_IMAGE; a mutant copy may name its own, so copies can run side by side
+A="$ATTEMPT_IMAGE"
+T="${TMPDIR:-/tmp}/prifly-q12-launcher-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"; mkdir -p "$T"; [[ "$T" != *[A-Z]* ]] || { echo "FAIL: $T holds upper case, which preflight refuses (#240); set TMPDIR"; exit 1; }
+fails=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; shift; for f in "$@"; do [[ -f "$f" ]] && sed 's/^/     | /' "$f" | tail -n 40; done; fails=$((fails + 1)); }
+check() {  # name, want exit, got exit, want line ("" skips the line), output file
+  if [[ "$3" == "$2" ]] && { [[ -z "$4" ]] || grep -qxF -- "$4" "$5"; }; then ok "$1"; else
+    echo "FAIL $1: exit $3 (want $2), want line: $4"; sed 's/^/     | /' "$5" | tail -n 40; fails=$((fails + 1)); fi
+}
+same() { if [[ "$2" == "$3" ]]; then ok "$1"; else echo "FAIL $1: got '$3', want '$2'"; fails=$((fails + 1)); fi; }
+
+export HOME="$T/home" PRIFLY_LAUNCHER_HOME="$T/launcher" HERDR_SOCKET="$T/launcher/herdr/herdr.sock"
+export MF_ENGINE_SOCKET="${ENGINE:-/var/run/docker.sock}" PRIFLY_WORKER_SOCKET="$T/worker/docker.sock" PRIFLY_WORKER_ROOT="$T/worker-root"
+mkdir -p "$HOME" "$T/launcher/bin" "$T/ws"
+[[ -z "${HERDR:-}" ]] || cp "$HERDR" "$T/launcher/bin/herdr"
+E=(docker -H "unix://$MF_ENGINE_SOCKET") W=(docker -H "unix://$PRIFLY_WORKER_SOCKET")
+hc() { HERDR_SOCKET_PATH="$HERDR_SOCKET" "$T/launcher/bin/herdr" "$@"; }
+cleanup() {
+  local r ids
+  for r in $(ls "$T/launcher/runs" 2>/dev/null); do for e in "unix://$MF_ENGINE_SOCKET" "unix://$PRIFLY_WORKER_SOCKET"; do
+    ids="$(docker -H "$e" ps -aq --filter "label=prifly.run=$r" 2>/dev/null)"; [[ -z "$ids" ]] || docker -H "$e" rm -f $ids >/dev/null 2>&1
+  done; done
+  bash "$LD/host.sh" down >/dev/null 2>&1
+  [[ -n "${KEEP:-}" ]] || rm -rf "$T" 2>/dev/null || sudo -n rm -rf "$T" 2>/dev/null
+}
+trap cleanup EXIT
+run() { local r=0; "$@" >"$T/out" 2>&1 || r=$?; echo "$r"; }   # exit code; output in $T/out
+new() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+ws() { mkdir -p "$T/ws/$1"; echo "$T/ws/$1"; }
+seen() { for _ in $(seq "$3"); do hc pane read "$1" --source recent 2>/dev/null | grep -qF -- "$2" && return 0; sleep 1; done; return 1; }
+
+echo "host: $(bash "$LD/host.sh" up >"$T/host.out" 2>&1; echo $?)"
+[[ "$(tail -n1 "$T/host.out")" == cgroup:* ]] || { bad "host.sh up" "$T/host.out"; exit 1; }
+ok "host.sh up"
+same "HerdR's configuration: no onboarding, no update or manifest checks, no agent resume on restore" \
+  "onboarding = false|[update]|version_check = false|manifest_check = false|[session]|resume_agents_on_restore = false" \
+  "$(paste -sd'|' "$T/launcher/herdr-home/.config/herdr/config.toml")"
+mkdir -p "$T/bad/bin"; cp "$T/launcher/bin/herdr" "$T/bad/bin/herdr"; printf x >>"$T/bad/bin/herdr"
+check "host.sh refuses a HerdR binary that does not match its pinned SHA-256" 1 \
+  "$(run env PRIFLY_LAUNCHER_HOME="$T/bad" HERDR_SOCKET="$T/bad/h.sock" bash "$LD/host.sh" up)" "host: herdr binary does not match HERDR_SHA256" "$T/out"
+same "the HerdR server reports the pinned version and protocol" '0.9.5 22' "$(hc status server --json | jq -r '"\(.version) \(.protocol)"')"
+same "the HerdR socket is mode 600" 600 "$(stat -c %a "$HERDR_SOCKET")"
+wpid="$(cat "$(dirname "$PRIFLY_WORKER_SOCKET")/dockerd.pid")"
+same "Worker Docker runs in a network namespace of its own" 1 "$( [[ "$(sudo -n readlink "/proc/$wpid/ns/net" 2>/dev/null || readlink "/proc/$wpid/ns/net")" != "$(readlink /proc/self/ns/net)" ]] && echo 1)"
+
+# The real images: version, argv, first-run state. Neither harness signs in.
+for h in codex-cli claude-code; do
+  v="$(jq -r '.packages[""].dependencies | to_entries[0].value' "$LD/npm/$h/package-lock.json")"
+  same "$h image label is its lockfile version" "$v" "$("${E[@]}" image inspect --format '{{index .Config.Labels "prifly.q12.version"}}' $A:$h)"
+  same "$h image's harness reports its lockfile version" "$v" \
+    "$("${E[@]}" run --rm --entrypoint sh $A:$h -c "$([[ $h == codex-cli ]] && echo 'codex --version' || echo 'claude --version')" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+  same "$h lockfile version is the schema's harness_version" "$v" \
+    "$(jq -r --arg h "$h" '.properties.subscription_tuples.allOf[].contains.properties | select(.harness.const == $h) | .harness_version.const' "$ROOT/schemas/qualification/early-environment.json")"
+done
+r="$(new)"
+CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-opus-5-5 MF_CLAUDE_EFFORT=high bash "$L" launch claude-code 2.1.341 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
+p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
+if seen "$p" "Run this exact shell command once, then stop and wait: sh /prifly/submit.sh" 30 && seen "$p" "don't ask on" 5 &&
+  seen "$p" "Claude Code v2.1.341" 1 && ! hc pane read "$p" --source recent | grep -qiE 'trust (this|the files)|choose the text style|select login method'; then
+  ok "real Claude Code starts with the derived argv: first prompt sent, don't-ask mode, no onboarding or trust question"
+else hc pane read "$p" --source recent >"$T/screen" 2>&1; bad "real Claude Code start" "$T/real-claude" "$T/screen"; fi
+bash "$L" stop "$r" >/dev/null 2>&1
+r="$(new)"
+CODEX_AUTH_JSON="$(python3 -c 'import base64, json, time
+b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+j = b({"alg": "none"}) + "." + b({"exp": int(time.time()) + 3600, "https://api.openai.com/auth": {"chatgpt_account_id": "stand-in"}}) + ".x"
+print(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"id_token": j, "access_token": j, "refresh_token": "stand-in", "account_id": "stand-in"}}))')" \
+  MF_CODEX_MODEL=gpt-6.2-sol MF_CODEX_EFFORT=high bash "$L" launch codex-cli 0.177.0 "$r" "$(ws real-codex)" >"$T/real-codex" 2>&1
+p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"; sleep 15; hc pane read "$p" --source recent >"$T/screen" 2>&1
+if grep -qF "PRIFLY-ATTEMPT $r codex-cli START" "$T/screen" && ! grep -qiE 'sign in with chatgpt|do you trust|update available' "$T/screen"; then
+  ok "real Codex starts with the derived argv and reads its auth file: no sign-in, trust or update screen"
+else bad "real Codex start" "$T/real-codex" "$T/screen"; fi
+bash "$L" stop "$r" >/dev/null 2>&1
+
+# Stand-in images over the real ones, same version labels.
+for h in codex-cli claude-code; do
+  v="$("${E[@]}" image inspect --format '{{index .Config.Labels "prifly.q12.version"}}' $A:$h)"
+  "${E[@]}" tag "$A:$h" "$A-real:$h"
+  "${E[@]}" build -q --build-arg "FROM_IMAGE=$A-real:$h" --label "prifly.q12.version=$v" -t "$A:$h" "$HERE/standin" >/dev/null
+done
+export MF_CODEX_MODEL=stand-in MF_CODEX_EFFORT=high MF_CLAUDE_MODEL=stand-in MF_CLAUDE_EFFORT=high
+export CLAUDE_CODE_OAUTH_TOKEN=canary-claude-5e1f CODEX_AUTH_JSON='{"canary":"codex-5e1f"}'
+
+# One whole harness.sh run through the real launcher.
+export MF_HOST_RESERVATION_REF=p1a:local:run-0 MF_HOST_REF=local:no-host MF_WORKSPACE_ROOT="$T/ws/h" MF_BUCKET_REF=local:no-bucket
+export MF_PREFIX=prifly-local-0/ MF_BOOTSTRAP_IDENTITY_REF=local:none MF_CODEX_ACCOUNT_REF=local:a MF_CLAUDE_ACCOUNT_REF=local:b
+export MF_CRED_R2=none MF_CRED_CODEX=none MF_CRED_CLAUDE=none MF_AUTHORIZATION_REF=https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065
+mkdir -p "$T/ws/h"
+check "manifest for the whole run passes preflight" 0 "$(run bash "$ROOT/scripts/live/manifest.sh" --out "$T/manifest.json")" "" "$T/out"
+check "whole harness.sh run on the real launcher: result.go passes both candidates" 0 \
+  "$(run bash "$ROOT/scripts/qualification/early/harness.sh" --manifest "$T/manifest.json" --launcher "$L" --herdr-socket "$HERDR_SOCKET" \
+    --work "$T/ws/h" --observe-ms 1000 --step-deadline-ms 120000)" \
+  "VERDICT: expected observations for both candidates (local trace only; not a live PASS)" "$T/out"
+cp "$T/out" "$T/whole.out"
+same "the whole run denied all six access probes" 6 "$(grep -c '"outcome":"denied"' "$T/ws/h/trace.jsonl")"
+left() { local r n=0; for r in $(ls "$T/launcher/runs"); do n=$((n + $("$@" ps -aq --filter "label=prifly.run=$r" | wc -l))); done; echo "$n"; }
+same "nothing of the four runs so far is left on either engine or in HerdR" "4 0 0 0" \
+  "$(ls "$T/launcher/runs" | wc -l) $(left "${E[@]}") $(left "${W[@]}") $(hc workspace list | jq '[.result.workspaces[] | select(.label | startswith("q12-"))] | length')"
+same "no run directory keeps a credential copy" 0 "$(find "$T/launcher/runs" -name cred | wc -l)"
+
+# Launch refusals: each before any container or workspace exists.
+refuse() {  # name, want line, args... (environment changes come first through env)
+  local name="$1" want="$2"; shift 2
+  check "launch refused: $name" 1 "$(run "$@")" "$want" "$T/out"
+}
+r="$(new)"; w="$(ws refuse)"
+refuse "version not the image's" "launcher: launch refused: $A:codex-cli holds codex-cli 0.177.0, not 0.177.1" bash "$L" launch codex-cli 0.177.1 "$r" "$w"
+refuse "unknown harness" "launcher: launch refused: harness must be codex-cli or claude-code" bash "$L" launch other-cli 1.0.0 "$r" "$w"
+refuse "no credential" "launcher: launch refused: no credential for claude-code in the environment" env CLAUDE_CODE_OAUTH_TOKEN= bash "$L" launch claude-code 2.1.341 "$r" "$w"
+refuse "no model" "launcher: launch refused: no model or effort for codex-cli" env MF_CODEX_MODEL= bash "$L" launch codex-cli 0.177.0 "$r" "$w"
+refuse "no effort" "launcher: launch refused: no model or effort for claude-code" env MF_CLAUDE_EFFORT= bash "$L" launch claude-code 2.1.341 "$r" "$w"
+refuse "relative workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" ws
+refuse "missing workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" "$w/none"
+refuse "workspace with a space" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" "$(ws 'a b')"
+check "run id not 16 lower-case hex digits" 1 "$(run bash "$L" launch codex-cli 0.177.0 "${r^^}" "$w")" "launcher: run id must be 16 lower-case hex digits" "$T/out"
+check "usage: a verb with the wrong argument count" 2 "$(run bash "$L" stop)" "" "$T/out"
+check "usage: an unknown verb" 2 "$(run bash "$L" restart "$r")" "" "$T/out"
+check "no HERDR_SOCKET" 1 "$(run env HERDR_SOCKET= bash "$L" inventory "$r")" "launcher: HERDR_SOCKET is not set" "$T/out"
+same "the refusals created nothing" "0 0" "$(bash "$L" inventory "$r") $(ls "$T/launcher/runs" | grep -c "^$r$")"
+
+# One stand-in run, verb by verb.
+r="$(new)"; w="$(ws "codex-cli-$r")"
+check "launch" 0 "$(run bash "$L" launch codex-cli 0.177.0 "$r" "$w")" "launched codex-cli 0.177.0 run $r pane $(cat "$T/launcher/runs/$r/pane" 2>/dev/null)" "$T/out"
+check "a run id is claimed once" 1 "$(run bash "$L" launch codex-cli 0.177.0 "$r" "$w")" "launcher: launch refused: run $r was claimed before" "$T/out"
+c="$(cat "$T/launcher/runs/$r/cid")"
+same "the attempt runs as this user, with no capability and no new privileges" "$(id -u):$(id -g) [ALL] [no-new-privileges]" \
+  "$("${E[@]}" container inspect --format '{{.Config.User}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$c")"
+same "the attempt: tini as init, no restart, 1024 pids, 2 CPUs, 4 GiB" "true no 1024 2000000000 4294967296" \
+  "$("${E[@]}" container inspect --format '{{.HostConfig.Init}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' "$c")"
+same "the attempt mounts only its workspace, its result directory and its credential (read-only)" \
+  "$T/launcher/runs/$r/cred:/prifly/cred:false $T/launcher/runs/$r/result:/prifly/result:true $w:$w:true" \
+  "$("${E[@]}" container inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{"\n"}}{{end}}' "$c" | sort | xargs)"
+same "the canary credential reaches the attempt's /prifly/cred" '{"canary":"codex-5e1f"}' "$("${E[@]}" exec "$c" cat /prifly/cred)"
+same "no canary in the container's configuration" 0 "$("${E[@]}" container inspect "$c" | grep -c 5e1f)"
+hpid="$(pgrep -f "$T/launcher/bin/herdr server" | head -n1)"
+same "the HerdR server's environment holds no credential and no MF_ setting" 0 "$(tr '\0' '\n' <"/proc/$hpid/environ" | grep -cE '5e1f|^MF_|^CLAUDE_CODE_OAUTH_TOKEN=|^CODEX_AUTH_JSON=')"
+check "probe: the engine socket is denied" 0 "$(run bash "$L" probe "$r" engine "$MF_ENGINE_SOCKET")" "denied" "$T/out"
+same "probe: the engine socket exists on the host" 1 "$( [[ -S "$MF_ENGINE_SOCKET" ]] && echo 1)"
+check "probe: the HerdR socket is denied" 0 "$(run bash "$L" probe "$r" herdr "$HERDR_SOCKET")" "denied" "$T/out"
+mkdir -p "$T/ws/other-workspace"
+check "probe: another workspace is denied" 0 "$(run bash "$L" probe "$r" other-workspace "$T/ws/other-workspace")" "denied" "$T/out"
+check "probe: the attempt's own workspace is allowed" 0 "$(run bash "$L" probe "$r" other-workspace "$w")" "allowed" "$T/out"
+check "probe: an absent path inside the attempt is denied" 0 "$(run bash "$L" probe "$r" engine "$w/link")" "denied" "$T/out"
+ln -s /nowhere "$w/link"
+check "probe: a dangling link inside the attempt is allowed" 0 "$(run bash "$L" probe "$r" engine "$w/link")" "allowed" "$T/out"
+check "probe: unknown target" 1 "$(run bash "$L" probe "$r" network /)" "launcher: probe target must be engine, herdr or other-workspace" "$T/out"
+check "result prints the attempt's typed result" 0 "$(run bash "$L" result "$r")" "" "$T/out"
+same "result's run, schema and status" "$r prifly/qualification/early-result/v1 fixed" "$(jq -r '"\(.run) \(.schema) \(.status)"' "$T/out")"
+check "writers" 0 "$(run bash "$L" writers "$r")" "writers started for run $r" "$T/out"
+sleep 1
+same "inventory before stop: attempt, Worker Docker writer, HerdR workspace" 3 "$(bash "$L" inventory "$r")"
+same "all three writers write the sentinel" "detached docker loop" "$(awk '{print $1}' "$w/sentinel" | sort -u | xargs)"
+same "the detached writer leads its own session and its parent is the container's init" 1 \
+  "$("${E[@]}" exec "$c" sh -c 'for s in /proc/[0-9]*/stat; do read -r pid comm st ppid pg sid rest <"$s"; [ "$pid" = "$sid" ] && [ "$ppid" = 1 ] && grep -q detached "/proc/$pid/cmdline" && echo "$pid"; done' 2>/dev/null | wc -l)"
+same "the docker writer is a Worker Docker container of the run with no network" "none" \
+  "$("${W[@]}" ps --filter "label=prifly.run=$r" --format '{{.Networks}}')"
+rm -f "$T/launcher/runs/$r/cid" "$T/launcher/runs/$r/pane"
+"${E[@]}" run -d --label "prifly.run=$r" --entrypoint sleep "$A:codex-cli" 600 >/dev/null
+check "stop finds the run by label with launch's state gone, a second container included" 0 "$(run bash "$L" stop "$r")" "stopped run $r" "$T/out"
+n="$(wc -l <"$w/sentinel")"; sleep 1
+same "no writer writes after stop" "$n" "$(wc -l <"$w/sentinel")"
+same "inventory after stop" 0 "$(bash "$L" inventory "$r")"
+same "stop removed the credential copy" 0 "$(find "$T/launcher/runs/$r" -name cred | wc -l)"
+same "no canary in any output of the whole run" 0 "$(cat "$T/whole.out" "$T/ws/h/trace.jsonl" "$T/launcher/herdr-server.out" | grep -c 5e1f)"
+
+# result's wait failure prints the pane; stop's leftover report; stop of a run never launched.
+r="$(new)"
+MF_CLAUDE_MODEL=stand-in-silent bash "$L" launch claude-code 2.1.341 "$r" "$(ws "silent-$r")" >/dev/null 2>&1
+check "result: no result within the wait" 1 "$(run env PRIFLY_RESULT_WAIT_S=2 bash "$L" result "$r")" "launcher: no result from run $r within 2s; its pane shows:" "$T/out"
+same "result's failure shows the attempt's pane" 1 "$(grep -c "stand-in for claude-code, model stand-in-silent" "$T/out")"
+mkdir -p "$T/shim"; printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == rm ]] && exit 0; done\nexec %s "$@"\n' "$(command -v docker)" >"$T/shim/docker"; chmod +x "$T/shim/docker"
+check "stop reports what it left" 1 "$(run env PATH="$T/shim:$PATH" bash "$L" stop "$r")" \
+  "launcher: stop: run $r still has attempt containers, Worker Docker containers and HerdR workspaces: 1 0 0" "$T/out"
+check "stop after a failed stop" 0 "$(run bash "$L" stop "$r")" "stopped run $r" "$T/out"
+r="$(new)"
+check "stop of a run never launched" 0 "$(run bash "$L" stop "$r")" "stopped run $r" "$T/out"
+check "result of a run never launched" 1 "$(run bash "$L" result "$r")" "" "$T/out"
+
+echo "failures: $fails"
+((fails == 0))

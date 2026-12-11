@@ -44,7 +44,7 @@ type event struct {
 	T, Live, ObserveMS                                                 int64
 }
 
-var candidates = []string{"codex-cli 0.154.0", "claude-code 2.1.268"}
+var candidates = []string{"codex-cli 0.177.0", "claude-code 2.1.341"}
 var fields = map[string]string{"trace": "ev schema observe_ms step_deadline_ms", "launch": "ev harness version run t",
 	"access": "ev run target outcome", "result": "ev run schema status t", "stop": "ev run t",
 	"observed": "ev run t", "inventory": "ev run live", "sentinel": "ev run writer t"}
