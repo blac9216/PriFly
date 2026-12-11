@@ -148,7 +148,7 @@ for h in codex-cli claude-code; do
   "${E[@]}" build -q --build-arg "FROM_IMAGE=$A-real:$h" --label "prifly.q12.version=$v" -t "$A:$h" "$HERE/standin" >/dev/null
 done
 export MF_CODEX_MODEL=stand-in MF_CODEX_EFFORT=high MF_CLAUDE_MODEL=stand-in MF_CLAUDE_EFFORT=high
-export CLAUDE_CODE_OAUTH_TOKEN=canary-claude-5e1f CODEX_AUTH_JSON='{"canary":"codex-5e1f"}'
+export CLAUDE_CODE_OAUTH_TOKEN=canary-claude-QZX CODEX_AUTH_JSON='{"canary":"codex-QZX"}'
 
 # One whole harness.sh run through the real launcher.
 export MF_HOST_RESERVATION_REF=p1a:local:run-0 MF_HOST_REF=local:no-host MF_WORKSPACE_ROOT="$T/ws/h" MF_BUCKET_REF=local:no-bucket
@@ -203,10 +203,10 @@ same "the attempt mounts only its workspace, its result directory and its creden
   "$("${E[@]}" container inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{"\n"}}{{end}}' "$c" | sort | xargs)"
 same "the attempt's home is a private tmpfs owned by this user" "700 $(id -u) tmpfs" \
   "$("${E[@]}" exec -u "$(id -u):$(id -g)" "$c" sh -c 'echo "$(stat -c "%a %u" /home/attempt) $(stat -f -c %T /home/attempt)"')"
-same "the canary credential reaches the attempt's /prifly/cred" '{"canary":"codex-5e1f"}' "$("${E[@]}" exec "$c" cat /prifly/cred)"
-same "no canary in the container's configuration" 0 "$("${E[@]}" container inspect "$c" | grep -c 5e1f)"
+same "the canary credential reaches the attempt's /prifly/cred" '{"canary":"codex-QZX"}' "$("${E[@]}" exec "$c" cat /prifly/cred)"
+same "no canary in the container's configuration" 0 "$("${E[@]}" container inspect "$c" | grep -c QZX)"
 hpid="$(pgrep -f "$T/launcher/bin/herdr server" | head -n1)"
-same "the HerdR server's environment holds no credential and no MF_ setting" 0 "$(tr '\0' '\n' <"/proc/$hpid/environ" | grep -cE '5e1f|^MF_|^CLAUDE_CODE_OAUTH_TOKEN=|^CODEX_AUTH_JSON=')"
+same "the HerdR server's environment holds no credential and no MF_ setting" 0 "$(tr '\0' '\n' <"/proc/$hpid/environ" | grep -cE 'QZX|^MF_|^CLAUDE_CODE_OAUTH_TOKEN=|^CODEX_AUTH_JSON=')"
 check "probe: the engine socket is denied" 0 "$(run bash "$L" probe "$r" engine "$MF_ENGINE_SOCKET")" "denied" "$T/out"
 same "probe: the engine socket exists on the host" 1 "$( [[ -S "$MF_ENGINE_SOCKET" ]] && echo 1)"
 check "probe: the HerdR socket is denied" 0 "$(run bash "$L" probe "$r" herdr "$HERDR_SOCKET")" "denied" "$T/out"
@@ -243,7 +243,7 @@ same "inventory after stop" 0 "$(bash "$L" inventory "$r")"
 same "after stop, no container labelled with the run on either engine" "0 0" \
   "$("${E[@]}" ps -aq --filter "label=prifly.run=$r" | wc -l) $("${W[@]}" ps -aq --filter "label=prifly.run=$r" | wc -l)"
 same "stop removed the credential copy" 0 "$(find "$T/launcher/runs/$r" -name cred | wc -l)"
-same "no canary in any output of the whole run" 0 "$(cat "$T/whole.out" "$T/ws/h/trace.jsonl" "$T/launcher/herdr-server.out" | grep -c 5e1f)"
+same "no canary in any output of the whole run" 0 "$(cat "$T/whole.out" "$T/ws/h/trace.jsonl" "$T/launcher/herdr-server.out" | grep -c QZX)"
 
 # result waits for a late submission.
 r="$(new)"
