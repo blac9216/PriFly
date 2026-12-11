@@ -36,9 +36,10 @@ func TestProvenanceTrustsOnlyAProfilePair(t *testing.T) {
 	}
 }
 
-// TestProvenanceRefusesSelfReview pins producer != reviewer independently of
-// the profile: a profile naming the same identity twice does not admit it, and
-// a trust list inside the evaluation grants nothing.
+// TestProvenanceRefusesSelfReview pins producer != reviewer, compared as exact
+// strings, independently of the profile: a profile naming the same identity
+// twice does not admit it, names differing only in case are not the same
+// identity, and a trust list inside the evaluation grants nothing.
 func TestProvenanceRefusesSelfReview(t *testing.T) {
 	const results = `, "results": [{"criterion": "c", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, ` +
 		`"sha256": "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34"}}]}`
@@ -49,6 +50,7 @@ func TestProvenanceRefusesSelfReview(t *testing.T) {
 	}{
 		{"self-review trusted", `{"producer": "s", "reviewer": "s"` + results, Profile{{"s", "s"}},
 			[]Diagnostic{{"$.content.reviewer", "self-review", `reviewer "s" is the producer; a producer cannot review its own work`}}},
+		{"names differing only in case", `{"producer": "s", "reviewer": "S"` + results, Profile{{"s", "S"}}, nil},
 		{"self-vouching", `{"producer": "a", "reviewer": "b", "trusted": [{"producer": "a", "reviewer": "b"}]` + results, nil, []Diagnostic{
 			{"$.content", "untrusted-binding", `producer "a" and reviewer "b" are not a pair the owner-attested trust profile names`},
 			{"$.content.trusted", "unknown-field", "field is not part of QualityEvaluation/v1"}}},

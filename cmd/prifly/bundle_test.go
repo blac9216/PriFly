@@ -190,7 +190,9 @@ var hostile = map[string]func(dir string) error{
 		return addArtifacts(dir, "qev", "QualityEvaluation/v1", ev(`"s\u00e9"`, `"s\u00e9"`, ""),
 			ev(`"att_`+fmt.Sprintf("%032x", 1)+`"`, `"b"`, ""), ev(`""`, `7`, `, "factory_attempt": "att_1", "approved_by": "https://github.com/o/r/pull/1#issuecomment-1"`),
 			`{"subject": {"id": "`+wiN(-1)+`", "revision": 2, "sha256": "`+bslSHA+`"}, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{"result": "PASS", "criterion": "", "attempt": 1, "evidence": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}}, {"result": "PASS", "criterion": 7, "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "`+wiSHA+`"}}, {"result": "PASS"}]}`,
-			`{"subject": 7, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{`+cited+`, "result": "PASS"}]}`, ev(`"a"`, `"wi_`+fmt.Sprintf("%032x", 2)+`"`, ""))
+			`{"subject": 7, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{`+cited+`, "result": "PASS"}]}`, ev(`"a"`, `"wi_`+fmt.Sprintf("%032x", 2)+`"`, ""),
+			`{"subject": {"id": "`+wiN(99)+`", "revision": 1, "sha256": "`+wiSHA+`", "note": 1}, `+attested[strings.Index(attested, `"producer"`):]+
+				`, "results": [{}, {"criterion": "c", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+bslSHA+`", "note": 1}}]}`)
 	},
 	"covered-bounded-passing": func(dir string) error {
 		bsl := `{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": `
@@ -654,6 +656,11 @@ func TestBundleInspectFixtures(t *testing.T) {
 		"covered-bounded-passing": {"untrusted-binding $.artifacts[8].content" + untrusted}, // the CLI holds no trust profile
 		"provenance": {
 			"fabricated-attempt " + at(5, `.reviewer: "wi_`+fmt.Sprintf("%032x", 2)+`" is shaped as a typed ID; an imported evaluation cannot claim a Factory attempt identity`),
+			"untrusted-binding " + at(6, untrusted), "missing-criterion " + at(6, ".results[0].criterion: result names no criterion"),
+			"missing-field " + at(6, ".results[0].evidence"+missing), "missing-field " + at(6, ".results[0].result"+missing),
+			"unknown-field " + at(6, ".results[1].evidence.note"+notEval),
+			"reference-revision-mismatch " + at(6, ".results[1].evidence.revision: reference names 2, artifact "+bsl+" has revision 1"),
+			"unresolved-reference " + at(6, `.subject.id: no artifact in this bundle has ID "`+wiN(99)+`"`), "unknown-field " + at(6, ".subject.note"+notEval),
 			`untrusted-binding $.artifacts[5].content: producer "s\u00e9" and reviewer "s\u00e9" are not a pair the owner-attested trust profile names`,
 			`self-review $.artifacts[5].content.reviewer: reviewer "s\u00e9" is the producer; a producer cannot review its own work`,
 			"fabricated-attempt " + at(1, `.producer: "att_`+fmt.Sprintf("%032x", 1)+`" is shaped as a typed ID; an imported evaluation cannot claim a Factory attempt identity`),
