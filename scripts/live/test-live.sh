@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Local proof for scripts/live/: the budget check, both ledgers, the harness-time bound, the reaper's
-# selection, the encrypted bundle and the manifest builder, each on local files, then one whole rehearsal
-# (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare, R2, GitHub API, harness or
-# credential is used. Each case asserts an exit code and a whole output line, or an exact file.
-# Needs: pinned go first on PATH, jq, age and age-keygen, python3, setsid, timeout, unprivileged user and mount
+# Local proof for scripts/live/: the budget check, the budget runs list (through a gh shim), both ledgers, the
+# harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder and the SSH host-key
+# pin, each on local files, then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No
+# AWS, Cloudflare, R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole
+# output line, or an exact file.
+# Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
 # does not reap orphans, run this under a subreaper, or the rehearsal's writers stay as zombies and its
 # harness verdict is a rejection). LIVE may name a scratch copy of scripts/live (mutant pass).
@@ -11,6 +12,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIVE="${LIVE:-$HERE}" PROC="$HERE/../qualification/early/publication.json"
+WF="${WF:-$HERE/../../.github/workflows/live-probe.yml}"  # WF may name a scratch copy too
 # lowercase hex: preflight's secret heuristic refuses some mixed-case paths (#240), and rehearse.sh any upper case
 work="${TMPDIR:-/tmp}/prifly-live-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 [[ "$work" != *[A-Z]* ]] || { echo "FAIL: $work holds upper case; set TMPDIR"; exit 1; }
@@ -79,6 +81,128 @@ runs '{"name": "live-probe q12 4h #221", "budget": "success"}'
 budget "a runs file that is not an array" q12 2 20 "REFUSED: the runs file is not an array of {name, budget} strings"
 runs '[{"name": "live-probe q12 4h #221"}]'
 budget "a job without its budget state" q12 2 20 "REFUSED: the runs file is not an array of {name, budget} strings"
+
+# --- budget-runs.sh: which budget job attempts count against this month, through a gh shim ---
+# The shim answers the two Actions API lists from $GH_DB as the API does: the runs list honours created>=DATE
+# and pages by 100; the jobs list gives every attempt's jobs with filter=all and only the latest attempt's
+# otherwise, 100 a page. A date shim fixes "now" (date -u +%s) and passes every other call to the real date.
+mkdir -p "$work/bin"
+cat >"$work/bin/gh" <<'G'
+#!/usr/bin/env bash
+echo "$*" >>"$GH_LOG"
+path="" created="" page=1 all=0
+for a in "$@"; do
+  case "$a" in repos/*) path="$a" ;; created=\>=*) created="${a#created=>=}" ;; page=*) page="${a#page=}" ;; filter=all) all=1 ;; esac
+done
+if [[ "$path" == */actions/workflows/live-probe.yml/runs ]]; then
+  jq -c --arg c "$created" --argjson p "$page" '{workflow_runs: ([.runs[] | select(.created_at[:10] >= $c)] | .[($p - 1) * 100:$p * 100])}' "$GH_DB"
+elif [[ "$path" =~ /actions/runs/([0-9]+)/jobs$ ]]; then
+  jq -c --arg id "${BASH_REMATCH[1]}" --argjson p "$page" --argjson all "$all" '(.jobs[$id] // [])
+    | (if $all == 1 then . else (map(.run_attempt) | max) as $m | map(select(.run_attempt == $m)) end)
+    | {jobs: .[($p - 1) * 100:$p * 100]}' "$GH_DB"
+else echo "gh shim: unexpected $*" >&2; exit 9; fi
+G
+real_date="$(command -v date)"
+printf '#!/usr/bin/env bash\nif [[ "$*" == "-u +%%s" ]]; then echo "$FAKE_NOW"; else exec %q "$@"; fi\n' "$real_date" >"$work/bin/date"
+chmod +x "$work/bin/gh" "$work/bin/date"
+run() { jq -nc --argjson id "$1" --arg t "$2" --arg c "$3" '{id: $id, display_title: $t, created_at: $c}'; }
+job() {  # run id, attempt, status, conclusion ("-" none), started_at ("-" null) [, name]
+  jq -nc --argjson id "$1" --argjson a "$2" --arg s "$3" --arg c "$4" --arg t "$5" --arg n "${6:-budget}" \
+    '{name: $n, run_id: $id, run_attempt: $a, status: $s, conclusion: (if $c == "-" then null else $c end),
+      started_at: (if $t == "-" then null else $t end)}'
+}
+db() { jq -s '{runs: .[0], jobs: (.[1:] | map({(.[0].run_id | tostring): .}) | add // {})}' >"$work/db.json"; }
+BR() {  # name, now (ISO), want exit, want exact output JSON (compact), [want created>= date]
+  : >"$work/gh.log"; rm -f "$work/br.json"
+  set +e; env PATH="$work/bin:$PATH" GH_DB="$work/db.json" GH_LOG="$work/gh.log" FAKE_NOW="$("$real_date" -u -d "$2" +%s)" \
+    GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=900 GITHUB_RUN_ATTEMPT=2 bash "$LIVE/budget-runs.sh" --out "$work/br.json" >"$work/out" 2>&1
+  local rc=$?; set -e
+  same "budget-runs: $1" "$3 $4" "$rc $(jq -c . "$work/br.json" 2>/dev/null)"
+  [[ -z "${5:-}" ]] || same "budget-runs: $1, lists runs created from $5" "$5" \
+    "$(sed -n 's/.*created=>=\([0-9-]*\) .*/\1/p' "$work/gh.log" | sort -u | paste -sd,)"
+}
+# The window: GitHub allows a re-run up to 30 days after a run's initial run, and that re-run can wait behind
+# a run in the concurrency group that is itself waiting up to 30 days for the owner's approval, so a budget
+# job can start about 61 days after its run was created. budget-runs.sh lists runs from 64 days before the
+# month's first day.
+# 11 December (the window starts 28 September): run 7, created on 2 October, was re-run on its thirtieth day
+# and its budget job started on 1 December, behind a run waiting for approval; run 11 was created on
+# 30 November and admitted on 1 December behind the concurrency group; run 10 was created and admitted on
+# 5 November, then re-run with "Re-run all jobs" on 3 December; run 9, created on 31 October, was re-run and
+# admitted on 1 December; run 12 is November's alone; run 13 is an earlier month's run whose re-run is still
+# queued and run 14's is running; run 18's re-run is waiting and run 19's pending, each with a November start
+# time; run 15 completed with no start time, and run 17 with no conclusion; run 16 has a December test job but
+# a November budget job; run 900 is this run, whose attempt 1 counts and whose attempt 2 (the one listing)
+# does not. Run 8, created on 27 September, is outside the window and is never listed.
+{
+  printf '[%s]\n' "$(paste -sd, <<<"$(run 7 'live-probe q12 2h #221' 2026-10-02T10:00:00Z
+    run 8 'live-probe q12 4h #221' 2026-09-27T23:59:59Z
+    run 9 'live-probe q12 4h #221' 2026-10-31T23:00:00Z
+    run 10 'live-probe q12 4h #221' 2026-11-05T10:00:00Z
+    run 11 'live-probe q13 3h #229' 2026-11-30T23:58:00Z
+    run 12 'live-probe q12 2h #221' 2026-11-20T08:00:00Z
+    run 13 'live-probe q13 3h #229' 2026-11-15T08:00:00Z
+    run 14 'live-probe q12 2h #221' 2026-11-16T08:00:00Z
+    run 15 'live-probe q12 3h #221' 2026-12-02T08:00:00Z
+    run 16 'live-probe q12 4h #221' 2026-11-25T08:00:00Z
+    run 17 'live-probe q13 3h #229' 2026-12-04T08:00:00Z
+    run 18 'live-probe q13 3h #229' 2026-11-10T08:00:00Z
+    run 19 'live-probe q12 2h #221' 2026-11-11T08:00:00Z
+    run 900 'live-probe q13 3h #229' 2026-12-11T09:00:00Z)")"
+  { job 7 1 completed success 2026-10-02T10:00:05Z; job 7 2 completed success 2026-12-01T06:00:00Z; } | jq -s .
+  job 8 2 completed success 2026-12-01T01:00:00Z | jq -s .
+  { job 9 1 completed failure 2026-10-31T23:00:05Z; job 9 2 completed success 2026-12-01T01:00:00Z; } | jq -s .
+  { job 10 1 completed success 2026-11-05T10:00:05Z; job 10 2 completed success 2026-12-03T09:00:00Z; job 10 2 completed success 2026-12-03T09:01:00Z run; } | jq -s .
+  job 11 1 completed success 2026-12-01T00:05:00Z | jq -s .
+  { job 12 1 completed success 2026-11-20T08:00:05Z; job 12 1 completed success 2026-11-20T08:01:00Z run; } | jq -s .
+  { job 13 1 completed success 2026-11-15T08:00:05Z; job 13 2 queued - -; } | jq -s .
+  { job 14 1 completed cancelled 2026-11-16T08:00:05Z; job 14 2 in_progress - 2026-11-30T23:59:59Z; } | jq -s .
+  job 15 1 completed success - | jq -s .
+  { job 16 1 completed success 2026-11-30T23:59:59Z; job 16 1 completed success 2026-12-01T00:00:00Z run; } | jq -s .
+  job 17 1 completed - 2026-12-04T08:00:05Z | jq -s .
+  { job 18 1 completed success 2026-11-10T08:00:05Z; job 18 2 waiting - 2026-11-30T22:00:00Z; } | jq -s .
+  { job 19 1 completed success 2026-11-11T08:00:05Z; job 19 2 pending - 2026-11-30T22:30:00Z; } | jq -s .
+  { job 900 1 completed failure 2026-12-11T09:00:05Z; job 900 2 in_progress - 2026-12-11T10:00:00Z; } | jq -s .
+} | db
+BR "a month's admissions: by budget-job start, not run creation" 2026-12-11T12:00:00Z 0 "$(jq -nc '[
+  ["q12 2h #221", "success"], ["q12 4h #221", "success"], ["q12 4h #221", "success"], ["q13 3h #229", "success"],
+  ["q13 3h #229", "queued"], ["q12 2h #221", "in_progress"], ["q12 3h #221", "success"], ["q13 3h #229", "unknown"],
+  ["q13 3h #229", "waiting"], ["q12 2h #221", "pending"], ["q13 3h #229", "failure"]]
+  | map({name: "live-probe \(.[0])", budget: .[1]})')" 2026-09-28
+same "budget-runs: and budget.sh charges them 2 + 4 + 4 + 3 + 3 + 2 + 3 + 3 + 3 + 2 hours (the failed attempt is not)" \
+  "earlier admitted this month: 10 budget job(s), 29 instance-hour(s), worst case USD 11.6928" \
+  "$(bash "$LIVE/budget.sh" --rate 0.4032 --probe q12 --hours 2 --issue 221 --runs "$work/br.json" | sed -n 2p)"
+BR "the same runs, read on 30 November (window from 29 August)" 2026-11-30T23:59:59Z 0 "$(jq -nc '[
+  ["q12 4h #221", "success"], ["q12 2h #221", "success"], ["q13 3h #229", "success"],
+  ["q13 3h #229", "queued"], ["q12 2h #221", "cancelled"], ["q12 2h #221", "in_progress"], ["q12 3h #221", "success"],
+  ["q12 4h #221", "success"], ["q13 3h #229", "success"], ["q13 3h #229", "waiting"], ["q12 2h #221", "success"],
+  ["q12 2h #221", "pending"]] | map({name: "live-probe \(.[0])", budget: .[1]})')" 2026-08-29
+# 1 March (the window starts 27 December): run 20, created on 29 January, was re-run and admitted on
+# 1 March; run 22, created on 30 December, was re-run on its thirtieth day and admitted on 1 March behind a
+# run waiting for approval; run 21, created on 26 December, is outside the window.
+{
+  printf '[%s,%s,%s]\n' "$(run 20 'live-probe q12 4h #221' 2027-01-29T10:00:00Z)" "$(run 21 'live-probe q13 3h #229' 2026-12-26T10:00:00Z)" \
+    "$(run 22 'live-probe q13 3h #229' 2026-12-30T10:00:00Z)"
+  { job 20 1 completed success 2027-01-29T10:00:05Z; job 20 2 completed success 2027-03-01T08:00:00Z; } | jq -s .
+  job 21 2 completed success 2027-03-01T09:00:00Z | jq -s .
+  { job 22 1 completed success 2026-12-30T10:00:05Z; job 22 2 completed success 2027-03-01T06:00:00Z; } | jq -s .
+} | db
+BR "1 March counts a 29 January run admitted on 1 March, and a 30 December one" 2027-03-01T12:00:00Z 0 \
+  '[{"name":"live-probe q12 4h #221","budget":"success"},{"name":"live-probe q13 3h #229","budget":"success"}]' 2026-12-27
+BR "31 March still counts them" 2027-03-31T23:59:59Z 0 \
+  '[{"name":"live-probe q12 4h #221","budget":"success"},{"name":"live-probe q13 3h #229","budget":"success"}]' 2026-12-27
+BR "1 April does not" 2027-04-01T00:00:00Z 0 '[]' 2027-01-27
+# Paging: 101 runs, and one run with 101 budget jobs, are all read.
+{
+  jq -nc '[range(101) | {id: (1000 + .), display_title: "live-probe q12 2h #221", created_at: "2026-12-02T00:00:00Z"}]'
+  for i in $(seq 1000 1100); do job "$i" 1 completed success 2026-12-02T00:00:05Z; done | jq -sc 'map([.]) | .[]'
+} | db
+BR "101 runs are all read" 2026-12-11T12:00:00Z 0 "$(jq -nc '[range(101) | {name: "live-probe q12 2h #221", budget: "success"}]')"
+{
+  printf '[%s]\n' "$(run 30 'live-probe q12 2h #221' 2026-12-02T00:00:00Z)"
+  for i in $(seq 101); do job 30 "$i" completed success 2026-12-02T00:00:05Z; done | jq -s .
+} | db
+BR "101 budget attempts of one run are all read" 2026-12-11T12:00:00Z 0 "$(jq -nc '[range(101) | {name: "live-probe q12 2h #221", budget: "success"}]')"
 
 # --- ledger.sh ---
 L() { set +e; bash "$LIVE/ledger.sh" "$@" >"$work/out" 2>&1; rc=$?; set -e; }
@@ -224,6 +348,81 @@ RL "a budget pass of an earlier attempt" "REFUSED: budget admitted attempt '1', 
 RL "no budget pass handed on" "REFUSED: budget admitted attempt '', not this attempt 2; re-run all jobs" \
   LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2
 RL "the same attempt passes that check" "REFUSED: AWS_REGION is not set" LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=2
+
+# --- ssh-pin.sh: the host's key is minted here and pinned, never trusted on first use (#395) ---
+sp="$work/sp"; mkdir -m 700 "$sp"
+set +e; bash "$LIVE/ssh-pin.sh" keys --work "$sp" --run 77 --hours 3 >"$work/out" 2>&1 </dev/null; rc=$?; set -e
+same "ssh-pin: keys exits 0 and prints nothing" "0 0" "$rc $(wc -c <"$work/out")"
+same "ssh-pin: the host key is an ed25519 pair" "ssh-ed25519 $(cut -d' ' -f2 "$sp/host-key.pub")" "$(ssh-keygen -y -f "$sp/host-key" | cut -d' ' -f1,2)"
+same "ssh-pin: the host key is not the client key" different "$([[ "$(cut -d' ' -f2 "$sp/host-key.pub")" == "$(cut -d' ' -f2 "$sp/ssh-key.pub")" ]] && echo same || echo different)"
+{
+  echo '#!/bin/bash'
+  echo 'shutdown -h +180'
+  echo 'install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.ssh'
+  echo "echo '$(cat "$sp/ssh-key.pub")' >>/home/ubuntu/.ssh/authorized_keys"
+  echo 'chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys && chmod 600 /home/ubuntu/.ssh/authorized_keys'
+  echo 'install -m 600 -o root -g root /dev/null /etc/ssh/ssh_host_ed25519_key'
+  echo "cat >/etc/ssh/ssh_host_ed25519_key <<'PRIFLY_HOST_KEY'"
+  cat "$sp/host-key"
+  echo 'PRIFLY_HOST_KEY'
+  echo "echo '$(cat "$sp/host-key.pub")' >/etc/ssh/ssh_host_ed25519_key.pub"
+  echo 'chmod 644 /etc/ssh/ssh_host_ed25519_key.pub'
+  echo 'systemctl try-reload-or-restart ssh.service'
+} >"$work/ud-want"
+same "ssh-pin: the user-data installs the client key, then the host key, then reloads ssh" "$(sha256sum <"$work/ud-want")" "$(sha256sum <"$sp/user-data.sh")"
+# The heredoc as bash reads it (the delimiter quoted, so nothing in the key expands) gives back the private key.
+same "ssh-pin: the user-data's heredoc is the host's private key, byte for byte" "$(sha256sum <"$sp/host-key")" \
+  "$(sed -n '/^cat >\/etc\/ssh\/ssh_host_ed25519_key <</,/^PRIFLY_HOST_KEY$/p' "$sp/user-data.sh" | sed '1s|^cat >/etc/ssh/ssh_host_ed25519_key|cat|' | bash | sha256sum)"
+set +e; bash "$LIVE/ssh-pin.sh" pin --work "$sp" --ip 203.0.113.7 >"$work/out" 2>&1; rc=$?; set -e
+same "ssh-pin: known_hosts is the one line IP ssh-ed25519 KEY" "0 203.0.113.7 $(cut -d' ' -f1,2 "$sp/host-key.pub")" "$rc $(cat "$sp/known_hosts")"
+same "ssh-pin: ssh finds that line for the host's address on port 22" "203.0.113.7 $(cut -d' ' -f1,2 "$sp/host-key.pub")" \
+  "$(ssh-keygen -F 203.0.113.7 -f "$sp/known_hosts" | grep -v '^#')"
+ssh -G -F "$sp/ssh-config" ubuntu@203.0.113.7 >"$work/sshg" 2>&1 || true
+for l in "stricthostkeychecking true" "userknownhostsfile $sp/known_hosts" "globalknownhostsfile /dev/null" \
+  "hostkeyalgorithms ssh-ed25519" "updatehostkeys false" "batchmode yes" "identitiesonly yes" "identityfile $sp/ssh-key" \
+  "connecttimeout 10" "serveraliveinterval 30"; do
+  check "ssh-pin: ssh resolves $l" 0 0 "$l" "$work/sshg"
+done
+for ip in None '' x203.0.113.7 1203.0.113.7 203.0.113 203.0.113.256 203.0.113.07 '203.0.113.7 ' 2001:db8::1 '203.0.113.7;x'; do
+  rm -f "$sp/known_hosts"
+  set +e; bash "$LIVE/ssh-pin.sh" pin --work "$sp" --ip "$ip" >"$work/out" 2>&1; rc=$?; set -e
+  check "ssh-pin: refuses the address '$ip'" 2 "$rc" "ssh-pin.sh: '$ip' is not an IPv4 address" "$work/out"
+  same "ssh-pin: writes no known_hosts for '$ip'" absent "$([[ -e "$sp/known_hosts" ]] && echo present || echo absent)"
+done
+mkdir -m 700 "$work/sp2"; echo "ecdsa-sha2-nistp256 AAAAE2VjZHNh prifly-host-77" >"$work/sp2/host-key.pub"
+set +e; bash "$LIVE/ssh-pin.sh" pin --work "$work/sp2" --ip 203.0.113.7 >"$work/out" 2>&1; rc=$?; set -e
+check "ssh-pin: a host key that is not ed25519 refuses" 2 "$rc" "ssh-pin.sh: host-key.pub is not an ed25519 key" "$work/out"
+same "ssh-pin: and writes no known_hosts" absent "$([[ -e "$work/sp2/known_hosts" ]] && echo present || echo absent)"
+for a in "keys --work $sp --run 77 --hours 0" "keys --work $sp --run 77" "pin --work $sp" "trust --work $sp --ip 203.0.113.7"; do
+  set +e; read -ra args <<<"$a"; bash "$LIVE/ssh-pin.sh" "${args[@]}" >"$work/out" 2>&1 </dev/null; rc=$?; set -e
+  check "ssh-pin: usage refuses '$a'" 2 "$rc" "usage: ssh-pin.sh keys --work DIR --run RUN --hours H | pin --work DIR --ip IP" "$work/out"
+done
+# run-live.sh: every ssh call reads only that configuration, the address is pinned before the first one, and
+# no trust-on-first-use option remains in scripts/live/.
+same "run-live: no accept-new or StrictHostKeyChecking=no, off or false in scripts/live (this file aside)" 0 \
+  "$(for f in "$LIVE"/*.sh; do [[ "$f" == */test-live.sh ]] || cat "$f"; done | grep -ciE 'accept-new|stricthostkeychecking[= ]*(no|off|false)' || true)"
+same "run-live: the ssh options are the pinned configuration alone" 1 "$(grep -cxF 'S=(-F "$WORK/ssh-config")' "$LIVE/run-live.sh")"
+# Each ssh command word (not in a comment) and the two words after it: every call must be exactly
+# ssh "${S[@]}" "ubuntu@$ip", so no option can follow the configuration, and there are 8.
+same "run-live: every ssh call is ssh \"\${S[@]}\" \"ubuntu@\$ip\" and nothing more before the command" '8 "${S[@]}" "ubuntu@$ip"' \
+  "$(grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE '(^|[^-[:alnum:]_/."])ssh( +[^ ]+){0,2}' | sed -E 's/^.*ssh +//' | sort | uniq -c | sed -E 's/^ +//')"
+same "run-live: keys, then pin, then the first ssh call" "keys pin ssh" \
+  "$(grep -noE 'ssh-pin\.sh" (keys|pin)|ssh "\$\{S\[@\]\}"' "$LIVE/run-live.sh" | sort -t: -k1,1n | awk -F'[: "]+' '{print ($2 ~ /ssh-pin/) ? $3 : "ssh"}' | uniq | paste -sd' ' | cut -d' ' -f1-3)"
+
+# --- live-probe.yml: only run and teardown can mint an OIDC token; the rehearsal runs in its own job (#395) ---
+# Per job (or "(workflow)" above jobs:), the lines that grant id-token or write-all, and the job each script runs in.
+wfjobs() {  # pattern -> the jobs (sorted, unique) holding a line that matches it
+  awk -v pat="$1" '/^ *#/ {next} /^jobs:/ {in_jobs = 1; next} in_jobs && /^  [A-Za-z0-9_-]+:/ {job = $1; sub(/:$/, "", job)}
+    $0 ~ pat {print (in_jobs ? job : "(workflow)")}' "$WF" | sort -u | paste -sd' '
+}
+same "live-probe.yml: only run and teardown hold id-token or write-all" "run teardown" "$(wfjobs 'id-token|write-all')"
+same "live-probe.yml: rehearse.sh runs in the rehearse job alone" "rehearse" "$(wfjobs 'scripts/live/rehearse\.sh')"
+same "live-probe.yml: run-live.sh runs in the run job alone" "run" "$(wfjobs 'scripts/live/run-live\.sh')"
+# The rehearse job's environment line and its whole permissions block, so a second permission is red too.
+same "live-probe.yml: the rehearse job names the live-probe environment and contents: read only" \
+  "environment: live-probe|permissions:|contents: read" \
+  "$(awk '/^  rehearse:/ {j = 1; next} /^  [A-Za-z0-9_-]+:/ {j = 0} !j {next}
+    /^    permissions:/ {p = 1; print; next} p && /^      / {print; next} {p = 0} /^    environment:/' "$WF" | sed 's/^ *//' | paste -sd'|')"
 
 # --- rehearse.sh: the whole free path ---
 set +e; PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e

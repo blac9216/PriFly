@@ -95,7 +95,7 @@ launcher or #229 probe is pinned in the workflow, a `q12` or `q13` dispatch refu
 any key or host exists. The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
-`q12-derive`. The run job's own scripts print step names, exit codes, refusal reasons and the
+`q12-derive`. The rehearse and run jobs' own scripts print step names, exit codes, refusal reasons and the
 encrypted bundle's SHA-256 to the public log. Runner, launcher and probe output, traces and
 the derive record go into the bundle, encrypted to the owner's key. The budget figures, the
 derive job's record (tool versions, digests and help text, with no harness signed in) and
