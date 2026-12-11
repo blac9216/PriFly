@@ -64,8 +64,9 @@
 #   fixed three-run procedure with the real probe (scripts/qualification/early/probe.sh), the
 #   Litestream 0.5.20 daemon and a local S3 stand-in that checks SigV4, on the virtual clock,
 #   and calls the probe and its gateway directly for the refusal cases. It is the one proof
-#   here that uses the network: it downloads the Litestream release archive from GitHub and
-#   checks it against the SHA-256 pinned in test-probe.sh before extracting it. Each command
+#   here that uses the network: scripts/live/litestream-install.sh downloads the Litestream
+#   release archive from GitHub and checks it against the SHA-256 pinned there before
+#   extracting it. Each command
 #   restores the 50 MiB fixture database and checks it, so the proof takes about 12 minutes,
 #   measured locally; timeout-minutes is 45 rather than 25 for it.
 # - The Q12 launcher proof (#221) runs last: test-launcher.sh runs the real launcher

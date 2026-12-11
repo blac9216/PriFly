@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -148,9 +150,16 @@ func testGateway(t *testing.T) (*gateway, *seen, *httptest.Server) {
 	}))
 	t.Cleanup(up.Close)
 	u, _ := url.Parse(up.URL + "/base")
-	g := &gateway{meter: &meter{}, up: upstream{endpoint: u, region: "auto", keyID: "KID", secret: "SECRET"},
-		bucket: "b", prefix: "p/", client: up.Client(), logf: t.Logf}
-	return g, s, httptest.NewServer(g)
+	g := newGateway(&meter{}, upstream{endpoint: u, region: "auto", keyID: "KID", secret: "SECRET"}, "b", "p/", up.Client(), t.Logf)
+	return g, s, serveGateway(g)
+}
+
+// serveGateway serves g as serve does, with each request's connection in its context.
+func serveGateway(g *gateway) *httptest.Server {
+	srv := httptest.NewUnstartedServer(g)
+	srv.Config.ConnContext = g.server().ConnContext
+	srv.Start()
+	return srv
 }
 
 func TestGatewayForwardsSignedAndCharges(t *testing.T) {
@@ -320,5 +329,412 @@ func TestControlProtocol(t *testing.T) {
 	case <-quit:
 	case <-time.After(time.Second):
 		t.Error("quit did not stop the daemon")
+	}
+}
+
+func TestGatewaySignsTheSessionTokenAndRefusesTheClients(t *testing.T) {
+	for _, token := range []string{"FQoGZXIvYXdzEXAMPLETOKEN/+=", ""} {
+		g, s, srv := testGateway(t)
+		g.up.token = token
+		_ = g.meter.begin(100, 5, 5)
+		put := func(clientToken string) int {
+			req, _ := http.NewRequest("PUT", srv.URL+"/b/p/a", strings.NewReader("hello"))
+			if clientToken != "" {
+				req.Header.Set("X-Amz-Security-Token", clientToken)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			return resp.StatusCode
+		}
+		// A client's own token is refused whether or not the gateway has one: it is unsent and uncharged.
+		if code := put("CLIENT-TOKEN"); code != http.StatusForbidden || len(s.reqs) != 0 {
+			t.Errorf("token %q: a client's token gave status %d and %d upstream requests, want 403 and none", token, code, len(s.reqs))
+		}
+		if code := put(""); code != 200 || len(s.reqs) != 1 {
+			t.Fatalf("token %q: status %d, %d upstream requests", token, code, len(s.reqs))
+		}
+		r, auth := s.reqs[0], s.reqs[0].Header.Get("Authorization")
+		signed := strings.Contains(auth, "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token,")
+		switch {
+		case token != "" && (r.Header.Get("X-Amz-Security-Token") != token || !signed):
+			t.Errorf("token set: upstream X-Amz-Security-Token %q, Authorization %q; want the gateway's token, signed", r.Header.Get("X-Amz-Security-Token"), auth)
+		case token == "" && (r.Header.Values("X-Amz-Security-Token") != nil || !strings.Contains(auth, "SignedHeaders=host;x-amz-content-sha256;x-amz-date,")):
+			t.Errorf("no token: upstream X-Amz-Security-Token %q, Authorization %q; want none", r.Header.Values("X-Amz-Security-Token"), auth)
+		}
+		if b, w, rr := g.meter.end(); b != 5 || w != 1 || rr != 1 {
+			t.Errorf("token %q: charged %d %d %d, want 5 1 1 (the refused PUT charged nothing)", token, b, w, rr)
+		}
+		srv.Close()
+	}
+}
+
+// slowUpstream answers a GET at once and holds each PUT until the test releases one.
+type slowUpstream struct {
+	srv     *httptest.Server
+	mu      sync.Mutex
+	puts    int
+	gets    int
+	release chan struct{}
+	once    sync.Once
+}
+
+// unblock answers every held PUT and any later one, so a failing test's servers can close.
+func (u *slowUpstream) unblock() { u.once.Do(func() { close(u.release) }) }
+
+func newSlowUpstream(t *testing.T) *slowUpstream {
+	u := &slowUpstream{release: make(chan struct{}, 16)}
+	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		u.mu.Lock()
+		if r.Method == http.MethodPut {
+			u.puts++
+		} else {
+			u.gets++
+		}
+		u.mu.Unlock()
+		if r.Method == http.MethodPut {
+			<-u.release
+		}
+		fmt.Fprint(w, "ok")
+	}))
+	t.Cleanup(func() { u.unblock(); u.srv.Close() })
+	return u
+}
+
+func (u *slowUpstream) count() (puts, gets int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.puts, u.gets
+}
+
+func (u *slowUpstream) gateway(t *testing.T, logf func(string, ...any)) *gateway {
+	ep, _ := url.Parse(u.srv.URL)
+	g := newGateway(&meter{}, upstream{endpoint: ep, region: "auto", keyID: "KID", secret: "SECRET"}, "b", "p/", u.srv.Client(), logf)
+	_ = g.meter.begin(1<<20, 10, 10)
+	return g
+}
+
+// within polls cond for up to five seconds.
+func within(cond func() bool) bool {
+	for i := 0; i < 500; i++ {
+		if cond() {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return cond()
+}
+
+// recv waits up to ten seconds for a status, so a mutant that holds a request fails the test instead of hanging it.
+func recv(t *testing.T, ch chan int) int {
+	t.Helper()
+	select {
+	case code := <-ch:
+		return code
+	case <-time.After(10 * time.Second):
+		t.Fatal("a request did not return")
+		return 0
+	}
+}
+
+// readFlag is a request body that records whether anything read it.
+type readFlag struct {
+	r    io.Reader
+	read atomic.Bool
+}
+
+func (f *readFlag) Read(p []byte) (int, error) { f.read.Store(true); return f.r.Read(p) }
+
+// P12b: at most 2 forwarded writes in flight. The third of three concurrent PUTs is neither read nor forwarded
+// until one of the first two has its upstream answer, and a GET sent meanwhile is forwarded at once.
+func TestGatewayHoldsAtMostTwoWritesInFlight(t *testing.T) {
+	u := newSlowUpstream(t)
+	g := u.gateway(t, t.Logf)
+	var bodies [3]*readFlag
+	var done [3]chan int
+	for i := range bodies {
+		bodies[i], done[i] = &readFlag{r: strings.NewReader("hello")}, make(chan int, 1)
+		if i == 2 && !within(func() bool { p, _ := u.count(); return p == 2 }) {
+			t.Fatal("the first two PUTs did not reach the upstream")
+		}
+		go func() {
+			r := httptest.NewRequest("PUT", "/b/p/a", bodies[i])
+			r.ContentLength = 5
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, r)
+			done[i] <- w.Code
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if p, _ := u.count(); p != 2 || bodies[2].read.Load() {
+		t.Fatalf("with two PUTs in flight: %d upstream PUTs, third body read %v; want 2 and unread", p, bodies[2].read.Load())
+	}
+	get := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest("GET", "/b/p/a", nil))
+		get <- w.Code
+	}()
+	select {
+	case code := <-get:
+		if _, n := u.count(); code != 200 || n != 1 {
+			t.Errorf("GET beside two writes: status %d, %d upstream GETs", code, n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a GET waited behind two writes in flight")
+	}
+	if bodies[2].read.Load() {
+		t.Fatal("the third PUT's body was read while two writes were in flight")
+	}
+	u.release <- struct{}{} // the upstream answers one of the first two
+	if !within(func() bool { p, _ := u.count(); return p == 3 }) || !bodies[2].read.Load() {
+		t.Fatal("the third PUT was not forwarded once a write slot was free")
+	}
+	u.release <- struct{}{}
+	u.release <- struct{}{}
+	for i := range done {
+		if code := recv(t, done[i]); code != 200 {
+			t.Errorf("PUT %d: status %d", i, code)
+		}
+	}
+	if b, w, r := g.meter.end(); b != 15 || w != 3 || r != 4 {
+		t.Errorf("charged %d %d %d, want 15 3 4", b, w, r)
+	}
+}
+
+// A PUT waiting for a write slot whose client goes away is neither read, forwarded nor charged, though
+// net/http does not end its context (its body is unread); one whose client stays is forwarded when a slot frees.
+func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
+	u := newSlowUpstream(t)
+	var mu sync.Mutex
+	var logs []string
+	g := u.gateway(t, func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
+	abandoned := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, l := range logs {
+			if strings.HasPrefix(l, "abandoned PUT ") {
+				n++
+			}
+		}
+		return n
+	}
+	srv := serveGateway(g)
+	defer func() { u.unblock(); srv.Close() }()
+	held := make(chan int, 2)
+	for range 2 { // two writes in flight, held at the upstream
+		go func() {
+			r := httptest.NewRequest("PUT", "/b/p/held", strings.NewReader("hello"))
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, r)
+			held <- w.Code
+		}()
+	}
+	if !within(func() bool { p, _ := u.count(); return p == 2 }) {
+		t.Fatal("the first two PUTs did not reach the upstream")
+	}
+	stays := make(chan int, 1)
+	go func() {
+		req, _ := http.NewRequest("PUT", srv.URL+"/b/p/stays", strings.NewReader("stays"))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			stays <- 0
+			return
+		}
+		resp.Body.Close()
+		stays <- resp.StatusCode
+	}()
+	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(c, "PUT /b/p/leaves HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\n\r\nleaves")
+	time.Sleep(300 * time.Millisecond) // both are waiting for a slot
+	c.Close()
+	if !within(func() bool { return abandoned() == 1 }) {
+		t.Fatal("the waiting PUT whose client closed its connection was not abandoned")
+	}
+	for range 2 {
+		u.release <- struct{}{}
+	}
+	for range 2 {
+		if code := recv(t, held); code != 200 {
+			t.Errorf("held PUT: status %d", code)
+		}
+	}
+	u.release <- struct{}{}
+	select {
+	case code := <-stays:
+		if code != 200 {
+			t.Errorf("the waiting PUT whose client stayed: status %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting PUT whose client stayed was not forwarded")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if p, _ := u.count(); p != 3 || abandoned() != 1 {
+		t.Errorf("%d upstream PUTs and %d abandoned, want 3 and 1", p, abandoned())
+	}
+	if b, w, r := g.meter.end(); b != 15 || w != 3 || r != 3 {
+		t.Errorf("charged %d %d %d, want 15 3 3: the abandoned PUT is charged nothing", b, w, r)
+	}
+}
+
+// A PUT waiting for a write slot whose request context ends is neither read, forwarded nor charged, and is
+// answered 503. On this gateway net/http ends the context when the client of a request with no body, such as a
+// PUT of length 0, goes away; this case cancels the context directly.
+func TestGatewayWaitEndsWithTheRequestContext(t *testing.T) {
+	u := newSlowUpstream(t)
+	g := u.gateway(t, t.Logf)
+	g.writes <- struct{}{} // both slots taken
+	g.writes <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	body := &readFlag{r: strings.NewReader("hello")}
+	r := httptest.NewRequest("PUT", "/b/p/a", body).WithContext(ctx)
+	r.ContentLength = 5
+	done := make(chan struct{})
+	w := httptest.NewRecorder()
+	go func() { g.ServeHTTP(w, r); close(done) }()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a waiting PUT outlived its request's context")
+	}
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("abandoned PUT answered %d, want 503", w.Code)
+	}
+	if p, _ := u.count(); p != 0 || body.read.Load() {
+		t.Errorf("%d upstream PUTs, body read %v; want none and unread", p, body.read.Load())
+	}
+	if b, w, rr := g.meter.end(); b != 0 || w != 0 || rr != 0 {
+		t.Errorf("charged %d %d %d, want nothing", b, w, rr)
+	}
+}
+
+func TestUpstreamFromEnvReadsTheSessionToken(t *testing.T) {
+	t.Setenv("Q13_S3_ENDPOINT", "https://acct.r2.cloudflarestorage.com")
+	t.Setenv("Q13_S3_KEY_ID", "KID")
+	t.Setenv("Q13_S3_SECRET", "SECRET")
+	for _, token := range []string{"TOKEN", ""} {
+		t.Setenv("Q13_S3_SESSION_TOKEN", token)
+		up, err := upstreamFromEnv()
+		if err != nil || up.token != token || up.keyID != "KID" || up.secret != "SECRET" || up.region != "auto" {
+			t.Errorf("Q13_S3_SESSION_TOKEN=%q: upstream %+v, %v", token, up, err)
+		}
+	}
+}
+
+// A PUT that holds a slot gives it back on every way out: a short body, no room in the step, an upstream that
+// fails. After each, no slot is still held.
+func TestGatewayGivesBackTheSlotOnEveryPath(t *testing.T) {
+	u := newSlowUpstream(t)
+	u.unblock() // the upstream answers at once
+	g := u.gateway(t, t.Logf)
+	put := func(g *gateway, body string, length int64) int { // a PUT left waiting for a slot gives up after 2 s
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		r := httptest.NewRequest("PUT", "/b/p/a", strings.NewReader(body)).WithContext(ctx)
+		r.ContentLength = length
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		return w.Code
+	}
+	for i := 0; i < 3; i++ { // a body shorter than its Content-Length: 400
+		if code := put(g, "hi", 5); code != http.StatusBadRequest {
+			t.Fatalf("short body: status %d", code)
+		}
+	}
+	g.meter.end()
+	for i := 0; i < 3; i++ { // no step open: 503
+		if code := put(g, "hello", 5); code != http.StatusServiceUnavailable {
+			t.Fatalf("no step: status %d", code)
+		}
+	}
+	dead, _ := url.Parse("http://127.0.0.1:1")
+	bad := newGateway(&meter{}, upstream{endpoint: dead, region: "auto", keyID: "K", secret: "S"}, "b", "p/", http.DefaultClient, t.Logf)
+	_ = bad.meter.begin(100, 10, 10)
+	for i := 0; i < 3; i++ { // the upstream refuses the connection: 502
+		if code := put(bad, "hello", 5); code != http.StatusBadGateway {
+			t.Fatalf("failed upstream: status %d", code)
+		}
+	}
+	for _, gw := range []*gateway{g, bad} {
+		if n := len(gw.writes); n != 0 {
+			t.Errorf("%d write slots still held after every PUT returned", n)
+		}
+	}
+}
+
+// abandonedClient holds both write slots, sends one whole PUT over a raw connection, lets end act on the
+// connection while the PUT waits, and returns the gateway, its upstream, the connection, the abandoned-log
+// count, and free, which gives back the two held slots once (cleanup calls it too).
+func abandonedClient(t *testing.T, end func(c *net.TCPConn)) (*gateway, *slowUpstream, *net.TCPConn, func() int, func()) {
+	u := newSlowUpstream(t)
+	var mu sync.Mutex
+	var logs []string
+	g := u.gateway(t, func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
+	srv := serveGateway(g)
+	var once sync.Once
+	free := func() { once.Do(func() { <-g.writes; <-g.writes }) }
+	// Cleanup frees the slots, so a failing case's waiting PUT can end.
+	t.Cleanup(func() { u.unblock(); free(); srv.Close() })
+	g.writes <- struct{}{} // both slots held
+	g.writes <- struct{}{}
+	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(c, "PUT /b/p/w HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbody")
+	time.Sleep(200 * time.Millisecond) // the PUT is waiting for a slot
+	end(c.(*net.TCPConn))
+	return g, u, c.(*net.TCPConn), func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, l := range logs {
+			if strings.HasPrefix(l, "abandoned PUT ") {
+				n++
+			}
+		}
+		return n
+	}, free
+}
+
+// A client that half-closes (shutdown of its write side) after its whole PUT, while both slots are held, reads
+// 503 SlowDown, never a success: the write was neither forwarded nor charged.
+func TestGatewayAnswersAHalfClosedWaitingWrite503(t *testing.T) {
+	g, u, c, abandoned, _ := abandonedClient(t, func(c *net.TCPConn) { _ = c.CloseWrite() })
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if strings.TrimSpace(line) != "HTTP/1.1 503 Service Unavailable" {
+		t.Errorf("half-closed waiting PUT read %q (%v), want 503", strings.TrimSpace(line), err)
+	}
+	if p, _ := u.count(); p != 0 || abandoned() != 1 {
+		t.Errorf("%d upstream PUTs, %d abandoned; want 0 and 1", p, abandoned())
+	}
+	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+		t.Errorf("charged %d %d %d, want nothing", b, w, r)
+	}
+}
+
+// A client that resets its connection (SO_LINGER 0) while its PUT waits is seen gone: CLOSE, not CLOSE_WAIT.
+func TestGatewayDropsAWaitingWriteWhoseClientReset(t *testing.T) {
+	g, u, _, abandoned, free := abandonedClient(t, func(c *net.TCPConn) { _ = c.SetLinger(0); _ = c.Close() })
+	if !within(func() bool { return abandoned() == 1 }) {
+		t.Fatal("the waiting PUT whose client reset its connection was not abandoned")
+	}
+	free() // both slots free: an abandoned PUT must not take one and go on
+	time.Sleep(300 * time.Millisecond)
+	if p, _ := u.count(); p != 0 {
+		t.Errorf("%d upstream PUTs, want 0", p)
+	}
+	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+		t.Errorf("charged %d %d %d, want nothing", b, w, r)
 	}
 }

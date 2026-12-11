@@ -55,3 +55,29 @@ func TestURIEncode(t *testing.T) {
 		t.Errorf("canonicalQuery sorts by key then value: got %q", got)
 	}
 }
+
+// A key with a session token, as the gateway signs for R2's temporary credentials: x-amz-security-token is on
+// the request before signV4 runs, so it is a signed header. The expected values were computed by botocore
+// 1.44.23's SigV4Auth (service s3, region auto) over the same request, date and keys, with and without the
+// token, so they pin the signer against an implementation it is not.
+func TestSignV4SessionTokenAgainstBotocore(t *testing.T) {
+	when := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	const payload = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" // SHA-256 of "hello"
+	for _, c := range []struct{ token, signed, sig string }{
+		{"FQoGZXIvYXdzEXAMPLETOKEN/+=", "host;x-amz-content-sha256;x-amz-date;x-amz-security-token",
+			"bc432d92ea6e6bb64d4157f8452109fc35cc57360028c977dd193d8278a61b7a"},
+		{"", "host;x-amz-content-sha256;x-amz-date", "973598d7f554d9a3e39bb62f80faff62fd898cb4ea437de5d674294568907376"},
+	} {
+		u := &url.URL{Scheme: "https", Host: "acct.r2.cloudflarestorage.com", Path: "/bucket/prifly-400-7/a.ltx",
+			RawPath: uriEncode("/bucket/prifly-400-7/a.ltx", true), RawQuery: "x-id=PutObject"}
+		req := &http.Request{Method: "PUT", URL: u, Header: http.Header{}}
+		if c.token != "" {
+			req.Header.Set("X-Amz-Security-Token", c.token)
+		}
+		signV4(req, payload, "auto", "KEYID", "SECRET", when)
+		want := "AWS4-HMAC-SHA256 Credential=KEYID/20261211/auto/s3/aws4_request, SignedHeaders=" + c.signed + ", Signature=" + c.sig
+		if got := req.Header.Get("Authorization"); got != want {
+			t.Errorf("token %q: Authorization\n got %s\nwant %s", c.token, got, want)
+		}
+	}
+}

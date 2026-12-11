@@ -4,7 +4,8 @@
 # publication.sh over the fixed procedure with the real probe, the pinned Litestream daemon and the runner's
 # date and sleep on the virtual clock of test-publication.sh, and compares the trace with what the stand-in
 # received. Group "refusals" calls the probe and its gateway directly. Litestream: LITESTREAM names the 0.5.20
-# executable, or the pinned release archive is downloaded and checked. EARLY may name a scratch copy of
+# executable, or scripts/live/litestream-install.sh downloads the pinned release archive and checks it against
+# the digest pinned there before extracting it. EARLY may name a scratch copy of
 # scripts/qualification/early (mutant pass), with the repository's go.mod beside it as for the original;
 # ONLY may list the groups to run. Prints one ok line per case and "N failed".
 # shellcheck disable=SC2016  # jq filters and shim bodies expand later
@@ -12,7 +13,6 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EARLY="${EARLY:-$HERE/../../../scripts/qualification/early}"
-ARCHIVE_SHA256=4e1688865b0b3e064de9ca3c6b4145389c4835b05c416e584f034b9c3bf424f6  # litestream-0.5.20-linux-x86_64.tar.gz
 work="$(mktemp -d "${TMPDIR:-/tmp}/prifly-q13-probe.XXXXXX")"
 export TMPDIR="$work" Q13_PROBE_STATE="$work/state"
 cleanup() { "$EARLY/probe.sh" stop >/dev/null 2>&1 || true; [[ -z "${SPID:-}" ]] || kill -- "-$SPID" 2>/dev/null || true
@@ -24,9 +24,7 @@ ok() { if "${@:2}" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; fa
 no() { if "${@:2}" >/dev/null 2>&1; then echo "FAIL $1"; fails=$((fails + 1)); else echo "ok   $1"; fi; }
 
 if [[ -z "${LITESTREAM:-}" ]]; then
-  curl -fsSL -o "$work/ls.tgz" https://github.com/benbjohnson/litestream/releases/download/v0.5.20/litestream-0.5.20-linux-x86_64.tar.gz
-  echo "$ARCHIVE_SHA256  $work/ls.tgz" | sha256sum -c --quiet && tar -xzf "$work/ls.tgz" -C "$work" litestream
-  LITESTREAM="$work/litestream"
+  LITESTREAM="$(bash "$HERE/../../../scripts/live/litestream-install.sh" --into "$work/litestream-release")"
 fi
 go build -o "$work/standin" "$HERE/s3-standin.go"
 "$EARLY/probe.sh" build >/dev/null 2>"$work/build.err" || { cat "$work/build.err"; exit 1; }

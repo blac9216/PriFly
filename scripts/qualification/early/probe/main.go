@@ -11,7 +11,12 @@
 //	Q13_S3_ENDPOINT     the S3 endpoint URL, for R2 https://<account>.r2.cloudflarestorage.com
 //	Q13_S3_BUCKET       the bucket that reference names
 //	Q13_S3_REGION       the signing region; "auto" if unset (R2)
-//	Q13_S3_KEY_ID, Q13_S3_SECRET  the key the gateway signs with; it reaches no other process
+//	Q13_S3_KEY_ID, Q13_S3_SECRET  the key the gateway signs with; of the processes the probe starts, its run
+//	                    daemon (serve) and the "litestream version" check inherit it, while Litestream's
+//	                    replicate and restore run with PATH and HOME alone; the probe's callers
+//	                    (publication.sh, and on the host q13-probe-env.sh) hold it in their environment too
+//	Q13_S3_SESSION_TOKEN  that key's session token, if it has one (R2 temporary credentials); the gateway
+//	                    sends it as x-amz-security-token and signs it; it reaches the same processes as the key
 //	Q13_LITESTREAM      the Litestream 0.5.20 executable, checked against litestreamSHA256
 //	Q13_PROBE_STATE     a directory where fixture records each run's directory for the later verbs
 //
@@ -221,7 +226,8 @@ func upstreamFromEnv() (upstream, error) {
 	if region == "" {
 		region = "auto"
 	}
-	up := upstream{endpoint: u, region: region, keyID: os.Getenv("Q13_S3_KEY_ID"), secret: os.Getenv("Q13_S3_SECRET")}
+	up := upstream{endpoint: u, region: region, keyID: os.Getenv("Q13_S3_KEY_ID"), secret: os.Getenv("Q13_S3_SECRET"),
+		token: os.Getenv("Q13_S3_SESSION_TOKEN")}
 	if up.keyID == "" || up.secret == "" {
 		return upstream{}, errors.New("Q13_S3_KEY_ID and Q13_S3_SECRET are required")
 	}
