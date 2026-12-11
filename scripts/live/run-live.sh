@@ -3,7 +3,8 @@
 # the live-probe environment. Order: refuse unless the probe's launcher (#221) or probe (#229) is in this tree;
 # mint the two R2 key sets; read and check the run's ledger; assume the live-probe role through OIDC; create
 # the tagged host (a dry run first) that terminates itself at the run's hours; open port 22 to this runner's
-# own address only (the rule's description carries the run and its expiry); send the tree, references and credentials; pre-charge the ledger; run host-run.sh; copy
+# own address only (the rule's description carries the run and its expiry); connect with the host key this
+# run minted and installed through user-data (ssh-pin.sh); send the tree, references and credentials; pre-charge the ledger; run host-run.sh; copy
 # its results back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
 # Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
 # Environment: from live-probe.yml (pinned settings, the live-probe environment's variables and secrets).
@@ -56,18 +57,12 @@ bash "$HERE/oidc.sh" --token-file "$AWS_WEB_IDENTITY_TOKEN_FILE" >&3
 aws sts get-caller-identity --query Arn --output text
 
 step "create the host"
-ssh-keygen -q -t ed25519 -N '' -C "prifly-run-$RUN" -f "$WORK/ssh-key"
+# The client key, the host's own key, the user-data that installs both, and the ssh configuration (#395).
+bash "$HERE/ssh-pin.sh" keys --work "$WORK" --run "$RUN" --hours "$HOURS"
 ami="$(aws ssm get-parameters --names "$PROBE_AMI_PARAMETER" --query 'Parameters[0].Value' --output text)"
 [[ "$ami" =~ ^ami-[0-9a-f]+$ ]] || refuse "the image parameter $PROBE_AMI_PARAMETER did not resolve"
 echo "image: $ami"
 root_dev="$(aws ec2 describe-images --image-ids "$ami" --query 'Images[0].RootDeviceName' --output text)"
-cat >"$WORK/user-data.sh" <<UD
-#!/bin/bash
-shutdown -h +$((HOURS * 60))
-install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.ssh
-echo '$(cat "$WORK/ssh-key.pub")' >>/home/ubuntu/.ssh/authorized_keys
-chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys && chmod 600 /home/ubuntu/.ssh/authorized_keys
-UD
 # One tag: the roles' policies condition launch and termination on the key prifly-probe, so the run id and
 # its hours share its value. The default VPC's default subnet gives the host a public address.
 launch=(ec2 run-instances --image-id "$ami" --instance-type "$INSTANCE_TYPE" --count 1
@@ -82,6 +77,7 @@ iid="$(aws "${launch[@]}" --query 'Instances[0].InstanceId' --output text)"
 echo "instance: $iid"
 aws ec2 wait instance-running --instance-ids "$iid"
 ip="$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)"
+bash "$HERE/ssh-pin.sh" pin --work "$WORK" --ip "$ip" || { echo "FAILED: the host's public address" >&3; exit 1; }
 
 step "open port 22 to this runner only"
 me="$(curl -fsS --proto '=https' https://checkip.amazonaws.com | tr -d '[:space:]')"
@@ -91,8 +87,9 @@ aws ec2 authorize-security-group-ingress --group-id "$PROBE_SECURITY_GROUP" \
   --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$me/32,Description=prifly-run-$RUN-expires-$(($(date +%s) + HOURS * 3600))}]"
 
 step "send the tree, references and credentials"
-S=(-i "$WORK/ssh-key" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$WORK/known_hosts"
-  -o ConnectTimeout=10 -o ServerAliveInterval=30)
+# Every connection checks the host's key against the one this run minted (ssh-pin.sh); until the user-data
+# has installed it, the host answers with the image's key and the attempt fails and is retried.
+S=(-F "$WORK/ssh-config")
 for _ in $(seq 30); do ssh "${S[@]}" "ubuntu@$ip" true && break; sleep 10; done
 ssh "${S[@]}" "ubuntu@$ip" 'mkdir -p -m 700 ~/prifly/tree ~/prifly/out'
 git -C "$ROOT" archive --format=tar HEAD | ssh "${S[@]}" "ubuntu@$ip" 'tar -C ~/prifly/tree -xf -'

@@ -6,28 +6,38 @@
 #   owner's setup session), because workflow_dispatch lets the dispatcher choose a ref, and a branch's edited
 #   copy of this file would otherwise run with the environment's secrets once approved.
 # - Secrets: every live secret is an environment secret of live-probe (the canary, the Cloudflare token, the
-#   harness credentials). Only the run job names that environment, and it waits for the owner's approval,
-#   rehearsals included (the owner is its required reviewer, set in the setup session). budget and derive
-#   hold no secret. teardown names probe-reaper, which has no reviewer, so deletion never waits on a person.
+#   harness credentials). Only the rehearse and run jobs name that environment, and each waits for the owner's
+#   approval (the owner is its required reviewer, set in the setup session). budget and derive hold no
+#   secret. teardown names probe-reaper, which has no reviewer, so deletion never waits on a person.
 # - AWS: no stored key. scripts/live/oidc.sh writes the job's OIDC token to a file and the AWS CLI assumes the
 #   environment's role from it on each call. Each role's trust policy pins the token's sub to
-#   repo:blac9216/PriFly:environment:live-probe or :environment:probe-reaper (setup session).
+#   repo:blac9216/PriFly:environment:live-probe or :environment:probe-reaper (setup session). Only run and
+#   teardown hold id-token: write. The rehearsal is its own job (rehearse) with contents: read only, so a
+#   rehearsal, which budget admits at 0 hours, cannot mint a token that assumes the paid-host role (#395).
+#   permissions takes no expression (GitHub's docs), so one job could not drop it for the rehearsal alone.
 # - Spend: budget refuses an hours value above the probe's P1a maximum and a month whose instance-hour worst
-#   case would pass USD 20, at the rate pinned below (HOURLY_RATE_USD). The host terminates itself at the
+#   case would pass USD 20, at the rate pinned below (HOURLY_RATE_USD). A month's admissions are the budget job
+#   attempts that started in it or have not completed, of runs created from 32 days before it began, so a run
+#   created late in the previous month and a "Re-run all jobs" of an earlier month's run are counted (#395,
+#   scripts/live/budget-runs.sh). The host terminates itself at the
 #   run's hours (shutdown with InstanceInitiatedShutdownBehavior=terminate); teardown and the hourly reaper
 #   (probe-reaper.yml) are the other two lines.
-# - Public log: the run job's scripts print step names, exit codes, refusal reasons and the ciphertext's
+# - Public log: the rehearse and run jobs' scripts print step names, exit codes, refusal reasons and the ciphertext's
 #   SHA-256 only. Runner, launcher and probe output, traces and (in a rehearsal) the derive record go into one age-encrypted
 #   bundle (scripts/live/bundle.sh). derive's own record holds public tool versions, digests, help text,
 #   runner facts and its install log, with no harness signed in, and is a plain artifact.
 # - Paid probes are inert until their executable lands: LIVE_LAUNCHER (#221) and LIVE_PROBE (#229) are empty
 #   here, and scripts/live/run-live.sh refuses before minting a key or creating a host while the one its
 #   probe needs is empty or not executable in this tree. rehearsal and q12-derive cost nothing.
-# - Re-runs: every spend must pass budget in its own attempt. "Re-run failed jobs" re-runs run and teardown
-#   but keeps the earlier attempt's budget result, so budget outputs the attempt it admitted, and the run job's
-#   first step (and run-live.sh) refuse unless it is the current attempt. Whether GitHub hands a kept job's
+# - Re-runs: every spend must pass budget in its own attempt. "Re-run failed jobs" re-runs rehearse, or run and
+#   teardown, but keeps the earlier attempt's budget result, so budget outputs the attempt it admitted, and the rehearse
+#   and run jobs' first step (and run-live.sh) refuse unless it is the current attempt. Whether GitHub hands a kept job's
 #   output on as its old value or as empty, it differs from the new attempt, so this fails closed either way.
 #   Re-run a paid probe with "Re-run all jobs".
+# - SSH: the run job pins the host's key. scripts/live/ssh-pin.sh mints a per-run ed25519 host key on the runner,
+#   the host's user-data installs it and reloads ssh, and every connection uses StrictHostKeyChecking=yes with a
+#   known_hosts line holding only that key (#395). The user-data runs after cloud-init's ssh module has written
+#   the image's keys, so it replaces the ed25519 key; that this takes on the pinned image is a live check.
 # - Concurrency: one group, no cancel-in-progress. GitHub keeps one run going and one pending, and a newer
 #   dispatch cancels the older pending run; it is not a queue.
 # - scripts/docs/check-ci-agreement.sh reads only go-checks.yml and docs-checks.yml, so this file and
@@ -136,14 +146,65 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  run:
+  rehearse:
     needs: [budget, derive]
-    if: >-
-      always() && needs.budget.result == 'success' && inputs.probe != 'q12-derive' &&
-      (needs.derive.result == 'success' || needs.derive.result == 'skipped')
+    if: inputs.probe == 'rehearsal'
     runs-on: ubuntu-latest
     environment: live-probe
-    # timeout-minutes is the run's hours (budget admitted 0..4); a rehearsal (0 hours) gets 60 minutes.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out (no credentials kept)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuse unless budget admitted this attempt (re-run all jobs, never only the failed ones)
+        env:
+          BUDGET_ATTEMPT: ${{ needs.budget.outputs.attempt }}
+        run: |
+          [[ -n "$BUDGET_ATTEMPT" && "$BUDGET_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] ||
+            { echo "REFUSED: budget admitted attempt '$BUDGET_ATTEMPT', not this attempt $GITHUB_RUN_ATTEMPT; re-run all jobs"; exit 20; }
+      - name: Install pinned age (verify SHA-256, then extract)
+        run: bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"
+      - name: Fetch the derive record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: derive-record
+          path: ${{ runner.temp }}/bundle/derive
+      - name: Install the pinned Go
+        run: bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"
+      - name: Allow unprivileged user namespaces (the fake launcher's probes need them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
+      - name: Rehearse (no host, no role, no key; fake launcher and fake probe)
+        env:
+          PROBE_CANARY: ${{ secrets.PROBE_CANARY }}
+        run: bash scripts/live/rehearse.sh --work "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/bundle/run"
+      - name: Encrypt the bundle to the owner's key (prints only its SHA-256)
+        if: always()
+        env:
+          RESULTS_AGE_RECIPIENT: ${{ vars.RESULTS_AGE_RECIPIENT }}
+          PROBE_CANARY: ${{ secrets.PROBE_CANARY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/out"
+          bash scripts/live/bundle.sh --dir "$RUNNER_TEMP/bundle" --recipient "$RESULTS_AGE_RECIPIENT" \
+            --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the encrypted bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-encrypted
+          path: ${{ runner.temp }}/out/results.tar.age
+          if-no-files-found: error
+          retention-days: 90
+
+  run:
+    needs: budget
+    if: inputs.probe == 'q12' || inputs.probe == 'q13'
+    runs-on: ubuntu-latest
+    environment: live-probe
+    # timeout-minutes is the run's hours (budget admitted 2..4 for q12 and 3 for q13).
     timeout-minutes: ${{ fromJSON('{"0":60,"1":60,"2":120,"3":180,"4":240}')[inputs.hours] }}
     permissions:
       contents: read
@@ -161,25 +222,7 @@ jobs:
             { echo "REFUSED: budget admitted attempt '$BUDGET_ATTEMPT', not this attempt $GITHUB_RUN_ATTEMPT; re-run all jobs"; exit 20; }
       - name: Install pinned age (verify SHA-256, then extract)
         run: bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"
-      - name: Fetch the derive record (rehearsal)
-        if: inputs.probe == 'rehearsal'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: derive-record
-          path: ${{ runner.temp }}/bundle/derive
-      - name: Install the pinned Go (rehearsal)
-        if: inputs.probe == 'rehearsal'
-        run: bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"
-      - name: Allow unprivileged user namespaces (rehearsal; the fake launcher's probes need them)
-        if: inputs.probe == 'rehearsal'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null
-      - name: Rehearse (no host, no role, no key; fake launcher and fake probe)
-        if: inputs.probe == 'rehearsal'
-        env:
-          PROBE_CANARY: ${{ secrets.PROBE_CANARY }}
-        run: bash scripts/live/rehearse.sh --work "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/bundle/run"
       - name: Run the paid probe on a rented host
-        if: inputs.probe == 'q12' || inputs.probe == 'q13'
         env:
           PROBE: ${{ inputs.probe }}
           HOURS: ${{ inputs.hours }}
