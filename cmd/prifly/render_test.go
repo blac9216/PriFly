@@ -657,15 +657,14 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 				// source of every package on TestBundleImportsNoNetworkOrProcess's
 				// import allowlist, and regexp/syntax under regexp, at go1.27.1,
 				// read at each panic whose value is not a string literal, and
-				// re-checked at go1.27.5, where no changed line of that source
-				// holds a panic. Two
-				// carry text a caller passed in and escape their package:
-				// regexp.MustCompile and regexp.MustCompilePOSIX, both of which
-				// the prefix reaches. The rest are recovered inside their own
-				// package, carry their own or the system's text, or re-raise a
-				// panic they did not start, such as one from a method of a value
-				// they were given, which in this package would be the builtin
-				// refusal's. The packages those import in turn were not read.
+				// re-checked at go1.27.5, where no changed line of that source holds
+				// a panic. Two carry text a caller passed in and escape their
+				// package: regexp.MustCompile and regexp.MustCompilePOSIX, both of
+				// which the prefix reaches. The rest are recovered inside their own
+				// package, carry their own or the system's text, or re-raise a panic
+				// they did not start, such as one from a method of a value they were
+				// given, which in this package would be the builtin refusal's. The
+				// packages those import in turn were not read.
 				//
 				// The cost is that a constant pattern compiled with
 				// regexp.MustCompile, the usual shape of a package-level regexp,
