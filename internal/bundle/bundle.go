@@ -133,17 +133,22 @@ func (c *checker) object(v any, path, schema string, keys ...string) map[string]
 	if !ok {
 		c.add(path, "invalid-type", "want object")
 	}
-	for k := range m {
-		if !slices.Contains(keys, k) {
-			c.add(Member(path, k), "unknown-field", "field is not part of %s", schema)
-		}
-	}
+	c.closed(m, path, schema, keys...)
 	for _, k := range keys {
 		if _, present := m[k]; ok && !present {
 			c.add(path+"."+k, "missing-field", "required field is absent")
 		}
 	}
 	return m
+}
+
+// closed reports each field of m that is not one of keys as unknown.
+func (c *checker) closed(m map[string]any, path, schema string, keys ...string) {
+	for k := range m {
+		if !slices.Contains(keys, k) {
+			c.add(Member(path, k), "unknown-field", "field is not part of %s", schema)
+		}
+	}
 }
 
 // str returns a string field; ok is false when it is absent or mistyped.
@@ -235,10 +240,7 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 	}
 	self = c.ident(m, p, prefix)
 	for i, r := range c.list(m, p, "refs") {
-		rp := fmt.Sprintf("%s.refs[%d]", p, i)
-		if ref := c.ident(c.object(r, rp, Schema, "id", "revision", "sha256"), rp, ""); ref.id != "" {
-			refs = append(refs, ref) // closure compares only references with an ID
-		}
+		refs = append(refs, c.ref(r, fmt.Sprintf("%s.refs[%d]", p, i), Schema)...)
 	}
 	isItem, b := schema == "WorkItem/v1", -1
 	if schema == "ExecutionEnvelope/v1" && self.id != "" && !w.schemaIDs[schema+" "+self.id] {
@@ -274,6 +276,15 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 		b = w.read(c, p, schema, got, content)
 	}
 	return self, refs
+}
+
+// ref checks the reference object v at path, a field of schema, and returns
+// its identity when it has an ID: closure compares only references with one.
+func (c *checker) ref(v any, path, schema string) []identity {
+	if r := c.ident(c.object(v, path, schema, "id", "revision", "sha256"), path, ""); r.id != "" {
+		return []identity{r}
+	}
+	return nil
 }
 
 // entries checks each artifacts[] entry of list and returns the identities
@@ -315,9 +326,11 @@ func (c *checker) closure(artifacts, refs []identity) {
 	}
 }
 
-// Inspect reads and validates the bundle in dir without writing. It returns
-// diagnostics as checker.done lists them, and the manifest's SHA-256.
-func Inspect(dir string) (diags []Diagnostic, manifestSHA256 string) {
+// Inspect reads and validates the bundle in dir without writing, trusting only
+// the external producer/reviewer pairs in trusted (provenance.go); a nil
+// profile trusts none. It returns diagnostics as checker.done lists them, and
+// the manifest's SHA-256.
+func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 string) {
 	var c checker
 	complete := true
 	defer func() { diags = c.done(complete) }()
@@ -352,8 +365,9 @@ func Inspect(dir string) (diags []Diagnostic, manifestSHA256 string) {
 			c.add(fmt.Sprintf("$.jobs[%d]", i), "unsupported-job", "job/version %s is not supported", Quote(j))
 		}
 	}
-	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes}
-	c.closure(c.entries(root, c.list(top, "$", "artifacts"), &w))
+	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
+	artifacts, refs := c.entries(root, c.list(top, "$", "artifacts"), &w)
+	c.closure(artifacts, append(refs, w.refs...))
 	c.graph(w)
 	complete = w.left >= 0
 	return
