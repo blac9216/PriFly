@@ -374,36 +374,63 @@ LI "a relative directory is refused" 2 "usage: litestream-install.sh --into DIR 
 same "litestream-install: the pin is the source register's archive digest (S67)" 1 \
   "$(grep -cF "archive's SHA-256 is \`$(sed -n 's/^SHA256=//p' "$LIVE/litestream-install.sh")\`" "$HERE/../../docs/reference/source-register.md")"
 
-# q13-probe-env.sh: exactly PATH, HOME and the probe's Q13_* names reach the command, each from its source.
+# q13-probe-env.sh: the command runs with its arguments, and exactly PATH, HOME and the probe's Q13_* names
+# reach it (read from /proc, as exec gave them), each from its source.
 QE_ENV=(MF_BUCKET_REF=r2-bucket:prifly MF_PREFIX=prifly-400-7/ R2_ENDPOINT=https://acct.r2.cloudflarestorage.com R2_BUCKET=prifly-probe
   R2_PREFIX=prifly-400-7/ R2_ACCESS_KEY_ID=kid-4e1 R2_SECRET_ACCESS_KEY=secret-4e1 R2_SESSION_TOKEN=token-4e1
   CLAUDE_CODE_OAUTH_TOKEN=claude-4e1 CODEX_AUTH_JSON=codex-4e1 MF_WORKSPACE_ROOT=/home/ubuntu/prifly/ws)
 QE() {  # name, want exit, want line, assignments to drop or replace...
   local e=("${QE_ENV[@]}" "${@:4}")
   set +e; env -i PATH="$PATH" HOME="$work" "${e[@]}" bash "$LIVE/q13-probe-env.sh" --litestream /opt/ls/litestream \
-    --state /home/ubuntu/prifly/ws/q13-probe-state -- env >"$work/out" 2>&1; rc=$?; set -e
+    --state /home/ubuntu/prifly/ws/q13-probe-state -- bash -c 'echo "command ran: $0 $1"; tr "\0" "\n" </proc/$$/environ' a1 a2 \
+    >"$work/out" 2>&1; rc=$?; set -e
   check "q13-probe-env: $1" "$2" "$rc" "$3" "$work/out"
 }
-QE "runs the command" 0 "Q13_S3_SESSION_TOKEN=token-4e1"
+QE "runs the command with its arguments" 0 "command ran: a1 a2"
 same "q13-probe-env: the command's whole environment" \
   "HOME=$work|PATH=$PATH|Q13_BUCKET_REF=r2-bucket:prifly|Q13_LITESTREAM=/opt/ls/litestream|Q13_PROBE_STATE=/home/ubuntu/prifly/ws/q13-probe-state|Q13_S3_BUCKET=prifly-probe|Q13_S3_ENDPOINT=https://acct.r2.cloudflarestorage.com|Q13_S3_KEY_ID=kid-4e1|Q13_S3_SECRET=secret-4e1|Q13_S3_SESSION_TOKEN=token-4e1" \
-  "$(LC_ALL=C sort "$work/out" | paste -sd'|')"
+  "$(grep -v '^command ran' "$work/out" | LC_ALL=C sort | paste -sd'|')"
 for v in MF_BUCKET_REF MF_PREFIX R2_ENDPOINT R2_BUCKET R2_PREFIX R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_SESSION_TOKEN; do
   QE "an empty $v refuses" 20 "REFUSED: q13-probe-env: $v is not set" "$v="
-  same "q13-probe-env: and the command does not run without $v" absent "$(grep -q '^Q13_' "$work/out" && echo present || echo absent)"
+  same "q13-probe-env: and the command does not run without $v" absent "$(grep -q '^command ran' "$work/out" && echo present || echo absent)"
 done
 QE "a key scoped to another prefix refuses" 20 "REFUSED: q13-probe-env: the host key's prefix prifly-400-8/ is not the manifest's prifly-400-7/" R2_PREFIX=prifly-400-8/
-# host-run.sh's q13 arm: install, then build, then the runner, the two probe calls through q13-probe-env.sh with
-# the installed executable and a state directory under the work root, and LIVE_PROBE pinned to the probe.
-q13arm="$(awk '/^  q13\)/ {a = 1} a; a && /;;$/ {exit}' "$LIVE/host-run.sh")"
-same "host-run: the q13 arm installs Litestream, builds the probe, then runs publication.sh" \
-  'litestream-install.sh" --into "$HOME/prifly/litestream"|"${Q13[@]}" "$ROOT/$LIVE_PROBE" build|"${Q13[@]}" bash "$EARLY/publication.sh"' \
-  "$(grep -oE 'litestream-install\.sh" --into "[^"]*"|"\$\{Q13\[@\]\}" [^>]*(build|publication\.sh")' <<<"$q13arm" | paste -sd'|')"
-same "host-run: the probe's environment is q13-probe-env.sh with the installed Litestream and a state under the work root" 1 \
-  "$(grep -cxF '    Q13=(bash "$HERE/q13-probe-env.sh" --litestream "$LS" --state "$MF_WORKSPACE_ROOT/q13-probe-state" --)' "$LIVE/host-run.sh")"
-same "host-run: publication.sh and LIVE_PROBE run only through it" '2 2' \
-  "$(grep -v '^ *#' "$LIVE/host-run.sh" | grep -cE 'publication\.sh|\$LIVE_PROBE" build') $(grep -v '^ *#' "$LIVE/host-run.sh" | grep -cE '^ +"\$\{Q13\[@\]\}" ')"
-same "host-run: a failed install or build refuses before the runner" 2 "$(grep -cE 'refuse "(probe build|litestream install) exit \$\?"$' <<<"$q13arm")"
+# host-run.sh's q13 arm, run in a scratch tree: the real host-run.sh and q13-probe-env.sh, with shims for the
+# host setup (sudo, apt-get, docker, curl, the Go install, the manifest), for litestream-install.sh, and for the
+# probe and publication.sh, which record their argv and the exact environment exec gave them.
+T="$work/hr/tree"; mkdir -p "$T/scripts/live" "$T/scripts/qualification/early" "$work/hr/bin" "$work/hr/go"
+cp "$LIVE/host-run.sh" "$LIVE/q13-probe-env.sh" "$T/scripts/live/"
+for c in sudo apt-get sysctl docker dpkg-query ps curl findmnt free df nproc; do
+  case "$c" in sudo) body='exec env "$@"' ;; curl) body='exit 7' ;; *) body='exit 0' ;; esac  # curl: no IMDS here
+  printf '#!/usr/bin/env bash\n%s\n' "$body" >"$work/hr/bin/$c"
+done
+printf '#!/usr/bin/env bash\necho "go version go1.27.5 linux/amd64"\n' >"$work/hr/go/go"
+printf '#!/usr/bin/env bash\necho %q\n' "$work/hr/go" >"$T/scripts/live/go-toolchain.sh"
+printf '#!/usr/bin/env bash\necho {} >"$2"\n' >"$T/scripts/live/manifest.sh"
+printf '#!/usr/bin/env bash\nrc="$(cat "$HOME/li-rc")"; ((rc == 0)) || exit "$rc"; mkdir -p "$2"; echo "$2/litestream"\n' >"$T/scripts/live/litestream-install.sh"
+# Each fake appends its name and argv, then its environment as exec gave it (read from /proc, since a shell adds
+# PWD, SHLVL and _ to its own): each Q13_* name with its value, and every other name alone.
+rec='{ echo "CALL $(basename "$0") $*"; tr "\0" "\n" </proc/$$/environ | sed -nE "s/^(Q13_[A-Z0-9_]*=.*)/  \1/p; s/^([A-Za-z_][A-Za-z0-9_]*)=.*/  name \1/p" | LC_ALL=C sort; } >>"$HOME/calls"'
+printf '#!/usr/bin/env bash\n%s\nexit "$(cat "$HOME/build-rc")"\n' "$rec" >"$T/scripts/qualification/early/probe.sh"
+printf '#!/usr/bin/env bash\n%s\necho "{\\"bytes\\":1,\\"requests\\":1}" >"$6"\nexit 0\n' "$rec" >"$T/scripts/qualification/early/publication.sh"
+chmod +x "$work"/hr/bin/* "$work/hr/go/go" "$T"/scripts/live/*.sh "$T"/scripts/qualification/early/*.sh
+HR() {  # name, want exit, want line, litestream-install exit, build exit
+  local h="$work/hr/home"; rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"
+  echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
+  printf 'LIVE_PROBE=scripts/qualification/early/probe.sh\nMF_WORKSPACE_ROOT=%q\nMF_BUCKET_REF=r2-bucket:prifly\nMF_PREFIX=prifly-400-7/\n' "$h/ws" >"$h/prifly/refs.env"
+  printf 'R2_ENDPOINT=https://acct.r2.cloudflarestorage.com\nR2_BUCKET=prifly-probe\nR2_PREFIX=prifly-400-7/\nR2_ACCESS_KEY_ID=kid-4e1\nR2_SECRET_ACCESS_KEY=secret-4e1\nR2_SESSION_TOKEN=token-4e1\nCLAUDE_CODE_OAUTH_TOKEN=claude-4e1\n' >"$h/prifly/secrets.env"
+  set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
+  check "host-run q13: $1" "$2" "$rc" "$3" "$work/hr/out/host-run.out"
+}
+HR "install and build pass, so the runner runs and its exit is host-run's" 0 "runner exit: 0" 0 0
+h="$work/hr/home"
+same "host-run q13: the probe is built, with PATH and HOME alone, then the runner runs with the probe's environment" \
+  "CALL probe.sh build|  name HOME|  name PATH|CALL publication.sh --manifest $work/hr/out/manifest.json --probe $T/scripts/qualification/early/probe.sh --ledger $h/prifly/ledger.json --work $h/ws|  Q13_BUCKET_REF=r2-bucket:prifly|  Q13_LITESTREAM=$h/prifly/litestream/litestream|  Q13_PROBE_STATE=$h/ws/q13-probe-state|  Q13_S3_BUCKET=prifly-probe|  Q13_S3_ENDPOINT=https://acct.r2.cloudflarestorage.com|  Q13_S3_KEY_ID=kid-4e1|  Q13_S3_SECRET=secret-4e1|  Q13_S3_SESSION_TOKEN=token-4e1|  name HOME|  name PATH" \
+  "$(paste -sd'|' "$h/calls")"
+HR "a failed Litestream install refuses" 20 "REFUSED: host-run: litestream install exit 3" 3 0
+same "host-run q13: and neither the probe nor the runner is called" absent "$([[ -e "$h/calls" ]] && echo present || echo absent)"
+HR "a failed probe build refuses" 20 "REFUSED: host-run: probe build exit 4" 0 4
+same "host-run q13: and the runner is not called" "CALL probe.sh build" "$(grep '^CALL' "$h/calls" | paste -sd'|')"
 same "live-probe.yml: LIVE_PROBE is the probe, executable in this tree" "scripts/qualification/early/probe.sh x" \
   "$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF") $([[ -x "$HERE/../../$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF")" ]] && echo x)"
 

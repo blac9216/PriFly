@@ -14,7 +14,7 @@
 set -euo pipefail
 [[ $# -ge 6 && "$1 $3 $5" == "--litestream --state --" && "$2" == /* && "$4" == /* ]] ||
   { echo "usage: q13-probe-env.sh --litestream EXE --state DIR -- COMMAND [ARG...] (absolute EXE and DIR)" >&2; exit 2; }
-LS="$2" STATE="$4"; shift 6
+LS="$2" STATE="$4"; shift 5
 for v in MF_BUCKET_REF MF_PREFIX R2_ENDPOINT R2_BUCKET R2_PREFIX R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_SESSION_TOKEN; do
   [[ -n "${!v:-}" ]] || { echo "REFUSED: q13-probe-env: $v is not set"; exit 20; }
 done

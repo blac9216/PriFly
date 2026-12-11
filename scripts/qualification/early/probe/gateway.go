@@ -43,10 +43,12 @@ import (
 // is read and gives it back when its handling ends (its body was short, it did not fit the step, the upstream
 // call failed, or the upstream's answer has been relayed), and a third PUT waits for a slot rather than being
 // refused. GET, HEAD, and a PUT refused before its body is read (scope, size), take no slot. A waiting PUT waits
-// only while its client is there: the wait ends, with nothing read and nothing charged, when the request's
-// context ends or, checked every goneEvery, the client's TCP connection is no longer established. (net/http
-// does not end the context of an HTTP/1.1 request whose body is unread when its client goes away, so the gateway
-// reads the connection's TCP state.) A client that closes while part of its body is still unsent is not seen
+// only while its client's connection is open both ways: the wait ends, with nothing read, forwarded or charged,
+// when the request's context ends (net/http ends it for a request with no body, such as a PUT of length 0) or,
+// checked every goneEvery, the TCP connection is no longer established (the client closed it, half-closed it
+// or reset it), and the PUT is answered 503 SlowDown, which an S3 client retries. (net/http does not end the
+// context of an HTTP/1.1 request whose body is unread when its client goes away, so the gateway reads the
+// connection's TCP state.) A client that closes while part of its body is still unsent is not seen
 // while it waits (its connection stays established); once it has a slot, its body is read, and it is charged
 // and forwarded only if the whole body arrives.
 
@@ -137,7 +139,7 @@ func (g *gateway) server() *http.Server {
 }
 
 // clientGone reports whether the request's TCP connection is known to be no longer established: its client
-// closed it or reset it. A request with no connection in its context, or one that is not TCP, is not gone.
+// closed it, half-closed it (CLOSE_WAIT) or reset it (CLOSE). A request with no connection in its context, or one that is not TCP, is not gone.
 func clientGone(r *http.Request) bool {
 	c, _ := r.Context().Value(connKey{}).(syscall.Conn)
 	if c == nil {
@@ -236,7 +238,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPut {
 		if !g.writeSlot(r) {
-			g.logf("abandoned %s %s: the client went away while it waited for a write slot; nothing read or charged", r.Method, r.URL)
+			g.logf("abandoned %s %s: its connection closed while it waited for a write slot; nothing read, forwarded or charged", r.Method, r.URL)
+			s3Error(w, http.StatusServiceUnavailable, "SlowDown", "probe gateway: the connection closed while the request waited for a write slot")
 			return
 		}
 		defer func() { <-g.writes }() // on every way out: a short body, no room in the step, a failed upstream call, or an answer

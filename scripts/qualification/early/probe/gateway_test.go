@@ -584,8 +584,9 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 	}
 }
 
-// A PUT waiting for a write slot whose request context ends (the server shutting down, or an HTTP/2 client
-// going away) is neither read, forwarded nor charged.
+// A PUT waiting for a write slot whose request context ends is neither read, forwarded nor charged, and is
+// answered 503. On this gateway net/http ends the context when the client of a request with no body, such as a
+// PUT of length 0, goes away; this case cancels the context directly.
 func TestGatewayWaitEndsWithTheRequestContext(t *testing.T) {
 	u := newSlowUpstream(t)
 	g := u.gateway(t, t.Logf)
@@ -596,13 +597,17 @@ func TestGatewayWaitEndsWithTheRequestContext(t *testing.T) {
 	r := httptest.NewRequest("PUT", "/b/p/a", body).WithContext(ctx)
 	r.ContentLength = 5
 	done := make(chan struct{})
-	go func() { g.ServeHTTP(httptest.NewRecorder(), r); close(done) }()
+	w := httptest.NewRecorder()
+	go func() { g.ServeHTTP(w, r); close(done) }()
 	time.Sleep(200 * time.Millisecond)
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("a waiting PUT outlived its request's context")
+	}
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("abandoned PUT answered %d, want 503", w.Code)
 	}
 	if p, _ := u.count(); p != 0 || body.read.Load() {
 		t.Errorf("%d upstream PUTs, body read %v; want none and unread", p, body.read.Load())
@@ -663,5 +668,70 @@ func TestGatewayGivesBackTheSlotOnEveryPath(t *testing.T) {
 		if n := len(gw.writes); n != 0 {
 			t.Errorf("%d write slots still held after every PUT returned", n)
 		}
+	}
+}
+
+// abandonedClient holds both write slots, sends one whole PUT over a raw connection, lets end act on the
+// connection while the PUT waits, and returns the gateway, its upstream and the abandoned-log count.
+func abandonedClient(t *testing.T, end func(c *net.TCPConn)) (*gateway, *slowUpstream, *net.TCPConn, func() int) {
+	u := newSlowUpstream(t)
+	var mu sync.Mutex
+	var logs []string
+	g := u.gateway(t, func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
+	srv := serveGateway(g)
+	t.Cleanup(func() { u.unblock(); srv.Close() })
+	g.writes <- struct{}{} // both slots held
+	g.writes <- struct{}{}
+	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(c, "PUT /b/p/w HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbody")
+	time.Sleep(200 * time.Millisecond) // the PUT is waiting for a slot
+	end(c.(*net.TCPConn))
+	return g, u, c.(*net.TCPConn), func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, l := range logs {
+			if strings.HasPrefix(l, "abandoned PUT ") {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+// A client that half-closes (shutdown of its write side) after its whole PUT, while both slots are held, reads
+// 503 SlowDown, never a success: the write was neither forwarded nor charged.
+func TestGatewayAnswersAHalfClosedWaitingWrite503(t *testing.T) {
+	g, u, c, abandoned := abandonedClient(t, func(c *net.TCPConn) { _ = c.CloseWrite() })
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if strings.TrimSpace(line) != "HTTP/1.1 503 Service Unavailable" {
+		t.Errorf("half-closed waiting PUT read %q (%v), want 503", strings.TrimSpace(line), err)
+	}
+	if p, _ := u.count(); p != 0 || abandoned() != 1 {
+		t.Errorf("%d upstream PUTs, %d abandoned; want 0 and 1", p, abandoned())
+	}
+	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+		t.Errorf("charged %d %d %d, want nothing", b, w, r)
+	}
+}
+
+// A client that resets its connection (SO_LINGER 0) while its PUT waits is seen gone: CLOSE, not CLOSE_WAIT.
+func TestGatewayDropsAWaitingWriteWhoseClientReset(t *testing.T) {
+	g, u, _, abandoned := abandonedClient(t, func(c *net.TCPConn) { _ = c.SetLinger(0); _ = c.Close() })
+	if !within(func() bool { return abandoned() == 1 }) {
+		t.Fatal("the waiting PUT whose client reset its connection was not abandoned")
+	}
+	<-g.writes // free both slots: an abandoned PUT must not take one and go on
+	<-g.writes
+	time.Sleep(300 * time.Millisecond)
+	if p, _ := u.count(); p != 0 {
+		t.Errorf("%d upstream PUTs, want 0", p)
+	}
+	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+		t.Errorf("charged %d %d %d, want nothing", b, w, r)
 	}
 }
