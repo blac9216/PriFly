@@ -679,7 +679,13 @@ func abandonedClient(t *testing.T, end func(c *net.TCPConn)) (*gateway, *slowUps
 	var logs []string
 	g := u.gateway(t, func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
 	srv := serveGateway(g)
-	t.Cleanup(func() { u.unblock(); srv.Close() })
+	t.Cleanup(func() { // free whatever slots are still held, so a failing case's waiting PUT can end
+		u.unblock()
+		for len(g.writes) > 0 {
+			<-g.writes
+		}
+		srv.Close()
+	})
 	g.writes <- struct{}{} // both slots held
 	g.writes <- struct{}{}
 	c, err := net.Dial("tcp", srv.Listener.Addr().String())
