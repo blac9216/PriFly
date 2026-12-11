@@ -378,7 +378,11 @@ type slowUpstream struct {
 	puts    int
 	gets    int
 	release chan struct{}
+	once    sync.Once
 }
+
+// unblock answers every held PUT and any later one, so a failing test's servers can close.
+func (u *slowUpstream) unblock() { u.once.Do(func() { close(u.release) }) }
 
 func newSlowUpstream(t *testing.T) *slowUpstream {
 	u := &slowUpstream{release: make(chan struct{}, 16)}
@@ -396,7 +400,7 @@ func newSlowUpstream(t *testing.T) *slowUpstream {
 		}
 		fmt.Fprint(w, "ok")
 	}))
-	t.Cleanup(func() { close(u.release); u.srv.Close() })
+	t.Cleanup(func() { u.unblock(); u.srv.Close() })
 	return u
 }
 
@@ -508,7 +512,7 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 		return n
 	}
 	srv := serveGateway(g)
-	defer srv.Close()
+	defer func() { u.unblock(); srv.Close() }()
 	held := make(chan int, 2)
 	for range 2 { // two writes in flight, held at the upstream
 		go func() {
