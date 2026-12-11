@@ -434,6 +434,13 @@ RW="${RW:-$HERE/../../.github/workflows/probe-reaper.yml}"  # RW may name a scra
 jobkeys() {  # file, job -> the job's own keys (four spaces in), comments dropped, one per line
   awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} in_j && /^    [a-z-]+:/' "$1" | sed 's/^ *//'
 }
+jobshape() {  # file, job -> the job's key names, then each step's key names (comments dropped), one line each
+  awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} !in_j {next}
+    /^    [A-Za-z0-9_-]+:/ {k = $1; sub(/:$/, "", k); job = job (job == "" ? "" : " ") k; next}
+    /^      - [A-Za-z0-9_-]+:/ {if (s != "") steps[++n] = s; k = $2; sub(/:$/, "", k); s = k; next}
+    /^        [A-Za-z0-9_-]+:/ {k = $1; sub(/:$/, "", k); s = s " " k}
+    END {if (s != "") steps[++n] = s; print "job: " job; for (i = 1; i <= n; i++) print "step: " steps[i]}' "$1"
+}
 jobruns() {  # file, job -> each run: of the job as written, a block scalar's lines below it two spaces in
   awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} !in_j {next}
     b && /^          / {sub(/^          /, "  "); print; next} {b = 0}
@@ -442,6 +449,14 @@ jobruns() {  # file, job -> each run: of the job as written, a block scalar's li
 same "teardown job: the probe-reaper environment, after run, always, for the two paid probes" \
   "needs: run|if: always() && (inputs.probe == 'q12' || inputs.probe == 'q13')|environment: probe-reaper" \
   "$(jobkeys "$WF" teardown | grep -E '^(needs|if|environment):' | paste -sd'|')"
+# Every key name of the two deletion jobs and of each of their steps, so an if:, continue-on-error or
+# working-directory added to the job or to a step is red too.
+same "teardown job: its keys and its steps' keys" \
+  "job: needs if runs-on environment timeout-minutes permissions steps|step: name uses with|step: name env run" \
+  "$(jobshape "$WF" teardown | paste -sd'|')"
+same "probe-reaper.yml: the reap job's keys and its steps' keys" \
+  "job: runs-on environment timeout-minutes permissions steps|step: name uses with|step: name env run" \
+  "$(jobshape "$RW" reap | paste -sd'|')"
 same "teardown job: its one run step is teardown.sh --run for this run" 'run: bash scripts/live/teardown.sh --run "$GITHUB_RUN_ID"' \
   "$(jobruns "$WF" teardown)"
 same "probe-reaper.yml: the reap job names the probe-reaper environment" "environment: probe-reaper" \
@@ -452,30 +467,37 @@ same "probe-reaper.yml: on: an hourly schedule and a dispatch" "schedule:|- cron
 same "probe-reaper.yml: only a dispatch can ask for a dry run" \
   "DRY_RUN: \${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}" \
   "$(grep -E '^ *DRY_RUN:' "$RW" | sed 's/^ *//' | paste -sd'|')"
-# The reap job's one run step, run with a stand-in teardown.sh that prints its arguments: a schedule's DRY_RUN
-# (false) reaps, a dispatch's dry run (true) only lists, and the step summary gets the same line.
+# The reap job's one run step, run with a stand-in teardown.sh that prints its arguments and with only the
+# environment a runner gives it here: a schedule (DRY_RUN false) reaps, a dispatch's dry run (true) only lists,
+# and the step summary gets the same line.
 same "probe-reaper.yml: the reap job has one run step, a block" "run: |" "$(jobruns "$RW" reap | grep -v '^  ' | paste -sd'#')"
 mkdir -p "$work/rp/scripts/live"; printf 'echo "teardown.sh $*"\n' >"$work/rp/scripts/live/teardown.sh"
 jobruns "$RW" reap | sed -n 's/^  //p' >"$work/rp/step.sh"
-for d in false:--reap true:"--reap --dry-run"; do
+for d in schedule:false:--reap workflow_dispatch:true:"--reap --dry-run"; do
+  ev="${d%%:*}" dr="${d#*:}"; dr="${dr%%:*}"
   rm -f "$work/rp/summary"
-  set +e; (cd "$work/rp" && DRY_RUN="${d%%:*}" GITHUB_STEP_SUMMARY="$work/rp/summary" timeout 20 bash step.sh </dev/null) >"$work/out" 2>&1; rc=$?; set -e
-  same "probe-reaper.yml: DRY_RUN=${d%%:*} runs teardown.sh ${d#*:}" "0 teardown.sh ${d#*:}|teardown.sh ${d#*:}" \
+  set +e; (cd "$work/rp" && env -i PATH="$PATH" HOME="$work" GITHUB_EVENT_NAME="$ev" GITHUB_ACTIONS=true DRY_RUN="$dr" \
+    GITHUB_STEP_SUMMARY="$work/rp/summary" timeout 20 bash step.sh </dev/null) >"$work/out" 2>&1; rc=$?; set -e
+  same "probe-reaper.yml: a $ev run (DRY_RUN=$dr) runs teardown.sh ${d##*:}" "0 teardown.sh ${d##*:}|teardown.sh ${d##*:}" \
     "$rc $(paste -sd'|' "$work/out")|$(cat "$work/rp/summary" 2>/dev/null)"
 done
-# The launch array's shutdown behaviour and user-data (whose shutdown line ssh-pin.sh's cases pin above), and
-# that the shutdown-behaviour option is written nowhere else in the file, so no later word can override it.
+# The launch array's shutdown behaviour and user-data (whose shutdown line ssh-pin.sh's cases pin above); that
+# the shutdown-behaviour option appears nowhere else outside comments; and that the array is assigned once and
+# expanded only as "${launch[@]}", twice (the dry run and the launch), so neither a launch+= nor a substitution
+# at expansion such as ${launch[@]/terminate/stop} is green.
 same "run-live: the host is launched to terminate, not stop, when it shuts itself down, with ssh-pin.sh's user-data" \
-  "launch: --instance-initiated-shutdown-behavior terminate|launch: --user-data \"file://\$WORK/user-data.sh\"|file: --instance-initiated-shutdown-behavior terminate" \
+  "launch: --instance-initiated-shutdown-behavior terminate|launch: --user-data \"file://\$WORK/user-data.sh\"|file: --instance-initiated-shutdown-behavior terminate|2 array: \${launch[@]}|1 array: launch=" \
   "$({ awk '/^ *#/ {next} /^launch=\(/ {l = 1} l {print} l && /\)$/ {l = 0}' "$LIVE/run-live.sh" |
         grep -oE -- '--(instance-initiated-shutdown-behavior|user-data) +[^ ]+' | sed 's/^/launch: /'
       grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE -- '--instance-initiated-shutdown-behavior( +[^ ]+)?' | sed 's/^/file: /'
+      grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE '\$\{[^}]*launch[^}]*\}|(^|[^[:alnum:]_{])launch(\[[^]]*\])?\+?=' |
+        sed -E 's/^[^$l]*//; s/^/array: /' | LC_ALL=C sort | uniq -c | sed -E 's/^ +//'
     } | paste -sd'|')"
 
 # --- teardown.sh, through an aws shim ---
 # The shim keeps EC2's state in $AWS_DB: it answers the two describe calls with the filters teardown.sh and
 # reap.sh's input use (a tag value ending in * matches by prefix, as EC2's filters do), applies
-# terminate-instances (to shutting-down for the ids in $AWS_STUCK, terminated otherwise), stop-instances and
+# terminate-instances (an id named ID=STATE in $AWS_STUCK is left in STATE, any other goes to terminated), stop-instances and
 # revoke-security-group-ingress, and logs every call that is not a describe or a wait to $AWS_LOG.
 # A curl shim answers oidc.sh.
 mkdir -p "$work/tbin"
@@ -522,9 +544,10 @@ case "$op" in
   describe-security-group-rules) jq --arg g "$group" '{SecurityGroupRules: [.rules[] | select(.GroupId == $g)]}' "$AWS_DB" ;;
   terminate-instances|stop-instances)
     echo "ec2 $op ${ids[*]}" >>"$AWS_LOG"
-    jq --arg op "$op" --arg ids "${ids[*]}" --arg stuck "${AWS_STUCK:-}" '($ids | split(" ")) as $ids | ($stuck | split(" ")) as $st
+    jq --arg op "$op" --arg ids "${ids[*]}" --arg stuck "${AWS_STUCK:-}" '($ids | split(" ")) as $ids
+      | ($stuck | split(" ") | map(split("=") | {(.[0]): .[1]}) | add // {}) as $st
       | .instances |= map(if (.InstanceId | IN($ids[])) then .State.Name = (if $op == "stop-instances" then "stopped"
-          elif (.InstanceId | IN($st[])) then "shutting-down" else "terminated" end) else . end)' "$AWS_DB" >"$AWS_DB.new"
+          else ($st[.InstanceId] // "terminated") end) else . end)' "$AWS_DB" >"$AWS_DB.new"
     mv "$AWS_DB.new" "$AWS_DB" ;;
   revoke-security-group-ingress)
     echo "ec2 $op $gid ${rules[*]}" >>"$AWS_LOG"
@@ -566,10 +589,16 @@ tdb_run
 T "--run terminates exactly the run's tagged hosts and revokes exactly its rule" 0 "teardown: no instance tagged with run 42 remains" \
   "ec2 terminate-instances i-r1 i-r2 i-r3|ec2 revoke-security-group-ingress sg-probe sgr-r1" "i-n1=running i-n2=running i-n3=running" --run 42
 same "teardown: --run leaves every other rule" "sgr-n1 sgr-n2 sgr-n3" "$(jq -r '[.rules[].SecurityGroupRuleId] | join(" ")' "$work/aws.json")"
+# A host left in any state but terminated fails the run: one row for each state the final check counts.
+for left in pending running shutting-down stopping stopped; do
+  tdb_run
+  AWS_STUCK="i-r2=$left" T "--run exits 1 when a host is left $left" 1 "teardown: 1 instance(s) tagged with run 42 are not terminated" \
+    "ec2 terminate-instances i-r1 i-r2 i-r3|ec2 revoke-security-group-ingress sg-probe sgr-r1" "i-r2=$left i-n1=running i-n2=running i-n3=running" --run 42
+done
 tdb_run
-AWS_STUCK=i-r2 T "--run exits 1 when a host is left" 1 "teardown: 1 instance(s) tagged with run 42 are not terminated" \
-  "ec2 terminate-instances i-r1 i-r2 i-r3|ec2 revoke-security-group-ingress sg-probe sgr-r1" "i-r2=shutting-down i-n1=running i-n2=running i-n3=running" --run 42
-T "--run with nothing left to remove calls nothing" 0 "teardown: no instance tagged with run 43 remains" "" "i-r2=shutting-down i-n1=running i-n2=running i-n3=running" --run 43
+AWS_STUCK="i-r1=running i-r3=stopped" T "--run counts every host left" 1 "teardown: 2 instance(s) tagged with run 42 are not terminated" \
+  "ec2 terminate-instances i-r1 i-r2 i-r3|ec2 revoke-security-group-ingress sg-probe sgr-r1" "i-r1=running i-r3=stopped i-n1=running i-n2=running i-n3=running" --run 42
+T "--run with nothing left to remove calls nothing" 0 "teardown: no instance tagged with run 43 remains" "" "i-r1=running i-r3=stopped i-n1=running i-n2=running i-n3=running" --run 43
 # The reaper: i-a1 is past its hours, i-a2 ten minutes short of them, i-a3 tagged unreadably, i-a4 stopped and
 # past, i-a5 past but already shutting down, i-a6 untagged and old. sgr-a1's expiry has passed, sgr-a2's has
 # not, sgr-a3 has no description, sgr-a4 is an egress rule.
