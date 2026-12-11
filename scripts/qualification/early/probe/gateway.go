@@ -40,8 +40,8 @@ import (
 // its own that reaches Litestream: it signs each forwarded request with the operator's key, and with the key's
 // session token when one is set (R2's temporary credentials, sent as x-amz-security-token), which only it reads.
 // At most two PUTs are in flight (P12b's 2 forwarded writes): a PUT takes one of two write slots before its body
-// is read and gives it back when the upstream answers, and a third PUT waits for a slot rather than being
-// refused. It waits only while its client is still there: the wait ends, with nothing read and nothing charged,
+// is read and gives it back when its handling ends, once the upstream's answer has been relayed (or the PUT was
+// refused or failed), and a third PUT waits for a slot rather than being refused. It waits only while its client is still there: the wait ends, with nothing read and nothing charged,
 // when the request's context ends or the client's connection is no longer established (net/http does not end
 // the context of an HTTP/1.1 request whose body is unread when its client goes away, so the gateway reads the
 // connection's TCP state). GET, HEAD and refused requests take no slot.
@@ -230,15 +230,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s3Error(w, http.StatusForbidden, "AccessDenied", "probe gateway refused: "+refusal)
 		return
 	}
-	release := func() {}
 	if r.Method == http.MethodPut {
 		if !g.writeSlot(r) {
 			g.logf("abandoned %s %s: the client went away while it waited for a write slot; nothing read or charged", r.Method, r.URL)
 			return
 		}
-		var once sync.Once
-		release = func() { once.Do(func() { <-g.writes }) }
-		defer release()
+		defer func() { <-g.writes }() // on every path out: refused, unadmitted, failed upstream, or answered
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxObject+1))
 	if err != nil || int64(len(body)) != max(r.ContentLength, 0) {
@@ -276,7 +273,6 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(body)
 	signV4(out, hex.EncodeToString(sum[:]), g.up.region, g.up.keyID, g.up.secret, time.Now())
 	resp, err := g.client.Do(out)
-	release() // the upstream has answered, or failed
 	if err != nil {
 		g.logf("upstream %s %s: %v", r.Method, r.URL, err)
 		s3Error(w, http.StatusBadGateway, "InternalError", "probe gateway: upstream request failed")

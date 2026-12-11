@@ -8,7 +8,7 @@
 # (the driver is large) before the runner's first bounded call.
 # Exit: the probe's exit; 3 the sources differ from SOURCES; 4 the build failed.
 set -euo pipefail
-SOURCES=403b5435332f1786a3860cc5313bb4ba9ce45d27fa3d5595ec1ba2b2e7e5c990
+SOURCES=3bcc1002e9e8b1f37aeb9135dc1c063d92e72e8e78d2c4cebc7c7160a96a8afd
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 sources() { (cd "$ROOT" && find go.mod go.sum scripts/qualification/early/probe -maxdepth 1 -type f \( -name 'go.*' -o -name '*.go' \) ! -name '*_test.go' -print0 |

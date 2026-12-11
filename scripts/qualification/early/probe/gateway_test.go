@@ -582,6 +582,7 @@ func TestGatewayWaitEndsWithTheRequestContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	body := &readFlag{r: strings.NewReader("hello")}
 	r := httptest.NewRequest("PUT", "/b/p/a", body).WithContext(ctx)
+	r.ContentLength = 5
 	done := make(chan struct{})
 	go func() { g.ServeHTTP(httptest.NewRecorder(), r); close(done) }()
 	time.Sleep(200 * time.Millisecond)
@@ -608,6 +609,45 @@ func TestUpstreamFromEnvReadsTheSessionToken(t *testing.T) {
 		up, err := upstreamFromEnv()
 		if err != nil || up.token != token || up.keyID != "KID" || up.secret != "SECRET" || up.region != "auto" {
 			t.Errorf("Q13_S3_SESSION_TOKEN=%q: upstream %+v, %v", token, up, err)
+		}
+	}
+}
+
+// A PUT that holds a slot gives it back on every way out: a short body, no room in the step, an upstream that
+// fails. After each, no slot is still held.
+func TestGatewayGivesBackTheSlotOnEveryPath(t *testing.T) {
+	u := newSlowUpstream(t)
+	u.unblock() // the upstream answers at once
+	g := u.gateway(t, t.Logf)
+	put := func(g *gateway, body string, length int64) int {
+		r := httptest.NewRequest("PUT", "/b/p/a", strings.NewReader(body))
+		r.ContentLength = length
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		return w.Code
+	}
+	for i := 0; i < 3; i++ { // a body shorter than its Content-Length: 400
+		if code := put(g, "hi", 5); code != http.StatusBadRequest {
+			t.Fatalf("short body: status %d", code)
+		}
+	}
+	g.meter.end()
+	for i := 0; i < 3; i++ { // no step open: 503
+		if code := put(g, "hello", 5); code != http.StatusServiceUnavailable {
+			t.Fatalf("no step: status %d", code)
+		}
+	}
+	dead, _ := url.Parse("http://127.0.0.1:1")
+	bad := newGateway(&meter{}, upstream{endpoint: dead, region: "auto", keyID: "K", secret: "S"}, "b", "p/", http.DefaultClient, t.Logf)
+	_ = bad.meter.begin(100, 10, 10)
+	for i := 0; i < 3; i++ { // the upstream refuses the connection: 502
+		if code := put(bad, "hello", 5); code != http.StatusBadGateway {
+			t.Fatalf("failed upstream: status %d", code)
+		}
+	}
+	for _, gw := range []*gateway{g, bad} {
+		if n := len(gw.writes); n != 0 {
+			t.Errorf("%d write slots still held after every PUT returned", n)
 		}
 	}
 }
