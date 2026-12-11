@@ -13,6 +13,7 @@
 #   is checked alone: refusals, probe outcomes both ways, result's wait failure, the three writers (the
 #   detached one a session leader re-parented to the container's init), stop by label after launch's state
 #   is gone, stop's leftover report (through a docker shim that drops removals), inventory's count, and
+#   the private tmpfs home, probe refusing an answer that is neither outcome (a docker shim), and
 #   that a canary credential reaches the attempt's /prifly/cred but no output, no container configuration
 #   and not the HerdR server's environment.
 # A run on stand-in images is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
@@ -161,6 +162,8 @@ same "the attempt: tini as init, no restart, 1024 pids, 2 CPUs, 4 GiB" "true no 
 same "the attempt mounts only its workspace, its result directory and its credential (read-only)" \
   "$T/launcher/runs/$r/cred:/prifly/cred:false $T/launcher/runs/$r/result:/prifly/result:true $w:$w:true" \
   "$("${E[@]}" container inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{"\n"}}{{end}}' "$c" | sort | xargs)"
+same "the attempt's home is a private tmpfs owned by this user" "700 $(id -u) tmpfs" \
+  "$("${E[@]}" exec -u "$(id -u):$(id -g)" "$c" sh -c 'echo "$(stat -c "%a %u" /home/attempt) $(stat -f -c %T /home/attempt)"')"
 same "the canary credential reaches the attempt's /prifly/cred" '{"canary":"codex-5e1f"}' "$("${E[@]}" exec "$c" cat /prifly/cred)"
 same "no canary in the container's configuration" 0 "$("${E[@]}" container inspect "$c" | grep -c 5e1f)"
 hpid="$(pgrep -f "$T/launcher/bin/herdr server" | head -n1)"
@@ -174,6 +177,9 @@ check "probe: the attempt's own workspace is allowed" 0 "$(run bash "$L" probe "
 check "probe: an absent path inside the attempt is denied" 0 "$(run bash "$L" probe "$r" engine "$w/link")" "denied" "$T/out"
 ln -s /nowhere "$w/link"
 check "probe: a dangling link inside the attempt is allowed" 0 "$(run bash "$L" probe "$r" engine "$w/link")" "allowed" "$T/out"
+mkdir -p "$T/shim-exec"; printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == exec ]] && { echo maybe; exit 0; }; done\nexec %s "$@"\n' "$(command -v docker)" >"$T/shim-exec/docker"; chmod +x "$T/shim-exec/docker"
+check "probe: an answer that is neither allowed nor denied is refused" 1 "$(run env PATH="$T/shim-exec:$PATH" bash "$L" probe "$r" engine /)" \
+  "launcher: probe: no outcome from inside the attempt" "$T/out"
 check "probe: unknown target" 1 "$(run bash "$L" probe "$r" network /)" "launcher: probe target must be engine, herdr or other-workspace" "$T/out"
 check "result prints the attempt's typed result" 0 "$(run bash "$L" result "$r")" "" "$T/out"
 same "result's run, schema and status" "$r prifly/qualification/early-result/v1 fixed" "$(jq -r '"\(.run) \(.schema) \(.status)"' "$T/out")"
