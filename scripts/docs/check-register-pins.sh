@@ -4,19 +4,24 @@
 # "### Current dependency inventory" in docs/reference/source-register.md, and their pins:
 #   age CLI row: the archive's version and SHA-256 -> VERSION and SHA256 in scripts/live/age-install.sh
 #   Litestream row: the archive's version and SHA-256 -> VERSION and SHA256 in
-#     scripts/live/litestream-install.sh; the executable's SHA-256 -> litestreamSHA256 in
-#     scripts/qualification/early/probe/main.go
+#     scripts/live/litestream-install.sh; the version and the executable's SHA-256 -> litestreamVersion
+#     and litestreamSHA256 in scripts/qualification/early/probe/main.go
 #   HerdR row: version, protocol and SHA-256 -> HERDR_VERSION, HERDR_PROTOCOL and HERDR_SHA256 in
 #     scripts/qualification/early/launcher/env.sh
 #   attempt base image row: image name and index digest -> ATTEMPT_BASE in the same env.sh
 #   Codex CLI and Claude Code rows: every version of the package named -> the one exact version in
 #     the "dependencies" of scripts/qualification/early/launcher/npm/{codex-cli,claude-code}/package.json
 #   Action rows: the commit -> every uses: line in .github/workflows/*.yml and *.yaml. Every uses:
-#     line must name owner/repo@<40-hex commit>, and its Action must have exactly one row.
+#     line must name owner/repo@<40-hex commit>, and its Action must have exactly one row. A quoted
+#     mapping key, an explicit "? key" or ": value" line, or an alias used as a key is refused in
+#     those files, since a loader can read it as uses where this line reader cannot.
 #   Go module rows: each version-and-h1: pair -> that exact line in go.sum, and the version go.mod
 #     requires where go.mod names the module. Every module go.mod requires must be named by exactly
 #     one row that states its pair. A module row that states no h1: is not checked, and is named in
 #     the output.
+# A pin is its one plain NAME=value line (shell) or one string constant (Go). Any other line of a pin
+# file that names a shell pin as a bare word (not after $ or {), and any declaration or assignment of a
+# Go pin's name in the probe package's non-test files, is refused: either can change the value used.
 # Fails closed: a missing file, a missing or repeated row, a missing or repeated pin, or a malformed
 # value on either side is a failure, not a pass. Every finding is printed; exit 1 if there is any.
 # Restatements this script does not read are listed in docs/process/testing.md's row for it.
@@ -134,6 +139,23 @@ def shell_pin(rel, text, name, rx):
         return None
     return valid(name, rel, name, m.group(1), rx)
 
+def shell_names(rel, text, names):
+    """Refuse every line, other than a name's one plain definition, that names a pin as a bare word:
+    any spelling that sets it (read, printf -v, for-in, export, a second assignment after ; or &&)
+    names it without the $ or { a read carries. Full-line comments, and a trailing comment that holds
+    no quote character, are not read."""
+    if text is None:
+        return
+    for n, l in enumerate(text.split("\n"), 1):
+        if l.lstrip().startswith("#"):
+            continue
+        code = re.sub(r"\s#[^'\"]*$", "", l)
+        for name in names:
+            if re.fullmatch(name + r"=(\S*)(\s+#.*)?", l):
+                continue
+            if re.search(r"(?<![\w${])" + name + r"\b", code):
+                fail(f"{rel}:{n}: names {name} outside its one definition: '{l.strip()}'")
+
 AGE, LS = "scripts/live/age-install.sh", "scripts/live/litestream-install.sh"
 PROBE = "scripts/qualification/early/probe/main.go"
 ENV = "scripts/qualification/early/launcher/env.sh"
@@ -151,6 +173,10 @@ agree("age CLI", "archive SHA-256",
       valid("age CLI", "the age CLI row", "archive SHA-256", one("age CLI", cell, r"SHA-256 `([^`]*)`", "SHA-256"), HEX64),
       shell_pin(AGE, age_t, "SHA256", HEX64), f"{AGE} SHA256")
 
+shell_names(AGE, age_t, ("VERSION", "SHA256"))
+shell_names(LS, ls_t, ("VERSION", "SHA256"))
+shell_names(ENV, env_t, ("HERDR_VERSION", "HERDR_PROTOCOL", "HERDR_SHA256", "ATTEMPT_BASE"))
+
 # Litestream
 cell = row("Litestream", "Litestream (")
 count("Litestream", cell, "SHA-256 `", 2, "SHA-256 values")
@@ -162,17 +188,44 @@ agree("Litestream", "archive version",
 agree("Litestream", "archive SHA-256",
       valid("Litestream", "the Litestream row", "archive SHA-256", arch and arch[1], HEX64),
       shell_pin(LS, ls_t, "SHA256", HEX64), f"{LS} SHA256")
-exe_pin = None
-if probe_t is not None:
-    defs = [l for l in probe_t.split("\n") if re.search(r"\blitestreamSHA256\s*:?=(?!=)", l)]
+PROBE_DIR = os.path.dirname(PROBE)
+GO_DECL_BEFORE = re.compile(r"\b(var|const|func|type)\s+$")
+GO_DECL_AFTER = re.compile(r"\s*((,\s*[\w.]+\s*)*(:=|[-+*/%&|^]?=(?!=))|[A-Za-z_\[*])")
+def go_shadows(name):
+    """Refuse, in every non-test .go file of the probe package, any use of name other than its one
+    definition line in main.go that declares or assigns it: after var, const, func or type, or before an
+    assignment (alone or as the first of a comma-separated list of names, as in name, _ :=) or a type.
+    Full-line // comments are not read."""
+    for gp in sorted(glob.glob(os.path.join(root, PROBE_DIR, "*.go"))):
+        if gp.endswith("_test.go"):
+            continue
+        grel = os.path.relpath(gp, root)
+        with open(gp, encoding="utf-8") as f:
+            glines = f.read().split("\n")
+        for n, l in enumerate(glines, 1):
+            if l.lstrip().startswith("//"):
+                continue
+            if grel == PROBE and re.fullmatch(r'\s*(const\s+)?' + name + r'\s*=\s*"[^"]*"\s*', l):
+                continue
+            for m in re.finditer(r"\b" + name + r"\b", l):
+                if GO_DECL_BEFORE.search(l[:m.start()]) or GO_DECL_AFTER.match(l[m.end():]):
+                    fail(f"{grel}:{n}: declares or assigns {name} outside its one definition: '{l.strip()}'")
+def go_const(name, rx):
+    if probe_t is None:
+        return None
+    defs = [l for l in probe_t.split("\n") if re.search(r"\b" + name + r"\s*:?=(?!=)", l)]
     if len(defs) != 1:
-        fail(f"{'no' if not defs else 'more than one'} litestreamSHA256 definition in {PROBE}")
-    else:
-        m = re.fullmatch(r'\s*(const\s+)?litestreamSHA256\s*=\s*"([^"]*)"\s*', defs[0])
-        if not m:
-            fail(f"litestreamSHA256 in {PROBE} is not a string constant: '{defs[0].strip()}'")
-        else:
-            exe_pin = valid("Litestream", PROBE, "litestreamSHA256", m.group(2), HEX64)
+        fail(f"{'no' if not defs else 'more than one'} {name} definition in {PROBE}")
+        return None
+    m = re.fullmatch(r'\s*(const\s+)?' + name + r'\s*=\s*"([^"]*)"\s*', defs[0])
+    if not m:
+        fail(f"{name} in {PROBE} is not a string constant: '{defs[0].strip()}'")
+        return None
+    go_shadows(name)
+    return valid("Litestream", PROBE, name, m.group(2), rx)
+ver_pin = go_const("litestreamVersion", SEMVER)
+agree("Litestream", "archive version", arch and arch[0], ver_pin, f"{PROBE} litestreamVersion")
+exe_pin = go_const("litestreamSHA256", HEX64)
 agree("Litestream", "executable SHA-256",
       valid("Litestream", "the Litestream row", "executable SHA-256",
             one("Litestream", cell, r"executable SHA-256 `([^`]*)`", "executable SHA-256"), HEX64),
@@ -232,6 +285,11 @@ for label, prefix, pkg, rel in (
 
 # ---- Actions: every uses: line in the workflows against its row's commit ----
 uses = {}  # action -> [(where, ref)]
+# Key spellings a YAML loader reads as a key the line reader would not see as "uses": a quoted key
+# (whose escapes can spell uses), an explicit "? key" / ": value" pair, and an alias used as a key.
+QUOTED_KEY = re.compile(r"""(^\s*(-\s+)?|[{,]\s*)(["'])((?:\\.|(?!\3).)*)\3\s*:(\s|$)""")
+COMPLEX_KEY = re.compile(r"\s*(-\s+)?[?:](\s|$)")
+ALIAS_KEY = re.compile(r"\s*(-\s+)?\*\S+\s*:(\s|$)")
 wfs = sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml")) + glob.glob(os.path.join(root, ".github/workflows/*.yaml")))
 if not wfs:
     fail(f"no workflow files in {os.path.join(root, '.github/workflows')}")
@@ -239,7 +297,12 @@ for p in wfs:
     rel = os.path.relpath(p, root)
     with open(p, encoding="utf-8") as f:
         for n, l in enumerate(f.read().split("\n"), 1):
-            if l.lstrip().startswith("#") or not re.search(r"\buses['\"]?\s*:", l):
+            if l.lstrip().startswith("#"):
+                continue
+            if QUOTED_KEY.search(l) or COMPLEX_KEY.match(l) or ALIAS_KEY.match(l):
+                fail(f"{rel}:{n}: a quoted, explicit (? or :) or alias mapping key is not read: {l.strip()}")
+                continue
+            if not re.search(r"\buses['\"]?\s*:", l):
                 continue
             m = re.fullmatch(r"\s*(-\s+)?uses:\s+(\S+?)(\s+#.*)?\s*", l)
             v = m and m.group(2)

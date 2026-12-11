@@ -120,7 +120,7 @@ flip() { tr '0-9a-f' '1-9a-f0' <<<"$1"; }   # another value of the same shape
 bump() { sed -E 's/[0-9]+$/9&/' <<<"$1"; }    # another version of the same shape
 Z40="$(printf '1%.0s' {1..40})"
 
-check_case 'unmodified copies agree' 0 'check-register-pins: 31 restated pins match'
+check_case 'unmodified copies agree' 0 'check-register-pins: 32 restated pins match'
 check_case 'unmodified copies name the rows that state no h1:' 0 'not checked, the row states no h1: github.com/google/pprof'
 check_case 'unmodified copies check every Action' 0 '`actions/download-artifact` row commit matches 1 uses: line(s)'
 
@@ -336,6 +336,52 @@ check_case 'a repeated archive name in the age CLI row fails' 1 "$m more than on
 reset_fixture; sub "$probe" "litestreamSHA256 = \"$LS_X\"" "litestreamSHA256 = \"$LS_X\"
 	litestreamSHA256 = \"$LS_X\""
 check_case 'a second litestreamSHA256 definition fails' 1 "$m more than one litestreamSHA256 definition in scripts/qualification/early/probe/main.go"
+
+# --- review round 1, C1: every spelling that sets a pin, not only NAME= ---
+F1L='func checkLitestream(path string) (string, error) {'
+for spell in 'true && VERSION=v0.0.1' 'read -r VERSION <<<v0.0.1' 'printf -v VERSION %s v0.0.1' 'for VERSION in v0.0.1; do :; done' 'unset VERSION'; do
+  reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+$spell"
+  check_case "a pin reset by '$spell' fails" 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
+done
+reset_fixture; sub "$env" "HERDR_PROTOCOL=$HD_P" "HERDR_PROTOCOL=$HD_P; HERDR_SHA256=$(flip "$HD_S")"
+check_case 'a pin set after ; on another pin line fails' 1 "$m scripts/qualification/early/launcher/env.sh:5: names HERDR_SHA256 outside its one definition"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+echo \" #\"; VERSION=v0.0.1"
+check_case 'a trailing # inside quotes does not hide a reset' 1 "$m scripts/live/age-install.sh:13: names VERSION outside its one definition"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+echo \"\$VERSION \${SHA256}\"   # reads VERSION and SHA256 only"
+check_case 'reads and a quote-free trailing comment are not refused' 0 'check-register-pins: 32 restated pins match'
+reset_fixture; sub "$probe" "$F1L" "$F1L
+	var litestreamSHA256 string = \"$(flip "$LS_X")\""
+check_case 'litestreamSHA256 shadowed by var fails' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256 string"
+reset_fixture; sub "$probe" "$F1L" "$F1L
+	litestreamSHA256, _ := \"$(flip "$LS_X")\", 0"
+check_case 'litestreamSHA256 shadowed by a tuple := fails' 1 "declares or assigns litestreamSHA256 outside its one definition: 'litestreamSHA256, _ :="
+reset_fixture; sub "$probe" "$F1L" "func checkLitestream(path string, litestreamSHA256 string) (string, error) {"
+check_case 'litestreamSHA256 shadowed by a parameter fails' 1 "declares or assigns litestreamSHA256 outside its one definition: 'func checkLitestream(path string, litestreamSHA256 string)"
+reset_fixture; printf '%s\n' 'package main' '' 'func init() { _ = 0 }' 'var litestreamSHA256x = 0' 'func shadow() { var litestreamSHA256 = "x"; _ = litestreamSHA256 }' >"$(dirname "$probe")/zz_shadow.go"
+check_case 'a shadow in another file of the package fails' 1 "scripts/qualification/early/probe/zz_shadow.go:5: declares or assigns litestreamSHA256"
+reset_fixture; printf '%s\n' 'package main' 'func shadow() { var litestreamSHA256 = "x"; _ = litestreamSHA256 }' >"$(dirname "$probe")/zz_shadow_test.go"
+check_case 'a test file of the package is not read' 0 'check-register-pins: 32 restated pins match'
+reset_fixture; sub "$probe" 'litestreamVersion = "'"$LS_V"'"' 'litestreamVersion = "'"$(bump "$LS_V")"'"'
+check_case 'litestreamVersion moved' 1 "$m Litestream row archive version $LS_V != scripts/qualification/early/probe/main.go litestreamVersion $(bump "$LS_V")"
+
+# --- review round 1, C2: a key a YAML loader reads as uses that the line reader would not ---
+reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        \"use\\x73\": actions/checkout@$Z40"
+check_case 'a double-quoted escaped uses key fails' 1 "probe-reaper.yml:40: a quoted, explicit (? or :) or alias mapping key is not read"
+reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        \"use\\u0073\": actions/checkout@$Z40"
+check_case 'a unicode-escaped uses key fails' 1 "probe-reaper.yml:40: a quoted, explicit (? or :) or alias mapping key is not read"
+reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        ? uses
+        : actions/checkout@$Z40"
+check_case 'an explicit ? key fails' 1 "probe-reaper.yml:40: a quoted, explicit (? or :) or alias mapping key is not read"
+grep -qF 'probe-reaper.yml:41: a quoted, explicit' "$F/output" &&
+  { echo 'PASS: an explicit : value line fails too'; passed=$((passed + 1)); } ||
+  { echo 'FAIL: an explicit : value line fails too' >&2; failed=$((failed + 1)); }
+reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        *k : actions/checkout@$Z40"
+check_case 'an alias used as a key fails' 1 "probe-reaper.yml:40: a quoted, explicit (? or :) or alias mapping key is not read"
+reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        with: { \"use\\x73\": actions/checkout@$Z40 }"
+check_case 'a quoted key inside a flow mapping fails' 1 "probe-reaper.yml:40: a quoted, explicit (? or :) or alias mapping key is not read"
 
 echo "test-check-register-pins: $passed cases passed, $failed failed"
 ((failed == 0))
