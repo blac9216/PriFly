@@ -330,5 +330,11 @@ check_case 'malformed module version fails' 1 "$m filippo.io/hpke version in its
 reset_fixture; sub "$wfd/probe-reaper.yml" "actions/checkout@$CO" "actions/checkout@$Z40"; mv "$wfd/probe-reaper.yml" "$wfd/probe-reaper.yaml"
 check_case 'a .yaml workflow is read' 1 "$m .github/workflows/probe-reaper.yaml:40: uses actions/checkout@$Z40"
 
+reset_fixture; sub "$reg" "\`age-$AGE_V-linux-amd64.tar.gz\`" "\`age-$AGE_V-linux-amd64.tar.gz\` (was \`age-$AGE_V-linux-amd64.tar.gz\`)" '| age CLI ('
+check_case 'a repeated archive name in the age CLI row fails' 1 "$m more than one age-<version>-linux-amd64.tar.gz archive in the age CLI row"
+reset_fixture; sub "$probe" "litestreamSHA256 = \"$LS_X\"" "litestreamSHA256 = \"$LS_X\"
+	litestreamSHA256 = \"$LS_X\""
+check_case 'a second litestreamSHA256 definition fails' 1 "$m more than one litestreamSHA256 definition in scripts/qualification/early/probe/main.go"
+
 echo "test-check-register-pins: $passed cases passed, $failed failed"
 ((failed == 0))
