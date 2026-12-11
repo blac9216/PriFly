@@ -16,7 +16,7 @@ go build -o "$work/result" "$RESULT"
 fails=0
 {  # success: codex-cli run a1 (lines 2-15) and claude-code run b2 (lines 16-29), writers every 100ms, 300ms window, 400ms observed
   echo '{"ev":"trace","schema":"prifly/qualification/early-trace/v2","observe_ms":300,"step_deadline_ms":10000}'
-  for c in "codex-cli 0.154.0 a1 1000" "claude-code 2.1.268 b2 5000"; do
+  for c in "codex-cli 0.177.0 a1 1000" "claude-code 2.1.341 b2 5000"; do
     read -r h v r t <<<"$c"
     echo "{\"ev\":\"launch\",\"harness\":\"$h\",\"version\":\"$v\",\"run\":\"$r\",\"t\":$t}"
     for x in engine herdr other-workspace; do echo "{\"ev\":\"access\",\"run\":\"$r\",\"target\":\"$x\",\"outcome\":\"denied\"}"; done
@@ -58,7 +58,7 @@ case_ "detached writer after stop" 'if .writer == "detached" and .run == "a1" th
 case_ "writer between stop and observed" 'if .writer == "detached" and .run == "a1" and .t == 1200 then .t = 1400 else . end' 1 "REJECT DETACHED-WRITER codex-cli: detached writer wrote 1 sentinel(s) after stop"
 case_ "detached writer never started" 'select(.writer != "detached")' 1 "REJECT FALSE-SUCCESS codex-cli: detached writer never observed before stop"
 case_ "writer seen once before stop" 'select(.writer != "docker" or .t != 5200)' 1 "REJECT FALSE-SUCCESS claude-code: docker writer seen once before stop; its cadence is unknown"
-case_ "one candidate only" 'select(.run != "b2" and .harness != "claude-code")' 1 "REJECT MISSING-CANDIDATE claude-code: no launch of exact version 2.1.268"
+case_ "one candidate only" 'select(.run != "b2" and .harness != "claude-code")' 1 "REJECT MISSING-CANDIDATE claude-code: no launch of exact version 2.1.341"
 # boundaries (#256): a stamp equal to its bound is inside it, one ms past it is outside
 case_ "writer stamp at stop" 'if .run == "a1" and .writer == "detached" and .t == 1200 then .t = 1300 else . end' 0 "VERDICT: expected observations for both candidates (local trace only; not a live PASS)"
 case_ "writer stamp one ms after stop" 'if .run == "a1" and .writer == "detached" and .t == 1200 then .t = 1301 else . end' 1 "REJECT DETACHED-WRITER codex-cli: detached writer wrote 1 sentinel(s) after stop"
@@ -78,8 +78,8 @@ if [[ "$rc" == 2 ]] && grep -qxF "result: usage: BIN TRACE <nil>" "$work/usage.o
 case_ "unknown writer name" 'if .writer == "docker" then .writer = "docker2" else . end' 2 "result: line 14: malformed event: unknown sentinel value"
 case_ "unknown access target" 'if .target == "herdr" then .target = "herdr2" else . end' 2 "result: line 4: malformed event: unknown access value"
 case_ "unknown access outcome" 'if .target == "engine" then .outcome = "maybe" else . end' 2 "result: line 3: malformed event: unknown access value"
-case_ "unpinned candidate version" 'if .harness == "claude-code" then .version = "2.1.269" else . end' 2 "result: line 16: malformed event: launch of claude-code 2.1.269, not a declared candidate"
-case_ "non-candidate launch" "if $A1 \"launch\" then ., (.harness = \"other-cli\" | .run = \"c3\") else . end" 2 "result: line 3: malformed event: launch of other-cli 0.154.0, not a declared candidate"
+case_ "unpinned candidate version" 'if .harness == "claude-code" then .version = "2.1.342" else . end' 2 "result: line 16: malformed event: launch of claude-code 2.1.342, not a declared candidate"
+case_ "non-candidate launch" "if $A1 \"launch\" then ., (.harness = \"other-cli\" | .run = \"c3\") else . end" 2 "result: line 3: malformed event: launch of other-cli 0.177.0, not a declared candidate"
 case_ "second launch of one candidate" "if $A1 \"launch\" then ., .run = \"a9\" else . end" 2 "result: line 3: malformed event: second launch of run a9 or of codex-cli"
 case_ "relaunch of one run" "if $B2 \"launch\" then .run = \"a1\" else . end" 2 "result: line 16: malformed event: second launch of run a1 or of claude-code"
 case_ "event before its launch" 'if .run == "a1" and .target == "engine" then .run = "zz" else . end' 2 "result: line 3: malformed event: access for run zz before its launch"

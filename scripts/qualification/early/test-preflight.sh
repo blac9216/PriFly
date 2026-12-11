@@ -145,7 +145,7 @@ m = {"schema": "prifly/qualification/early-environment/v1",
      "subscription_tuples": [dict(harness=h, harness_version=v, interactive_mode="interactive",
                                   model_id=f"model:example-{h}", effort="effort:example",
                                   account_ref=f"account:example-{h}", auth_mode="subscription")
-                             for h, v in (("codex-cli", "0.154.0"), ("claude-code", "2.1.268"))],
+                             for h, v in (("codex-cli", "0.177.0"), ("claude-code", "2.1.341"))],
      "credential_refs": {k: {"mechanism": "example-transport", "ref": f"secret-ref:example-{k}"}
                          for k in ("r2", "codex-cli", "claude-code")},
      "test_mutation_authorization_ref": "https://example.invalid/authorization/placeholder",
@@ -176,8 +176,8 @@ if bash "$SCRIPT_DIR/preflight.sh" --help >/dev/null 2>&1; then echo "PASS: sole
 MUTANTS=$(cat <<'EOF'
 schema|"maxItems": 2,||three tuples
 schema|"minItems": 2,||one tuple
-schema|{"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "claude-code"}, "harness_version": {"const": "2.1.268"}}}}|{}|same harness twice
-schema|, "harness_version": {"const": "0.154.0"}||unpinned harness version
+schema|{"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "claude-code"}, "harness_version": {"const": "2.1.341"}}}}|{}|same harness twice
+schema|, "harness_version": {"const": "0.177.0"}||unpinned harness version
 schema|"auth_mode": {"const": "subscription"}|"auth_mode": {"type": "string"}|metered api auth
 schema|"pattern": "^prifly-[a-z0-9]+(-[a-z0-9]+)+/$", ||shared r2 prefix
 schema|"additionalProperties": false,\n      "required": ["mechanism", "ref"]|"required": ["mechanism", "ref"]|inline token field

@@ -8,7 +8,8 @@
 # Usage: host-run.sh --probe q12|q13 --out DIR
 # refs.env: the MF_* references manifest.sh reads, plus LIVE_LAUNCHER or LIVE_PROBE (a path in this tree),
 # STEP_DEADLINE_MS, OBSERVE_MS, HERDR_SOCKET (q12). q13 also needs ~/prifly/ledger.json, the prior P12a use.
-# q12: harness.sh under timed.sh (TERM at 3600 s, KILL after 4 x the step deadline + 2 s), recorded in
+# q12: launcher/host.sh up (HerdR server, Worker Docker, attempt images; DIR/launcher-host.out), then
+# harness.sh under timed.sh (TERM at 3600 s, KILL after 4 x the step deadline + 2 s), recorded in
 # DIR/harness-time.json. q13: publication.sh --ledger ~/prifly/ledger.json; the final ledger is copied to
 # DIR/ledger-final.json. Exit: the runner's exit; 20 refused before the runner started.
 set -euo pipefail
@@ -30,7 +31,7 @@ for k in instance-id instance-type ami-id placement/region; do
   echo "$k: $(curl -fsS -H "X-aws-ec2-metadata-token: $tok" "http://169.254.169.254/latest/meta-data/$k" || echo unknown)"
 done >"$OUT/tuple/instance.txt"
 { uname -a; cat /etc/os-release; echo "cgroup: $(stat -fc %T /sys/fs/cgroup)"; nproc; free -b; df -B1 /; findmnt -no FSTYPE,OPTIONS /; id; } >"$OUT/tuple/host.txt" 2>&1
-sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y jq docker.io python3 >/dev/null
+sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y jq docker.io python3 acl >/dev/null
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
 { dpkg-query -W jq docker.io python3; sudo docker version --format '{{json .}}'; ps -o args= -C dockerd; } >"$OUT/tuple/engine.txt" 2>&1
 PATH="$(bash "$HERE/go-toolchain.sh" --into "$HOME/prifly/go"):$PATH"
@@ -41,6 +42,7 @@ mkdir -p "$MF_WORKSPACE_ROOT"
 case "$PROBE" in
   q12)
     [[ -n "${LIVE_LAUNCHER:-}" && -x "$ROOT/$LIVE_LAUNCHER" ]] || refuse "no launcher (#221) at LIVE_LAUNCHER"
+    bash "$EARLY/launcher/host.sh" up >"$OUT/launcher-host.out" 2>&1 || refuse "launcher host setup exit $?"
     A=$((4 * STEP_DEADLINE_MS / 1000 + 2))
     set +e
     bash "$HERE/timed.sh" --limit-s 3600 --allowance-s "$A" --record "$OUT/harness-time.json" -- \

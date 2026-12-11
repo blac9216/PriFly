@@ -54,7 +54,7 @@
 #   under a minute between them. The job's earlier steps ran in about 1.5 minutes
 #   before this change, so timeout-minutes is 25 rather than 10 to leave room on
 #   a slow runner; the bound is a backstop against a hang, not a budget.
-# - The live-probe proof (#387) runs last: scripts/live/test-live.sh checks the live-probe
+# - The live-probe proof (#387) runs after them: scripts/live/test-live.sh checks the live-probe
 #   workflow's scripts on local files and runs one whole rehearsal (rehearse.sh) through
 #   harness.sh with the fake launcher and publication.sh with the fake probe, so it needs the
 #   pinned Go and the namespace setting above. The step before it installs age, pinned by
@@ -68,6 +68,14 @@
 #   checks it against the SHA-256 pinned in test-probe.sh before extracting it. Each command
 #   restores the 50 MiB fixture database and checks it, so the proof takes about 12 minutes,
 #   measured locally; timeout-minutes is 45 rather than 25 for it.
+# - The Q12 launcher proof (#221) runs last: test-launcher.sh runs the real launcher
+#   (scripts/qualification/early/launcher/) on this runner's Docker, a second dockerd it starts
+#   through sudo as Worker Docker, and a HerdR 0.9.5 server, after host.sh builds both real
+#   attempt images from the pinned lockfiles. It checks the real images' versions and start
+#   screens with dummy credentials, then runs harness.sh and each verb with stand-in images, so no
+#   harness signs in and no provider or credential is used. It uses the network for HerdR's release
+#   asset (checked against env.sh's SHA-256), npm and Docker Hub, and took about 2.5 minutes
+#   locally with the images cached.
 name: go-checks
 on:
   pull_request:
@@ -141,3 +149,5 @@ jobs:
         run: bash scripts/live/test-live.sh
       - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)
         run: bash tests/qualification/early_publication/test-probe.sh
+      - name: Q12 launcher local proof (real Docker and HerdR, stand-in harness)
+        run: bash tests/qualification/early_harness/test-launcher.sh

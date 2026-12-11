@@ -90,9 +90,11 @@ the three inputs are:
 hold references only, and `preflight.sh` must exit 0 on it before the runner starts. A
 reference the environment does not define is left out, so `preflight.sh` holds the run
 rather than a value being guessed. The environments, the AWS roles and budget, and the
-secrets come from the owner's setup session. Until that session, and until the #221
-launcher or #229 probe is pinned in the workflow, a `q12` or `q13` dispatch refuses before
-any key or host exists. The free paths are `rehearsal` (the fake launcher and fake probe
+secrets come from the owner's setup session. The #221 launcher
+(`scripts/qualification/early/launcher/`) is pinned in the workflow; until the #229 probe is
+too, a `q13` dispatch refuses before any key or host exists. A `q12` run's host first runs
+`launcher/host.sh up` (the private HerdR server, Worker Docker and both attempt images), and its
+first launch of each harness is where a signed-in start is first checked. The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
 `q12-derive`. The rehearse and run jobs' own scripts print step names, exit codes, refusal reasons and the

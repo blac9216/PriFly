@@ -83,9 +83,12 @@ one change, taking the new digest from `https://go.dev/dl/?mode=json&include=all
 | Build | `go build ./...` | Same; keeps no binaries (add `-o <dir>/` to keep them). |
 
 Qualification local proofs, the last steps of the same `go` job, in this order. They use
-fakes, local stand-ins and crafted traces only: no harness, provider, credential or engine,
-and none is a live PASS. Two steps use the network, each to fetch a release archive pinned by
-SHA-256: the Age install and the Q13 probe proof.
+fakes, local stand-ins and crafted traces only: no signed-in harness, provider or credential,
+and none is a live PASS. Only the Q12 launcher proof uses an engine: the runner's Docker and a
+Worker Docker it starts. Three steps use the network: the Age install and the Q13 probe proof,
+each to fetch a release archive pinned by SHA-256, and the Q12 launcher proof, for HerdR's
+release asset pinned by SHA-256, npm packages pinned by their lockfiles' integrity, and the
+attempt image's base pinned by digest.
 
 | Suite | Command | Environment |
 |---|---|---|
@@ -100,6 +103,7 @@ SHA-256: the Age install and the Q13 probe proof.
 | Age install | `bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"` | CI only, for the proof below; locally any `age` and `age-keygen` on `PATH` will do. Fetches the release archive pinned in the script and checks its SHA-256 before extracting it. |
 | Live-probe scripts proof | `bash scripts/live/test-live.sh` | Pinned `go` first on `PATH`; `jq`, `age`, `age-keygen`, `ssh`, `ssh-keygen`, `python3`, `setsid`, `timeout`, and the namespaces above. Checks `scripts/live/` (#387, #395) on local files: the budget check, the budget runs list through a `gh` shim, both ledgers, the harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder and the SSH host-key pin, then one whole rehearsal with the fake launcher and fake probe. No AWS, Cloudflare, R2, GitHub API, harness or credential. On a host whose PID 1 does not reap orphaned processes (some containers), run it under a subreaper, or the fake launcher's writers stay as zombies and the rehearsal's harness verdict is a rejection. Prints one `ok` line per case and `failures: 0`. |
 | Q13 probe proof | `bash tests/qualification/early_publication/test-probe.sh` | Pinned `go` first on `PATH`; `jq`, `curl`, `tar`, `python3`, `setsid`, `pgrep`, `timeout`, `sha256sum`; the network for one download, the Litestream 0.5.20 release archive from GitHub, checked against the SHA-256 pinned in the script before it is extracted (set `LITESTREAM` to a checked 0.5.20 executable to skip it). Builds `scripts/qualification/early/probe.sh`'s probe with `CGO_ENABLED=0` and the S3 stand-in `s3-standin.go`, then runs `publication.sh` over the fixed three-run procedure with the real probe, the Litestream daemon and the stand-in, on the virtual clock, and compares the trace's use with the requests the stand-in received; then calls the probe and its gateway directly for the refusal cases. No R2, credential or real run; a run against the stand-in is never a Q13 PASS. The slowest step of the job, about 12 minutes measured locally, because each command restores the 50 MiB fixture database and checks it; the job's `timeout-minutes` is 45 for it. Prints one `ok` line per case and `0 failed`. |
+| Q12 launcher proof | `bash tests/qualification/early_harness/test-launcher.sh` | Pinned `go` first on `PATH`; `docker` reaching a Docker engine at `/var/run/docker.sock` (`ENGINE` names another), `dockerd`, `unshare` and `sudo -n` or root (it starts a second dockerd as Worker Docker), `curl`, `jq`, `python3`, `setsid`, `timeout`; the network for HerdR 0.9.5's release asset (checked against the SHA-256 in `scripts/qualification/early/launcher/env.sh`; set `HERDR` to a checked binary to skip the download), npm and Docker Hub; `TMPDIR` with no upper case (#240). Runs `launcher/host.sh up`, which builds both real attempt images from the pinned lockfiles, checks their versions and their start screens with dummy credentials, then runs `harness.sh` and each launcher verb on stand-in images (`tests/qualification/early_harness/standin/`) that submit through the real `submit.sh`. No harness signs in and no provider or credential is used; a stand-in run is never a Q12 PASS. On a host whose PID 1 does not reap orphaned processes, run it under a subreaper. Behind a TLS-intercepting proxy, set `PRIFLY_ATTEMPT_BASE` to a base image that trusts its CA. About 2.5 minutes measured locally with the images cached. Prints one `ok` line per check and `failures: 0`. |
 
 ## Unprivileged-run precondition
 

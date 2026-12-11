@@ -283,6 +283,9 @@ Later on 11 December 2026, for [#399](https://github.com/blac9216/PriFly/issues/
 toolchain moved from go1.27.1 to go1.27.5: S53, the Go toolchain row and the BoringCrypto note
 were re-read, S69 was added, the `golang.org/x/crypto` row's vulnerability cell was changed, and
 the vulnerability disposition was re-run.
+Also on 11 December 2026, for [#221](https://github.com/blac9216/PriFly/issues/221) and
+[#388](https://github.com/blac9216/PriFly/issues/388) (the Q12 launcher and the agent pins on
+derive day), S70 to S73 were added for HerdR, the two harnesses and the attempt image's base.
 A license identifier is the cited official source's classification, not legal advice. A fact
 that was not verified is `UNKNOWN`.
 
@@ -336,6 +339,18 @@ that was not verified is `UNKNOWN`.
 
 ### source-s69
 **S69 — govulncheck at the go1.27.5 toolchain move.** `go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...` (and with `-show verbose`) with go1.27.5, `GOTOOLCHAIN=local` and `GOFLAGS=-mod=readonly`, against `https://vuln.go.dev` (index `db.json` modified 2026-12-10T21:46:02Z), on 11 December 2026, for [#399](https://github.com/blac9216/PriFly/issues/399), on this change's tree (base `562d453`). It scanned 8 root packages in 12 modules and the go1.27.5 standard library. Result, exit 0: "No vulnerabilities found." for symbols, "No other vulnerabilities found." for packages, and one module-level finding, GO-2026-5932 in `golang.org/x/crypto@v0.56.0`, "Fixed in: golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2". The same scan over `go list ./...` without the probe package also reports no called vulnerability. The database's [module index](https://vuln.go.dev/index/modules.json), read the same day, lists 197 `stdlib` and 45 `toolchain` entries, each with a fixed version at or below go1.27.5.
+
+### source-s70
+**S70 — HerdR v0.9.5.** [herdr.dev/latest.json](https://herdr.dev/latest.json), the manifest `herdr update` and the install script read, and the [release asset](https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64) `herdr-linux-x86_64`, read and downloaded on 11 December 2026. The manifest names 0.9.5 the current stable release, protocol 22, with SHA-256 `14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d` for that asset, and the downloaded asset hashes to it. The executable prints `herdr 0.9.5`, and its headless server reports version 0.9.5, protocol 22. Its [stable documentation index](https://herdr.dev/llms.txt) and full text, read the same day, give the socket path resolution (`HERDR_SOCKET_PATH`) and the `[session] resume_agents_on_restore` setting `scripts/qualification/early/launcher/` uses. License not read: `UNKNOWN`. Identity only; not qualification evidence.
+
+### source-s71
+**S71 — Codex CLI 0.177.0.** The npm registry's `@openai/codex` record, read 11 December 2026 before 05:58 UTC: dist-tag `latest` was 0.177.0 (published 00:37 UTC) until 0.177.1 took the tag at 05:58:30 UTC, `dist.integrity` `sha512-g7Swxs8DLqN5RvuYSOXpozXUQVyFunwXy5MRIQ2Y+AVzgK4OA7/alAmsagCUSnXc5bJ/WtBaKU0z6L6IEuNdRg==`, license field Apache-2.0. Installed from the lockfile `scripts/qualification/early/launcher/npm/codex-cli/package-lock.json`, which carries the integrity of it and of its platform packages; `codex --version` prints `codex-cli 0.177.0`, and `codex --help` documents `--model`, `--sandbox`, `--ask-for-approval`, `--no-daemon` and the positional first prompt the launcher passes. Identity only; not qualification evidence.
+
+### source-s72
+**S72 — Claude Code 2.1.341.** The npm registry's `@anthropic-ai/claude-code` record, read 11 December 2026 (and again at 08:38 UTC, unchanged): dist-tags `latest` 2.1.341, `stable` 2.1.332 and `next` 2.1.345; `dist.integrity` of 2.1.341 `sha512-hriJ3ic2O/lNIIDIinwfpTqazQENt6HDN0cCPbo9Hz2ckrNshp3A6gCoiq8zjFGfzFZvfLVSTJw2NWZBr9TAcQ==`; license field "SEE LICENSE IN README.md". Installed from the lockfile `scripts/qualification/early/launcher/npm/claude-code/package-lock.json`; `claude --version` prints `2.1.341 (Claude Code)`, and `claude --help` documents `--model`, `--effort` (low, medium, high, xhigh, max), `--permission-mode` (including `dontAsk`), `--allowedTools` and the positional first prompt. Identity only; not qualification evidence.
+
+### source-s73
+**S73 — The Q12 attempt image's base.** `node:22-bookworm-slim` pulled from Docker Hub on 11 December 2026, index digest `sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070`, Node.js v22.24.0. Pinned by that digest in `scripts/qualification/early/launcher/env.sh`. Identity only; no vulnerability scan of the image was run.
 
 ### Current dependency inventory
 

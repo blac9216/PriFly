@@ -26,9 +26,10 @@
 #   SHA-256 only. Runner, launcher and probe output, traces and (in a rehearsal) the derive record go into one age-encrypted
 #   bundle (scripts/live/bundle.sh). derive's own record holds public tool versions, digests, help text,
 #   runner facts and its install log, with no harness signed in, and is a plain artifact.
-# - Paid probes are inert until their executable lands: LIVE_LAUNCHER (#221) and LIVE_PROBE (#229) are empty
-#   here, and scripts/live/run-live.sh refuses before minting a key or creating a host while the one its
-#   probe needs is empty or not executable in this tree. rehearsal and q12-derive cost nothing.
+# - A paid probe is inert until its executable is pinned here: LIVE_PROBE (#229) is empty, and
+#   scripts/live/run-live.sh refuses before minting a key or creating a host while the one its probe needs
+#   is empty or not executable in this tree. LIVE_LAUNCHER pins the Q12 launcher (#221); the q12 settings
+#   below are its host layout and the harness tuples' model and effort. rehearsal and q12-derive cost nothing.
 # - Re-runs: every spend must pass budget in its own attempt. "Re-run failed jobs" re-runs rehearse, or run and
 #   teardown, but keeps the earlier attempt's budget result, so budget outputs the attempt it admitted, and the rehearse
 #   and run jobs' first step (and run-live.sh) refuse unless it is the current attempt. Whether GitHub hands a kept job's
@@ -66,15 +67,15 @@ on:
       herdr_version:
         description: HerdR version for the derive job
         type: string
-        default: 0.9.0
+        default: 0.9.5
       codex_version:
         description: Codex CLI version for the derive job
         type: string
-        default: 0.154.0
+        default: 0.177.0
       claude_version:
         description: Claude Code version for the derive job
         type: string
-        default: 2.1.268
+        default: 2.1.341
 concurrency:
   group: live-probe
   cancel-in-progress: false
@@ -86,11 +87,21 @@ env:
   # recorded in the bundle (the live-probe role may read /aws/service/* parameters)
   PROBE_AMI_PARAMETER: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
   HOURLY_RATE_USD: '0.4032'        # its on-demand hourly rate, for the budget job; a change is a profile change
-  LIVE_LAUNCHER: ''                # path in this tree of the Q12 launcher (#221); empty refuses q12
+  LIVE_LAUNCHER: scripts/qualification/early/launcher/launcher.sh   # the Q12 launcher (#221)
   LIVE_PROBE: ''                   # path in this tree of the Q13 probe (#229); empty refuses q13
   STEP_DEADLINE_MS: '120000'       # harness.sh --step-deadline-ms for q12; the cleanup allowance is 4 x this + 2 s
   OBSERVE_MS: '15000'              # harness.sh --observe-ms for q12
   MF_AUTHORIZATION_REF: https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065
+  # q12 on the host (scripts/qualification/early/launcher/): the outer engine's socket, the private HerdR
+  # server's socket (host.sh starts it there), the attempt workspaces' root; then the two harness tuples'
+  # exact model and effort (P3), which the manifest records and the launcher passes to each harness.
+  MF_ENGINE_SOCKET: /var/run/docker.sock
+  HERDR_SOCKET: /home/ubuntu/prifly/launcher/herdr/herdr.sock
+  MF_WORKSPACE_ROOT: /home/ubuntu/prifly/ws
+  MF_CODEX_MODEL: gpt-6.2-sol
+  MF_CODEX_EFFORT: high
+  MF_CLAUDE_MODEL: claude-opus-5-5
+  MF_CLAUDE_EFFORT: high
 jobs:
   budget:
     runs-on: ubuntu-latest
@@ -231,22 +242,15 @@ jobs:
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
           PROBE_SECURITY_GROUP: ${{ vars.PROBE_SECURITY_GROUP }}
-          HERDR_SOCKET: ${{ vars.HERDR_SOCKET }}
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           R2_PARENT_ACCESS_KEY_ID: ${{ vars.R2_PARENT_ACCESS_KEY_ID }}
           R2_PARENT_TOKEN: ${{ secrets.R2_PARENT_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
-          MF_ENGINE_SOCKET: ${{ vars.MF_ENGINE_SOCKET }}
-          MF_WORKSPACE_ROOT: ${{ vars.MF_WORKSPACE_ROOT }}
           MF_BUCKET_REF: ${{ vars.MF_BUCKET_REF }}
           MF_BOOTSTRAP_IDENTITY_REF: ${{ vars.MF_BOOTSTRAP_IDENTITY_REF }}
-          MF_CODEX_MODEL: ${{ vars.MF_CODEX_MODEL }}
-          MF_CODEX_EFFORT: ${{ vars.MF_CODEX_EFFORT }}
           MF_CODEX_ACCOUNT_REF: ${{ vars.MF_CODEX_ACCOUNT_REF }}
-          MF_CLAUDE_MODEL: ${{ vars.MF_CLAUDE_MODEL }}
-          MF_CLAUDE_EFFORT: ${{ vars.MF_CLAUDE_EFFORT }}
           MF_CLAUDE_ACCOUNT_REF: ${{ vars.MF_CLAUDE_ACCOUNT_REF }}
           MF_CRED_R2: R2_PARENT_TOKEN
           MF_CRED_CODEX: CODEX_AUTH_JSON

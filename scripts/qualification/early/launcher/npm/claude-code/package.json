@@ -1,0 +1,5 @@
+{
+  "name": "prifly-q12-attempt-claude-code",
+  "private": true,
+  "dependencies": {"@anthropic-ai/claude-code": "2.1.341"}
+}
