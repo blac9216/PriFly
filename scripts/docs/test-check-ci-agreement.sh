@@ -258,7 +258,7 @@ also_expect 'unmodified copies account for every key of both scopes' '2 job scop
 also_expect 'unmodified copies use the live job environment declaration' '2 job environment variables are declared and in use'
 also_expect 'unmodified copies use every exemption' 'exemptions are all in use'
 also_expect 'unmodified copies hold every declared exempt position' '4 exempt step positions are declared and hold'
-also_expect 'unmodified copies match the manifest CI list' "CI list of twelve matches"
+also_expect 'unmodified copies match the manifest CI list' "CI list of fourteen matches"
 
 check_case 'empty root is a usage error' 2 '--root must name a directory' --root ''
 check_case 'nonexistent root is a usage error' 2 '--root must name a directory' --root "$fixture_dir/absent"
@@ -372,8 +372,8 @@ check_case 'a changed flag beside a placeholder fails' 1 'Design-doc mechanical 
 
 # The manifest list, its numbering and its spelled-out count.
 reset_fixture
-sed -i 's@runs these twelve steps@runs these eleven steps@' "$manifest"
-check_case 'a wrong manifest count word fails' 1 "says the job runs 'eleven' steps"
+sed -i 's@runs these fourteen steps@runs these thirteen steps@' "$manifest"
+check_case 'a wrong manifest count word fails' 1 "says the job runs 'thirteen' steps"
 reset_fixture
 sed -i 's@^2. `check-pointers.sh`@3. `check-pointers.sh`@' "$manifest"
 check_case 'a misnumbered manifest entry fails' 1 'entry at position 2 is numbered 3'
