@@ -5,9 +5,10 @@
 #   launcher uses: created first (its exact ID observed), then started attached, output only, from a pane
 #   of the private HerdR server (HERDR_SOCKET) that host.sh started, so the pane is an ordinary terminal
 #   running the trusted launcher's docker client, and what is typed there does not reach the attempt.
-#   When the attempt ends, the pane gives no prompt back: its bash replaces itself with
-#   sleep infinity once the docker client returns, which reads no input, so no shell reads what the pane's terminal answers or what
-#   is typed there afterwards, and the pane stays open with the attempt's screen until stop closes it;
+#   When the attempt ends, the pane gives no prompt back: once the docker client returns, its bash
+#   replaces itself with sleep infinity, which reads no input, so no shell reads what the pane's
+#   terminal answers or what is typed there afterwards, and the pane stays open with the attempt's
+#   screen until stop closes it;
 # - the attempt sees only its own workspace (bind-mounted at the same path), its result directory at
 #   /prifly/result (the scoped typed-result channel) and its credential file read-only at /prifly/cred.
 #   No engine socket, HerdR socket, other workspace or Worker Docker socket is mounted into it;
