@@ -26,8 +26,9 @@
 # (<case>/state/overlap), with no group report; and each of its calls, the cleanup's included,
 # must start with INT, TERM, HUP, PIPE and XFSZ not ignored (<case>/state/sigign; red under uutils
 # timeout 0.10.0 when the runner passes its ignored dispositions on, green either way under
-# GNU timeout, which resets INT, TERM and HUP). zombieheld's zombie stays, so the runner must
-# report the group after a 1000..1499ms wait. stray's writers call returns leaving a process
+# GNU timeout, which resets INT, TERM and HUP; and red under GNU timeout 9.4 when harness.sh's
+# DEFAULTS leaves out XFSZ, which its python3 ignores). zombieheld's zombie stays, so the runner
+# must report the group after a 1000..1499ms wait. stray's writers call returns leaving a process
 # in its group, which the runner must report, kill and abort on. Signal cases send one signal
 # while a hang or hangterm call to launch, probe or writers hangs (500ms after it starts) or,
 # for hang probe, expires (1500ms): a real ^C written to the pty the runner leads as its
