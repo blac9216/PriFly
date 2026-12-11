@@ -396,7 +396,7 @@ func TestCommandRendersASCII(t *testing.T) {
 //
 //   - A handle to this process's standard streams got some way that has not
 //     been measured. What has been is at the os.NewFile check: of the ten
-//     functions and methods of os at go1.27.1 that return a *os.File, NewFile
+//     functions and methods of os at go1.27.5 that return a *os.File, NewFile
 //     is refused here, five are on TestBundleImportsNoNetworkOrProcess's
 //     forbidden list under three names, three open read-only and Pipe makes a
 //     new pipe, and no other package on that test's import allowlist returns
@@ -617,7 +617,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 				//
 				// It is named rather than followed, and the list it completes is
 				// measured, not open: the functions and methods of os that return
-				// a *os.File at go1.27.1 are Create, CreateTemp, NewFile, Open,
+				// a *os.File at go1.27.5 are Create, CreateTemp, NewFile, Open,
 				// OpenFile, OpenInRoot, Pipe, and Root's Create, Open and
 				// OpenFile. Create, CreateTemp and OpenFile, Root's two
 				// included, are on TestBundleImportsNoNetworkOrProcess's
@@ -656,7 +656,9 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 				// changes nothing. What it is measured against: the non-test
 				// source of every package on TestBundleImportsNoNetworkOrProcess's
 				// import allowlist, and regexp/syntax under regexp, at go1.27.1,
-				// read at each panic whose value is not a string literal. Two
+				// read at each panic whose value is not a string literal, and
+				// re-checked at go1.27.5, where no changed line of that source
+				// holds a panic. Two
 				// carry text a caller passed in and escape their package:
 				// regexp.MustCompile and regexp.MustCompilePOSIX, both of which
 				// the prefix reaches. The rest are recovered inside their own

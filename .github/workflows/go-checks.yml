@@ -92,8 +92,8 @@ jobs:
         run: bash scripts/ci/check-mode-enforcement.sh
       - name: Install pinned Go toolchain (verify SHA-256, then extract)
         env:
-          GO_ARCHIVE: go1.27.1.linux-amd64.tar.gz
-          GO_ARCHIVE_SHA256: 63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445
+          GO_ARCHIVE: go1.27.5.linux-amd64.tar.gz
+          GO_ARCHIVE_SHA256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
         run: |
           set -euo pipefail
           test "$(uname -s)-$(uname -m)" = Linux-x86_64
