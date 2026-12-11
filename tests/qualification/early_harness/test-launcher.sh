@@ -16,7 +16,8 @@
 #   is gone, stop's leftover report (through a docker shim that drops removals), inventory's count, and
 #   the private tmpfs home, the run directory's and credential copy's modes, probe refusing an answer that
 #   is neither outcome (a docker shim), result refusing a link or FIFO the attempt planted (a canary file),
-#   launch failing for an attempt that ends after its marker, host.sh's engine ACL step (shims), and
+#   launch failing for an attempt that ends after its marker (and, once it has, no shell reading its
+#   pane, which stays open with its screen), host.sh's engine ACL step (shims), and
 #   that a canary credential reaches the attempt's /prifly/cred but no output, no container configuration
 #   and not the HerdR server's environment.
 # A run on stand-in images is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
@@ -256,6 +257,21 @@ bash "$L" stop "$r" >/dev/null 2>&1
 r="$(new)"
 check "launch fails when the attempt ends after its marker" 1 "$(run env MF_CODEX_MODEL=stand-in-exit bash "$L" launch codex-cli 0.177.0 "$r" "$(ws "exit-$r")")" \
   "launcher: launch: the attempt is not running" "$T/out"
+# That attempt wrote terminal queries before it ended (#404). Once it has ended, no shell reads the pane:
+# a command typed there with Enter must create nothing, and the pane must still be open showing the
+# attempt's screen. The terminal's answers can reach a shell's line before or after the typed text, so a
+# first Enter ends whatever they left before it, and the check counts anything at all in a directory of
+# its own, a file whose name they lengthened included.
+p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
+for _ in $(seq 30); do [[ "$("${E[@]}" container inspect --format '{{.State.Running}}' "$(cat "$T/launcher/runs/$r/cid")" 2>/dev/null)" == false ]] && break; sleep 1; done
+mkdir "$T/pane-shell"; sleep 2
+hc pane send-keys "$p" Enter >/dev/null 2>&1; sleep 1
+hc pane send-text "$p" "touch $T/pane-shell/typed" >/dev/null 2>&1 && hc pane send-keys "$p" Enter >/dev/null 2>&1
+sleep 2
+same "after the attempt ends, no shell reads its pane: a command typed there creates nothing" 0 \
+  "$(find "$T/pane-shell" -mindepth 1 | wc -l)"
+same "and the pane is still open, showing the attempt's start marker" 1 \
+  "$(hc pane read "$p" --source recent 2>/dev/null | grep -cF "PRIFLY-ATTEMPT $r codex-cli START")"
 bash "$L" stop "$r" >/dev/null 2>&1
 
 # result's wait failure prints the pane; stop's leftover report; stop of a run never launched.

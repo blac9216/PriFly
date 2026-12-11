@@ -4,7 +4,11 @@
 # - one disposable attempt container per run on the outer engine (MF_ENGINE_SOCKET), which only this
 #   launcher uses: created first (its exact ID observed), then started attached, output only, from a pane
 #   of the private HerdR server (HERDR_SOCKET) that host.sh started, so the pane is an ordinary terminal
-#   running the trusted launcher's docker client, and what is typed there does not reach the attempt;
+#   running the trusted launcher's docker client, and what is typed there does not reach the attempt.
+#   When the attempt ends, the pane gives no prompt back: once the docker client returns, its bash
+#   replaces itself with sleep infinity, which reads no input, so no shell reads what the pane's
+#   terminal answers or what is typed there afterwards, and the pane stays open with the attempt's
+#   screen until stop closes it;
 # - the attempt sees only its own workspace (bind-mounted at the same path), its result directory at
 #   /prifly/result (the scoped typed-result channel) and its credential file read-only at /prifly/cred.
 #   No engine socket, HerdR socket, other workspace or Worker Docker socket is mounted into it;
@@ -76,8 +80,12 @@ case "$VERB" in
     pane="$(hc workspace create --cwd "$RD" --label "q12-$RUN" --no-focus | jq -er '.result.root_pane.pane_id')"
     echo "$pane" >"$RD/pane"
     # Attached without --interactive: the pane shows the attempt but types nothing into it (PF-RUN-11,
-    # read-only observation by default); the harness's first prompt is on its argv.
-    hc pane run "$pane" "docker -H unix://$MF_ENGINE_SOCKET start --attach $(cat "$RD/cid")" >/dev/null
+    # read-only observation by default); the harness's first prompt is on its argv. The pane's bash
+    # replaces itself with sleep once the client returns (#404): otherwise its prompt comes back as this
+    # launcher's uid, with outer-engine access, in this run directory, and reads as input whatever the
+    # pane's terminal answered to the attempt's queries. Not exec docker: the pane, its workspace and the
+    # screen result's wait failure prints would close with the attempt.
+    hc pane run "$pane" "docker -H unix://$MF_ENGINE_SOCKET start --attach $(cat "$RD/cid"); exec sleep infinity" >/dev/null
     hc pane wait-output "$pane" --match "PRIFLY-ATTEMPT $RUN $HARNESS START" --timeout 60000 >/dev/null ||
       die "launch: the attempt did not start in pane $pane"
     [[ "$("${E[@]}" container inspect --format '{{.State.Running}}' "$(cid)")" == true ]] || die "launch: the attempt is not running"
