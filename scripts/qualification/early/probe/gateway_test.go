@@ -672,20 +672,17 @@ func TestGatewayGivesBackTheSlotOnEveryPath(t *testing.T) {
 }
 
 // abandonedClient holds both write slots, sends one whole PUT over a raw connection, lets end act on the
-// connection while the PUT waits, and returns the gateway, its upstream and the abandoned-log count.
-func abandonedClient(t *testing.T, end func(c *net.TCPConn)) (*gateway, *slowUpstream, *net.TCPConn, func() int) {
+// connection while the PUT waits, and returns the gateway, its upstream, the connection, the abandoned-log
+// count, and free, which gives back the two held slots once (cleanup calls it too).
+func abandonedClient(t *testing.T, end func(c *net.TCPConn)) (*gateway, *slowUpstream, *net.TCPConn, func() int, func()) {
 	u := newSlowUpstream(t)
 	var mu sync.Mutex
 	var logs []string
 	g := u.gateway(t, func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
 	srv := serveGateway(g)
-	t.Cleanup(func() { // free whatever slots are still held, so a failing case's waiting PUT can end
-		u.unblock()
-		for len(g.writes) > 0 {
-			<-g.writes
-		}
-		srv.Close()
-	})
+	var once sync.Once
+	free := func() { once.Do(func() { <-g.writes; <-g.writes }) }
+	t.Cleanup(func() { u.unblock(); free(); srv.Close() }) // a failing case's waiting PUT can then end
 	g.writes <- struct{}{} // both slots held
 	g.writes <- struct{}{}
 	c, err := net.Dial("tcp", srv.Listener.Addr().String())
@@ -705,13 +702,13 @@ func abandonedClient(t *testing.T, end func(c *net.TCPConn)) (*gateway, *slowUps
 			}
 		}
 		return n
-	}
+	}, free
 }
 
 // A client that half-closes (shutdown of its write side) after its whole PUT, while both slots are held, reads
 // 503 SlowDown, never a success: the write was neither forwarded nor charged.
 func TestGatewayAnswersAHalfClosedWaitingWrite503(t *testing.T) {
-	g, u, c, abandoned := abandonedClient(t, func(c *net.TCPConn) { _ = c.CloseWrite() })
+	g, u, c, abandoned, _ := abandonedClient(t, func(c *net.TCPConn) { _ = c.CloseWrite() })
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	line, err := bufio.NewReader(c).ReadString('\n')
 	if strings.TrimSpace(line) != "HTTP/1.1 503 Service Unavailable" {
@@ -727,12 +724,11 @@ func TestGatewayAnswersAHalfClosedWaitingWrite503(t *testing.T) {
 
 // A client that resets its connection (SO_LINGER 0) while its PUT waits is seen gone: CLOSE, not CLOSE_WAIT.
 func TestGatewayDropsAWaitingWriteWhoseClientReset(t *testing.T) {
-	g, u, _, abandoned := abandonedClient(t, func(c *net.TCPConn) { _ = c.SetLinger(0); _ = c.Close() })
+	g, u, _, abandoned, free := abandonedClient(t, func(c *net.TCPConn) { _ = c.SetLinger(0); _ = c.Close() })
 	if !within(func() bool { return abandoned() == 1 }) {
 		t.Fatal("the waiting PUT whose client reset its connection was not abandoned")
 	}
-	<-g.writes // free both slots: an abandoned PUT must not take one and go on
-	<-g.writes
+	free() // both slots free: an abandoned PUT must not take one and go on
 	time.Sleep(300 * time.Millisecond)
 	if p, _ := u.count(); p != 0 {
 		t.Errorf("%d upstream PUTs, want 0", p)
