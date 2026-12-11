@@ -165,7 +165,7 @@ func TestLinkedNonGoSourcesRule(t *testing.T) {
 		return &fstest.MapFile{Data: []byte(src)}
 	}
 
-	// One case per kind. The extensions are go/build's own at go1.27.1
+	// One case per kind. The extensions are go/build's own at go1.27.5
 	// (fileListForExt), written out rather than read from go/build so the cases
 	// do not move with it, then names that are refused by the same rule for a
 	// reason of their own: a test-file suffix, a build-constraint suffix a
