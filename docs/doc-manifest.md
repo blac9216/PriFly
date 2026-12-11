@@ -78,7 +78,7 @@ CONTEXT.md at repo root · domain model: docs/explanation/domain-model.md
 
 ## CI
 
-After checkout, the `design-docs` job runs these twelve steps, in this order, in:
+After checkout, the `design-docs` job runs these fourteen steps, in this order, in:
 .github/workflows/docs-checks.yml (always-report)
 
 1. `scripts/ci/check-mode-enforcement.sh` — file-mode enforcement probe.
@@ -89,14 +89,16 @@ After checkout, the `design-docs` job runs these twelve steps, in this order, in
 6. `test-check-links.sh` — link-checker regression tests.
 7. `check-go-digest.sh` — the register's Go toolchain row matches `GO_ARCHIVE_SHA256`.
 8. `test-check-go-digest.sh` — Go digest checker regression tests.
-9. `scripts/process/test-check-readiness.sh` — readiness-checker regression tests.
-10. `scripts/qualification/early/test-preflight.sh` — early-probe preflight self-test.
-11. `check-ci-agreement.sh` — workflow steps and their documentation rows agree.
-12. `test-check-ci-agreement.sh` — agreement checker regression tests.
+9. `check-register-pins.sh` — the register's rows match the pins they restate.
+10. `test-check-register-pins.sh` — register pin checker regression tests.
+11. `scripts/process/test-check-readiness.sh` — readiness-checker regression tests.
+12. `scripts/qualification/early/test-preflight.sh` — early-probe preflight self-test.
+13. `check-ci-agreement.sh` — workflow steps and their documentation rows agree.
+14. `test-check-ci-agreement.sh` — agreement checker regression tests.
 
 Scripts source: the path shown in each entry; an entry naming a bare basename is under
 scripts/docs/. This list, its order and its spelled-out count are checked against the
-workflow file by step 11.
+workflow file by step 13.
 
 Mechanical checks do not establish semantic quality, product qualification or owner authority.
 Applicable pinned quality profiles, exact source traceability and independent scenario review

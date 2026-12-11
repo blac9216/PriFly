@@ -44,6 +44,10 @@ jobs:
         run: bash scripts/docs/check-go-digest.sh --root .
       - name: Go digest checker regression tests
         run: bash scripts/docs/test-check-go-digest.sh
+      - name: Register rows match the pins they restate
+        run: bash scripts/docs/check-register-pins.sh --root .
+      - name: Register pin checker regression tests
+        run: bash scripts/docs/test-check-register-pins.sh
       - name: Readiness-shape checker regression tests
         run: bash scripts/process/test-check-readiness.sh
       - name: Early-probe preflight self-test
