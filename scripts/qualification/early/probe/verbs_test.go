@@ -95,6 +95,15 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 	if rev != 1 || kinds != "package-revision:"+strings.Repeat("a", 64)+",renewal:none,attempt-result:"+strings.Repeat("c", 64) {
 		t.Fatalf("revision %d commands %q", rev, kinds)
 	}
+	// A command that would leave the database over the in-run ceiling is refused and rolled back.
+	defer func(c int64) { dbCeilingBytes = c }(dbCeilingBytes)
+	dbCeilingBytes = dbMinBytes
+	if _, err := commit(st, []string{"4", "0"}); err == nil {
+		t.Fatal("a command over the database ceiling committed")
+	}
+	if seq, _, err := localSeq(filepath.Join(dir, "q13.db")); err != nil || seq != 3 {
+		t.Fatalf("after the refused command the database is at %d %v, want 3", seq, err)
+	}
 }
 
 // fakeStore is the gateway as cas sees it: one frontier object with an ETag, and a hook between a GET and
@@ -104,6 +113,7 @@ type fakeStore struct {
 	body     []byte
 	version  int
 	ifMatch  []string
+	noETag   bool
 	afterGet func(*fakeStore)
 	afterPut func(*fakeStore)
 }
@@ -114,7 +124,9 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	etag := fmt.Sprintf(`"v%d"`, f.version)
 	switch r.Method {
 	case "GET":
-		w.Header().Set("ETag", etag)
+		if !f.noETag {
+			w.Header().Set("ETag", etag)
+		}
 		_, _ = w.Write(f.body)
 		if f.afterGet != nil {
 			f.afterGet(f)
@@ -179,6 +191,16 @@ func TestCASMovesTheFrontierOnlyFromItsPredecessor(t *testing.T) {
 	f.afterPut = func(f *fakeStore) { f.body, _ = json.Marshal(frontier{Seq: 9, Txid: "0000000000000009", Lineage: "L"}) }
 	if out, err := cas(st, []string{"5", "00000000000000aa"}); err != nil || out["casSeq"] != int64(9) || out["casTxid"] != "0000000000000009" {
 		t.Errorf("cas reports %v (%v), not what it read back", out, err)
+	}
+	st, f = casSetup(t, 4)
+	f.afterPut = func(f *fakeStore) { f.body, _ = json.Marshal(frontier{Seq: 5, Txid: "00000000000000aa", Lineage: "M"}) }
+	if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil {
+		t.Error("cas accepted a read-back of another lineage")
+	}
+	st, f = casSetup(t, 4)
+	f.noETag = true // a store that gives no ETag leaves nothing to make the write conditional on
+	if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil || len(f.ifMatch) != 0 {
+		t.Errorf("cas with no ETag: %v, %d PUTs", err, len(f.ifMatch))
 	}
 }
 
@@ -301,6 +323,22 @@ func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
 	if _, err := syncStep(&runState{Dir: dir2, Lineage: "L"}, []string{"0"}); err == nil {
 		t.Fatal("a sync whose replica is behind was accepted")
 	}
+	dir3 := t.TempDir()
+	if _, _, err := generate(filepath.Join(dir3, "q13.db"), 9216, "L"); err != nil {
+		t.Fatal(err)
+	}
+	fakeLitestream(t, dir3, 0x2a, 0x2b)
+	st3 := &runState{Dir: dir3, Lineage: "L"}
+	if _, err := syncStep(st3, []string{"0"}); err == nil {
+		t.Fatal("a sync whose replica is ahead of the database was accepted")
+	}
+	st3.Pending = &pending{N: 1, Kind: "attempt-result", PayloadSha256: strings.Repeat("b", 64), PayloadBytes: 1}
+	if _, err := commit(st3, []string{"1", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncStep(st3, []string{"0"}); err == nil {
+		t.Fatal("a sync at sequence 0 of a database at sequence 1 was accepted")
+	}
 }
 
 func TestRestoreReadsTheRestoredDatabase(t *testing.T) {
@@ -355,12 +393,29 @@ func TestFixtureFrontierIsCreatedOnlyIfAbsent(t *testing.T) {
 	if _, err := fixtureRemote(st, nil); err == nil {
 		t.Fatal("a second fixture replaced an existing frontier")
 	}
+	st, o = objSetup(t)
+	if _, _, err := generate(filepath.Join(st.Dir, "q13.db"), 9216, "L"); err != nil {
+		t.Fatal(err)
+	}
+	fakeLitestream(t, st.Dir, 2, 1)
+	if _, err := fixtureRemote(st, nil); err == nil || len(o.puts) != 0 {
+		t.Fatalf("a fixture whose first sync stopped short of the local TXID: %v, %d PUTs", err, len(o.puts))
+	}
+}
+
+func TestFixtureRefusesABucketReferenceNotTheOperators(t *testing.T) {
+	for _, c := range []struct{ env, arg string }{{"", ""}, {"bucket:a", "bucket:b"}, {"", "bucket:a"}} {
+		t.Setenv("Q13_BUCKET_REF", c.env)
+		if _, err := prepareFixture(1, []string{c.arg, "p/", "9216", filepath.Join(t.TempDir(), "run")}); err == nil || !strings.Contains(err.Error(), "Q13_BUCKET_REF") {
+			t.Errorf("Q13_BUCKET_REF %q, fixture bucket %q: %v", c.env, c.arg, err)
+		}
+	}
 }
 
 func TestLitestreamConfig(t *testing.T) {
 	c := litestreamConfig("/d", 4242, "bkt", "p/run1/")
 	for _, want := range []string{"retention:\n  enabled: false", "endpoint: http://127.0.0.1:4242", "bucket: bkt", "path: p/run1\n",
-		"part-size: 128MiB", "sign-payload: true", "concurrency: 2", "path: /d/q13.db", "path: /d/l.sock", "access-key-id: probe-gateway"} {
+		"part-size: 256MiB", "sign-payload: true", "concurrency: 2", "path: /d/q13.db", "path: /d/l.sock", "access-key-id: probe-gateway"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("config lacks %q:\n%s", want, c)
 		}

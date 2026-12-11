@@ -99,11 +99,33 @@ func TestGatewayScope(t *testing.T) {
 		{"GET", "/b?list-type=2&prefix=p/run1-x/&versions", "", false},
 		{"PUT", "/b?list-type=2&prefix=p/run1-x/", "", false},
 		{"GET", "/b", "", false},
+		{"GET", "/b?list-type=2&prefix=p/run1-x/&prefix=", "", false}, // a list key given twice
+		{"GET", "/b?list-type=2&prefix=p/run1-x/&max-keys=1&max-keys=1", "", false},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		key, refusal := g.scope(r)
 		if (refusal == "") != c.ok || c.ok && key != c.key {
 			t.Errorf("%s %s: key %q refusal %q, want admitted %v key %q", c.method, c.target, key, refusal, c.ok, c.key)
+		}
+	}
+	for _, c := range []struct {
+		method, target, header string
+		ok                     bool
+	}{
+		{"PUT", "/b/p/run1-x/a", "X-Amz-Meta-Litestream-Timestamp", true},
+		{"PUT", "/b/p/run1-x/a", "X-Amz-Date", true},
+		{"PUT", "/b/p/run1-x/a", "X-Amz-Content-Sha256", true},
+		{"PUT", "/b/p/run1-x/a", "Content-Type", true},
+		{"PUT", "/b/p/run1-x/a", "X-Amz-Copy-Source", false}, // a copy: reads outside the prefix, charges no bytes
+		{"PUT", "/b/p/run1-x/a", "x-amz-copy-source-range", false},
+		{"PUT", "/b/p/run1-x/a", "X-Amz-Meta-Other", false},
+		{"PUT", "/b/p/run1-x/a", "X-Amz-Security-Token", false},
+		{"GET", "/b?list-type=2&prefix=p/run1-x/", "X-Amz-Request-Payer", false},
+	} {
+		r := httptest.NewRequest(c.method, c.target, nil)
+		r.Header[c.header] = []string{"/b/elsewhere/secret"}
+		if _, refusal := g.scope(r); (refusal == "") != c.ok {
+			t.Errorf("%s %s with %s: refusal %q, want admitted %v", c.method, c.target, c.header, refusal, c.ok)
 		}
 	}
 }
@@ -206,6 +228,21 @@ func TestGatewayRefusesUnsentAndUncharged(t *testing.T) {
 	} {
 		if code := do(c.method, c.target, c.length, c.body); code != c.want && !(c.want == 0 && code == 403) {
 			t.Errorf("%s %s: status %d, want %d", c.method, c.target, code, c.want)
+		}
+	}
+	for _, c := range []struct{ target, header string }{ // a copy, and a listing whose second prefix leaves the run
+		{"/b/p/copy", "X-Amz-Copy-Source"},
+		{"/b?list-type=2&prefix=p/&prefix=", ""},
+	} {
+		r := httptest.NewRequest("GET", c.target, nil)
+		if c.header != "" {
+			r = httptest.NewRequest("PUT", c.target, strings.NewReader(""))
+			r.Header.Set(c.header, "/b/elsewhere/secret")
+		}
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s %s: status %d, want 403", r.Method, c.target, w.Code)
 		}
 	}
 	for _, n := range []int64{maxObject + 1, -1} { // over the single-object cap, or of unknown length: refused before any is read

@@ -32,8 +32,9 @@ import (
 // the whole body, one write and one request before it sends (P12b: the full body before send, including
 // compaction, snapshots and retries). It refuses, unsent and uncharged: any request outside this run's
 // bucket and prefix (P12a's isolated named prefix), any DELETE or POST (retain-all, so no deletion; no
-// multipart), any object over 128 MiB (P12b's single-object cap), and any request with a query it does not
-// name. It holds no credential of its own that reaches Litestream: it signs each forwarded request with
+// multipart), any object over 128 MiB (P12b's single-object cap), any request with a query it does not
+// name or a list query key given twice, and any request with an x-amz- header it does not name (a PUT with
+// x-amz-copy-source is a copy). It holds no credential of its own that reaches Litestream: it signs each forwarded request with
 // the operator's key, which only it reads.
 
 const (
@@ -120,12 +121,12 @@ func (g *gateway) scope(r *http.Request) (key string, refusal string) {
 		if r.Method != http.MethodGet || q.Get("list-type") != "2" || !strings.HasPrefix(q.Get("prefix"), g.prefix) {
 			return "", "bucket request other than a ListObjectsV2 under the run prefix"
 		}
-		for k := range q {
-			if !listQuery[k] {
+		for k, v := range q {
+			if !listQuery[k] || len(v) != 1 {
 				return "", "list query " + k
 			}
 		}
-		return "", ""
+		return "", amzRefusal(r)
 	}
 	key, ok := strings.CutPrefix(p, "/"+g.bucket+"/")
 	if !ok || !strings.HasPrefix(key, g.prefix) || strings.Contains("/"+key+"/", "/../") || strings.Contains("/"+key+"/", "/./") {
@@ -136,7 +137,20 @@ func (g *gateway) scope(r *http.Request) (key string, refusal string) {
 			return "", "object query " + k
 		}
 	}
-	return key, ""
+	return key, amzRefusal(r)
+}
+
+// amzForwarded are the x-amz- headers the pinned Litestream sends besides the two the gateway signs itself
+// (x-amz-date, x-amz-content-sha256); a request carrying any other, such as x-amz-copy-source, is refused.
+var amzForwarded = map[string]bool{"X-Amz-Meta-Litestream-Timestamp": true}
+
+func amzRefusal(r *http.Request) string {
+	for h := range r.Header {
+		if c := http.CanonicalHeaderKey(h); strings.HasPrefix(c, "X-Amz-") && c != "X-Amz-Date" && c != "X-Amz-Content-Sha256" && !amzForwarded[c] {
+			return "header " + c
+		}
+	}
+	return ""
 }
 
 // forwarded are the request headers passed upstream and signed; everything else is dropped.
@@ -178,7 +192,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for h, v := range r.Header {
-		if lh := strings.ToLower(h); strings.HasPrefix(lh, "x-amz-") && lh != "x-amz-date" && lh != "x-amz-content-sha256" && lh != "x-amz-security-token" {
+		if amzForwarded[http.CanonicalHeaderKey(h)] {
 			out.Header[h] = v
 		}
 	}
@@ -258,8 +272,9 @@ func control(ln net.Listener, m *meter, quit func()) {
 	}
 }
 
-// litestreamConfig replicates DIR/q13.db through the gateway: retention off (retain-all remote, P4), one
-// PUT per object up to the 128 MiB cap, R2's concurrency, signed payloads, a placeholder key.
+// litestreamConfig replicates DIR/q13.db through the gateway: retention off (retain-all remote, P4), a part
+// size above the 128 MiB cap so every object it may send is one PUT (C3), R2's concurrency, signed payloads,
+// a placeholder key.
 func litestreamConfig(dir string, port int, bucket, prefix string) string {
 	return fmt.Sprintf(`socket:
   enabled: true
@@ -280,7 +295,7 @@ dbs:
       sign-payload: true
       access-key-id: probe-gateway
       secret-access-key: probe-gateway
-      part-size: 128MiB
+      part-size: 256MiB
       concurrency: 2
 `, filepath.Join(dir, "l.sock"), filepath.Join(dir, "q13.db"), bucket, strings.TrimSuffix(prefix, "/"), port)
 }

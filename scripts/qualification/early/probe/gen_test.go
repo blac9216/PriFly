@@ -20,8 +20,10 @@ func TestFixtureIsTheP13WorkloadAndReproducible(t *testing.T) {
 	if g1 != g2 || s1 != s2 {
 		t.Fatalf("same seed, different identity: %s %d / %s %d", g1, s1, g2, s2)
 	}
-	if s1 < dbMinBytes || s1 > dbMaxInitial {
-		t.Fatalf("database is %d bytes, outside 48-52 MiB", s1)
+	// Golden: seed 9216's identity and size under the pinned driver. A change to the schema (an index or a
+	// constraint dropped), the rows or the generator moves it, and so must be a new generatorVersion.
+	if g1 != "prifly-q13-p13/v1:sha256:80fac85ae71ebb6382551df1be3d47cfb0da0c36b23a55d59fcf2b5a786428dc" || s1 != 52453376 {
+		t.Fatalf("seed 9216 gives %s at %d bytes, not the recorded identity", g1, s1)
 	}
 	g3, _, err := generate(filepath.Join(dir, "c.db"), 9217, "lineage-a")
 	if err != nil || g3 == g1 {
@@ -89,9 +91,11 @@ func TestFixtureIsTheP13WorkloadAndReproducible(t *testing.T) {
 
 func TestGeneratorRefusesASizeOutsideTheFixture(t *testing.T) {
 	defer func(f int64) { dbFillBytes = f }(dbFillBytes)
-	dbFillBytes = dbMaxInitial + 1<<20 // a fill that cannot land inside 48-52 MiB
-	if _, size, err := generate(filepath.Join(t.TempDir(), "q13.db"), 9216, "L"); err == nil {
-		t.Fatalf("a %d-byte database was accepted", size)
+	for _, fill := range []int64{dbMaxInitial + 1<<20, dbMinBytes - 1<<20} { // fills that cannot land inside 48-52 MiB
+		dbFillBytes = fill
+		if _, size, err := generate(filepath.Join(t.TempDir(), "q13.db"), 9216, "L"); err == nil {
+			t.Fatalf("a %d-byte database was accepted", size)
+		}
 	}
 }
 

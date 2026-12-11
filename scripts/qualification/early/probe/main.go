@@ -637,8 +637,8 @@ func commit(st *runState, a []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if size > dbMaxBytes {
-		return nil, fmt.Errorf("database would grow to %d bytes, over %d", size, dbMaxBytes)
+	if size > dbCeilingBytes {
+		return nil, fmt.Errorf("database would grow to %d bytes, over %d", size, dbCeilingBytes)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

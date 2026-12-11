@@ -23,7 +23,8 @@ const (
 )
 
 // dbFillBytes is where padding stops: at the first page count at or past it, inside 48–52 MiB.
-var dbFillBytes int64 = 50 << 20
+// dbCeilingBytes is the most a command may grow the database to during a run.
+var dbFillBytes, dbCeilingBytes int64 = 50 << 20, dbMaxBytes
 
 const schema = `
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -82,7 +83,7 @@ func dbSize(q interface {
 }
 
 // generate writes the P13 fixture into a new database at path and returns its generator identity
-// (version and the SHA-256 of every generated row, in insertion order) and its size in bytes. It refuses,
+// (version and the SHA-256 of the schema and every generated row, in insertion order) and its size in bytes. It refuses,
 // rather than shrinking the workload, when the result falls outside 48–52 MiB.
 func generate(path string, seed int64, lineage string) (generator string, size int64, err error) {
 	db, err := openDB(path)
@@ -99,6 +100,7 @@ func generate(path string, seed int64, lineage string) (generator string, size i
 	}
 	defer tx.Rollback()
 	h := sha256.New()
+	fmt.Fprintf(h, "%s\n", schema) // the identity binds the tables, indexes and constraints as well as the rows
 	ins := func(q string, args ...any) error {
 		fmt.Fprintf(h, "%s", q)
 		for _, a := range args {
