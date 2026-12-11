@@ -24,9 +24,9 @@
 # <case>/steps); no process may carry the case's FAKE_STATE when the runner exits (counted
 # into <case>/left); and every later call must find the hung call's group empty
 # (<case>/state/overlap), with no group report; and each of its calls, the cleanup's included,
-# must start with INT, TERM and HUP not ignored (<case>/state/sigign; red under uutils timeout
-# 0.10.0 when the runner passes its ignored dispositions on, green either way under GNU
-# timeout, which resets them). zombieheld's zombie stays, so the runner must
+# must start with INT, TERM, HUP and PIPE not ignored (<case>/state/sigign; red under uutils
+# timeout 0.10.0 when the runner passes its ignored dispositions on, green either way under
+# GNU timeout, which resets INT, TERM and HUP). zombieheld's zombie stays, so the runner must
 # report the group after a 1000..1499ms wait. stray's writers call returns leaving a process
 # in its group, which the runner must report, kill and abort on. Signal cases send one signal
 # while a hang or hangterm call to launch, probe or writers hangs (500ms after it starts) or,
@@ -147,7 +147,7 @@ for c in "hang probe|0|137" "hang result|0|137" "hang writers|0|137" "hang stop|
   awk -v v="$v" -v end="$(cat "$d/end")" '{n[NR] = $1; t[NR] = $2} END {t[NR + 1] = end; for (i = 1; i <= NR; i++) if (n[i] == v) print v, t[i + 1] - t[i]}' "$d/state/t" >"$d/steps"
   check "$n ended within its deadlines after a stop and an inventory" "$v stop inventory|1|in bound" "$(tail -n3 "$d/state/calls" | paste -sd' ')|$(grep -cxF "ABORTED: open run stop exit $sx, live 0" "$d/out")|$(awk '$2 > 3000 {bad = 1} END {print bad ? "over 3000ms" : NR ? "in bound" : "no call"}' "$d/steps")" "" /dev/null
   check "$n group was empty at every later call, with no group report" "stop 0 inventory 0|0" "$(paste -sd' ' "$d/state/overlap")|$(grep -c ' still had a process ' "$d/out")" "" /dev/null
-  check "$n ran every call, the abort cleanup's included, with INT, TERM and HUP not ignored" "$(grep -c '' "$d/state/calls") 0" "$(grep -c '' "$d/state/sigign") $(while read -r _ m; do echo $((16#$m & 16#4003)); done <"$d/state/sigign" | grep -vcx 0 || :)" "" /dev/null
+  check "$n ran every call, the abort cleanup's included, with INT, TERM, HUP and PIPE not ignored" "$(grep -c '' "$d/state/calls") 0" "$(grep -c '' "$d/state/sigign") $(while read -r _ m; do echo $((16#$m & 16#5003)); done <"$d/state/sigign" | grep -vcx 0 || :)" "" /dev/null
 done
 d="$work/zombieheld-probe-step"  # the zombie's holder sits outside the call's group and never reaps it, so the group cannot empty
 PROBE_DL=1000 probe "zombieheld probe step" zombieheld-probe 300 21 "ABORTED: exit 137 after launch began; no verdict"

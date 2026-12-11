@@ -25,13 +25,14 @@
 # Every call, the abort cleanup's stop and inventory included, runs as timeout -k D D (TERM at
 # D ms, KILL D ms later), started in the background as the leader of its own session and
 # process group (setsid), stdin from /dev/null, stdout to a file that the runner reads and
-# echoes to stderr once the call ends. The call starts with INT, TERM and HUP at their
-# defaults (trap - in the subshell that execs setsid): bash ignores INT in a background job
-# without job control, and the abort cleanup ignores all three, and uutils timeout 0.10.0
-# passes an ignored disposition on to the launcher, where TERM at D then cannot end it and
-# the call takes the KILL (exit 137, not 124). A signal the runner itself was started with
-# ignored stays ignored there: bash cannot reset it. The runner waits on the call with the
-# wait builtin, so an INT, TERM or HUP reaches the runner's trap at once, not when the call returns. A call ends
+# echoes to stderr once the call ends. setsid runs python3, which sets INT, TERM, HUP, PIPE
+# and XFSZ to their defaults and execs timeout: bash ignores INT in a background job without
+# job control, the abort cleanup ignores INT, TERM and HUP, and so may whatever started the
+# runner, and uutils timeout 0.10.0 passes an ignored disposition on to the launcher, where
+# TERM at D then cannot end it and the call takes the KILL (exit 137, not 124). bash cannot
+# do this reset itself: bash 5.3 keeps INT ignored in a background subshell after trap -.
+# The runner waits on the call with the wait builtin, so an INT, TERM or HUP reaches the
+# runner's trap at once, not when the call returns. A call ends
 # only with its process group empty, whichever timeout is on PATH (uutils timeout signals only
 # the launcher's pid, GNU timeout the group, and neither waits for the group): on expiry
 # (timeout exit 124 or 137), and when a signal ends the run during the call, the runner sends
@@ -104,10 +105,14 @@ gone() {  # waits for the in-flight call's process group to empty: 0 once it is,
 reap() {  # KILL the in-flight call's process group, wait for it to empty, and report a group that does not
   kill -KILL -- "-$CALL" 2>/dev/null || :; gone || echo "ABORTED: $VERB call's process group $CALL still had a process ${W}ms after KILL"
 }
+# exec timeout -k ARGS with INT, TERM and HUP at their defaults, and PIPE and XFSZ, which python3 ignores itself
+DEFAULTS='import os, signal, sys
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGPIPE, signal.SIGXFSZ): signal.signal(s, signal.SIG_DFL)
+os.execvp("timeout", ["timeout", "-k", *sys.argv[1:]])'
 step() {  # one launcher call, see the header; its stdout goes to $OUT, and it returns the call's exit
   echo "STEP $* [timeout -k $D $D]" >&2; : >"$OUT"; ((DRY)) && return
   local rc=0; VERB="$1"
-  HOLD=1; (trap - INT TERM HUP; exec setsid sh -c 'exec timeout -k "$@"' _ "$D" "$D" "$LAUNCHER" "$@") >"$OUT" </dev/null & CALL=$!
+  HOLD=1; setsid python3 -c "$DEFAULTS" "$D" "$D" "$LAUNCHER" "$@" >"$OUT" </dev/null & CALL=$!
   # shellcheck disable=SC2034  # HOLD is read by the INT/TERM/HUP trap: a signal that arrives before CALL is set acts here, with the call known to finish
   HOLD=0; ((SIG == 0)) || exit "$SIG"
   wait "$CALL" 2>/dev/null || rc=$?  # 2>/dev/null: bash would report a call that GNU timeout ends with KILL
