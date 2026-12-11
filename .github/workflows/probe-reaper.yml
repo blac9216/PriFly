@@ -1,0 +1,55 @@
+# The third line of probe-host deletion (#387). The bound is the host's own self-termination at its run's
+# hours; live-probe.yml's teardown job is the second line, and this hourly reaper the third. A schedule can be
+# delayed or skipped, and GitHub disables scheduled workflows in a public repository after 60 days without
+# activity, so this file is never the bound.
+#
+# Dispositions:
+# - Runs in the probe-reaper environment (no reviewer, deploys from main only) with the delete-only
+#   probe-reaper role, assumed through OIDC (scripts/live/oidc.sh); no stored key.
+# - scripts/live/reap.sh selects every host tagged prifly-probe (RUN_ID:HOURS) whose launch time plus its
+#   hours has passed (or whose tag value is unreadable), and every ingress rule on the probe group whose
+#   description's expiry has passed (or whose description is not prifly-run-RUN_ID-expires-EPOCH). A
+#   dispatch defaults to a dry run, which only lists them.
+# - Outside every CI agreement control: scripts/docs/check-ci-agreement.sh reads only go-checks.yml and
+#   docs-checks.yml.
+name: probe-reaper
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: only list what would be removed
+        type: boolean
+        default: true
+concurrency:
+  group: probe-reaper
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  reap:
+    runs-on: ubuntu-latest
+    environment: probe-reaper
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out (no credentials kept)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Remove aged probe hosts and stale ingress rules
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          PROBE_SECURITY_GROUP: ${{ vars.PROBE_SECURITY_GROUP }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" == true ]]; then
+            bash scripts/live/teardown.sh --reap --dry-run | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            bash scripts/live/teardown.sh --reap | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

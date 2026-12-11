@@ -54,6 +54,12 @@
 #   under a minute between them. The job's earlier steps ran in about 1.5 minutes
 #   before this change, so timeout-minutes is 25 rather than 10 to leave room on
 #   a slow runner; the bound is a backstop against a hang, not a budget.
+# - The live-probe proof (#387) runs last: scripts/live/test-live.sh checks the live-probe
+#   workflow's scripts on local files and runs one whole rehearsal (rehearse.sh) through
+#   harness.sh with the fake launcher and publication.sh with the fake probe, so it needs the
+#   pinned Go and the namespace setting above. The step before it installs age, pinned by
+#   digest in scripts/live/age-install.sh, for the bundle cases. It adds about 75 s, measured
+#   locally; no network, provider or credential is used by the proof itself.
 name: go-checks
 on:
   pull_request:
@@ -121,3 +127,7 @@ jobs:
         run: bash tests/qualification/early_publication/test-fixture.sh
       - name: Early publication runner local proof (fake probe, virtual clock)
         run: bash tests/qualification/early_publication/test-publication.sh
+      - name: Install pinned age (live-probe proof)
+        run: bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"
+      - name: Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)
+        run: bash scripts/live/test-live.sh
