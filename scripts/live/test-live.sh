@@ -463,8 +463,14 @@ for d in false:--reap true:"--reap --dry-run"; do
   same "probe-reaper.yml: DRY_RUN=${d%%:*} runs teardown.sh ${d#*:}" "0 teardown.sh ${d#*:}|teardown.sh ${d#*:}" \
     "$rc $(paste -sd'|' "$work/out")|$(cat "$work/rp/summary" 2>/dev/null)"
 done
-same "run-live: the host is launched to terminate, not stop, when it shuts itself down" "--instance-initiated-shutdown-behavior terminate" \
-  "$(awk '/^ *#/ {next} /^launch=\(/ {l = 1} l {print} l && /\)$/ {l = 0}' "$LIVE/run-live.sh" | grep -oE -- '--instance-initiated-shutdown-behavior +[^ ]+' | paste -sd'|')"
+# The launch array's shutdown behaviour and user-data (whose shutdown line ssh-pin.sh's cases pin above), and
+# that the shutdown-behaviour option is written nowhere else in the file, so no later word can override it.
+same "run-live: the host is launched to terminate, not stop, when it shuts itself down, with ssh-pin.sh's user-data" \
+  "launch: --instance-initiated-shutdown-behavior terminate|launch: --user-data \"file://\$WORK/user-data.sh\"|file: --instance-initiated-shutdown-behavior terminate" \
+  "$({ awk '/^ *#/ {next} /^launch=\(/ {l = 1} l {print} l && /\)$/ {l = 0}' "$LIVE/run-live.sh" |
+        grep -oE -- '--(instance-initiated-shutdown-behavior|user-data) +[^ ]+' | sed 's/^/launch: /'
+      grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE -- '--instance-initiated-shutdown-behavior( +[^ ]+)?' | sed 's/^/file: /'
+    } | paste -sd'|')"
 
 # --- teardown.sh, through an aws shim ---
 # The shim keeps EC2's state in $AWS_DB: it answers the two describe calls with the filters teardown.sh and
