@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Regression tests for check-register-pins.sh over scratch copies of the files it reads. Every case
-# asserts both the exit status and a diagnostic. The values each case changes are read from the
-# copies at run time, so the cases follow a pin move made the way rule 3 asks (pin and row together).
+# asserts both the exit status and a diagnostic. The tool and Action values the cases change are read
+# from the copies at run time, so those cases follow a pin move made the way rule 3 asks (pin and row
+# together); the Go module cases name today's module versions and h1: values, and move with them.
 # All cases run; the script exits 1 if any failed.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
