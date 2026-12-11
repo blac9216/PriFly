@@ -179,14 +179,26 @@ var hostile = map[string]func(dir string) error{
 	},
 	// results[4] carries printable non-ASCII: it is the only case reaching the invalid-result detail.
 	"blocking-result": func(dir string) error { // qev4 repeats qev0's bytes: reported once; qev5 repeats a Work Item's bytes: still checked
-		item, results := `{"kind": "SLICE", "dependencies": [], `+traced+`, "results": [{"result": "FAIL"}]}`, `{"results": [{"result": "PASS"}, {"result": "FAIL"}, {"result": "NOT_APPLICABLE"}, {"result": "UNKNOWN"}, {"result": "fail\u001b[2K\u00e9"}, {}, 7, {"result": null}, {"result": "NOT_APPLICABLE", "applicability": ""}, {"result": "NOT_APPLICABLE", "applicability": 7}]}`
-		return errors.Join(addItems(dir, item), addArtifacts(dir, "qev", "QualityEvaluation/v1", results, `{}`, `{"results": {}}`, `[]`, results, item, `{"results": []}`))
+		item, results := `{"kind": "SLICE", "dependencies": [], `+traced+`, `+attested+`, "results": [{`+cited+`, "result": "FAIL"}]}`, `{`+attested+`, "results": [{`+cited+`, "result": "PASS"}, {`+cited+`, "result": "FAIL"}, {`+cited+`, "result": "NOT_APPLICABLE"}, {`+cited+`, "result": "UNKNOWN"}, {`+cited+`, "result": "fail\u001b[2K\u00e9"}, {`+cited+`}, 7, {`+cited+`, "result": null}, {`+cited+`, "result": "NOT_APPLICABLE", "applicability": ""}, {`+cited+`, "result": "NOT_APPLICABLE", "applicability": 7}]}`
+		return errors.Join(addItems(dir, item), addArtifacts(dir, "qev", "QualityEvaluation/v1", results, `{`+attested+`}`, `{`+attested+`, "results": {}}`, `[]`, results, item, `{`+attested+`, "results": []}`))
+	},
+	// Every rule of an evaluation's provenance; qev0's identity carries the printable non-ASCII that reaches its details.
+	"provenance": func(dir string) error {
+		ev := func(producer, reviewer, rest string) string {
+			return `{"subject": {"id": "` + wiN(-1) + `", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": ` + producer + `, "reviewer": ` + reviewer + rest + `, "results": [{` + cited + `, "result": "PASS"}]}`
+		}
+		return addArtifacts(dir, "qev", "QualityEvaluation/v1", ev(`"s\u00e9"`, `"s\u00e9"`, ""),
+			ev(`"att_`+fmt.Sprintf("%032x", 1)+`"`, `"b"`, ""), ev(`""`, `7`, `, "factory_attempt": "att_1", "approved_by": "https://github.com/o/r/pull/1#issuecomment-1"`),
+			`{"subject": {"id": "`+wiN(-1)+`", "revision": 2, "sha256": "`+bslSHA+`"}, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{"result": "PASS", "criterion": "", "attempt": 1, "evidence": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}}, {"result": "PASS", "criterion": 7, "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "`+wiSHA+`"}}, {"result": "PASS"}]}`,
+			`{"subject": 7, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{`+cited+`, "result": "PASS"}]}`, ev(`"a"`, `"wi_`+fmt.Sprintf("%032x", 2)+`"`, ""),
+			`{"subject": {"id": "`+wiN(99)+`", "revision": 1, "sha256": "`+wiSHA+`", "note": 1}, `+attested[strings.Index(attested, `"producer"`):]+
+				`, "results": [{}, {"criterion": "c", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+bslSHA+`", "note": 1}}]}`)
 	},
 	"covered-bounded-passing": func(dir string) error {
 		bsl := `{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": `
 		return errors.Join(addItems(dir, slice(-1), `{"kind": "ENABLER", "consumers": ["`+wiN(0)+`", "`+wiN(-1)+`"], "dependencies": [{"work_item": "`+wiN(-1)+`", "condition": " "}], "outcomes": [`+bsl+`"a"}, `+bsl+`"b"}], `+naming(fmt.Sprintf("xen_%032x", 0), bound)+`}`),
 			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{"bounds": {"attempts": 8, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 123456789012345678901234567890}, "note": "x"}`),
-			addArtifacts(dir, "qev", "QualityEvaluation/v1", `{"results": [{"result": "PASS", "criterion": "x"}, {"result": "NOT_APPLICABLE", "applicability": " "}]}`))
+			addArtifacts(dir, "qev", "QualityEvaluation/v1", `{`+attested+`, "results": [{"result": "PASS", `+cited+`}, {"result": "NOT_APPLICABLE", "applicability": " ", `+cited+`}]}`))
 	},
 	"unbound-work-item": func(dir string) error { // wi6 repeats wi0's bytes: reported once; wi7 is an unbound ENABLER, wi8 unbound with no outcomes; xen0 is an ExecutionEnvelope/v2 entry
 		item := func(envelope string) string {
@@ -241,6 +253,14 @@ var hostile = map[string]func(dir string) error{
 			replaceIn(dir, `"WorkItem/v1"`, `"\ud83d\ude00\\ud800"`))
 	},
 }
+
+// attested is QualityEvaluation/v1 provenance whose subject is the valid Work
+// Item, by a producer and reviewer the CLI, holding no trust profile, cannot
+// trust; cited is a result's criterion and evidence, the valid Baseline.
+const (
+	attested = `"subject": {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": "session-a", "reviewer": "session-b"`
+	cited    = `"criterion": "c", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
+)
 
 // incomplete is the diagnostic ending a list that stopped at a bound.
 const incomplete = "incomplete-diagnostics $: list is incomplete: inspect stopped at a bound and diagnostics past it are not listed"
@@ -385,6 +405,8 @@ func TestBundleInspectFixtures(t *testing.T) {
 		item       = "$.artifacts[%d].content"
 		orphan     = "outcome names no baseline obligation"
 		orphanWI   = "Work Item names no outcome traced to a baseline obligation"
+		notEval    = ": field is not part of QualityEvaluation/v1"
+		untrusted  = `: producer "session-a" and reviewer "session-b" are not a pair the owner-attested trust profile names`
 	)
 	at := func(n int, rest string) string { return fmt.Sprintf(item, n+5) + rest }
 	shared := func(content string, count int, id string) string {
@@ -502,7 +524,7 @@ func TestBundleInspectFixtures(t *testing.T) {
 			`invalid-revision $.revision: want integer >= 1, got "caf\u00e9"`,
 			`unknown-field $["caf\u00e9"]` + notPartOf},
 		"non-ascii-bundle-schema": {`unsupported-schema $.schema: want "ExternalPlanningBundle/v1", got "ExternalPlanningBundle/v2\u00e9"`},
-		"all-schemas":             {"result: ok manifest_sha256=5d593a588706db9ee5a28e6c33238876c52fc3c998c0f362dbe82ecb1d999991 (nothing staged or started)"},
+		"all-schemas":             {`untrusted-binding $.artifacts[7].content: producer "fixture producer session" and reviewer "fixture reviewer session" are not a pair the owner-attested trust profile names`},
 		"top-level-array":         {notObject}, "top-level-null": {notObject}, "top-level-string": {notObject},
 		"enabler-consumer": {shared(at(0, ""), 2, ownXen(slice(2, 2))), shared(at(1, ""), 2, ownXen(slice(2, 2)))},
 		"dependency-cycle": {
@@ -579,8 +601,13 @@ func TestBundleInspectFixtures(t *testing.T) {
 			"missing-field " + at(3, ".bounds.worker_minutes"+missing),
 			"invalid-content " + at(4, ": want one JSON object with unique keys and exact strings")},
 		"blocking-result": {
+			"untrusted-binding " + at(6, untrusted),
+			"unknown-field " + at(6, ".dependencies"+notEval), "unknown-field " + at(6, ".execution_envelope"+notEval),
+			"unknown-field " + at(6, ".kind"+notEval), "unknown-field " + at(6, ".outcomes"+notEval),
 			"blocking-result " + at(6, `.results[0].result: imported "FAIL" result rejects admission`),
+			"untrusted-binding " + at(7, untrusted),
 			"empty-evaluation " + at(7, ".results: evaluation reports no result; absence of evidence rejects admission"),
+			"untrusted-binding " + at(1, untrusted),
 			"blocking-result " + at(1, `.results[1].result: imported "FAIL" result rejects admission`),
 			"missing-applicability " + at(1, ".results[2].applicability: NOT_APPLICABLE result states no applicability path"),
 			"blocking-result " + at(1, `.results[3].result: imported "UNKNOWN" result rejects admission`),
@@ -590,8 +617,8 @@ func TestBundleInspectFixtures(t *testing.T) {
 			"invalid-result " + at(1, `.results[7].result: want "PASS", "FAIL", "NOT_APPLICABLE" or "UNKNOWN", got null`),
 			"missing-applicability " + at(1, ".results[8].applicability: NOT_APPLICABLE result states no applicability path"),
 			"invalid-type " + at(1, ".results[9].applicability: want string"),
-			"missing-field " + at(2, ".results"+missing),
-			"invalid-type " + at(3, ".results: want array"),
+			"untrusted-binding " + at(2, untrusted), "missing-field " + at(2, ".results"+missing),
+			"untrusted-binding " + at(3, untrusted), "invalid-type " + at(3, ".results: want array"),
 			"invalid-content " + at(4, ": want one JSON object with unique keys and exact strings")},
 		"unbound-work-item": {
 			"unresolved-envelope " + at(5, `.execution_envelope: no ExecutionEnvelope/v1 artifact in this bundle has ID "xen_`+fmt.Sprintf("%032x", 0)+`"`),
@@ -626,7 +653,28 @@ func TestBundleInspectFixtures(t *testing.T) {
 			`duplicate-id $.artifacts[12].id: artifact ID "` + wiN(0) + `" is already declared at $.artifacts[5].id`,
 			shared("$.artifacts[2].content", 3, xen2ID), shared(at(0, ""), 2, xenID), shared(at(1, ""), 3, xen2ID), shared(at(2, ""), 3, xen2ID),
 			"unresolved-envelope " + at(3, `.execution_envelope: no ExecutionEnvelope/v1 artifact in this bundle has ID "xen_`+fmt.Sprintf("%032x", 99)+`"`)},
-		"covered-bounded-passing": {"result: ok manifest_sha256=1bbbc37781b7fa879e88821495a59d841e13302bc8358308c127de8f55fa3a8c (nothing staged or started)"},
+		"covered-bounded-passing": {"untrusted-binding $.artifacts[8].content" + untrusted}, // the CLI holds no trust profile
+		"provenance": {
+			"fabricated-attempt " + at(5, `.reviewer: "wi_`+fmt.Sprintf("%032x", 2)+`" is shaped as a typed ID; an imported evaluation cannot claim a Factory attempt identity`),
+			"untrusted-binding " + at(6, untrusted), "missing-criterion " + at(6, ".results[0].criterion: result names no criterion"),
+			"missing-field " + at(6, ".results[0].evidence"+missing), "missing-field " + at(6, ".results[0].result"+missing),
+			"unknown-field " + at(6, ".results[1].evidence.note"+notEval),
+			"reference-revision-mismatch " + at(6, ".results[1].evidence.revision: reference names 2, artifact "+bsl+" has revision 1"),
+			"unresolved-reference " + at(6, `.subject.id: no artifact in this bundle has ID "`+wiN(99)+`"`), "unknown-field " + at(6, ".subject.note"+notEval),
+			`untrusted-binding $.artifacts[5].content: producer "s\u00e9" and reviewer "s\u00e9" are not a pair the owner-attested trust profile names`,
+			`self-review $.artifacts[5].content.reviewer: reviewer "s\u00e9" is the producer; a producer cannot review its own work`,
+			"fabricated-attempt " + at(1, `.producer: "att_`+fmt.Sprintf("%032x", 1)+`" is shaped as a typed ID; an imported evaluation cannot claim a Factory attempt identity`),
+			"unknown-field " + at(2, ".approved_by"+notEval), "unknown-field " + at(2, ".factory_attempt"+notEval),
+			"unnamed-party " + at(2, ".producer: evaluation names no external producer"), "invalid-type " + at(2, ".reviewer: want string"),
+			"untrusted-binding " + at(3, untrusted), "unknown-field " + at(3, ".results[0].attempt"+notEval),
+			"missing-criterion " + at(3, ".results[0].criterion: result names no criterion"),
+			"unresolved-reference " + at(3, `.results[0].evidence.id: no artifact in this bundle has ID "bsl_`+fmt.Sprintf("%032x", 99)+`"`),
+			"invalid-type " + at(3, ".results[1].criterion: want string"),
+			"reference-digest-mismatch " + at(3, `.results[1].evidence.sha256: reference names "`+wiSHA+`", artifact `+bsl+` declares "`+bslSHA+`"`),
+			"missing-criterion " + at(3, ".results[2].criterion: result names no criterion"), "missing-field " + at(3, ".results[2].evidence"+missing),
+			"reference-revision-mismatch " + at(3, ".subject.revision: reference names 2, artifact "+wi+" has revision 1"),
+			"reference-digest-mismatch " + at(3, `.subject.sha256: reference names "`+bslSHA+`", artifact `+wi+` declares "`+wiSHA+`"`),
+			"untrusted-binding " + at(4, untrusted), "invalid-type " + at(4, ".subject: want object")},
 		"invalid-content": {
 			"invalid-type " + at(5, ".dependencies: want array"),
 			"invalid-kind " + at(6, `.kind: want "SLICE" or "ENABLER", got 7`),
@@ -1074,19 +1122,19 @@ func declaredNames(fset *token.FileSet, f *ast.File) map[string][]token.Position
 // this package's Schema constant, which is not bundle text, and on a change to
 // the number of fmt calls that render the package's text.
 //
-// It is the negative control for the call sites no bundle can reach. Thirteen of
-// the 24 Quote call sites render a value the checker has already validated into a
+// It is the negative control for the call sites no bundle can reach. Fourteen of
+// the 28 Quote call sites render a value the checker has already validated into a
 // fixed ASCII shape before the call — a typed ID (idRE), a decimal revision
 // (revisionRE), a 64-hex digest (digestRE), or the literal "FAIL"/"UNKNOWN" — so
 // strconv.Quote and strconv.QuoteToASCII return the same bytes there and no
-// fixture can separate them. The other 11 and both Member call sites are driven
+// fixture can separate them. The other 14 and both Member call sites are driven
 // end to end with a printable non-ASCII character by the cases above.
 //
 // The call-site counts are asserted so the enumeration stays by occurrence and
 // not by line: two lines of bundle.go carry two Quote calls each. A name given
 // Quote and called through it is not counted, measured: that count reads an
 // identifier in call position, so a binding and three calls through it leave it
-// at 24 and green. What the omission costs is nothing this count is for, since
+// at 28 and green. What the omission costs is nothing this count is for, since
 // each of those calls still renders through Quote, and giving a name Quote in
 // place of a real call lowers the number and is red. The fmt spellings that
 // render this package's text are counted by occurrence too, and for a reason
@@ -1276,7 +1324,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 24}, {"Member", 2}} {
+	}{{"Quote", 28}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+

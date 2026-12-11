@@ -64,12 +64,17 @@ func numberText(v any) string {
 // content at p: no reviewed descriptor mapping makes an imported criterion
 // non-blocking yet (P14; ADR-0021 item 5; B02 split ruling, conflict 2). An
 // empty results array and a NOT_APPLICABLE result without a non-empty
-// applicability string are unresolved and rejected too.
-func (c *checker) evaluation(p string, content []byte) {
+// applicability string are unresolved and rejected too. The content and each
+// result are closed objects, and provenance checks who produced and reviewed
+// it, against trusted, and what it names; it returns the references that
+// closure resolves.
+func (c *checker) evaluation(p string, content []byte, trusted Profile) []identity {
 	m, cp := c.content(p, content), p+".content"
-	if _, present := m["results"]; m != nil && !present {
-		c.add(cp+".results", "missing-field", "required field is absent")
+	if m == nil {
+		return nil
 	}
+	c.object(m, cp, "QualityEvaluation/v1", "subject", "producer", "reviewer", "results")
+	refs := c.provenance(m, cp, trusted)
 	results := c.list(m, cp, "results")
 	if results != nil && len(results) == 0 {
 		c.add(cp+".results", "empty-evaluation", "evaluation reports no result; absence of evidence rejects admission")
@@ -77,6 +82,9 @@ func (c *checker) evaluation(p string, content []byte) {
 	for k, r := range results {
 		rp := fmt.Sprintf("%s.results[%d]", cp, k)
 		o, isObject := r.(map[string]any)
+		if isObject {
+			refs = append(refs, c.evidence(o, rp)...)
+		}
 		switch v, present := o["result"]; {
 		case !isObject:
 			c.add(rp, "invalid-type", "want object")
@@ -90,4 +98,5 @@ func (c *checker) evaluation(p string, content []byte) {
 			c.add(rp+".result", "invalid-result", `want "PASS", "FAIL", "NOT_APPLICABLE" or "UNKNOWN", got %s`, Quote(v))
 		}
 	}
+	return refs
 }

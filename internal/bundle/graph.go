@@ -72,6 +72,8 @@ type workItems struct {
 	envelopes []identity
 	unknown   bool
 	left      int
+	trusted   Profile    // the external producer/reviewer pairs trusted
+	refs      []identity // evaluation subjects and evidence, which closure resolves
 }
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
@@ -88,7 +90,7 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 	case "ExecutionEnvelope/v1":
 		c.envelope(p, content)
 	case "QualityEvaluation/v1":
-		c.evaluation(p, content)
+		w.refs = append(w.refs, c.evaluation(p, content, w.trusted)...)
 	}
 	w.digest[schema+" "+digest] = b
 	return b
