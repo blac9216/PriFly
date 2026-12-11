@@ -12,6 +12,8 @@
 //	Q13_S3_BUCKET       the bucket that reference names
 //	Q13_S3_REGION       the signing region; "auto" if unset (R2)
 //	Q13_S3_KEY_ID, Q13_S3_SECRET  the key the gateway signs with; it reaches no other process
+//	Q13_S3_SESSION_TOKEN  that key's session token, if it has one (R2 temporary credentials); the gateway
+//	                    sends it as x-amz-security-token and signs it, and it reaches no other process
 //	Q13_LITESTREAM      the Litestream 0.5.20 executable, checked against litestreamSHA256
 //	Q13_PROBE_STATE     a directory where fixture records each run's directory for the later verbs
 //
@@ -221,7 +223,8 @@ func upstreamFromEnv() (upstream, error) {
 	if region == "" {
 		region = "auto"
 	}
-	up := upstream{endpoint: u, region: region, keyID: os.Getenv("Q13_S3_KEY_ID"), secret: os.Getenv("Q13_S3_SECRET")}
+	up := upstream{endpoint: u, region: region, keyID: os.Getenv("Q13_S3_KEY_ID"), secret: os.Getenv("Q13_S3_SECRET"),
+		token: os.Getenv("Q13_S3_SESSION_TOKEN")}
 	if up.keyID == "" || up.secret == "" {
 		return upstream{}, errors.New("Q13_S3_KEY_ID and Q13_S3_SECRET are required")
 	}

@@ -22,6 +22,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The run daemon: one per fixture copy, started by the fixture step in its own session, so a step's bound
@@ -34,12 +36,21 @@ import (
 // bucket and prefix (P12a's isolated named prefix), any DELETE or POST (retain-all, so no deletion; no
 // multipart), any object over 128 MiB (P12b's single-object cap), any request with a query it does not
 // name or a list query key given twice, and any request with an x-amz- header it does not name (a PUT with
-// x-amz-copy-source is a copy). It holds no credential of its own that reaches Litestream: it signs each forwarded request with
-// the operator's key, which only it reads.
+// x-amz-copy-source is a copy, and a client's own x-amz-security-token is refused too). It holds no credential of
+// its own that reaches Litestream: it signs each forwarded request with the operator's key, and with the key's
+// session token when one is set (R2's temporary credentials, sent as x-amz-security-token), which only it reads.
+// At most two PUTs are in flight (P12b's 2 forwarded writes): a PUT takes one of two write slots before its body
+// is read and gives it back when the upstream answers, and a third PUT waits for a slot rather than being
+// refused. It waits only while its client is still there: the wait ends, with nothing read and nothing charged,
+// when the request's context ends or the client's connection is no longer established (net/http does not end
+// the context of an HTTP/1.1 request whose body is unread when its client goes away, so the gateway reads the
+// connection's TCP state). GET, HEAD and refused requests take no slot.
 
 const (
 	maxObject = 128 << 20        // P12b control/recovery grant: single object ≤128 MiB
+	maxWrites = 2                // P12b: at most 2 forwarded writes in flight
 	idleLimit = 10 * time.Minute // no step for this long ends the daemon
+	goneEvery = 50 * time.Millisecond
 )
 
 // meter is one step's allowance and its use. Between steps nothing is admitted.
@@ -96,6 +107,7 @@ func (m *meter) idle() bool {
 type upstream struct {
 	endpoint              *url.URL
 	region, keyID, secret string
+	token                 string // the key's session token, or empty
 }
 
 type gateway struct {
@@ -104,6 +116,58 @@ type gateway struct {
 	bucket, prefix string
 	client         *http.Client
 	logf           func(string, ...any)
+	writes         chan struct{} // one entry per PUT in flight, capacity maxWrites
+}
+
+func newGateway(m *meter, up upstream, bucket, prefix string, client *http.Client, logf func(string, ...any)) *gateway {
+	return &gateway{meter: m, up: up, bucket: bucket, prefix: prefix, client: client, logf: logf, writes: make(chan struct{}, maxWrites)}
+}
+
+type connKey struct{}
+
+// server serves the gateway with each request's connection in its context, for clientGone.
+func (g *gateway) server() *http.Server {
+	return &http.Server{Handler: g, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, connKey{}, c)
+	}}
+}
+
+// clientGone reports whether the request's TCP connection is known to be no longer established: its client
+// closed it or reset it. A request with no connection in its context, or one that is not TCP, is not gone.
+func clientGone(r *http.Request) bool {
+	c, _ := r.Context().Value(connKey{}).(syscall.Conn)
+	if c == nil {
+		return false
+	}
+	rc, err := c.SyscallConn()
+	if err != nil {
+		return false
+	}
+	gone := false
+	_ = rc.Control(func(fd uintptr) {
+		if ti, err := unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO); err == nil {
+			gone = ti.State != unix.BPF_TCP_ESTABLISHED
+		}
+	})
+	return gone
+}
+
+// writeSlot waits for one of the maxWrites slots, and returns false, holding none, if the client goes first.
+func (g *gateway) writeSlot(r *http.Request) bool {
+	tick := time.NewTicker(goneEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case g.writes <- struct{}{}:
+			return true
+		case <-r.Context().Done():
+			return false
+		case <-tick.C:
+			if clientGone(r) {
+				return false
+			}
+		}
+	}
 }
 
 // listQuery and objectQuery are the query keys a forwarded request may carry; anything else is refused.
@@ -166,6 +230,16 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s3Error(w, http.StatusForbidden, "AccessDenied", "probe gateway refused: "+refusal)
 		return
 	}
+	release := func() {}
+	if r.Method == http.MethodPut {
+		if !g.writeSlot(r) {
+			g.logf("abandoned %s %s: the client went away while it waited for a write slot; nothing read or charged", r.Method, r.URL)
+			return
+		}
+		var once sync.Once
+		release = func() { once.Do(func() { <-g.writes }) }
+		defer release()
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxObject+1))
 	if err != nil || int64(len(body)) != max(r.ContentLength, 0) {
 		s3Error(w, http.StatusBadRequest, "IncompleteBody", "body does not match its Content-Length")
@@ -196,9 +270,13 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out.Header[h] = v
 		}
 	}
+	if g.up.token != "" {
+		out.Header.Set("X-Amz-Security-Token", g.up.token)
+	}
 	sum := sha256.Sum256(body)
 	signV4(out, hex.EncodeToString(sum[:]), g.up.region, g.up.keyID, g.up.secret, time.Now())
 	resp, err := g.client.Do(out)
+	release() // the upstream has answered, or failed
 	if err != nil {
 		g.logf("upstream %s %s: %v", r.Method, r.URL, err)
 		s3Error(w, http.StatusBadGateway, "InternalError", "probe gateway: upstream request failed")
@@ -312,8 +390,8 @@ func serve(dir string) error {
 	}
 	logger := log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds)
 	m := &meter{last: time.Now()}
-	g := &gateway{meter: m, up: up, bucket: st.Bucket, prefix: st.Prefix, logf: logger.Printf,
-		client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true, MaxIdleConnsPerHost: 4}}}
+	g := newGateway(m, up, st.Bucket, st.Prefix,
+		&http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true, MaxIdleConnsPerHost: 4}}, logger.Printf)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -328,7 +406,7 @@ func serve(dir string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
-	go func() { _ = http.Serve(ln, g) }()
+	go func() { _ = g.server().Serve(ln) }()
 	go control(ctl, m, stop)
 	ls := exec.Command(st.Litestream, "replicate", "-config", filepath.Join(dir, "litestream.yml"))
 	ls.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}

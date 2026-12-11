@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local proof for scripts/live/: the budget check, the budget runs list (through a gh shim), both ledgers, the
-# harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder and the SSH host-key
-# pin, each on local files, then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No
+# harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder, the SSH host-key
+# pin and the Q13 probe's host wiring (#400), each on local files, then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No
 # AWS, Cloudflare, R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole
 # output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
@@ -348,6 +348,64 @@ RL "a budget pass of an earlier attempt" "REFUSED: budget admitted attempt '1', 
 RL "no budget pass handed on" "REFUSED: budget admitted attempt '', not this attempt 2; re-run all jobs" \
   LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2
 RL "the same attempt passes that check" "REFUSED: AWS_REGION is not set" LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=2
+
+# --- the q13 arm on the host (#400): the Litestream pin, the probe's environment, and host-run.sh's calls ---
+# litestream-install.sh through a curl shim that serves a stand-in archive: the pinned digest refuses it with
+# nothing extracted, and a scratch copy pinning the stand-in's digest extracts it. The pin is the source register's.
+mkdir -p "$work/lsbin" "$work/lsa"; printf '#!/bin/sh\necho stand-in litestream\n' >"$work/lsa/litestream"; chmod +x "$work/lsa/litestream"
+tar -C "$work/lsa" -czf "$work/lsa.tgz" litestream
+printf '#!/usr/bin/env bash\nwhile [[ $# -gt 1 ]]; do [[ "$1" == -o ]] && out="$2"; shift; done\necho "$1" >>"%s"\ncp %q "$out"\n' \
+  "$work/ls-urls" "$work/lsa.tgz" >"$work/lsbin/curl"; chmod +x "$work/lsbin/curl"
+LI() {  # name, want exit, want line, script, into
+  set +e; env PATH="$work/lsbin:$PATH" bash "$4" --into "$5" >"$work/out" 2>&1; rc=$?; set -e
+  check "litestream-install: $1" "$2" "$rc" "$3" "$work/out"
+}
+: >"$work/ls-urls"
+LI "a stand-in archive is not the pinned one" 3 \
+  "litestream-install: litestream-0.5.20-linux-x86_64.tar.gz is not the pinned archive ($(sed -n 's/^SHA256=//p' "$LIVE/litestream-install.sh")); nothing extracted" \
+  "$LIVE/litestream-install.sh" "$work/li1"
+same "litestream-install: nothing is extracted from it" absent "$([[ -e "$work/li1/litestream" ]] && echo present || echo absent)"
+same "litestream-install: the archive is the 0.5.20 release's" \
+  "https://github.com/benbjohnson/litestream/releases/download/v0.5.20/litestream-0.5.20-linux-x86_64.tar.gz" "$(cat "$work/ls-urls")"
+sed "s/^SHA256=.*/SHA256=$(sha256sum <"$work/lsa.tgz" | cut -c1-64)/" "$LIVE/litestream-install.sh" >"$work/li-standin.sh"
+LI "an archive with the pinned digest is extracted" 0 "$work/li2/litestream" "$work/li-standin.sh" "$work/li2"
+same "litestream-install: and the executable is the archive's" "stand-in litestream" "$("$work/li2/litestream")"
+LI "a relative directory is refused" 2 "usage: litestream-install.sh --into DIR (absolute)" "$LIVE/litestream-install.sh" li3
+same "litestream-install: the pin is the source register's archive digest (S67)" 1 \
+  "$(grep -cF "archive's SHA-256 is \`$(sed -n 's/^SHA256=//p' "$LIVE/litestream-install.sh")\`" "$HERE/../../docs/reference/source-register.md")"
+
+# q13-probe-env.sh: exactly PATH, HOME and the probe's Q13_* names reach the command, each from its source.
+QE_ENV=(MF_BUCKET_REF=r2-bucket:prifly MF_PREFIX=prifly-400-7/ R2_ENDPOINT=https://acct.r2.cloudflarestorage.com R2_BUCKET=prifly-probe
+  R2_PREFIX=prifly-400-7/ R2_ACCESS_KEY_ID=kid-4e1 R2_SECRET_ACCESS_KEY=secret-4e1 R2_SESSION_TOKEN=token-4e1
+  CLAUDE_CODE_OAUTH_TOKEN=claude-4e1 CODEX_AUTH_JSON=codex-4e1 MF_WORKSPACE_ROOT=/home/ubuntu/prifly/ws)
+QE() {  # name, want exit, want line, assignments to drop or replace...
+  local e=("${QE_ENV[@]}" "${@:4}")
+  set +e; env -i PATH="$PATH" HOME="$work" "${e[@]}" bash "$LIVE/q13-probe-env.sh" --litestream /opt/ls/litestream \
+    --state /home/ubuntu/prifly/ws/q13-probe-state -- env >"$work/out" 2>&1; rc=$?; set -e
+  check "q13-probe-env: $1" "$2" "$rc" "$3" "$work/out"
+}
+QE "runs the command" 0 "Q13_S3_SESSION_TOKEN=token-4e1"
+same "q13-probe-env: the command's whole environment" \
+  "HOME=$work|PATH=$PATH|Q13_BUCKET_REF=r2-bucket:prifly|Q13_LITESTREAM=/opt/ls/litestream|Q13_PROBE_STATE=/home/ubuntu/prifly/ws/q13-probe-state|Q13_S3_BUCKET=prifly-probe|Q13_S3_ENDPOINT=https://acct.r2.cloudflarestorage.com|Q13_S3_KEY_ID=kid-4e1|Q13_S3_SECRET=secret-4e1|Q13_S3_SESSION_TOKEN=token-4e1" \
+  "$(LC_ALL=C sort "$work/out" | paste -sd'|')"
+for v in MF_BUCKET_REF MF_PREFIX R2_ENDPOINT R2_BUCKET R2_PREFIX R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_SESSION_TOKEN; do
+  QE "an empty $v refuses" 20 "REFUSED: q13-probe-env: $v is not set" "$v="
+  same "q13-probe-env: and the command does not run without $v" absent "$(grep -q '^Q13_' "$work/out" && echo present || echo absent)"
+done
+QE "a key scoped to another prefix refuses" 20 "REFUSED: q13-probe-env: the host key's prefix prifly-400-8/ is not the manifest's prifly-400-7/" R2_PREFIX=prifly-400-8/
+# host-run.sh's q13 arm: install, then build, then the runner, the two probe calls through q13-probe-env.sh with
+# the installed executable and a state directory under the work root, and LIVE_PROBE pinned to the probe.
+q13arm="$(awk '/^  q13\)/ {a = 1} a; a && /;;$/ {exit}' "$LIVE/host-run.sh")"
+same "host-run: the q13 arm installs Litestream, builds the probe, then runs publication.sh" \
+  'litestream-install.sh" --into "$HOME/prifly/litestream"|"${Q13[@]}" "$ROOT/$LIVE_PROBE" build|"${Q13[@]}" bash "$EARLY/publication.sh"' \
+  "$(grep -oE 'litestream-install\.sh" --into "[^"]*"|"\$\{Q13\[@\]\}" [^>]*(build|publication\.sh")' <<<"$q13arm" | paste -sd'|')"
+same "host-run: the probe's environment is q13-probe-env.sh with the installed Litestream and a state under the work root" 1 \
+  "$(grep -cxF '    Q13=(bash "$HERE/q13-probe-env.sh" --litestream "$LS" --state "$MF_WORKSPACE_ROOT/q13-probe-state" --)' "$LIVE/host-run.sh")"
+same "host-run: publication.sh and LIVE_PROBE run only through it" '2 2' \
+  "$(grep -v '^ *#' "$LIVE/host-run.sh" | grep -cE 'publication\.sh|\$LIVE_PROBE" build') $(grep -v '^ *#' "$LIVE/host-run.sh" | grep -cE '^ +"\$\{Q13\[@\]\}" ')"
+same "host-run: a failed install or build refuses before the runner" 2 "$(grep -cE 'refuse "(probe build|litestream install) exit \$\?"$' <<<"$q13arm")"
+same "live-probe.yml: LIVE_PROBE is the probe, executable in this tree" "scripts/qualification/early/probe.sh x" \
+  "$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF") $([[ -x "$HERE/../../$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF")" ]] && echo x)"
 
 # --- ssh-pin.sh: the host's key is minted here and pinned, never trusted on first use (#395) ---
 sp="$work/sp"; mkdir -m 700 "$sp"
