@@ -3,9 +3,9 @@
 # harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder, the SSH host-key
 # pin, the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
-# deletion steps' env: entries (#410), and teardown.sh through an aws shim (#401); then
-# one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare, R2, GitHub API,
-# harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
+# deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
+# shim (#401); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
+# R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
 # does not reap orphans, run this under a subreaper, or the rehearsal's writers stay as zombies and its
@@ -582,10 +582,11 @@ same "probe-reaper.yml: the reap job's keys and its steps' keys" \
   "$(jobshape "$RW" reap | paste -sd'|')"
 # Each step's env: entries (#410), one per line, prefixed by the step's number in the job. Every line under a step is
 # accounted for: an entry is a plain name at ten spaces under a step key spelled exactly env:, and a line nested deeper
-# than an entry is joined to it. Any other spelling of a step key that is not a plain lower-case name and a colon
-# (env :, "env":, an escape), an env key with anything after its colon (a flow mapping, an anchor, a tag), an entry
-# whose name is not plain, and a line under env: that is not an entry or joined to one (an entry at another indent)
-# each print "N: unread: LINE", so none of them can hide an entry. Lines under any other step key are not read.
+# than an entry is joined to it. Each of these prints "N: unread: LINE" instead, so none of them can hide an entry: a
+# step key not written as a plain lower-case name and a colon (env :, "env":, an escape), an env key with anything
+# after its colon (a flow mapping, an anchor, a tag), a line under a step indented less than its keys, an entry whose
+# name is not plain, and a line under env: that is neither an entry nor joined to one (an entry at another indent).
+# Lines under any other step key are not read.
 # A wrong AWS_REGION makes teardown.sh's final "none remains" check pass with nothing found, so the deletion steps'
 # region and security group must be those of the step that runs run-live.sh: it launches the host in that region and
 # adds the ingress rule to that group. AWS_ROLE_ARN is the same vars name in each step, but not the same role:
