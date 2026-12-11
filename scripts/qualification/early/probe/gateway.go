@@ -1,0 +1,372 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// The run daemon: one per fixture copy, started by the fixture step in its own session, so a step's bound
+// does not end it. It runs the Litestream daemon and the only path to the object store, a gateway on
+// 127.0.0.1 that every remote request of this run goes through (Litestream's replication and restores, and
+// the probe's own artifact and CAS requests). The gateway forwards a request only while a probe step holds
+// an allowance open on the control socket, and only when the request fits what is left of it: it charges
+// the whole body, one write and one request before it sends (P12b: the full body before send, including
+// compaction, snapshots and retries). It refuses, unsent and uncharged: any request outside this run's
+// bucket and prefix (P12a's isolated named prefix), any DELETE or POST (retain-all, so no deletion; no
+// multipart), any object over 128 MiB (P12b's single-object cap), any request with a query it does not
+// name or a list query key given twice, and any request with an x-amz- header it does not name (a PUT with
+// x-amz-copy-source is a copy). It holds no credential of its own that reaches Litestream: it signs each forwarded request with
+// the operator's key, which only it reads.
+
+const (
+	maxObject = 128 << 20        // P12b control/recovery grant: single object ≤128 MiB
+	idleLimit = 10 * time.Minute // no step for this long ends the daemon
+)
+
+// meter is one step's allowance and its use. Between steps nothing is admitted.
+type meter struct {
+	mu                  sync.Mutex
+	open                bool
+	allowB, allowW      int64
+	allowR              int64
+	usedB, usedW, usedR int64
+	last                time.Time
+}
+
+var errNoRoom = errors.New("no open step, or the request does not fit its remaining allowance")
+
+// admit charges one request, and a write with its body bytes, before it is sent.
+func (m *meter) admit(write bool, body int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := int64(0)
+	if write {
+		w = 1
+	}
+	if !m.open || m.usedR+1 > m.allowR || m.usedW+w > m.allowW || m.usedB+body > m.allowB {
+		return errNoRoom
+	}
+	m.usedR, m.usedW, m.usedB = m.usedR+1, m.usedW+w, m.usedB+body
+	return nil
+}
+
+func (m *meter) begin(b, w, r int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.open {
+		return errors.New("a step is already open")
+	}
+	m.open, m.allowB, m.allowW, m.allowR, m.usedB, m.usedW, m.usedR, m.last = true, b, w, r, 0, 0, 0, time.Now()
+	return nil
+}
+
+func (m *meter) end() (b, w, r int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.open, m.last = false, time.Now()
+	return m.usedB, m.usedW, m.usedR
+}
+
+func (m *meter) idle() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.open && time.Since(m.last) > idleLimit
+}
+
+// upstream is the object store the gateway forwards to and the key it signs with.
+type upstream struct {
+	endpoint              *url.URL
+	region, keyID, secret string
+}
+
+type gateway struct {
+	meter          *meter
+	up             upstream
+	bucket, prefix string
+	client         *http.Client
+	logf           func(string, ...any)
+}
+
+// listQuery and objectQuery are the query keys a forwarded request may carry; anything else is refused.
+var listQuery = map[string]bool{"list-type": true, "prefix": true, "continuation-token": true, "delimiter": true,
+	"max-keys": true, "start-after": true, "encoding-type": true, "fetch-owner": true, "x-id": true}
+
+// scope returns the object key of a request inside this run's bucket and prefix, or why it is refused.
+func (g *gateway) scope(r *http.Request) (key string, refusal string) {
+	p := r.URL.Path
+	q := r.URL.Query()
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPut {
+		return "", "method " + r.Method
+	}
+	if p == "/"+g.bucket || p == "/"+g.bucket+"/" {
+		if r.Method != http.MethodGet || q.Get("list-type") != "2" || !strings.HasPrefix(q.Get("prefix"), g.prefix) {
+			return "", "bucket request other than a ListObjectsV2 under the run prefix"
+		}
+		for k, v := range q {
+			if !listQuery[k] || len(v) != 1 {
+				return "", "list query " + k
+			}
+		}
+		return "", amzRefusal(r)
+	}
+	key, ok := strings.CutPrefix(p, "/"+g.bucket+"/")
+	if !ok || !strings.HasPrefix(key, g.prefix) || strings.Contains("/"+key+"/", "/../") || strings.Contains("/"+key+"/", "/./") {
+		return "", "object outside the run prefix"
+	}
+	for k, v := range q {
+		if k != "x-id" || len(v) != 1 || (v[0] != "GetObject" && v[0] != "PutObject" && v[0] != "HeadObject") {
+			return "", "object query " + k
+		}
+	}
+	return key, amzRefusal(r)
+}
+
+// amzForwarded are the x-amz- headers the pinned Litestream sends besides the two the gateway signs itself
+// (x-amz-date, x-amz-content-sha256); a request carrying any other, such as x-amz-copy-source, is refused.
+var amzForwarded = map[string]bool{"X-Amz-Meta-Litestream-Timestamp": true}
+
+func amzRefusal(r *http.Request) string {
+	for h := range r.Header {
+		if c := http.CanonicalHeaderKey(h); strings.HasPrefix(c, "X-Amz-") && c != "X-Amz-Date" && c != "X-Amz-Content-Sha256" && !amzForwarded[c] {
+			return "header " + c
+		}
+	}
+	return ""
+}
+
+// forwarded are the request headers passed upstream and signed; everything else is dropped.
+var forwarded = []string{"Content-Type", "Content-Md5", "If-Match", "If-None-Match", "Range", "Cache-Control", "Content-Encoding", "Content-Disposition"}
+
+func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	key, refusal := g.scope(r)
+	if refusal == "" && r.Method == http.MethodPut && (r.ContentLength < 0 || r.ContentLength > maxObject) {
+		refusal = fmt.Sprintf("object body of %d bytes (unknown or over %d)", r.ContentLength, maxObject)
+	}
+	if refusal != "" {
+		g.logf("refused %s %s: %s", r.Method, r.URL, refusal)
+		s3Error(w, http.StatusForbidden, "AccessDenied", "probe gateway refused: "+refusal)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxObject+1))
+	if err != nil || int64(len(body)) != max(r.ContentLength, 0) {
+		s3Error(w, http.StatusBadRequest, "IncompleteBody", "body does not match its Content-Length")
+		return
+	}
+	if err := g.meter.admit(r.Method == http.MethodPut, int64(len(body))); err != nil {
+		g.logf("unadmitted %s %s: %v", r.Method, r.URL, err)
+		s3Error(w, http.StatusServiceUnavailable, "SlowDown", "probe gateway: "+err.Error())
+		return
+	}
+	u := *g.up.endpoint
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + g.bucket + "/" + key
+	u.RawPath = uriEncode(u.Path, true)
+	if key == "" {
+		u.Path, u.RawPath = strings.TrimSuffix(u.Path, "/"), ""
+	}
+	u.RawQuery = canonicalQuery(r.URL.Query())
+	out, _ := http.NewRequestWithContext(r.Context(), r.Method, u.String(), bytes.NewReader(body))
+	out.URL = &u
+	out.ContentLength = int64(len(body))
+	for _, h := range forwarded {
+		if v := r.Header.Values(h); len(v) > 0 {
+			out.Header[h] = v
+		}
+	}
+	for h, v := range r.Header {
+		if amzForwarded[http.CanonicalHeaderKey(h)] {
+			out.Header[h] = v
+		}
+	}
+	sum := sha256.Sum256(body)
+	signV4(out, hex.EncodeToString(sum[:]), g.up.region, g.up.keyID, g.up.secret, time.Now())
+	resp, err := g.client.Do(out)
+	if err != nil {
+		g.logf("upstream %s %s: %v", r.Method, r.URL, err)
+		s3Error(w, http.StatusBadGateway, "InternalError", "probe gateway: upstream request failed")
+		return
+	}
+	defer resp.Body.Close()
+	for h, v := range resp.Header {
+		if h != "Connection" && h != "Transfer-Encoding" && h != "Keep-Alive" {
+			w.Header()[h] = v
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+func s3Error(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>%s</Code><Message>%s</Message></Error>", code, msg)
+}
+
+// control serves the step protocol on a Unix socket: "open B W R" → "ok", "close" → "used B W R", "quit" →
+// "bye". A connection that ends with its step open closes that step.
+func control(ln net.Listener, m *meter, quit func()) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			r, opened := bufio.NewScanner(c), false
+			defer func() {
+				if opened {
+					m.end()
+				}
+			}()
+			for r.Scan() {
+				f := strings.Fields(r.Text())
+				switch {
+				case len(f) == 4 && f[0] == "open" && !opened:
+					var v [3]int64
+					var bad error
+					for i := range v {
+						if v[i], err = strconv.ParseInt(f[i+1], 10, 64); err != nil || v[i] < 0 {
+							bad = fmt.Errorf("allowance %q is not a count", f[i+1])
+						}
+					}
+					if bad == nil {
+						bad = m.begin(v[0], v[1], v[2])
+					}
+					if bad != nil {
+						fmt.Fprintf(c, "err %v\n", bad)
+						continue
+					}
+					opened = true
+					fmt.Fprintln(c, "ok")
+				case len(f) == 1 && f[0] == "close" && opened:
+					b, w, rr := m.end()
+					opened = false
+					fmt.Fprintf(c, "used %d %d %d\n", b, w, rr)
+				case len(f) == 1 && f[0] == "quit":
+					fmt.Fprintln(c, "bye")
+					quit()
+					return
+				default:
+					fmt.Fprintln(c, "err protocol")
+				}
+			}
+		}()
+	}
+}
+
+// litestreamConfig replicates DIR/q13.db through the gateway: retention off (retain-all remote, P4), a part
+// size above the 128 MiB cap so every object it may send is one PUT (C3), R2's concurrency, signed payloads,
+// a placeholder key.
+func litestreamConfig(dir string, port int, bucket, prefix string) string {
+	return fmt.Sprintf(`socket:
+  enabled: true
+  path: %s
+retention:
+  enabled: false
+logging:
+  level: info
+dbs:
+  - path: %s
+    replica:
+      type: s3
+      bucket: %s
+      path: %s
+      endpoint: http://127.0.0.1:%d
+      region: auto
+      force-path-style: true
+      sign-payload: true
+      access-key-id: probe-gateway
+      secret-access-key: probe-gateway
+      part-size: 256MiB
+      concurrency: 2
+`, filepath.Join(dir, "l.sock"), filepath.Join(dir, "q13.db"), bucket, strings.TrimSuffix(prefix, "/"), port)
+}
+
+// serve runs the run daemon for DIR until "quit", SIGTERM, Litestream exiting, or idleLimit with no step.
+func serve(dir string) error {
+	st, err := loadState(dir)
+	if err != nil {
+		return err
+	}
+	up, err := upstreamFromEnv()
+	if err != nil {
+		return err
+	}
+	logger := log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds)
+	m := &meter{last: time.Now()}
+	g := &gateway{meter: m, up: up, bucket: st.Bucket, prefix: st.Prefix, logf: logger.Printf,
+		client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true, MaxIdleConnsPerHost: 4}}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	ctl, err := net.Listen("unix", filepath.Join(dir, "m.sock"))
+	if err != nil {
+		return err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := os.WriteFile(filepath.Join(dir, "litestream.yml"), []byte(litestreamConfig(dir, port, st.Bucket, st.Prefix)), 0o600); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
+	go func() { _ = http.Serve(ln, g) }()
+	go control(ctl, m, stop)
+	ls := exec.Command(st.Litestream, "replicate", "-config", filepath.Join(dir, "litestream.yml"))
+	ls.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
+	ls.Dir = dir
+	if ls.Stdout, err = os.Create(filepath.Join(dir, "litestream.log")); err != nil {
+		return err
+	}
+	ls.Stderr = ls.Stdout
+	if err := ls.Start(); err != nil {
+		return err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- ls.Wait() }()
+	if err := os.WriteFile(filepath.Join(dir, "port"), []byte(strconv.Itoa(port)), 0o600); err != nil {
+		return err
+	}
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-exited:
+			logger.Printf("litestream exited: %v", err)
+			return fmt.Errorf("litestream exited: %w", err)
+		case <-tick.C:
+			if !m.idle() {
+				continue
+			}
+			logger.Printf("idle for %s; stopping", idleLimit)
+		case <-ctx.Done():
+		}
+		_ = ls.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			_ = ls.Process.Kill()
+			<-exited
+		}
+		_ = os.Remove(filepath.Join(dir, "port"))
+		return nil
+	}
+}

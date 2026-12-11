@@ -60,6 +60,14 @@
 #   pinned Go and the namespace setting above. The step before it installs age, pinned by
 #   digest in scripts/live/age-install.sh, for the bundle cases. It adds about 75 s, measured
 #   locally; no network, provider or credential is used by the proof itself.
+# - The Q13 probe proof (#229) runs after it: test-probe.sh drives publication.sh over the
+#   fixed three-run procedure with the real probe (scripts/qualification/early/probe.sh), the
+#   Litestream 0.5.20 daemon and a local S3 stand-in that checks SigV4, on the virtual clock,
+#   and calls the probe and its gateway directly for the refusal cases. It is the one proof
+#   here that uses the network: it downloads the Litestream release archive from GitHub and
+#   checks it against the SHA-256 pinned in test-probe.sh before extracting it. Each command
+#   restores the 50 MiB fixture database and checks it, so the proof takes about 12 minutes,
+#   measured locally; timeout-minutes is 45 rather than 25 for it.
 name: go-checks
 on:
   pull_request:
@@ -70,7 +78,7 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
@@ -131,3 +139,5 @@ jobs:
         run: bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"
       - name: Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)
         run: bash scripts/live/test-live.sh
+      - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)
+        run: bash tests/qualification/early_publication/test-probe.sh
