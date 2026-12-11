@@ -10,8 +10,13 @@
 # STEP_DEADLINE_MS, OBSERVE_MS, HERDR_SOCKET (q12). q13 also needs ~/prifly/ledger.json, the prior P12a use.
 # q12: launcher/host.sh up (HerdR server, Worker Docker, attempt images; DIR/launcher-host.out), then
 # harness.sh under timed.sh (TERM at 3600 s, KILL after 4 x the step deadline + 2 s), recorded in
-# DIR/harness-time.json. q13: publication.sh --ledger ~/prifly/ledger.json; the final ledger is copied to
-# DIR/ledger-final.json. Exit: the runner's exit; 20 refused before the runner started.
+# DIR/harness-time.json. q13 (#400): litestream-install.sh fetches the pinned Litestream archive and checks its
+# digest before extracting it (DIR/litestream-install.out); "probe.sh build" pays the probe's build before the
+# runner's first bounded call (DIR/probe-build.out), with PATH and HOME alone, since a build needs no
+# credential (and with TMPDIR unset both times, the runner's probe calls find the binary it built); then
+# publication.sh --ledger ~/prifly/ledger.json, through q13-probe-env.sh, which maps MF_BUCKET_REF and the
+# host's R2_* key set to the probe's Q13_* names, with Q13_PROBE_STATE under the work root, for that call only.
+# The final ledger is copied to DIR/ledger-final.json. Exit: the runner's exit; 20 refused before the runner started.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)" EARLY="$ROOT/scripts/qualification/early"
@@ -53,8 +58,12 @@ case "$PROBE" in
     cp "$MF_WORKSPACE_ROOT/trace.jsonl" "$OUT/harness-trace.jsonl" 2>/dev/null || true ;;
   q13)
     [[ -n "${LIVE_PROBE:-}" && -x "$ROOT/$LIVE_PROBE" ]] || refuse "no probe (#229) at LIVE_PROBE"
+    LS="$(bash "$HERE/litestream-install.sh" --into "$HOME/prifly/litestream" 2>"$OUT/litestream-install.out")" ||
+      refuse "litestream install exit $?"
+    env -i PATH="$PATH" HOME="$HOME" "$ROOT/$LIVE_PROBE" build >"$OUT/probe-build.out" 2>&1 || refuse "probe build exit $?"
     set +e
-    bash "$EARLY/publication.sh" --manifest "$OUT/manifest.json" --probe "$ROOT/$LIVE_PROBE" \
+    bash "$HERE/q13-probe-env.sh" --litestream "$LS" --state "$MF_WORKSPACE_ROOT/q13-probe-state" -- \
+      bash "$EARLY/publication.sh" --manifest "$OUT/manifest.json" --probe "$ROOT/$LIVE_PROBE" \
       --ledger "$HOME/prifly/ledger.json" --work "$MF_WORKSPACE_ROOT" >"$OUT/publication.out" 2>"$OUT/publication.err"
     rc=$?; set -e
     cp "$HOME/prifly/ledger.json" "$OUT/ledger-final.json"
