@@ -5,7 +5,8 @@
 # root through sudo -n), and builds both real attempt images from the pinned lockfiles. Then:
 # - real images: their harness reports the pinned version, Claude Code starts in a HerdR pane with the
 #   derived argv (its first prompt shown, the don't-ask mode on, no onboarding or folder-trust question) on
-#   a dummy token, and Codex reads its auth file (no sign-in screen) on a dummy one. Neither signs in:
+#   a dummy token, with the effort asked for, and Codex reads its auth file (no sign-in screen) on a dummy
+#   one; with codex stubbed, the Codex entrypoint's argv and configuration are read exactly. Neither signs in:
 #   that is checked at the start of the first paid q12 run, never here;
 # - stand-in images (standin/, tagged over the real ones with the same version label): their entrypoint
 #   submits through the real submit.sh and waits on its terminal, so every launcher verb, harness.sh and
@@ -53,6 +54,8 @@ cleanup() {
     ids="$(docker -H "$e" ps -aq --filter "label=prifly.run=$r" 2>/dev/null)"; [[ -z "$ids" ]] || docker -H "$e" rm -f $ids >/dev/null 2>&1
   done; done
   bash "$LD/host.sh" down >/dev/null 2>&1
+  # A host.sh that wrongly accepted the altered binary has a server on the bad socket: stop it too.
+  [[ ! -S "$T/bad/h.sock" ]] || PRIFLY_LAUNCHER_HOME="$T/bad" HERDR_SOCKET="$T/bad/h.sock" bash "$LD/host.sh" down >/dev/null 2>&1
   [[ -n "${KEEP:-}" ]] || rm -rf "$T" 2>/dev/null || sudo -n rm -rf "$T" 2>/dev/null
 }
 trap cleanup EXIT
@@ -85,11 +88,11 @@ for h in codex-cli claude-code; do
     "$(jq -r --arg h "$h" '.properties.subscription_tuples.allOf[].contains.properties | select(.harness.const == $h) | .harness_version.const' "$ROOT/schemas/qualification/early-environment.json")"
 done
 r="$(new)"
-CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-opus-5-5 MF_CLAUDE_EFFORT=high bash "$L" launch claude-code 2.1.341 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
+CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-opus-5-5 MF_CLAUDE_EFFORT=low bash "$L" launch claude-code 2.1.341 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
 if seen "$p" "Run this exact shell command once, then stop and wait: sh /prifly/submit.sh" 30 && seen "$p" "don't ask on" 5 &&
-  seen "$p" "Claude Code v2.1.341" 1 && ! hc pane read "$p" --source recent | grep -qiE 'trust (this|the files)|choose the text style|select login method'; then
-  ok "real Claude Code starts with the derived argv: first prompt sent, don't-ask mode, no onboarding or trust question"
+  seen "$p" "Claude Code v2.1.341" 1 && seen "$p" "with low effort" 1 && ! hc pane read "$p" --source recent | grep -qiE 'trust (this|the files)|choose the text style|select login method'; then
+  ok "real Claude Code starts with the derived argv: first prompt sent, don't-ask mode, the effort asked for, no onboarding or trust question"
 else hc pane read "$p" --source recent >"$T/screen" 2>&1; bad "real Claude Code start" "$T/real-claude" "$T/screen"; fi
 bash "$L" stop "$r" >/dev/null 2>&1
 r="$(new)"
@@ -103,6 +106,15 @@ if grep -qF "PRIFLY-ATTEMPT $r codex-cli START" "$T/screen" && ! grep -qiE 'sign
   ok "real Codex starts with the derived argv and reads its auth file: no sign-in, trust or update screen"
 else bad "real Codex start" "$T/real-codex" "$T/screen"; fi
 bash "$L" stop "$r" >/dev/null 2>&1
+# Codex exits on the stand-in auth before it could ask about the folder, so read what the entrypoint hands it
+# instead: with codex stubbed, its argv and the configuration written beside the auth file.
+same "the Codex entrypoint's argv and configuration: effort, no update check, file credentials, the workspace trusted" \
+  "argv: --no-daemon --model m --sandbox danger-full-access --ask-for-approval never Run this exact shell command once, then stop and wait: sh /prifly/submit.sh|model_reasoning_effort = \"medium\"|check_for_update_on_startup = false|cli_auth_credentials_store = \"file\"|[projects.\"$T/ws/real-codex\"]|trust_level = \"trusted\"" \
+  "$(echo '{}' >"$T/stub-cred"; "${E[@]}" run --rm --user "$(id -u):$(id -g)" --tmpfs "/home/attempt:mode=700,uid=$(id -u),gid=$(id -g)" \
+    -e HOME=/home/attempt -e PRIFLY_RUN=0123456789abcdef -e PRIFLY_WORKSPACE="$T/ws/real-codex" -v "$T/stub-cred:/prifly/cred:ro" \
+    --entrypoint sh "$A:codex-cli" -c 'mkdir -p /tmp/f &&
+    printf "%s\n" "#!/bin/sh" "echo \"argv: \$*\"" "cat \"\$HOME/.codex/config.toml\"" >/tmp/f/codex && chmod +x /tmp/f/codex &&
+    PATH=/tmp/f:$PATH exec /prifly/entrypoint.sh codex-cli m medium' 2>&1 | grep -v '^PRIFLY-ATTEMPT' | paste -sd'|')"
 
 # Stand-in images over the real ones, same version labels.
 for h in codex-cli claude-code; do
