@@ -29,11 +29,12 @@
 # holder reaps it 300ms after the launcher is gone; zombieheld's only after 20s. stray leaves a
 # sleep 20 in its group and returns 0. Once hungpg exists, every call first appends "<verb>
 # <processes in that group>" to $FAKE_STATE/overlap. Every call appends its pid to
-# $FAKE_STATE/launchers and "<verb> <epoch-ms>" to $FAKE_STATE/t.
+# $FAKE_STATE/launchers, "<verb> <epoch-ms>" to $FAKE_STATE/t, and "<verb> <SigIgn mask from
+# /proc/self/status>" to $FAKE_STATE/sigign, the signals the call started with ignored.
 # shellcheck disable=SC2016  # the sh -c bodies expand inside the child shell
 set -euo pipefail
 st="$FAKE_STATE" mode="$FAKE_MODE" verb="$1"
-echo "$verb" >>"$st/calls"; echo $$ >>"$st/launchers"; echo "$verb $(($(date +%s%N) / 1000000))" >>"$st/t"
+echo "$verb" >>"$st/calls"; echo $$ >>"$st/launchers"; echo "$verb $(awk '$1 == "SigIgn:" {print $2}' /proc/$$/status)" >>"$st/sigign"; echo "$verb $(($(date +%s%N) / 1000000))" >>"$st/t"
 [[ ! -e "$st/hungpg" ]] || echo "$verb $(ps -eo pgid= | awk -v g="$(cat "$st/hungpg")" '$1 == g' | wc -l)" >>"$st/overlap"
 case "$verb" in
   launch) echo "$5" >"$st/$4.ws" ;;
