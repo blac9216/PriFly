@@ -328,15 +328,18 @@ func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeLitestream(t, dir3, 0x2a, 0x2b)
-	st3 := &runState{Dir: dir3, Lineage: "L"}
-	if _, err := syncStep(st3, []string{"0"}); err == nil {
+	if _, err := syncStep(&runState{Dir: dir3, Lineage: "L"}, []string{"0"}); err == nil {
 		t.Fatal("a sync whose replica is ahead of the database was accepted")
 	}
-	st3.Pending = &pending{N: 1, Kind: "attempt-result", PayloadSha256: strings.Repeat("b", 64), PayloadBytes: 1}
-	if _, err := commit(st3, []string{"1", "1"}); err != nil {
+	// The database ahead of SEQ, with a replica that agrees with it: only the sequence check refuses.
+	st.Pending = &pending{N: 1, Kind: "attempt-result", PayloadSha256: strings.Repeat("b", 64), PayloadBytes: 1}
+	if _, err := commit(st, []string{"1", "1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := syncStep(st3, []string{"0"}); err == nil {
+	if _, err := syncStep(st, []string{"1"}); err != nil {
+		t.Fatalf("sync at the committed sequence: %v", err)
+	}
+	if _, err := syncStep(st, []string{"0"}); err == nil {
 		t.Fatal("a sync at sequence 0 of a database at sequence 1 was accepted")
 	}
 }
