@@ -4,10 +4,11 @@
 # --help output, the container engine's argv and API version, and the cgroup mode. No harness is signed in.
 # Usage: derive.sh --herdr V --codex V --claude V --out DIR
 # Sources: HerdR from its GitHub release asset herdr-linux-x86_64 at tag vV. herdr.dev/latest.json, the
-# manifest HerdR's install script and `herdr update` read, publishes a SHA-256 per asset, but for the current
-# release only, and this script does not read it: the digest recorded here is the downloaded asset's. Whoever
-# moves env.sh's HERDR_SHA256 from this record compares that digest with the manifest's by hand, while the
-# derived version is still the current release (S70 in docs/reference/source-register.md). Codex CLI and
+# manifest HerdR's install script and `herdr update` read, publishes a SHA-256 per asset for the current
+# release and, under its releases object, for some earlier ones (0.8.0, 0.8.2 and 0.9.0 to 0.9.5 on
+# 2026-12-11), but this script does not read it: the digest recorded here is the downloaded asset's. Whoever
+# moves env.sh's HERDR_SHA256 from this record compares that digest by hand with the manifest's entry for
+# the derived version, where it has one (S70 in docs/reference/source-register.md). Codex CLI and
 # Claude Code from npm (@openai/codex, @anthropic-ai/claude-code), recording the registry's dist.integrity
 # and the sha256 of the installed entry point. The provisional launcher argv for #221 is drafted from this
 # record; this job does not invent one.
