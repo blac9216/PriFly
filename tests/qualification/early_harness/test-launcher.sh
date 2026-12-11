@@ -6,7 +6,7 @@
 # - real images: their harness reports the pinned version, Claude Code starts in a HerdR pane with the
 #   derived argv (its first prompt shown, the don't-ask mode on, no onboarding or folder-trust question) on
 #   a dummy token, with the effort asked for, and Codex reads its auth file (no sign-in screen) on a dummy
-#   one; with codex stubbed, the Codex entrypoint's argv and configuration are read exactly. Neither signs in:
+#   one; with each harness stubbed, its entrypoint's argv and first-run state are read exactly. Neither signs in:
 #   that is checked at the start of the first paid q12 run, never here;
 # - stand-in images (standin/, tagged over the real ones with the same version label): their entrypoint
 #   submits through the real submit.sh and waits on its terminal, so every launcher verb, harness.sh and
@@ -106,15 +106,24 @@ if grep -qF "PRIFLY-ATTEMPT $r codex-cli START" "$T/screen" && ! grep -qiE 'sign
   ok "real Codex starts with the derived argv and reads its auth file: no sign-in, trust or update screen"
 else bad "real Codex start" "$T/real-codex" "$T/screen"; fi
 bash "$L" stop "$r" >/dev/null 2>&1
-# Codex exits on the stand-in auth before it could ask about the folder, so read what the entrypoint hands it
-# instead: with codex stubbed, its argv and the configuration written beside the auth file.
-same "the Codex entrypoint's argv and configuration: effort, no update check, file credentials, the workspace trusted" \
-  "argv: --no-daemon --model m --sandbox danger-full-access --ask-for-approval never Run this exact shell command once, then stop and wait: sh /prifly/submit.sh|model_reasoning_effort = \"medium\"|check_for_update_on_startup = false|cli_auth_credentials_store = \"file\"|[projects.\"$T/ws/real-codex\"]|trust_level = \"trusted\"" \
-  "$(echo '{}' >"$T/stub-cred"; "${E[@]}" run --rm --user "$(id -u):$(id -g)" --tmpfs "/home/attempt:mode=700,uid=$(id -u),gid=$(id -g)" \
+# Codex exits on the stand-in auth before it could ask about the folder, and Claude Code's tool list is not on
+# its screen, so read what each entrypoint hands its harness too: with the harness stubbed, every argument
+# in brackets (so word boundaries count), then the state written beside the credential.
+stubbed() {  # harness, credential text, what the stub prints after its argv
+  printf '%s' "$2" >"$T/stub-cred"
+  "${E[@]}" run --rm --user "$(id -u):$(id -g)" --tmpfs "/home/attempt:mode=700,uid=$(id -u),gid=$(id -g)" \
     -e HOME=/home/attempt -e PRIFLY_RUN=0123456789abcdef -e PRIFLY_WORKSPACE="$T/ws/real-codex" -v "$T/stub-cred:/prifly/cred:ro" \
-    --entrypoint sh "$A:codex-cli" -c 'mkdir -p /tmp/f &&
-    printf "%s\n" "#!/bin/sh" "echo \"argv: \$*\"" "cat \"\$HOME/.codex/config.toml\"" >/tmp/f/codex && chmod +x /tmp/f/codex &&
-    PATH=/tmp/f:$PATH exec /prifly/entrypoint.sh codex-cli m medium' 2>&1 | grep -v '^PRIFLY-ATTEMPT' | paste -sd'|')"
+    --entrypoint sh "$A:$1" -c 'mkdir -p /tmp/f && bin="$(command -v "$0")" &&
+    printf "%s\n" "#!/bin/sh" "printf \"[%s]\" \"\$@\"; echo" "$1" >/tmp/f/"${bin##*/}" && chmod +x /tmp/f/"${bin##*/}" &&
+    PATH=/tmp/f:$PATH exec /prifly/entrypoint.sh "$2" m medium' "$([[ $1 == codex-cli ]] && echo codex || echo claude)" "$3" "$1" 2>&1 |
+    grep -v '^PRIFLY-ATTEMPT' | paste -sd'|'
+}
+same "the Codex entrypoint's argv and configuration: effort, no update check, file credentials, the workspace trusted" \
+  "[--no-daemon][--model][m][--sandbox][danger-full-access][--ask-for-approval][never][Run this exact shell command once, then stop and wait: sh /prifly/submit.sh]|model_reasoning_effort = \"medium\"|check_for_update_on_startup = false|cli_auth_credentials_store = \"file\"|[projects.\"$T/ws/real-codex\"]|trust_level = \"trusted\"|{}" \
+  "$(stubbed codex-cli '{}' 'cat "$HOME/.codex/config.toml" "$HOME/.codex/auth.json"')"
+same "the Claude Code entrypoint's argv and state: prompt first, one allowed tool, onboarding done, the workspace trusted, the token" \
+  "[Run this exact shell command once, then stop and wait: sh /prifly/submit.sh][--model][m][--effort][medium][--permission-mode][dontAsk][--allowedTools][Bash(sh /prifly/submit.sh)]|{\"hasCompletedOnboarding\":true,\"projects\":{\"$T/ws/real-codex\":{\"hasTrustDialogAccepted\":true}}}|stub-token" \
+  "$(stubbed claude-code stub-token 'cat "$HOME/.claude.json"; echo "$CLAUDE_CODE_OAUTH_TOKEN"')"
 
 # Stand-in images over the real ones, same version labels.
 for h in codex-cli claude-code; do
