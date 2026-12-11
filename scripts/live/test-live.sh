@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Local proof for scripts/live/: the budget check, the budget runs list (through a gh shim), both ledgers, the
 # harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder and the SSH host-key
-# pin, each on local files, then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No
-# AWS, Cloudflare, R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole
-# output line, or an exact file.
+# pin, each on local files; the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and
+# run-live.sh write them, and teardown.sh through an aws shim (#401); then one whole rehearsal (rehearse.sh)
+# with the fake launcher and fake probe. No AWS, Cloudflare, R2, GitHub API, harness or credential is used.
+# Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
 # does not reap orphans, run this under a subreaper, or the rehearsal's writers stay as zombies and its
-# harness verdict is a rejection). LIVE may name a scratch copy of scripts/live (mutant pass).
+# harness verdict is a rejection). LIVE may name a scratch copy of scripts/live, and WF and RW of the two
+# workflows (mutant pass).
 # shellcheck disable=SC2016  # jq filters expand inside jq
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
