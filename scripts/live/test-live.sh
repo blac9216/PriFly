@@ -424,6 +424,156 @@ same "live-probe.yml: the rehearse job names the live-probe environment and cont
   "$(awk '/^  rehearse:/ {j = 1; next} /^  [A-Za-z0-9_-]+:/ {j = 0} !j {next}
     /^    permissions:/ {p = 1; print; next} p && /^      / {print; next} {p = 0} /^    environment:/' "$WF" | sed 's/^ *//' | paste -sd'|')"
 
+# --- the three lines of probe-host deletion (#401) ---
+# The host terminates itself at its run's hours (run-live.sh's launch, with ssh-pin.sh's shutdown line above);
+# live-probe.yml's teardown job removes the run's hosts and rules in an environment with no reviewer; and
+# probe-reaper.yml removes every aged one each hour. Each line is pinned where it is written.
+RW="${RW:-$HERE/../../.github/workflows/probe-reaper.yml}"  # RW may name a scratch copy too
+jobkeys() {  # file, job -> the job's own keys (four spaces in), comments dropped, one per line
+  awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} in_j && /^    [a-z-]+:/' "$1" | sed 's/^ *//'
+}
+jobruns() {  # file, job -> each run: of the job, a block scalar's lines joined with |
+  awk -v j="  $2:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [A-Za-z0-9_-]+:/ {in_j = 0} !in_j {next}
+    b && /^          / {sub(/^          /, ""); s = s "|" $0; next} b {print s; b = 0}
+    /^        run: \|$/ {b = 1; s = "run: |"; next} /^        run: / {sub(/^ */, ""); print}
+    END {if (b) print s}' "$1"
+}
+same "teardown job: the probe-reaper environment, after run, always, for the two paid probes" \
+  "needs: run|if: always() && (inputs.probe == 'q12' || inputs.probe == 'q13')|environment: probe-reaper" \
+  "$(jobkeys "$WF" teardown | grep -E '^(needs|if|environment):' | paste -sd'|')"
+same "teardown job: its one run step is teardown.sh --run for this run" 'run: bash scripts/live/teardown.sh --run "$GITHUB_RUN_ID"' \
+  "$(jobruns "$WF" teardown | paste -sd'#')"
+same "probe-reaper.yml: the reap job names the probe-reaper environment" "environment: probe-reaper" \
+  "$(jobkeys "$RW" reap | grep -E '^environment:' | paste -sd'|')"
+# The on: block's own lines: a schedule of one hourly cron, and a dispatch.
+same "probe-reaper.yml: on: an hourly schedule and a dispatch" "schedule:|- cron: '17 * * * *'|workflow_dispatch:" \
+  "$(awk '/^ *#/ {next} /^on:/ {o = 1; next} /^[^ ]/ {o = 0} o && /^  [a-z_]+:/ {sub(/^ */, ""); print; next} o && /^    - / {sub(/^ */, ""); print}' "$RW" | paste -sd'|')"
+same "probe-reaper.yml: only a dispatch can ask for a dry run" \
+  "DRY_RUN: \${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}" \
+  "$(grep -E '^ *DRY_RUN:' "$RW" | sed 's/^ *//' | paste -sd'|')"
+# The reap step's script, run with a stand-in teardown.sh that prints its arguments: a schedule's DRY_RUN
+# (false) reaps, a dispatch's dry run (true) only lists.
+mkdir -p "$work/rp/scripts/live"; printf 'echo "teardown.sh $*"\n' >"$work/rp/scripts/live/teardown.sh"
+jobruns "$RW" reap | grep '^run: |' | sed 's/^run: |//' | tr '|' '\n' >"$work/rp/step.sh"
+for d in false:--reap true:"--reap --dry-run"; do
+  set +e; (cd "$work/rp" && DRY_RUN="${d%%:*}" GITHUB_STEP_SUMMARY="$work/rp/summary" bash step.sh) >"$work/out" 2>&1; rc=$?; set -e
+  same "probe-reaper.yml: DRY_RUN=${d%%:*} runs teardown.sh ${d#*:}" "0 teardown.sh ${d#*:}" "$rc $(paste -sd'|' "$work/out")"
+done
+same "run-live: the host is launched to terminate, not stop, when it shuts itself down" "--instance-initiated-shutdown-behavior terminate" \
+  "$(awk '/^ *#/ {next} /^launch=\(/ {l = 1} l {print} l && /\)$/ {l = 0}' "$LIVE/run-live.sh" | grep -oE -- '--instance-initiated-shutdown-behavior +[^ ]+' | paste -sd'|')"
+
+# --- teardown.sh, through an aws shim ---
+# The shim keeps EC2's state in $AWS_DB: it answers the two describe calls with the filters teardown.sh and
+# reap.sh's input use (a tag value ending in * matches by prefix, as EC2's filters do), applies
+# terminate-instances (to shutting-down for the ids in $AWS_STUCK, terminated otherwise), stop-instances and
+# revoke-security-group-ingress, and logs every call that is not a describe or a wait to $AWS_LOG.
+# A curl shim answers oidc.sh.
+mkdir -p "$work/tbin"
+printf '#!/usr/bin/env bash\necho %s\n' "'{\"value\":\"oidc-test-token\"}'" >"$work/tbin/curl"
+cat >"$work/tbin/aws" <<'A'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-}" == ec2 ]] || { echo "aws shim: unexpected $*" >&2; exit 9; }
+op="$2"; shift 2
+tagv="" tagkey="" states="" group="" query="" ids=() rules=() gid=""
+while (($#)); do
+  case "$1" in
+    --filters) shift; while (($#)) && [[ "$1" == Name=* ]]; do
+        case "$1" in
+          Name=tag:prifly-probe,Values=*) tagv="${1#*Values=}" ;;
+          Name=tag-key,Values=prifly-probe) tagkey=1 ;;
+          Name=instance-state-name,Values=*) states="${1#*Values=}" ;;
+          Name=group-id,Values=*) group="${1#*Values=}" ;;
+          *) echo "aws shim: unexpected filter $1" >&2; exit 9 ;;
+        esac; shift; done; continue ;;
+    --query) query="$2"; shift ;;
+    --output) shift ;;
+    --instance-ids) shift; while (($#)) && [[ "$1" != --* ]]; do ids+=("$1"); shift; done; continue ;;
+    --security-group-rule-ids) shift; while (($#)) && [[ "$1" != --* ]]; do rules+=("$1"); shift; done; continue ;;
+    --group-id) gid="$2"; shift ;;
+    instance-terminated) ;;
+    *) echo "aws shim: unexpected argument $1" >&2; exit 9 ;;
+  esac
+  shift
+done
+sel='[.instances[] | . as $i
+  | select($tagkey == "" or ([(.Tags // [])[] | .Key] | index("prifly-probe")))
+  | select($tagv == "" or ([(.Tags // [])[] | select(.Key == "prifly-probe") | .Value][0] // null | . != null and
+      (if ($tagv | endswith("*")) then startswith($tagv[:-1]) else . == $tagv end)))
+  | select($states == "" or (.State.Name as $s | $states | split(",") | index($s)))]'
+case "$op" in
+  describe-instances)
+    case "$query" in
+      'Reservations[].Instances[].InstanceId') jq -r --arg tagv "$tagv" --arg tagkey "$tagkey" --arg states "$states" "$sel | map(.InstanceId) | join(\"\\t\")" "$AWS_DB" ;;
+      'length(Reservations[].Instances[])') jq -r --arg tagv "$tagv" --arg tagkey "$tagkey" --arg states "$states" "$sel | length" "$AWS_DB" ;;
+      '') jq --arg tagv "$tagv" --arg tagkey "$tagkey" --arg states "$states" "{Reservations: [{Instances: $sel}]}" "$AWS_DB" ;;
+      *) echo "aws shim: unexpected query $query" >&2; exit 9 ;;
+    esac ;;
+  describe-security-group-rules) jq --arg g "$group" '{SecurityGroupRules: [.rules[] | select(.GroupId == $g)]}' "$AWS_DB" ;;
+  terminate-instances|stop-instances)
+    echo "ec2 $op ${ids[*]}" >>"$AWS_LOG"
+    jq --arg op "$op" --arg ids "${ids[*]}" --arg stuck "${AWS_STUCK:-}" '($ids | split(" ")) as $ids | ($stuck | split(" ")) as $st
+      | .instances |= map(if (.InstanceId | IN($ids[])) then .State.Name = (if $op == "stop-instances" then "stopped"
+          elif (.InstanceId | IN($st[])) then "shutting-down" else "terminated" end) else . end)' "$AWS_DB" >"$AWS_DB.new"
+    mv "$AWS_DB.new" "$AWS_DB" ;;
+  revoke-security-group-ingress)
+    echo "ec2 $op $gid ${rules[*]}" >>"$AWS_LOG"
+    jq --arg g "$gid" --arg r "${rules[*]}" '($r | split(" ")) as $r | .rules |= map(select((.GroupId == $g and (.SecurityGroupRuleId | IN($r[]))) | not))' \
+      "$AWS_DB" >"$AWS_DB.new"
+    mv "$AWS_DB.new" "$AWS_DB" ;;
+  wait) ;;
+  *) echo "aws shim: unexpected ec2 $op" >&2; exit 9 ;;
+esac
+A
+chmod +x "$work/tbin/curl" "$work/tbin/aws"
+tnow="$(date +%s)"
+ti() {  # id, state, tag value ("-" none), launched seconds ago
+  jq -nc --arg id "$1" --arg s "$2" --arg v "$3" --arg t "$(iso $((tnow - $4)))" \
+    '{InstanceId: $id, LaunchTime: $t, State: {Name: $s}, Tags: (if $v == "-" then [{Key: "Name", Value: "x"}] else [{Key: "prifly-probe", Value: $v}] end)}'
+}
+tr_() {  # id, group, egress, description ("-" none)
+  jq -nc --arg id "$1" --arg g "$2" --argjson e "$3" --arg d "$4" '{SecurityGroupRuleId: $id, GroupId: $g, IsEgress: $e} + (if $d == "-" then {} else {Description: $d} end)'
+}
+T() {  # name, want exit, want whole line, want mutating calls (| joined), want instances left not terminated, args...
+  : >"$work/aws.log"
+  set +e; env PATH="$work/tbin:$PATH" AWS_DB="$work/aws.json" AWS_LOG="$work/aws.log" AWS_REGION=eu-west-1 \
+    AWS_ROLE_ARN=arn:aws:iam::1:role/probe-reaper PROBE_SECURITY_GROUP=sg-probe GITHUB_RUN_ID=5150 \
+    ACTIONS_ID_TOKEN_REQUEST_URL='https://token.invalid/?x=1' ACTIONS_ID_TOKEN_REQUEST_TOKEN=t \
+    bash "$LIVE/teardown.sh" "${@:6}" >"$work/out" 2>&1; local rc=$?; set -e
+  check "teardown: $1" "$2" "$rc" "$3" "$work/out"
+  same "teardown: $1, its calls" "$4" "$(paste -sd'|' "$work/aws.log")"
+  same "teardown: $1, what is left" "$5" "$(jq -r '[.instances[] | select(.State.Name != "terminated") | "\(.InstanceId)=\(.State.Name)"] | join(" ")' "$work/aws.json")"
+}
+# Run 42's hosts are i-r1 (running), i-r2 (pending) and i-r3 (stopped); i-r4 is already terminated. i-n1 (run
+# 420), i-n2 (run 4) and i-n3 (no probe tag) are not run 42's. Run 42's ingress rule is sgr-r1; sgr-n1 is run
+# 420's, sgr-n2 an egress rule with run 42's description, and sgr-n3 run 42's description on another group.
+tdb_run() {
+  jq -n --argjson i "[$(ti i-r1 running 42:3 60),$(ti i-r2 pending 42:3 60),$(ti i-r3 stopped 42:3 60),$(ti i-r4 terminated 42:3 60),$(ti i-n1 running 420:3 60),$(ti i-n2 running 4:3 60),$(ti i-n3 running - 60)]" \
+    --argjson r "[$(tr_ sgr-r1 sg-probe false prifly-run-42-expires-2000000000),$(tr_ sgr-n1 sg-probe false prifly-run-420-expires-2000000000),$(tr_ sgr-n2 sg-probe true prifly-run-42-expires-2000000000),$(tr_ sgr-n3 sg-other false prifly-run-42-expires-2000000000)]" \
+    '{instances: $i, rules: $r}' >"$work/aws.json"
+}
+tdb_run
+T "--run terminates exactly the run's tagged hosts and revokes exactly its rule" 0 "teardown: no instance tagged with run 42 remains" \
+  "ec2 terminate-instances i-r1 i-r2 i-r3|ec2 revoke-security-group-ingress sg-probe sgr-r1" "i-n1=running i-n2=running i-n3=running" --run 42
+same "teardown: --run leaves every other rule" "sgr-n1 sgr-n2 sgr-n3" "$(jq -r '[.rules[].SecurityGroupRuleId] | join(" ")' "$work/aws.json")"
+tdb_run
+AWS_STUCK=i-r2 T "--run exits 1 when a host is left" 1 "teardown: 1 instance(s) tagged with run 42 are not terminated" \
+  "ec2 terminate-instances i-r1 i-r2 i-r3|ec2 revoke-security-group-ingress sg-probe sgr-r1" "i-r2=shutting-down i-n1=running i-n2=running i-n3=running" --run 42
+T "--run with nothing left to remove calls nothing" 0 "teardown: no instance tagged with run 43 remains" "" "i-r2=shutting-down i-n1=running i-n2=running i-n3=running" --run 43
+# The reaper: i-a1 is past its hours, i-a2 ten minutes short of them, i-a3 tagged unreadably, i-a4 stopped and
+# past, i-a5 past but already shutting down, i-a6 untagged and old. sgr-a1's expiry has passed, sgr-a2's has
+# not, sgr-a3 has no description, sgr-a4 is an egress rule.
+tdb_reap() {
+  jq -n --argjson i "[$(ti i-a1 running 7:2 7200),$(ti i-a2 running 8:2 6600),$(ti i-a3 running x:2 60),$(ti i-a4 stopped 9:1 3601),$(ti i-a5 shutting-down 10:1 9000),$(ti i-a6 running - 99999)]" \
+    --argjson r "[$(tr_ sgr-a1 sg-probe false "prifly-run-7-expires-$((tnow - 1))"),$(tr_ sgr-a2 sg-probe false "prifly-run-8-expires-$((tnow + 3600))"),$(tr_ sgr-a3 sg-probe false -),$(tr_ sgr-a4 sg-probe true -)]" \
+    '{instances: $i, rules: $r}' >"$work/aws.json"
+}
+tdb_reap
+T "--reap --dry-run removes nothing" 0 "dry run: nothing removed" "" "i-a1=running i-a2=running i-a3=running i-a4=stopped i-a5=shutting-down i-a6=running" --reap --dry-run
+same "teardown: --reap --dry-run lists reap.sh's selection" "instances: 3 (i-a1 i-a3 i-a4)|ingress rules: 2 (sgr-a1 sgr-a3)" "$(grep -E '^(instances|ingress rules):' "$work/out" | paste -sd'|')"
+T "--reap removes reap.sh's selection" 0 "ingress rules: 2 (sgr-a1 sgr-a3)" \
+  "ec2 terminate-instances i-a1 i-a3 i-a4|ec2 revoke-security-group-ingress sg-probe sgr-a1 sgr-a3" "i-a2=running i-a5=shutting-down i-a6=running" --reap
+
 # --- rehearse.sh: the whole free path ---
 set +e; PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e
 check "rehearsal: green" 0 "$rc" "publication.sh (fake probe, virtual clock): exit 0" "$work/out"
