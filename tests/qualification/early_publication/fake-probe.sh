@@ -28,7 +28,7 @@ case "$verb" in
     printf '{"planBytes":%d,"planWrites":%d,"planRequests":%d,' "$(alt huge "$3" 268435457 "$(alt badplan "$3" -1 "$b")")" "$w" "$r"; use "$heavy" "$(alt plan-write "$3" 1 0)" "$(alt greedy "$3" 2 1)" ;;
   fixture) lineage="lineage-$(sha256sum <<<"$4" | cut -c1-12)"; echo "$lineage" >"$st/lineage-$run"
     ! hit trace 0 || { rm "$st/../work/trace.jsonl" && mkdir "$st/../work/trace.jsonl"; }
-    printf '{"generator":"fake-gen-v1","seed":%d,"litestream":"0.5.17","dbBytes":52428800,"lineage":"%s",' "$5" "$(alt no-lineage 0 "" "$lineage")"
+    printf '{"generator":"fake-gen-v1","seed":%d,"litestream":"0.5.20","dbBytes":52428800,"lineage":"%s",' "$5" "$(alt no-lineage 0 "" "$lineage")"
     use "$(alt fixture-over 0 52494337 52494336)" 2 9 ;;
   artifact) sha="$(sha256sum <<<"$run-$3" | cut -d' ' -f1)"; echo "$sha" >"$st/payload"
     ((bulk == 0)) || count bulk; printf '{"payloadSha256":"%s","payloadBytes":%d,' "$sha" "$5"; use $((bulk + $5)) 1 2 ;;

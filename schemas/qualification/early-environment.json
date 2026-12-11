@@ -8,7 +8,7 @@
   "required": ["schema", "host_reservation_ref", "isolated_host", "r2", "bootstrap_identity_ref", "subscription_tuples", "credential_refs", "test_mutation_authorization_ref", "envelope"],
   "properties": {
     "schema": {"const": "prifly/qualification/early-environment/v1"},
-    "host_reservation_ref": {"$ref": "#/$defs/ref", "description": "Recorded P1 shared-host reservation for this experiment."},
+    "host_reservation_ref": {"$ref": "#/$defs/ref", "description": "Recorded P1 shared-host reservation, or the P1a rented-host record, for this experiment."},
     "isolated_host": {
       "type": "object",
       "additionalProperties": false,

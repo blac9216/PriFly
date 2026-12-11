@@ -28,7 +28,7 @@
 // names one). Use: a ticketed entry records the reservation charged before its first step — bytes, writes and
 // requests, each ≥1, within the ticket maxima — and the bytes, writes and requests it then used, each ≥1 when it
 // published. A failure keeps the whole charge (already precharged finite tickets are resolved or charged fully
-// unknown, P12b L75), so a failed ticketed entry records exactly its reservation, and is held to ≥1 apiece by
+// unknown, P12b L76), so a failed ticketed entry records exactly its reservation, and is held to ≥1 apiece by
 // that floor; an entry outside a ticket records neither use nor reservation. Grant lines are the
 // control/recovery grants of #252 ruling 5714969372: each lasts at most grant.ms and has its own P12b control
 // maxima, never reused or refilled (item 2); a ticket, or a plan call at its clock t, is charged to the last
@@ -84,12 +84,12 @@ type procedure struct {
 }
 
 // fixed is the only procedure accepted, value for value from docs/reference/deployment-parameters.md:
-// litestream and casMinSpacingMs P4 L63; envelope P12a L74; grant, control and ticket P12b L75; runs, cadence,
-// duration, burst count and thresholds P13 L76; seed and database bytes L91; mix sizes and burst minute
-// L95; warm-up L97. This trace contract's own: the schema, sources, the 120 s step timeout, and the mix
-// kind labels, its names for L95's four command categories in order (package/annotation revision update,
+// litestream and casMinSpacingMs P4 L64; envelope P12a L75; grant, control and ticket P12b L76; runs, cadence,
+// duration, burst count and thresholds P13 L77; seed and database bytes L92; mix sizes and burst minute
+// L96; warm-up L98. This trace contract's own: the schema, sources, the 120 s step timeout, and the mix
+// kind labels, its names for L96's four command categories in order (package/annotation revision update,
 // attempt/result transition, Finding/review result update, target or command-reconciliation update).
-var fixed = procedure{Schema: "prifly/qualification/early-publication/v1", Litestream: "0.5.17", Seed: 9216, Runs: 3,
+var fixed = procedure{Schema: "prifly/qualification/early-publication/v1", Litestream: "0.5.20", Seed: 9216, Runs: 3,
 	Sources:    "docs/reference/deployment-parameters.md P4, P12a, P12b, P13 fixed fixture and measurement method; D3 contract C3",
 	DbMinBytes: 48 << 20, DbMaxInitialBytes: 52 << 20, DbMaxBytes: 64 << 20, StepTimeoutS: 120,
 	WarmupMs: 5 * 60000, DurationMs: 30 * 60000, CadenceMs: 15000, CasMinSpacingMs: 1100,
@@ -99,7 +99,7 @@ var fixed = procedure{Schema: "prifly/qualification/early-publication/v1", Lites
 	Ticket: limits{0, 256 << 20, 1024, 8192}, Envelope: limits{0, 8 << 30, 0, 100000}}
 
 // Size guards of this layer, not authority values: the fixed workload is 150 commands a run (warm-up
-// and duration at the 15 s cadence plus the burst of 10, L76/L97) over three runs, about 450 command
+// and duration at the 15 s cadence plus the burst of 10, L77/L98) over three runs, about 450 command
 // lines of under 1 KiB each, so 4,096 lines of at most 4,096 bytes bound memory with ample headroom:
 // the whole trace is read under its byte bound, and each line's length is checked before it is decoded.
 const maxLines, maxLine, maxProcedure = 4096, 4096, 1 << 16
