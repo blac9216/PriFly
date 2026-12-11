@@ -412,11 +412,11 @@ printf '#!/usr/bin/env bash\nrc="$(cat "$HOME/li-rc")"; ((rc == 0)) || exit "$rc
 # PWD, SHLVL and _ to its own): each Q13_* name with its value, and every other name alone.
 rec='{ echo "CALL $(basename "$0") $*"; tr "\0" "\n" </proc/$$/environ | sed -nE "s/^(Q13_[A-Z0-9_]*=.*)/  \1/p; s/^([A-Za-z_][A-Za-z0-9_]*)=.*/  name \1/p" | LC_ALL=C sort; } >>"$HOME/calls"'
 printf '#!/usr/bin/env bash\n%s\nexit "$(cat "$HOME/build-rc")"\n' "$rec" >"$T/scripts/qualification/early/probe.sh"
-printf '#!/usr/bin/env bash\n%s\necho "{\\"bytes\\":1,\\"requests\\":1}" >"$6"\nexit 0\n' "$rec" >"$T/scripts/qualification/early/publication.sh"
+printf '#!/usr/bin/env bash\n%s\necho "{\\"bytes\\":1,\\"requests\\":1}" >"$6"\nexit "$(cat "$HOME/runner-rc")"\n' "$rec" >"$T/scripts/qualification/early/publication.sh"
 chmod +x "$work"/hr/bin/* "$work/hr/go/go" "$T"/scripts/live/*.sh "$T"/scripts/qualification/early/*.sh
-HR() {  # name, want exit, want line, litestream-install exit, build exit
+HR() {  # name, want exit, want line, litestream-install exit, build exit [, runner exit]
   local h="$work/hr/home"; rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"
-  echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
+  echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo "${6:-0}" >"$h/runner-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
   printf 'LIVE_PROBE=scripts/qualification/early/probe.sh\nMF_WORKSPACE_ROOT=%q\nMF_BUCKET_REF=r2-bucket:prifly\nMF_PREFIX=prifly-400-7/\n' "$h/ws" >"$h/prifly/refs.env"
   printf 'R2_ENDPOINT=https://acct.r2.cloudflarestorage.com\nR2_BUCKET=prifly-probe\nR2_PREFIX=prifly-400-7/\nR2_ACCESS_KEY_ID=kid-4e1\nR2_SECRET_ACCESS_KEY=secret-4e1\nR2_SESSION_TOKEN=token-4e1\nCLAUDE_CODE_OAUTH_TOKEN=claude-4e1\n' >"$h/prifly/secrets.env"
   set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
@@ -427,6 +427,8 @@ h="$work/hr/home"
 same "host-run q13: the probe is built, with PATH and HOME alone, then the runner runs with the probe's environment" \
   "CALL probe.sh build|  name HOME|  name PATH|CALL publication.sh --manifest $work/hr/out/manifest.json --probe $T/scripts/qualification/early/probe.sh --ledger $h/prifly/ledger.json --work $h/ws|  Q13_BUCKET_REF=r2-bucket:prifly|  Q13_LITESTREAM=$h/prifly/litestream/litestream|  Q13_PROBE_STATE=$h/ws/q13-probe-state|  Q13_S3_BUCKET=prifly-probe|  Q13_S3_ENDPOINT=https://acct.r2.cloudflarestorage.com|  Q13_S3_KEY_ID=kid-4e1|  Q13_S3_SECRET=secret-4e1|  Q13_S3_SESSION_TOKEN=token-4e1|  name HOME|  name PATH" \
   "$(paste -sd'|' "$h/calls")"
+HR "the runner's exit 1 is host-run's exit" 1 "runner exit: 1" 0 0 1
+HR "the runner's exit 2 is host-run's exit" 2 "runner exit: 2" 0 0 2
 HR "a failed Litestream install refuses" 20 "REFUSED: host-run: litestream install exit 3" 3 0
 same "host-run q13: and neither the probe nor the runner is called" absent "$([[ -e "$h/calls" ]] && echo present || echo absent)"
 HR "a failed probe build refuses" 20 "REFUSED: host-run: probe build exit 4" 0 4
