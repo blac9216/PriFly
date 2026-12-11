@@ -52,7 +52,7 @@ MODPATH = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+(/[A-Za-z0-9._~-]+)+")
 
 # ---- the register's two tables under "### Current dependency inventory" ----
 REG = "docs/reference/source-register.md"
-rows = []  # (cells, table index)
+rows = []  # (cells, index of the table holding the row)
 reg = read(REG)
 if reg is not None:
     lines = reg.split("\n")
@@ -124,7 +124,7 @@ def shell_pin(rel, text, name, rx):
     if text is None:
         return None
     assigns = [l for l in text.split("\n")
-               if re.match(r"\s*(export\s+|readonly\s+|local\s+|declare\s+(-\S+\s+)*)?" + name + r"\+?=", l)]
+               if re.match(r"\s*([\w-]+\s+)*" + name + r"\+?=", l)]
     if len(assigns) != 1:
         fail(f"{'no' if not assigns else 'more than one'} {name} assignment in {rel}")
         return None
@@ -308,13 +308,10 @@ if gosum is not None:
         if not m:
             fail(f"unreadable go.sum line: '{l}'")
             continue
-        if not m.group(2).endswith("/go.mod"):
-            sums.setdefault((m.group(1), m.group(2)), []).append(m.group(3))
+        sums.setdefault((m.group(1), m.group(2)), []).append(m.group(3))
 named = {}  # module -> number of rows naming it; checked -> rows that state its pair
 checked = {}
-for cells, table in rows:
-    if table != 0:
-        continue
+for cells, _ in rows:
     mods = [t for t in re.findall(r"`([^`]+)`", cells[0]) if MODPATH.fullmatch(t)]
     if not mods:
         continue

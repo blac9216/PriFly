@@ -305,5 +305,30 @@ reset_fixture; sub "$gomod" '	golang.org/x/sys v0.49.0' '	golang.org/x/sys v0.49
 	golang.org/x/sys v0.49.0'
 check_case 'a module go.mod requires twice fails' 1 "$m go.mod requires golang.org/x/sys more than once"
 
+# --- cases added by the implementer's own mutation sweep of the checker ---
+reset_fixture; sub "$reg" '### Vulnerability disposition' '### Current dependency inventory'
+check_case 'a second inventory heading fails' 1 "$m 2 '### Current dependency inventory' headings"
+reset_fixture; del "$reg" '| Tool | Exact identity (observed) |'
+check_case 'a missing table header fails' 1 "$m 1 table headers under '### Current dependency inventory', not 2"
+reset_fixture; sub "$reg" '| `actions/cache` (CI module cache only; not in the build output) |' '|`actions/cache` (CI module cache only; not in the build output) |'
+check_case 'an unreadable table line fails' 1 "$m unreadable table line in docs/reference/source-register.md: |\`actions/cache\`"
+reset_fixture; sub "$reg" "SHA-256 \`$HD_S\`" "SHA-256 \`$HD_S\`, SHA-256 \`$(flip "$HD_S")\`" '| HerdR (`go` job'
+check_case 'second SHA-256 in the HerdR row fails' 1 "$m 2 SHA-256 values in the HerdR row, not 1"
+reset_fixture; sub "$reg" "SHA-256 \`$LS_X\`" "SHA-256 \`$LS_X\` (once SHA-256 \`$(flip "$LS_X")\`)" '| Litestream (separate replication daemon; run by'
+check_case 'third SHA-256 in the Litestream row fails' 1 "$m 3 SHA-256 values in the Litestream row, not 2"
+reset_fixture; sub "$reg" "Node.js v22" "sha256:$(flip "$BASE_D"), Node.js v22" '| The attempt base image ('
+check_case 'second sha256: in the attempt base row fails' 1 "$m 2 sha256: digests in the attempt base image row, not 1"
+reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
+SHA256+=x"
+check_case 'an appending assignment counts as a second pin' 1 "$m more than one SHA256 assignment in scripts/live/age-install.sh"
+reset_fixture; printf '%s\n' 'require example.com/extra v1.0.0' >>"$gomod"
+check_case 'a one-line require is read' 1 "$m go.mod requires example.com/extra, and no inventory row names it"
+reset_fixture; sed -i '$d' "$gomod"; [[ "$(tail -n1 "$gomod")" != ")" ]] || sed -i '$d' "$gomod"
+check_case 'an unclosed require block fails' 1 "$m go.mod's require block is not closed"
+reset_fixture; sub "$reg" '`v0.4.0`, `h1:' '`0.4.0`, `h1:' '| `filippo.io/hpke` ('
+check_case 'malformed module version fails' 1 "$m filippo.io/hpke version in its row is malformed: '0.4.0'"
+reset_fixture; sub "$wfd/probe-reaper.yml" "actions/checkout@$CO" "actions/checkout@$Z40"; mv "$wfd/probe-reaper.yml" "$wfd/probe-reaper.yaml"
+check_case 'a .yaml workflow is read' 1 "$m .github/workflows/probe-reaper.yaml:40: uses actions/checkout@$Z40"
+
 echo "test-check-register-pins: $passed cases passed, $failed failed"
 ((failed == 0))
