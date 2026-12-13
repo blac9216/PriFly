@@ -43,8 +43,10 @@ log="$work/s3/requests.log"
 # publish (ev run n kind reason), each probe error with the step it ended and that step's stdout, and the run
 # daemons' and Litestream's log lines from that step's wall-clock window (their tails when no step reported an
 # error), and the stand-in's stderr. The runner's stderr is stamped with UTC wall time as it is read, since the
-# runner's own clock is virtual. Every credential in this test is the fixed stand-in value probe-key / probe-secret.
-stamp() { local l t; while IFS= read -r l; do t=$EPOCHREALTIME; TZ=UTC0 printf '%(%Y-%m-%dT%H:%M:%S)T.%s %s\n' "${t%.*}" "${t#*.}" "$l"; done; }
+# runner's own clock is virtual. The windows hold only on a host whose zone (/etc/localtime) is UTC, as GitHub's
+# runners are: the run daemon logs in TZ=UTC0, but Litestream runs with PATH and HOME alone and logs in the host's
+# zone. Every credential in this test is the fixed stand-in value probe-key / probe-secret.
+stamp() { local l t; while IFS= read -r l || [[ -n $l ]]; do t=$EPOCHREALTIME; TZ=UTC0 printf '%(%Y-%m-%dT%H:%M:%S)T.%s %s\n' "${t%.*}" "${t#*.}" "$l"; done; }
 logs() {  # FROM TO: each run log's lines stamped FROM to TO (UTC, to the millisecond), at most 40 a log; no FROM: last 10
   local f
   for f in "$d"/work/run*/serve.log "$d"/work/run*/litestream.log; do
@@ -70,7 +72,7 @@ report() {  # DIR: the accept group's directory
   while IFS='|' read -r from to k line; do
     ((++w <= 3)) || { echo "... more probe errors follow in stderr"; break; }
     echo "--- probe error $w: $line"
-    echo "--- its step's stdout (work/probe.$k), last 3 lines"; tail -n 3 "$d/work/probe.$k" 2>/dev/null | cut -c1-400
+    [[ -z $k ]] || { echo "--- its step's stdout (work/probe.$k), last 3 lines"; tail -n 3 "$d/work/probe.$k" 2>/dev/null | cut -c1-400; }
     logs "$from" "$to"
   done < <(awk '{t = substr($1, 1, 23); sub(/^[^ ]* /, "")} /^STEP / {s = t; k++; st = $0; next}
     {print s "|" t "|" k "|" substr(st, 1, 200) " -> " substr($0, 1, 300)}' "$d/err" 2>/dev/null)
@@ -107,7 +109,7 @@ if group accept; then
   ok "every run renewed its grant through a published renewal" jq -se 'map(select(.ev == "grant" and .ticket)) | group_by(.run) | length == 3 and all(.[]; any(.[]; .outcome == "published"))' "$t"
   ok "each run's frontier ends at its last sequence" jq -se 'map(select(.ev == "cmd" or .ticket)) | group_by(.run) | all(map(.casSeq) | max == length)' "$t"
   ok "the ledger file is the prior use plus every charge" jq -se --slurpfile l "$d/ledger.json" '$l[0] == {bytes: (map(.bytes // 0) | add), requests: (map(.requests // 0) | add)}' "$t"
-  ((fails == before)) || report "$d"
+  ((fails == before)) || report "$d" || :  # || : so set -e and pipefail never end the script inside the report
   "$P" stop
 fi
 
