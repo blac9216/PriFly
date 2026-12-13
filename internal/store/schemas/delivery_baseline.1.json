@@ -1,0 +1,30 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:delivery_baseline:1",
+ "description": "Delivery Baseline, immutable (schemas.md Baseline): the exact approved planning records and artifacts, source Review Package and Phase Release, policy and profile versions, thresholds, scope and Constraints, evidence, predecessor and Change Requests. A Delivery Baseline is its own subject.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "members", "artifacts", "source_package", "phase_release", "policies", "profiles", "thresholds", "scope", "constraints", "evidence", "change_requests"],
+ "properties": {
+  "kind": {"const": "delivery_baseline"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^dbl_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "members": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"}},
+  "artifacts": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/artifact_ref"}},
+  "source_package": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "review_package"}}},
+  "phase_release": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "phase_release"}}},
+  "policies": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "policy"}}}},
+  "profiles": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "rubric_profile"}}}},
+  "thresholds": {"type": "array", "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["name", "value", "unit"],
+   "properties": {"name": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "value": {"type": "integer"}, "unit": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}
+  }},
+  "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "constraints": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "constraint"}}}},
+  "evidence": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}}},
+  "predecessor": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "delivery_baseline"}}},
+  "change_requests": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "change_request"}}}}
+ }
+}

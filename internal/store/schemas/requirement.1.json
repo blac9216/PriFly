@@ -1,0 +1,27 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:requirement:1",
+ "description": "Requirement, a planning graph node (schemas.md Planning graph): its Project, its exact Planning Record revision and phase, the owner need it states and its scope, its applicability, and its typed upstream and downstream edges. An edge's type is the kinds of its two ends. A Requirement is its own subject.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "planning_record", "phase", "statement", "scope", "applicability", "edges"],
+ "properties": {
+  "kind": {"const": "requirement"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^req_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "planning_record": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "planning_record"}}},
+  "phase": {"enum": ["INTAKE", "ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION_RELEASED", "CLOSED", "CANCELLED"]},
+  "statement": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "applicability": {"enum": ["APPLICABLE", "NOT_APPLICABLE", "UNKNOWN"]},
+  "edges": {"type": "array", "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["direction", "target"],
+   "properties": {
+    "direction": {"enum": ["UPSTREAM", "DOWNSTREAM"]},
+    "target": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"}
+   }
+  }}
+ }
+}

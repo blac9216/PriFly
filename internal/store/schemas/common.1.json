@@ -1,0 +1,67 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:common:1",
+ "description": "Definitions every record schema shares. A typed ID is <prefix>_<32 lowercase hex>, and each prefix names one kind.",
+ "$defs": {
+  "text": {"type": "string", "minLength": 1},
+  "revision": {"type": "integer", "minimum": 1},
+  "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+  "typed": {
+   "type": "object", "required": ["id"], "$comment": "kind is not listed as required: without it every prefix rule below applies, and no ID meets them all.",
+   "properties": {"kind": {"enum": ["project", "repository", "delivery_baseline", "requirement", "work_item", "work_item_dependency", "work_item_blocker", "worker_attempt", "finding", "review_result", "validation_target", "package_annotation", "verification_evidence", "command_result", "ledger_event", "worker_job", "actor", "route", "planning_record", "phase_release", "review_package", "policy", "rubric_profile", "change_request", "goal", "constraint", "validation_environment"]}, "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}},
+   "allOf": [
+    {"if": {"properties": {"kind": {"const": "project"}}}, "then": {"properties": {"id": {"pattern": "^prj_"}}}},
+    {"if": {"properties": {"kind": {"const": "repository"}}}, "then": {"properties": {"id": {"pattern": "^repo_"}}}},
+    {"if": {"properties": {"kind": {"const": "delivery_baseline"}}}, "then": {"properties": {"id": {"pattern": "^dbl_"}}}},
+    {"if": {"properties": {"kind": {"const": "requirement"}}}, "then": {"properties": {"id": {"pattern": "^req_"}}}},
+    {"if": {"properties": {"kind": {"const": "work_item"}}}, "then": {"properties": {"id": {"pattern": "^wi_"}}}},
+    {"if": {"properties": {"kind": {"const": "work_item_dependency"}}}, "then": {"properties": {"id": {"pattern": "^dep_"}}}},
+    {"if": {"properties": {"kind": {"const": "work_item_blocker"}}}, "then": {"properties": {"id": {"pattern": "^blk_"}}}},
+    {"if": {"properties": {"kind": {"const": "worker_attempt"}}}, "then": {"properties": {"id": {"pattern": "^att_"}}}},
+    {"if": {"properties": {"kind": {"const": "finding"}}}, "then": {"properties": {"id": {"pattern": "^fnd_"}}}},
+    {"if": {"properties": {"kind": {"const": "review_result"}}}, "then": {"properties": {"id": {"pattern": "^rvr_"}}}},
+    {"if": {"properties": {"kind": {"const": "validation_target"}}}, "then": {"properties": {"id": {"pattern": "^vt_"}}}},
+    {"if": {"properties": {"kind": {"const": "package_annotation"}}}, "then": {"properties": {"id": {"pattern": "^ann_"}}}},
+    {"if": {"properties": {"kind": {"const": "verification_evidence"}}}, "then": {"properties": {"id": {"pattern": "^evd_"}}}},
+    {"if": {"properties": {"kind": {"const": "command_result"}}}, "then": {"properties": {"id": {"pattern": "^cmd_"}}}},
+    {"if": {"properties": {"kind": {"const": "ledger_event"}}}, "then": {"properties": {"id": {"pattern": "^evt_"}}}},
+    {"if": {"properties": {"kind": {"const": "worker_job"}}}, "then": {"properties": {"id": {"pattern": "^job_"}}}},
+    {"if": {"properties": {"kind": {"const": "actor"}}}, "then": {"properties": {"id": {"pattern": "^act_"}}}},
+    {"if": {"properties": {"kind": {"const": "route"}}}, "then": {"properties": {"id": {"pattern": "^rte_"}}}},
+    {"if": {"properties": {"kind": {"const": "planning_record"}}}, "then": {"properties": {"id": {"pattern": "^plr_"}}}},
+    {"if": {"properties": {"kind": {"const": "phase_release"}}}, "then": {"properties": {"id": {"pattern": "^phr_"}}}},
+    {"if": {"properties": {"kind": {"const": "review_package"}}}, "then": {"properties": {"id": {"pattern": "^pkg_"}}}},
+    {"if": {"properties": {"kind": {"const": "policy"}}}, "then": {"properties": {"id": {"pattern": "^pol_"}}}},
+    {"if": {"properties": {"kind": {"const": "rubric_profile"}}}, "then": {"properties": {"id": {"pattern": "^rbp_"}}}},
+    {"if": {"properties": {"kind": {"const": "change_request"}}}, "then": {"properties": {"id": {"pattern": "^chr_"}}}},
+    {"if": {"properties": {"kind": {"const": "goal"}}}, "then": {"properties": {"id": {"pattern": "^gol_"}}}},
+    {"if": {"properties": {"kind": {"const": "constraint"}}}, "then": {"properties": {"id": {"pattern": "^cst_"}}}},
+    {"if": {"properties": {"kind": {"const": "validation_environment"}}}, "then": {"properties": {"id": {"pattern": "^ven_"}}}}
+   ]
+  },
+  "id_ref": {"description": "A record identity, where no decision depends on its exact content.", "$ref": "#/$defs/typed", "unevaluatedProperties": false},
+  "ref": {"description": "An exact record revision.", "$ref": "#/$defs/typed", "required": ["revision"], "properties": {"revision": {"$ref": "#/$defs/revision"}}, "unevaluatedProperties": false},
+  "artifact_ref": {
+   "description": "An external artifact (schemas.md common rules): content identity, size, media type, location, access conditions, required or optional, retention or root treatment.",
+   "type": "object", "additionalProperties": false,
+   "required": ["digest", "size", "media_type", "location", "access", "requirement", "retention"],
+   "properties": {
+    "digest": {"$ref": "#/$defs/digest"}, "size": {"type": "integer", "minimum": 0}, "media_type": {"$ref": "#/$defs/text"},
+    "location": {"$ref": "#/$defs/text"}, "access": {"$ref": "#/$defs/text"},
+    "requirement": {"enum": ["REQUIRED", "OPTIONAL"]}, "retention": {"$ref": "#/$defs/text"}
+   }
+  },
+  "provenance": {
+   "description": "Stamped by Factory from admitted capabilities: actor, Worker Attempt and Route where there is one, the causing command, and the application sequence that wrote the revision.",
+   "type": "object", "additionalProperties": false,
+   "required": ["actor", "causation", "application_sequence"],
+   "properties": {
+    "actor": {"$ref": "#/$defs/id_ref", "properties": {"kind": {"const": "actor"}}},
+    "worker_attempt": {"$ref": "#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}},
+    "route": {"$ref": "#/$defs/id_ref", "properties": {"kind": {"const": "route"}}},
+    "causation": {"$ref": "#/$defs/id_ref", "properties": {"kind": {"const": "command_result"}}},
+    "application_sequence": {"type": "integer", "minimum": 1}
+   }
+  }
+ }
+}

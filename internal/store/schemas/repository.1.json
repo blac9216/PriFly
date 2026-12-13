@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:repository:1",
+ "description": "Repository (PRD §28.6): its Project, provider identity, default target branch, and each separately verified capability with its evidence; a capability not listed is not admitted. The provider's own repository ID is present only once an admitted observation supplies it. A Repository is its own subject.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "provider", "owner_name", "repository_name", "default_target_branch", "capabilities"],
+ "properties": {
+  "kind": {"const": "repository"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^repo_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "provider": {"enum": ["github"]},
+  "owner_name": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "repository_name": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "observed_provider_id": {"type": "integer", "minimum": 1},
+  "default_target_branch": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "capabilities": {"type": "array", "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["operation", "evidence"],
+   "properties": {
+    "operation": {"enum": ["READ", "BRANCH_PUBLICATION", "PR_MERGE"]},
+    "evidence": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}}
+   }
+  }},
+  "protection_evidence": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}}
+ }
+}

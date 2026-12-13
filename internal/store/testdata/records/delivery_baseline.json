@@ -1,0 +1,36 @@
+{
+ "valid": [
+  {"kind": "delivery_baseline", "schema_version": 1, "id": "dbl_00000000000000000000000000000002", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "project": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "members": [{"kind": "requirement", "id": "req_00000000000000000000000000000001", "revision": 3}, {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 2}], "artifacts": [{"digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 4096, "media_type": "text/markdown", "location": "r2://baselines/dbl-2/design.md", "access": "Factory replica credentials", "requirement": "REQUIRED", "retention": "Recovery root"}, {"digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 0, "media_type": "application/json", "location": "r2://baselines/dbl-2/notes.json", "access": "Factory replica credentials", "requirement": "OPTIONAL", "retention": "Retained with the baseline"}], "source_package": {"kind": "review_package", "id": "pkg_00000000000000000000000000000001", "revision": 2}, "phase_release": {"kind": "phase_release", "id": "phr_00000000000000000000000000000001", "revision": 1}, "policies": [{"kind": "policy", "id": "pol_00000000000000000000000000000001", "revision": 3}], "profiles": [{"kind": "rubric_profile", "id": "rbp_00000000000000000000000000000001", "revision": 2}], "thresholds": [{"name": "restore time", "value": 900, "unit": "second"}], "scope": "Milestone 2 delivery", "constraints": [{"kind": "constraint", "id": "cst_00000000000000000000000000000001", "revision": 1}], "evidence": [{"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}], "predecessor": {"kind": "delivery_baseline", "id": "dbl_00000000000000000000000000000001", "revision": 1}, "change_requests": [{"kind": "change_request", "id": "chr_00000000000000000000000000000001", "revision": 1}]}
+ ],
+ "optional": ["/predecessor"],
+ "zero": ["/artifacts/*/size", "/thresholds/*/value"],
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "req_00000000000000000000000000000001", "at": "/id"},
+  {"name": "a second revision", "set": "/revision", "value": 2, "at": "/revision"},
+  {"name": "project that is not a project", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000007"}, "at": "/project"},
+  {"name": "no members", "set": "/members", "value": [], "at": "/members"},
+  {"name": "same member twice", "set": "/members/1", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000001", "revision": 3}, "at": "/members"},
+  {"name": "member without its revision", "delete": "/members/0/revision", "at": "/members/0"},
+  {"name": "artifact digest not hex", "set": "/artifacts/0/digest", "value": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg", "at": "/artifacts/0/digest"},
+  {"name": "artifact digest short", "set": "/artifacts/0/digest", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": "/artifacts/0/digest"},
+  {"name": "artifact digest long", "set": "/artifacts/0/digest", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": "/artifacts/0/digest"},
+  {"name": "artifact digest after a prefix", "set": "/artifacts/0/digest", "value": "xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": "/artifacts/0/digest"},
+  {"name": "artifact negative size", "set": "/artifacts/0/size", "value": -1, "at": "/artifacts/0/size"},
+  {"name": "artifact unknown requirement", "set": "/artifacts/0/requirement", "value": "MAYBE", "at": "/artifacts/0/requirement"},
+  {"name": "same artifact twice", "set": "/artifacts/1", "value": {"digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 4096, "media_type": "text/markdown", "location": "r2://baselines/dbl-2/design.md", "access": "Factory replica credentials", "requirement": "REQUIRED", "retention": "Recovery root"}, "at": "/artifacts"},
+  {"name": "source that is not a package", "set": "/source_package", "value": {"kind": "planning_record", "id": "plr_00000000000000000000000000000007", "revision": 1}, "at": "/source_package"},
+  {"name": "release that is not a release", "set": "/phase_release", "value": {"kind": "policy", "id": "pol_00000000000000000000000000000007", "revision": 1}, "at": "/phase_release"},
+  {"name": "policy that is not a policy", "set": "/policies/0", "value": {"kind": "rubric_profile", "id": "rbp_00000000000000000000000000000007", "revision": 1}, "at": "/policies/0"},
+  {"name": "same policy twice", "set": "/policies/1", "value": {"kind": "policy", "id": "pol_00000000000000000000000000000001", "revision": 3}, "at": "/policies"},
+  {"name": "profile that is not a profile", "set": "/profiles/0", "value": {"kind": "policy", "id": "pol_00000000000000000000000000000007", "revision": 1}, "at": "/profiles/0"},
+  {"name": "same profile twice", "set": "/profiles/1", "value": {"kind": "rubric_profile", "id": "rbp_00000000000000000000000000000001", "revision": 2}, "at": "/profiles"},
+  {"name": "same threshold twice", "set": "/thresholds/1", "value": {"name": "restore time", "value": 900, "unit": "second"}, "at": "/thresholds"},
+  {"name": "constraint that is not a constraint", "set": "/constraints/0", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000007", "revision": 1}, "at": "/constraints/0"},
+  {"name": "same constraint twice", "set": "/constraints/1", "value": {"kind": "constraint", "id": "cst_00000000000000000000000000000001", "revision": 1}, "at": "/constraints"},
+  {"name": "evidence that is not evidence", "set": "/evidence/0", "value": {"kind": "finding", "id": "fnd_00000000000000000000000000000007", "revision": 1}, "at": "/evidence/0"},
+  {"name": "same evidence twice", "set": "/evidence/1", "value": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}, "at": "/evidence"},
+  {"name": "predecessor that is not a baseline", "set": "/predecessor", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000007", "revision": 1}, "at": "/predecessor"},
+  {"name": "change request that is not one", "set": "/change_requests/0", "value": {"kind": "finding", "id": "fnd_00000000000000000000000000000007", "revision": 1}, "at": "/change_requests/0"},
+  {"name": "same change request twice", "set": "/change_requests/1", "value": {"kind": "change_request", "id": "chr_00000000000000000000000000000001", "revision": 1}, "at": "/change_requests"}
+ ]
+}
