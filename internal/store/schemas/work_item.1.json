@@ -1,10 +1,10 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:prifly:schema:work_item:1",
- "description": "Work Item (schemas.md Work Item; PRD glossary SLICE and ENABLER): Goal, observable Required Outcomes, Constraints, Verification of named outcomes, kind, baseline trace (Delivery Baseline and exact Requirements), predicted footprint and Lane, Implementation Envelope, cumulative Execution Envelope and implementation state. An ENABLER names the Work Items it enables. Dependencies and blockers are their own records, which name the Work Item. A Work Item is its own subject.",
+ "description": "Work Item (schemas.md Work Item; PRD glossary SLICE and ENABLER): Goal, observable Required Outcomes, Constraints, Verification of named outcomes, kind, baseline trace (Delivery Baseline and exact Requirements), predicted footprint and Lane, Implementation Envelope, cumulative Execution Envelope and implementation state. An ENABLER carries its declared justification and names the Work Items it enables (planning-policy.md). Dependencies and blockers are their own records, which name the Work Item. A Work Item is its own subject.",
  "type": "object", "additionalProperties": false,
  "if": {"properties": {"work_kind": {"const": "ENABLER"}}},
- "then": {"required": ["enables"], "properties": {"enables": {"minItems": 1}}},
+ "then": {"required": ["enables", "justification"], "properties": {"enables": {"minItems": 1}}},
  "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "repository", "delivery_baseline", "state", "work_kind", "goal", "required_outcomes", "constraints", "verification", "requirements", "predicted_footprint", "lane", "implementation_envelope", "execution_envelope"],
  "properties": {
   "kind": {"const": "work_item"},
@@ -23,6 +23,7 @@
   "verification": {"type": "array", "uniqueItems": true, "items": {"type": "object", "additionalProperties": false, "required": ["outcomes", "method"], "properties": {"outcomes": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "minItems": 1}, "method": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}, "minItems": 1},
   "requirements": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "requirement"}}}, "minItems": 1},
   "enables": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "work_item"}}}},
+  "justification": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
   "predicted_footprint": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "minItems": 1},
   "lane": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "lane"}}},
   "implementation_envelope": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "implementation_envelope"}}},

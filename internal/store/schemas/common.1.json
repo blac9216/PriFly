@@ -10,7 +10,7 @@
   "git_object": {"description": "A Git object name: 40 hex digits (SHA-1) or 64 (SHA-256).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
   "typed": {
    "type": "object", "required": ["id"], "$comment": "kind is not listed as required: without it every prefix rule below applies, and no ID meets them all.",
-   "properties": {"kind": {"enum": ["project", "repository", "delivery_baseline", "requirement", "work_item", "work_item_dependency", "work_item_blocker", "worker_attempt", "finding", "review_result", "validation_target", "package_annotation", "verification_evidence", "command_result", "ledger_event", "worker_job", "actor", "route", "planning_record", "phase_release", "review_package", "policy", "rubric_profile", "change_request", "goal", "constraint", "validation_environment", "lane", "implementation_envelope", "execution_envelope", "workspace", "workspace_lease"]}, "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}},
+   "properties": {"kind": {"enum": ["project", "repository", "delivery_baseline", "requirement", "work_item", "work_item_dependency", "work_item_blocker", "worker_attempt", "finding", "review_result", "validation_target", "package_annotation", "verification_evidence", "command_result", "ledger_event", "worker_job", "actor", "route", "planning_record", "phase_release", "review_package", "policy", "rubric_profile", "change_request", "goal", "constraint", "validation_environment", "lane", "implementation_envelope", "execution_envelope", "workspace", "workspace_lease", "verification_plan", "design_baseline"]}, "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}},
    "allOf": [
     {"if": {"properties": {"kind": {"const": "project"}}}, "then": {"properties": {"id": {"pattern": "^prj_"}}}},
     {"if": {"properties": {"kind": {"const": "repository"}}}, "then": {"properties": {"id": {"pattern": "^repo_"}}}},
@@ -43,7 +43,9 @@
     {"if": {"properties": {"kind": {"const": "implementation_envelope"}}}, "then": {"properties": {"id": {"pattern": "^ien_"}}}},
     {"if": {"properties": {"kind": {"const": "execution_envelope"}}}, "then": {"properties": {"id": {"pattern": "^xen_"}}}},
     {"if": {"properties": {"kind": {"const": "workspace"}}}, "then": {"properties": {"id": {"pattern": "^wsp_"}}}},
-    {"if": {"properties": {"kind": {"const": "workspace_lease"}}}, "then": {"properties": {"id": {"pattern": "^wsl_"}}}}
+    {"if": {"properties": {"kind": {"const": "workspace_lease"}}}, "then": {"properties": {"id": {"pattern": "^wsl_"}}}},
+    {"if": {"properties": {"kind": {"const": "verification_plan"}}}, "then": {"properties": {"id": {"pattern": "^vpl_"}}}},
+    {"if": {"properties": {"kind": {"const": "design_baseline"}}}, "then": {"properties": {"id": {"pattern": "^dsb_"}}}}
    ]
   },
   "id_ref": {"description": "A record identity, where no decision depends on its exact content.", "$ref": "#/$defs/typed", "unevaluatedProperties": false},
