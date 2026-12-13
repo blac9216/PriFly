@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:prifly:schema:validation_target:1",
- "description": "Validation Target revision (schemas.md Validation Target/Run; validation.md Terms and Target status): its state (state-machines.md); the capability and intended behavior; the Requirements and intended-use scenarios; the exact integrated version set, which may span repositories; the configuration; target-blocking Findings; the recorded basis when no validation is required; and, once validated, the evidence for this revision.",
+ "description": "Validation Target revision (schemas.md Validation Target/Run; validation.md Terms and Target status): its state (state-machines.md); the capability and intended behavior; the Requirements and intended-use scenarios; the exact integrated version set, which may span repositories; the configuration; target-blocking Findings; the recorded basis for whether validation is required, which NOT_REQUIRED must carry; and the evidence for this revision, which VALIDATED must carry.",
  "type": "object", "additionalProperties": false,
  "allOf": [
   {"if": {"properties": {"state": {"const": "NOT_REQUIRED"}}}, "then": {"required": ["basis"]}},
