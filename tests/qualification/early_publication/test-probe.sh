@@ -38,8 +38,28 @@ printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; s="${1/./}"; echo $((c
 chmod +x "$work"/vclock/*
 P="$EARLY/probe.sh"
 log="$work/s3/requests.log"
+# When an accept case fails, the job log is the only evidence that outlives the runner, so print what says why,
+# bounded: the runner's exit, stderr and stdout tails, the trace's cmd count and last line, every entry that did
+# not publish (run n kind reason), and each run daemon's, Litestream's and the stand-in's log tails. Every
+# credential in this test is the fixed stand-in value probe-key / probe-secret.
+report() {  # DIR: the accept group's directory
+  local d="$1" t="$1/work/trace.jsonl" f
+  echo "--- accept failure report"
+  echo "publication.sh exit: $(cat "$d/rc" 2>/dev/null || echo none)"
+  echo "--- publication.sh stderr, last 30 lines"; tail -n 30 "$d/err" 2>/dev/null | cut -c1-400
+  echo "--- publication.sh stdout, last 10 lines"; tail -n 10 "$d/out" 2>/dev/null | cut -c1-400
+  echo "--- trace: $(grep -c '"ev":"cmd"' "$t" 2>/dev/null || echo 0) cmd lines; last line:"; tail -n 1 "$t" 2>/dev/null | cut -c1-2000
+  echo "--- trace entries not published (ev run n kind reason), first 40"
+  jq -r 'select(has("outcome") and .outcome != "published") | "\(.ev) \(.run) \(.n // "-") \(.kind // "renewal") \(.reason)"' "$t" 2>/dev/null |
+    awk 'NR <= 40 {print} END {if (NR > 40) print "... " NR - 40 " more"}'
+  for f in "$d"/work/run*/serve.log "$d"/work/run*/litestream.log "$work/standin.err"; do
+    [[ -e $f ]] && { echo "--- ${f#"$work/"}, last 15 lines"; tail -n 15 "$f" | cut -c1-400; }
+  done
+  echo "--- end of accept failure report"
+}
 
 if group accept; then
+  before=$fails
   d="$work/accept"; mkdir -p "$d"; echo 1789000000000 >"$d/clock"; echo '{"bytes":0,"requests":0}' >"$d/ledger.json"
   set +e
   timeout -k 5 1500 env PATH="$work/vclock:$PATH" VCLOCK="$d/clock" bash "$EARLY/publication.sh" --manifest "$HERE/manifest.json" \
@@ -66,6 +86,7 @@ if group accept; then
   ok "every run renewed its grant through a published renewal" jq -se 'map(select(.ev == "grant" and .ticket)) | group_by(.run) | length == 3 and all(.[]; any(.[]; .outcome == "published"))' "$t"
   ok "each run's frontier ends at its last sequence" jq -se 'map(select(.ev == "cmd" or .ticket)) | group_by(.run) | all(map(.casSeq) | max == length)' "$t"
   ok "the ledger file is the prior use plus every charge" jq -se --slurpfile l "$d/ledger.json" '$l[0] == {bytes: (map(.bytes // 0) | add), requests: (map(.requests // 0) | add)}' "$t"
+  ((fails == before)) || report "$d"
   "$P" stop
 fi
 
