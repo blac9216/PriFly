@@ -23,6 +23,7 @@ Both must pass. Unsupported semantic versions/fields fail admission; historical 
 records retain their original interpretation through schema/migration evolution.
 
 Executable schema locations, ID encodings and SQL/Go layouts remain [RP-18](deployment-parameters.md#fixed-direction-versus-unselected-parameters).
+[ADR-0032](../adr/0032-implement-migrations-without-a-library.md) proposes the first selections, for the records the Q13 probe touches.
 They cannot postpone the semantic contracts here. Real producers/consumers require executable
 schemas and positive/adverse fixtures before admission.
 

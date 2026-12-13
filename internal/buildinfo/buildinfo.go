@@ -18,12 +18,11 @@ var Version = "dev"
 // via -ldflags -X. Defaults to "unknown" when not injected.
 var Commit = "unknown"
 
-// SchemaVersion is a placeholder identity: no canonical record family has an
-// executable schema or migration baseline yet (docs/reference/schemas.md
-// "Common identity and reference rules"; ADR-0020's pre-v1 baseline). It
-// will be replaced once the first schema/migration baseline lands, at which
-// point it must track that baseline's real identity rather than this fixed
-// constant.
+// SchemaVersion is a placeholder identity. The first migration exists
+// (internal/store/migrations), but nothing yet ties this value to it: the
+// identity a binary reports must come from the schema it asserts at startup,
+// and that assertion belongs to the Factory migration runner, which has not
+// landed. Until it does, this is a fixed constant and names no schema.
 const SchemaVersion = "v1"
 
 // Info is the subject identity reported by "version" commands and startup

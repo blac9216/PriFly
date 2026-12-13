@@ -77,6 +77,13 @@
 #   harness signs in and no provider or credential is used. It uses the network for HerdR's release
 #   asset (checked against env.sh's SHA-256), npm and Docker Hub, and took about 2.5 minutes
 #   locally with the images cached.
+# - The migration immutability check (ADR-0020 §5 and §12) runs after go build. It fetches
+#   main's tip from origin (depth 1, no tags, no credentials: the repository is public and
+#   checkout keeps none) and fails if a migration main already has is edited, removed or
+#   renamed in the commit under test. On a push to main it compares main with itself. The
+#   other §12 checks that land with the first migration (#414) run in go test:
+#   internal/store's tests refuse a malformed or duplicate migration ID and a ledger that is
+#   not an ordered prefix, and pin the fingerprint of a database created fresh.
 name: go-checks
 on:
   pull_request:
@@ -128,6 +135,10 @@ jobs:
         run: go test -count=1 -race -v ./...
       - name: go build
         run: go build ./...
+      - name: Migration immutability (landed migrations unchanged against main)
+        run: bash scripts/ci/check-migrations-immutable.sh
+      - name: Migration immutability checker regression tests
+        run: bash scripts/ci/test-check-migrations-immutable.sh
       - name: Allow unprivileged user namespaces (hosted runner AppArmor)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Early harness namespace probe (unshare -rm; denied fails, no skip)
