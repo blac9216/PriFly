@@ -19,7 +19,8 @@ import (
 )
 
 // A fixture file, testdata/records/<kind>.json, holds positive records and adverse cases for
-// one family. Besides the listed adverse cases, every positive record is swept: each object
+// one family. An adverse case patches the positive record "base" names, the first by
+// default. Besides the listed adverse cases, every positive record is swept: each object
 // refuses an unknown property, each property refuses deletion unless "optional" lists it,
 // each string refuses "", each integer refuses 0 unless "zero" lists it, and each value
 // refuses replacement by true. Each value "accepted" lists for a pointer must be accepted
@@ -37,6 +38,7 @@ type fixture struct {
 	Accepted map[string][]json.RawMessage `json:"accepted"`
 	Adverse  []struct {
 		Name   string          `json:"name"`
+		Base   int             `json:"base"`
 		Set    *string         `json:"set"`
 		Delete *string         `json:"delete"`
 		Value  json.RawMessage `json:"value"`
@@ -297,8 +299,11 @@ func TestPositiveRecordsRoundTrip(t *testing.T) {
 func TestAdverseRecordsAreRefused(t *testing.T) {
 	s := schemas(t)
 	for kind, fx := range fixtures(t) {
-		base := decode(t, fx.Valid[0])
 		for _, a := range fx.Adverse {
+			if a.Base < 0 || a.Base >= len(fx.Valid) {
+				t.Fatalf("%s: %s: no positive record %d", kind, a.Name, a.Base)
+			}
+			base := decode(t, fx.Valid[a.Base])
 			switch {
 			case a.Set != nil && a.Delete == nil:
 				refused(t, s, kind+": "+a.Name, patch(t, base, *a.Set, decode(t, a.Value), false), a.At)
@@ -589,7 +594,8 @@ var referenceKinds = map[string]string{
 	"verification_evidence": "evd", "command_result": "cmd", "ledger_event": "evt", "worker_job": "job",
 	"actor": "act", "route": "rte", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg",
 	"policy": "pol", "rubric_profile": "rbp", "change_request": "chr", "goal": "gol", "constraint": "cst",
-	"validation_environment": "ven",
+	"validation_environment": "ven", "lane": "lan", "implementation_envelope": "ien", "execution_envelope": "xen",
+	"workspace": "wsp", "workspace_lease": "wsl",
 }
 
 func TestCompileSchemasRefusesABadSet(t *testing.T) {

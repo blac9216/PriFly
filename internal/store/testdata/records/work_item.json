@@ -1,0 +1,37 @@
+{
+ "valid": [
+  {"kind": "work_item", "schema_version": 1, "id": "wi_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "project": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "repository": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "delivery_baseline": {"kind": "delivery_baseline", "id": "dbl_00000000000000000000000000000002", "revision": 1}, "state": "READY", "work_kind": "ENABLER", "goal": "Records validate against their family's schema", "required_outcomes": [{"key": "O1", "statement": "Each family has a schema"}, {"key": "O2", "statement": "Each schema has fixtures"}], "constraints": [{"kind": "constraint", "id": "cst_00000000000000000000000000000001", "revision": 1}], "verification": [{"outcomes": ["O1", "O2"], "method": "go test ./internal/store"}], "requirements": [{"kind": "requirement", "id": "req_00000000000000000000000000000001", "revision": 3}], "enables": [{"kind": "work_item", "id": "wi_00000000000000000000000000000003"}], "predicted_footprint": ["internal/store/", "docs/adr/"], "lane": {"kind": "lane", "id": "lan_00000000000000000000000000000001"}, "implementation_envelope": {"kind": "implementation_envelope", "id": "ien_00000000000000000000000000000001", "revision": 1}, "execution_envelope": {"kind": "execution_envelope", "id": "xen_00000000000000000000000000000001", "revision": 2}},
+  {"kind": "work_item", "schema_version": 1, "id": "wi_00000000000000000000000000000003", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "project": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "repository": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "delivery_baseline": {"kind": "delivery_baseline", "id": "dbl_00000000000000000000000000000002", "revision": 1}, "state": "PROPOSED", "work_kind": "SLICE", "goal": "Records validate against their family's schema", "required_outcomes": [{"key": "O1", "statement": "Each family has a schema"}, {"key": "O2", "statement": "Each schema has fixtures"}], "constraints": [{"kind": "constraint", "id": "cst_00000000000000000000000000000001", "revision": 1}], "verification": [{"outcomes": ["O1", "O2"], "method": "go test ./internal/store"}], "requirements": [{"kind": "requirement", "id": "req_00000000000000000000000000000001", "revision": 3}], "predicted_footprint": ["internal/store/", "docs/adr/"], "lane": {"kind": "lane", "id": "lan_00000000000000000000000000000001"}, "implementation_envelope": {"kind": "implementation_envelope", "id": "ien_00000000000000000000000000000001", "revision": 1}, "execution_envelope": {"kind": "execution_envelope", "id": "xen_00000000000000000000000000000001", "revision": 2}}
+ ],
+ "optional": [],
+ "zero": [],
+ "accepted": {"/state": ["PROPOSED", "READY", "IMPLEMENTING", "IN_REVIEW", "ACCEPTED", "MERGE_PENDING", "INTEGRATED", "CANCELLED"]},
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "dep_00000000000000000000000000000001", "at": "/id"},
+  {"name": "project that is not a project", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000007"}, "at": "/project"},
+  {"name": "repository that is not a repository", "set": "/repository", "value": {"kind": "project", "id": "prj_00000000000000000000000000000007"}, "at": "/repository"},
+  {"name": "baseline that is not a baseline", "set": "/delivery_baseline", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000007", "revision": 1}, "at": "/delivery_baseline"},
+  {"name": "baseline without its revision", "delete": "/delivery_baseline/revision", "at": "/delivery_baseline"},
+  {"name": "unknown state", "set": "/state", "value": "DONE", "at": "/state"},
+  {"name": "unknown kind of work", "set": "/work_kind", "value": "SPIKE", "at": "/work_kind"},
+  {"name": "enabler that enables nothing", "set": "/enables", "value": [], "at": "/enables"},
+  {"name": "enabled item that is not a Work Item", "set": "/enables/0", "value": {"kind": "finding", "id": "fnd_00000000000000000000000000000007"}, "at": "/enables/0"},
+  {"name": "same enabled item twice", "set": "/enables/1", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000003"}, "at": "/enables"},
+  {"name": "no outcomes", "set": "/required_outcomes", "value": [], "at": "/required_outcomes"},
+  {"name": "same outcome twice", "set": "/required_outcomes/1", "value": {"key": "O1", "statement": "Each family has a schema"}, "at": "/required_outcomes"},
+  {"name": "constraint that is not a Constraint", "set": "/constraints/0", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000007", "revision": 1}, "at": "/constraints/0"},
+  {"name": "same constraint twice", "set": "/constraints/1", "value": {"kind": "constraint", "id": "cst_00000000000000000000000000000001", "revision": 1}, "at": "/constraints"},
+  {"name": "no verification", "set": "/verification", "value": [], "at": "/verification"},
+  {"name": "verification of no outcome", "set": "/verification/0/outcomes", "value": [], "at": "/verification/0/outcomes"},
+  {"name": "same verified outcome twice", "set": "/verification/0/outcomes/2", "value": "O1", "at": "/verification/0/outcomes"},
+  {"name": "same verification twice", "set": "/verification/1", "value": {"outcomes": ["O1", "O2"], "method": "go test ./internal/store"}, "at": "/verification"},
+  {"name": "no requirements", "set": "/requirements", "value": [], "at": "/requirements"},
+  {"name": "requirement that is not a Requirement", "set": "/requirements/0", "value": {"kind": "goal", "id": "gol_00000000000000000000000000000007", "revision": 1}, "at": "/requirements/0"},
+  {"name": "same requirement twice", "set": "/requirements/1", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000001", "revision": 3}, "at": "/requirements"},
+  {"name": "no footprint", "set": "/predicted_footprint", "value": [], "at": "/predicted_footprint"},
+  {"name": "same footprint entry twice", "set": "/predicted_footprint/2", "value": "docs/adr/", "at": "/predicted_footprint"},
+  {"name": "lane that is not a Lane", "set": "/lane", "value": {"kind": "route", "id": "rte_00000000000000000000000000000007"}, "at": "/lane"},
+  {"name": "implementation envelope that is not one", "set": "/implementation_envelope", "value": {"kind": "execution_envelope", "id": "xen_00000000000000000000000000000007", "revision": 1}, "at": "/implementation_envelope"},
+  {"name": "execution envelope that is not one", "set": "/execution_envelope", "value": {"kind": "implementation_envelope", "id": "ien_00000000000000000000000000000007", "revision": 1}, "at": "/execution_envelope"}
+ ]
+}

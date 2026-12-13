@@ -1,0 +1,17 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:work_item_dependency:1",
+ "description": "Work Item dependency (delivery-planning.md Lanes and dependencies): the dependent Work Item, its exact prerequisite record, and the condition that releases the dependent, never a generic done flag.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "work_item", "prerequisite", "condition"],
+ "properties": {
+  "kind": {"const": "work_item_dependency"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^dep_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "work_item"}}},
+  "prerequisite": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"},
+  "condition": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}

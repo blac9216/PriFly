@@ -1,0 +1,19 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:work_item_blocker:1",
+ "description": "Work Item blocker (schemas.md Work Item: blockers are separate links and reasons; PRD glossary Blocking Chain): the blocked Work Item, whether the block is active, its reason, the exact record that causes it where there is one, and the condition that clears it.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "work_item", "state", "reason", "clear_condition"],
+ "properties": {
+  "kind": {"const": "work_item_blocker"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^blk_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "work_item"}}},
+  "state": {"enum": ["ACTIVE", "CLEARED"]},
+  "reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "cause": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"},
+  "clear_condition": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}
