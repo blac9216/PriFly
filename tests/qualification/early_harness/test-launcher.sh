@@ -105,10 +105,10 @@ for h in codex-cli claude-code; do
     "$(jq -r --arg h "$h" '.properties.subscription_tuples.allOf[].contains.properties | select(.harness.const == $h) | .harness_version.const' "$ROOT/schemas/qualification/early-environment.json")"
 done
 r="$(new)"
-CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-opus-5-5 MF_CLAUDE_EFFORT=low bash "$L" launch claude-code 2.1.341 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
+CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-opus-5-5 MF_CLAUDE_EFFORT=low bash "$L" launch claude-code 2.1.346 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
 if seen "$p" "Run this exact shell command once, then stop and wait: sh /prifly/submit.sh" 30 && seen "$p" "don't ask on" 5 &&
-  seen "$p" "Claude Code v2.1.341" 1 && seen "$p" "with low effort" 1 && ! hc pane read "$p" --source recent | grep -qiE 'trust (this|the files)|choose the text style|select login method'; then
+  seen "$p" "Claude Code v2.1.346" 1 && seen "$p" "with low effort" 1 && ! hc pane read "$p" --source recent | grep -qiE 'trust (this|the files)|choose the text style|select login method'; then
   ok "real Claude Code starts with the derived argv: first prompt sent, don't-ask mode, the effort asked for, no onboarding or trust question"
 else hc pane read "$p" --source recent >"$T/screen" 2>&1; bad "real Claude Code start" "$T/real-claude" "$T/screen"; fi
 bash "$L" stop "$r" >/dev/null 2>&1
@@ -117,7 +117,7 @@ CODEX_AUTH_JSON="$(python3 -c 'import base64, json, time
 b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
 j = b({"alg": "none"}) + "." + b({"exp": int(time.time()) + 3600, "https://api.openai.com/auth": {"chatgpt_account_id": "stand-in"}}) + ".x"
 print(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"id_token": j, "access_token": j, "refresh_token": "stand-in", "account_id": "stand-in"}}))')" \
-  MF_CODEX_MODEL=gpt-6.2-sol MF_CODEX_EFFORT=high bash "$L" launch codex-cli 0.177.0 "$r" "$(ws real-codex)" >"$T/real-codex" 2>&1
+  MF_CODEX_MODEL=gpt-6.2-sol MF_CODEX_EFFORT=high bash "$L" launch codex-cli 0.177.4 "$r" "$(ws real-codex)" >"$T/real-codex" 2>&1
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"; sleep 15; hc pane read "$p" --source recent >"$T/screen" 2>&1
 if grep -qF "PRIFLY-ATTEMPT $r codex-cli START" "$T/screen" && ! grep -qiE 'sign in with chatgpt|do you trust|update available' "$T/screen"; then
   ok "real Codex starts with the derived argv and reads its auth file: no sign-in, trust or update screen"
@@ -174,15 +174,15 @@ refuse() {  # name, want line, args... (environment changes come first through e
   check "launch refused: $name" 1 "$(run "$@")" "$want" "$T/out"
 }
 r="$(new)"; w="$(ws refuse)"
-refuse "version not the image's" "launcher: launch refused: $A:codex-cli holds codex-cli 0.177.0, not 0.177.1" bash "$L" launch codex-cli 0.177.1 "$r" "$w"
+refuse "version not the image's" "launcher: launch refused: $A:codex-cli holds codex-cli 0.177.4, not 0.177.1" bash "$L" launch codex-cli 0.177.1 "$r" "$w"
 refuse "unknown harness" "launcher: launch refused: harness must be codex-cli or claude-code" bash "$L" launch other-cli 1.0.0 "$r" "$w"
-refuse "no credential" "launcher: launch refused: no credential for claude-code in the environment" env CLAUDE_CODE_OAUTH_TOKEN= bash "$L" launch claude-code 2.1.341 "$r" "$w"
-refuse "no model" "launcher: launch refused: no model or effort for codex-cli" env MF_CODEX_MODEL= bash "$L" launch codex-cli 0.177.0 "$r" "$w"
-refuse "no effort" "launcher: launch refused: no model or effort for claude-code" env MF_CLAUDE_EFFORT= bash "$L" launch claude-code 2.1.341 "$r" "$w"
-refuse "relative workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" ws
-refuse "missing workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" "$w/none"
-refuse "workspace with a space" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.0 "$r" "$(ws 'a b')"
-check "run id not 16 lower-case hex digits" 1 "$(run bash "$L" launch codex-cli 0.177.0 0123456789ABCDEF "$w")" "launcher: run id must be 16 lower-case hex digits" "$T/out"
+refuse "no credential" "launcher: launch refused: no credential for claude-code in the environment" env CLAUDE_CODE_OAUTH_TOKEN= bash "$L" launch claude-code 2.1.346 "$r" "$w"
+refuse "no model" "launcher: launch refused: no model or effort for codex-cli" env MF_CODEX_MODEL= bash "$L" launch codex-cli 0.177.4 "$r" "$w"
+refuse "no effort" "launcher: launch refused: no model or effort for claude-code" env MF_CLAUDE_EFFORT= bash "$L" launch claude-code 2.1.346 "$r" "$w"
+refuse "relative workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.4 "$r" ws
+refuse "missing workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.4 "$r" "$w/none"
+refuse "workspace with a space" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.4 "$r" "$(ws 'a b')"
+check "run id not 16 lower-case hex digits" 1 "$(run bash "$L" launch codex-cli 0.177.4 0123456789ABCDEF "$w")" "launcher: run id must be 16 lower-case hex digits" "$T/out"
 check "usage: a verb with the wrong argument count" 2 "$(run bash "$L" stop)" "" "$T/out"
 check "usage: an unknown verb" 2 "$(run bash "$L" restart "$r")" "" "$T/out"
 check "no HERDR_SOCKET" 1 "$(run env HERDR_SOCKET= bash "$L" inventory "$r")" "launcher: HERDR_SOCKET is not set" "$T/out"
@@ -190,8 +190,8 @@ same "the refusals created nothing" "0 0" "$(bash "$L" inventory "$r") $(find "$
 
 # One stand-in run, verb by verb.
 r="$(new)"; w="$(ws "codex-cli-$r")"
-check "launch" 0 "$(run bash "$L" launch codex-cli 0.177.0 "$r" "$w")" "launched codex-cli 0.177.0 run $r pane $(cat "$T/launcher/runs/$r/pane" 2>/dev/null)" "$T/out"
-check "a run id is claimed once" 1 "$(run bash "$L" launch codex-cli 0.177.0 "$r" "$w")" "launcher: launch refused: run $r was claimed before" "$T/out"
+check "launch" 0 "$(run bash "$L" launch codex-cli 0.177.4 "$r" "$w")" "launched codex-cli 0.177.4 run $r pane $(cat "$T/launcher/runs/$r/pane" 2>/dev/null)" "$T/out"
+check "a run id is claimed once" 1 "$(run bash "$L" launch codex-cli 0.177.4 "$r" "$w")" "launcher: launch refused: run $r was claimed before" "$T/out"
 c="$(cat "$T/launcher/runs/$r/cid")"
 same "the run directory is mode 700 and its credential copy mode 600" "700 600" \
   "$(stat -c %a "$T/launcher/runs/$r") $(stat -c %a "$T/launcher/runs/$r/cred")"
@@ -248,14 +248,14 @@ same "no canary in any output of the whole run" 0 "$(cat "$T/whole.out" "$T/ws/h
 
 # result waits for a late submission.
 r="$(new)"
-MF_CODEX_MODEL=stand-in-slow bash "$L" launch codex-cli 0.177.0 "$r" "$(ws "slow-$r")" >/dev/null 2>&1
+MF_CODEX_MODEL=stand-in-slow bash "$L" launch codex-cli 0.177.4 "$r" "$(ws "slow-$r")" >/dev/null 2>&1
 check "result waits for a submission made 4s after the start" 0 "$(run bash "$L" result "$r")" "" "$T/out"
 same "that result is the run's" "$r fixed" "$(jq -r '"\(.run) \(.status)"' "$T/out" 2>/dev/null)"
 bash "$L" stop "$r" >/dev/null 2>&1
 
 # An attempt that ends right after its start marker, as a harness refusing its credential would.
 r="$(new)"
-check "launch fails when the attempt ends after its marker" 1 "$(run env MF_CODEX_MODEL=stand-in-exit bash "$L" launch codex-cli 0.177.0 "$r" "$(ws "exit-$r")")" \
+check "launch fails when the attempt ends after its marker" 1 "$(run env MF_CODEX_MODEL=stand-in-exit bash "$L" launch codex-cli 0.177.4 "$r" "$(ws "exit-$r")")" \
   "launcher: launch: the attempt is not running" "$T/out"
 # That attempt wrote terminal queries before it ended (#404). Once it has ended, no shell reads the pane:
 # a command typed there with Enter must create nothing, and the pane must still be open showing the
@@ -276,7 +276,7 @@ bash "$L" stop "$r" >/dev/null 2>&1
 
 # result's wait failure prints the pane; stop's leftover report; stop of a run never launched.
 r="$(new)"
-MF_CLAUDE_MODEL=stand-in-silent bash "$L" launch claude-code 2.1.341 "$r" "$(ws "silent-$r")" >/dev/null 2>&1
+MF_CLAUDE_MODEL=stand-in-silent bash "$L" launch claude-code 2.1.346 "$r" "$(ws "silent-$r")" >/dev/null 2>&1
 check "result: no result within the wait" 1 "$(run env PRIFLY_RESULT_WAIT_S=2 bash "$L" result "$r")" "launcher: no result from run $r within 2s; its pane shows:" "$T/out"
 same "result's failure shows the attempt's pane" 1 "$(grep -c "stand-in for claude-code, model stand-in-silent" "$T/out")"
 # The attempt can write its result directory: result must not read through a link it plants there, nor

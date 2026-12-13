@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The real Q12 launcher (#221): implements harness.sh's six-verb contract for the pinned tuple, HerdR 0.9.5
-# protocol 22 (P2) with Codex CLI 0.177.0 and Claude Code 2.1.341 (P3), in ADR-0030's early topology:
+# protocol 22 (P2) with Codex CLI 0.177.4 and Claude Code 2.1.346 (P3), in ADR-0030's early topology:
 # - one disposable attempt container per run on the outer engine (MF_ENGINE_SOCKET), which only this
 #   launcher uses: created first (its exact ID observed), then started attached, output only, from a pane
 #   of the private HerdR server (HERDR_SOCKET) that host.sh started, so the pane is an ordinary terminal
