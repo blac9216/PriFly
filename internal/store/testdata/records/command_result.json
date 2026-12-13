@@ -18,6 +18,7 @@
   {"name": "unknown disposition", "set": "/disposition", "value": "FAILED", "at": "/disposition"},
   {"name": "released without what it changed", "base": 1, "delete": "/released", "at": ""},
   {"name": "released that changed nothing", "base": 1, "set": "/released/changed", "value": [], "at": "/released/changed"},
+  {"name": "changed record named twice", "base": 1, "set": "/released/changed/2", "value": {"kind": "finding", "id": "fnd_00000000000000000000000000000001", "revision": 2}, "at": "/released/changed"},
   {"name": "changed record without its revision", "base": 1, "delete": "/released/changed/0/revision", "at": "/released/changed/0"},
   {"name": "released also rejected", "base": 1, "set": "/rejected", "value": {"reason": "STALE_REVISION", "detail": "Expected revision 1, current revision 2", "next_action": "Refresh the Finding and submit a new command"}, "at": "/rejected"},
   {"name": "released also unresolved", "base": 1, "set": "/unresolved", "value": {"reason": "The replica upload's outcome is not yet observed"}, "at": "/unresolved"},

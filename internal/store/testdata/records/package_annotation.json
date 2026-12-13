@@ -9,6 +9,7 @@
  "accepted": {"/disposition/outcome": ["ADDRESSED", "ALTERNATIVE", "UNRESOLVED_QUESTION"]},
  "adverse": [
   {"name": "id of another kind", "set": "/id", "value": "fnd_00000000000000000000000000000001", "at": "/id"},
+  {"name": "project that is not a Project", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "at": "/project"},
   {"name": "package without its revision", "delete": "/package/revision", "at": "/package"},
   {"name": "package that is not a Review Package", "set": "/package", "value": {"kind": "phase_release", "id": "phr_00000000000000000000000000000001", "revision": 1}, "at": "/package"},
   {"name": "package digest that is not SHA-256", "set": "/package_digest", "value": "9999999999999999999999999999999999999999", "at": "/package_digest"},
@@ -20,6 +21,8 @@
   {"name": "unknown outcome", "base": 0, "set": "/disposition/outcome", "value": "DONE", "at": "/disposition/outcome"},
   {"name": "addressed with no change reference", "base": 0, "delete": "/disposition/changes", "at": "/disposition"},
   {"name": "addressed with an empty change list", "set": "/disposition/changes", "value": [], "at": "/disposition/changes"},
+  {"name": "change reference named twice", "set": "/disposition/changes/1", "value": "docs/explanation/recovery.md:41", "at": "/disposition/changes"},
+  {"name": "disposition with no outcome, with every outcome's fields", "set": "/disposition", "value": {"package": {"kind": "review_package", "id": "pkg_00000000000000000000000000000001", "revision": 4}, "rationale": "Both", "changes": ["docs/explanation/recovery.md:41"], "withdrawn_by": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "at": "/disposition"},
   {"name": "disposition without its package", "delete": "/disposition/package", "at": "/disposition"},
   {"name": "disposition package that is not a Review Package", "set": "/disposition/package", "value": {"kind": "planning_record", "id": "plr_00000000000000000000000000000001", "revision": 1}, "at": "/disposition/package"},
   {"name": "withdrawn without who withdrew it", "base": 2, "delete": "/disposition/withdrawn_by", "at": "/disposition"},

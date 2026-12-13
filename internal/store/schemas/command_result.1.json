@@ -8,7 +8,8 @@
   {"if": {"properties": {"disposition": {"const": "REJECTED"}}}, "then": {"required": ["rejected"], "properties": {"released": false, "unresolved": false}}},
   {"if": {"properties": {"disposition": {"const": "OUTCOME_UNRESOLVED"}}}, "then": {"required": ["unresolved"], "properties": {"released": false, "rejected": false}}}
  ],
- "required": ["kind", "schema_version", "id", "revision", "provenance", "command_type", "command_type_version", "correlation", "request_digest", "disposition"],
+ "$comment": "disposition is not listed as required: without it all three rows apply, and each forbids the part the other two require, so no record meets them.",
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "command_type", "command_type_version", "correlation", "request_digest"],
  "properties": {
   "kind": {"const": "command_result"},
   "schema_version": {"const": 1},
