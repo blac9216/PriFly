@@ -628,7 +628,7 @@ func TestEveryJobContractIsAccepted(t *testing.T) {
 		v = patch(t, v, "/role_contract", rc, false)
 		return patch(t, v, "/job_contract", jc, false)
 	}
-	jobs, seenRole := 0, map[string]bool{}
+	jobs, cases, seenRole := 0, 0, map[string]bool{}
 	for _, m := range contracts {
 		if m[1] == "role" {
 			continue
@@ -654,9 +654,39 @@ func TestEveryJobContractIsAccepted(t *testing.T) {
 		refused(t, s, jc+" with trailing text", set(role, rc, jc+"x"), "/job_contract")
 		refused(t, s, "role contract after a letter for "+role, set(role, "x"+rc, jc), "/role_contract")
 		refused(t, s, "role contract with trailing text for "+role, set(role, rc+"x", jc), "/role_contract")
+		for _, bad := range malformedContracts(jc) {
+			refused(t, s, "job contract "+bad, set(role, rc, bad), "/job_contract")
+			cases++
+		}
+		for _, bad := range malformedContracts(rc) {
+			refused(t, s, "role contract "+bad+" for "+role, set(role, bad, jc), "/role_contract")
+			cases++
+		}
+	}
+	if cases != jobs*2*len(malformedContracts("a.b/v1")) {
+		t.Errorf("ran %d malformed-contract cases over %d contracts", cases, jobs)
 	}
 	if jobs < 35 || len(seenRole) != len(jobRoles) {
 		t.Errorf("read %d job contracts over %d roles, want at least 35 over %d", jobs, len(seenRole), len(jobRoles))
+	}
+}
+
+// malformedContracts returns contract c, of the form "<prefix>.<name>/v<N>", broken in each way
+// a role row's pattern refuses: version zero, a leading zero, no version, an underscore or a
+// capital at the start of the name, and an underscore or a capital inside it.
+func malformedContracts(c string) []string {
+	head := c[:strings.LastIndex(c, "/v")]
+	dot := strings.Index(head, ".")
+	prefix, name := head[:dot+1], head[dot+1:]
+	return []string{
+		head + "/v0",
+		head + "/v01",
+		head,
+		head + "/",
+		prefix + "_" + name + c[len(head):],
+		prefix + strings.ToUpper(name[:1]) + name[1:] + c[len(head):],
+		head + "_x" + c[len(head):],
+		head + "X" + c[len(head):],
 	}
 }
 
