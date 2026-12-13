@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
@@ -103,6 +105,52 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 	}
 	if seq, _, err := localSeq(filepath.Join(dir, "q13.db")); err != nil || seq != 3 {
 		t.Fatalf("after the refused command the database is at %d %v, want 3", seq, err)
+	}
+}
+
+// Litestream writes to the database too (its _litestream_seq table), so a commit can meet another
+// connection's write transaction. A commit takes the write lock before it reads the sequence, and waits for
+// it within the busy timeout: a transaction that read first and then wrote could not wait, and failed at
+// once with SQLITE_BUSY.
+func TestCommitWaitsForAnotherWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "q13.db")
+	if _, _, err := generate(path, 9216, "L"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.Exec("CREATE TABLE writer (x)"); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := other.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "INSERT INTO writer VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := commit(&runState{Run: 1, Dir: dir, Lineage: "L", Seed: 9216}, []string{"1", "0"})
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("a commit beside another writer failed: %v", err)
+	}
+	if seq, _, err := localSeq(path); err != nil || seq != 1 {
+		t.Fatalf("database at %d %v, want 1", seq, err)
 	}
 }
 
