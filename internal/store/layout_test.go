@@ -217,12 +217,13 @@ func TestLayoutRefuses(t *testing.T) {
 		"annotation project missing":  fmt.Sprintf("UPDATE package_annotation SET project_id = '%s'", id("prj", 9)),
 		"annotation revision missing": "UPDATE package_annotation SET revision = 2",
 
-		"blob size not its length":        "UPDATE artifact_blob SET size = size + 1",
+		"blob size not its length":        fmt.Sprintf("INSERT INTO artifact_blob VALUES ('%s', 2, x'01')", digest([]byte{1})),
 		"evidence project missing":        fmt.Sprintf("UPDATE verification_evidence SET project_id = '%s'", id("prj", 9)),
 		"evidence work item missing":      fmt.Sprintf("UPDATE verification_evidence SET work_item_id = '%s'", none),
 		"evidence attempt missing":        fmt.Sprintf("UPDATE verification_evidence SET worker_attempt_id = '%s'", id("att", 9)),
 		"evidence digest upper case":      "UPDATE verification_evidence SET artifact_digest = upper(artifact_digest), inline_digest = NULL",
-		"evidence size negative":          "UPDATE verification_evidence SET artifact_size = -1",
+		"evidence size negative":          "UPDATE verification_evidence SET artifact_size = -1, inline_digest = NULL",
+		"evidence size not its blob's":    "UPDATE verification_evidence SET artifact_size = 999",
 		"evidence inline is another blob": fmt.Sprintf("UPDATE verification_evidence SET artifact_digest = '%s'", okSum),
 		"evidence inline blob missing":    fmt.Sprintf("UPDATE verification_evidence SET artifact_digest = '%[1]s', inline_digest = '%[1]s'", okSum),
 	}
@@ -260,6 +261,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"revision ID shorter than its prefix": fmt.Sprintf("INSERT INTO record_revision SELECT 'prj_%031x', 1, kind, content, 1 FROM record_revision WHERE record_id = '%s'", 2, prj),
 		"revision 0":                          fmt.Sprintf("INSERT INTO record_revision SELECT record_id, 0, kind, content, 1 FROM record_revision WHERE record_id = '%s'", id("fnd", 1)),
 		"transaction sequence 0":              cmd2 + fmt.Sprintf("INSERT INTO application_transaction VALUES (0, '%s')", id("cmd", 2)),
+		"event position not its revision's":   cmd2 + fmt.Sprintf("INSERT INTO application_transaction VALUES (2, '%s'); UPDATE ledger_event SET application_sequence = 2", id("cmd", 2)),
 		"blob digest upper case":              fmt.Sprintf("INSERT INTO artifact_blob VALUES ('%s', 1, x'01')", strings.ToUpper(digest([]byte{1}))),
 		"blob digest short":                   fmt.Sprintf("INSERT INTO artifact_blob VALUES ('%s', 1, x'01')", digest([]byte{1})[:63]),
 		"evidence digest short":               fmt.Sprintf("UPDATE verification_evidence SET artifact_digest = '%s', inline_digest = NULL", okSum[:63]),

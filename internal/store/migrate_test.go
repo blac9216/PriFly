@@ -17,7 +17,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "fb977ef37268be6020d49ecc89660e821e90b18a52ec19b5cff6e84ccb9c783b"
+const wantFingerprint = "69765d5190a18a73a21d35d9de4dc0054d4a550d92b3effca4a056527c6c5edb"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -263,6 +263,9 @@ func TestAFailedMigrationLeavesNoTrace(t *testing.T) {
 		{"foreign key violation", "PRAGMA defer_foreign_keys = ON; CREATE TABLE t2 (x INTEGER REFERENCES t1 (x)) STRICT; INSERT INTO t2 VALUES (7);", "1 foreign key violations"},
 		{"ends the transaction", "CREATE TABLE t2 (x INTEGER) STRICT; COMMIT;", "ends the applier's transaction"},
 		{"rolls the transaction back", "CREATE TABLE t2 (x INTEGER) STRICT; ROLLBACK;", "ends the applier's transaction"},
+		{"commits and reopens", "CREATE TABLE t2 (x INTEGER) STRICT; COMMIT; BEGIN; CREATE TABLE t3 (x INTEGER) STRICT;", "ends the applier's transaction"},
+		{"ends and reopens immediate", "CREATE TABLE t2 (x INTEGER) STRICT; END; BEGIN IMMEDIATE; CREATE TABLE t3 (x INTEGER) STRICT;", "ends the applier's transaction"},
+		{"rolls back and reopens", "CREATE TABLE t2 (x INTEGER) STRICT; ROLLBACK; BEGIN; CREATE TABLE t3 (x INTEGER) STRICT;", "ends the applier's transaction"},
 	} {
 		db := openDB(t)
 		if _, err := ApplyDisposable(ctx, db, l[:1], "v-test", fixedNow); err != nil {
@@ -281,9 +284,13 @@ func TestAFailedMigrationLeavesNoTrace(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Only a migration that commits its own statements leaves them behind, and the
-		// refusal says so.
-		if wantT2 := c.name == "ends the transaction"; (n == 1) != wantT2 {
+		// refusal says so. Nothing after the reopening survives the refusal.
+		wantT2 := c.name == "ends the transaction" || c.name == "commits and reopens" || c.name == "ends and reopens immediate"
+		if (n == 1) != wantT2 {
 			t.Fatalf("%s: t2 count %d", c.name, n)
+		}
+		if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name = 't3'").Scan(&n); err != nil || n != 0 {
+			t.Fatalf("%s: t3 count %d, %v", c.name, n, err)
 		}
 	}
 }

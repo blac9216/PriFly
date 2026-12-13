@@ -9,6 +9,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"embed"
@@ -162,6 +163,11 @@ func readLedger(ctx context.Context, conn *sql.Conn) ([]ledgerRow, error) {
 }
 
 func applyOne(ctx context.Context, conn *sql.Conn, m Migration, factoryVersion string, at time.Time) (err error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	savepoint := "migration_" + hex.EncodeToString(nonce[:])
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -170,14 +176,19 @@ func applyOne(ctx context.Context, conn *sql.Conn, m Migration, factoryVersion s
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
+	if _, err := conn.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, m.SQL); err != nil {
 		return err
 	}
-	// A BEGIN fails inside a transaction, so its success means the migration's own text
-	// ended the transaction this function opened: with a ROLLBACK, its statements before
-	// that point are undone; with a COMMIT, they stay committed with no ledger row.
-	if _, err := conn.ExecContext(ctx, "BEGIN"); err == nil {
-		return errors.New("the migration ends the applier's transaction, so its ledger row cannot commit with it")
+	// A COMMIT, END or ROLLBACK in the migration's text ends the transaction and takes the
+	// savepoint with it, even if the text then opens another transaction, and the text
+	// cannot name the savepoint to release or roll back to it. So the RELEASE fails exactly
+	// when the text ended this transaction: after a ROLLBACK its earlier statements are
+	// undone; after a COMMIT or END they stay committed with no ledger row.
+	if _, err := conn.ExecContext(ctx, "RELEASE "+savepoint); err != nil {
+		return fmt.Errorf("the migration ends the applier's transaction, so its ledger row cannot commit with it: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, "INSERT INTO schema_migration (id, checksum, applied_at, factory_version, baseline) VALUES (?, ?, ?, ?, ?)",
 		m.ID, m.Checksum, at.Format(time.RFC3339Nano), factoryVersion, Baseline); err != nil {

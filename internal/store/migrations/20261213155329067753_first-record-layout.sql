@@ -51,6 +51,7 @@ CREATE TABLE record_revision (
   content TEXT NOT NULL,
   application_sequence INTEGER NOT NULL REFERENCES application_transaction (sequence) DEFERRABLE INITIALLY DEFERRED,
   PRIMARY KEY (record_id, revision),
+  UNIQUE (record_id, revision, application_sequence),
   FOREIGN KEY (content, kind) REFERENCES record_content (digest, kind) DEFERRABLE INITIALLY DEFERRED,
   CHECK (revision = 1 OR kind NOT IN ('delivery_baseline', 'review_result', 'verification_evidence', 'ledger_event'))
 ) STRICT, WITHOUT ROWID;
@@ -75,11 +76,12 @@ CREATE TABLE application_transaction (
 ) STRICT;
 
 -- PRD §21.7 Ledger event: stable ID, type/version, subject, actor, causation, and ordered
--- position, which is (application_sequence, event_index), not a wall-clock time.
+-- position, which is (application_sequence, event_index), not a wall-clock time. The
+-- sequence is the one the event's own revision row records, so the two cannot disagree.
 CREATE TABLE ledger_event (
   id TEXT PRIMARY KEY CHECK (substr(id, 1, 4) = 'evt_'),
   revision INTEGER NOT NULL,
-  application_sequence INTEGER NOT NULL REFERENCES application_transaction (sequence) DEFERRABLE INITIALLY DEFERRED,
+  application_sequence INTEGER NOT NULL,
   event_index INTEGER NOT NULL CHECK (event_index >= 0),
   event_type TEXT NOT NULL CHECK (event_type <> ''),
   event_type_version INTEGER NOT NULL CHECK (event_type_version >= 1),
@@ -89,7 +91,7 @@ CREATE TABLE ledger_event (
   causation_id TEXT NOT NULL REFERENCES command_result (id) DEFERRABLE INITIALLY DEFERRED,
   UNIQUE (application_sequence, event_index),
   FOREIGN KEY (subject_id, subject_revision) REFERENCES record_revision (record_id, revision) DEFERRABLE INITIALLY DEFERRED,
-  FOREIGN KEY (id, revision) REFERENCES record_revision (record_id, revision) DEFERRABLE INITIALLY DEFERRED
+  FOREIGN KEY (id, revision, application_sequence) REFERENCES record_revision (record_id, revision, application_sequence) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX ledger_event_by_subject ON ledger_event (subject_id, application_sequence, event_index);
 
@@ -145,7 +147,8 @@ CREATE TABLE work_item (
 CREATE INDEX work_item_by_state ON work_item (state, id);
 CREATE INDEX work_item_by_project ON work_item (project_id, id);
 
--- Baseline trace: the exact Requirement revisions a Work Item revision traces to.
+-- Baseline trace: the exact Requirement revisions the Work Item's current revision traces to.
+-- An earlier revision's trace is in that revision's bytes.
 CREATE TABLE work_item_requirement (
   work_item_id TEXT REFERENCES work_item (id) DEFERRABLE INITIALLY DEFERRED,
   requirement_id TEXT,
@@ -253,12 +256,14 @@ CREATE TABLE package_annotation (
 CREATE TABLE artifact_blob (
   digest TEXT PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
   size INTEGER NOT NULL CHECK (size = length(bytes)),
-  bytes BLOB NOT NULL
+  bytes BLOB NOT NULL,
+  UNIQUE (digest, size)
 ) STRICT;
 
 -- Immutable Verification Evidence carrying one external artifact reference (schemas.md
 -- "External artifact references"): its content identity and size are indexed here, and
--- inline_digest is set only when the bytes are held in artifact_blob.
+-- inline_digest is set only when the bytes are held in artifact_blob, and then the blob's
+-- size must be artifact_size.
 CREATE TABLE verification_evidence (
   id TEXT PRIMARY KEY CHECK (substr(id, 1, 4) = 'evd_'),
   revision INTEGER NOT NULL,
@@ -267,8 +272,9 @@ CREATE TABLE verification_evidence (
   worker_attempt_id TEXT REFERENCES worker_attempt (id) DEFERRABLE INITIALLY DEFERRED,
   artifact_digest TEXT NOT NULL CHECK (length(artifact_digest) = 64 AND artifact_digest NOT GLOB '*[^0-9a-f]*'),
   artifact_size INTEGER NOT NULL CHECK (artifact_size >= 0),
-  inline_digest TEXT REFERENCES artifact_blob (digest) DEFERRABLE INITIALLY DEFERRED,
+  inline_digest TEXT,
   CHECK (inline_digest IS NULL OR inline_digest = artifact_digest),
+  FOREIGN KEY (inline_digest, artifact_size) REFERENCES artifact_blob (digest, size) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (id, revision) REFERENCES record_revision (record_id, revision) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX verification_evidence_by_item ON verification_evidence (work_item_id);
