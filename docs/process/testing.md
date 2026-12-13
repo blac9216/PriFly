@@ -83,6 +83,8 @@ one change, taking the new digest from `https://go.dev/dl/?mode=json&include=all
 | Vet | `go vet ./...` | Same. |
 | Unit tests | `go test -count=1 -race -v ./...` | Same; uncached; `-race` needs cgo. |
 | Build | `go build ./...` | Same; keeps no binaries (add `-o <dir>/` to keep them). |
+| Migration immutability | `bash scripts/ci/check-migrations-immutable.sh` | Checkout with an `origin` remote serving `main`; Bash, `git`, and the network for one `git fetch` of main's tip (`--base REF` compares against a local ref instead). Fails if a migration under `internal/store/migrations/` in main's tip is edited, removed or renamed in `HEAD` ([ADR-0020](../adr/0020-use-timestamped-forward-only-migrations.md) §5, §12). It reads the commit, not the working tree, so commit before running it. A new migration, including one whose ID is below main's latest, is not its concern. |
+| Migration immutability checker regression tests | `bash scripts/ci/test-check-migrations-immutable.sh` | Bash, `git`; no network. Builds scratch repositories under `${TMPDIR:-/tmp}`. Prints one `ok` line per case and `passed: N, failed: 0`. |
 
 Qualification local proofs, the last steps of the same `go` job, in this order. They use
 fakes, local stand-ins and crafted traces only: no signed-in harness, provider or credential,

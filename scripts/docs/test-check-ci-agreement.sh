@@ -239,7 +239,7 @@ edits = [
     ('        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n',
      '        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n        "%s",\n' % name),
     ('        "Restore Go module cache (keyed by go.sum)": 4,\n',
-     '        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 23,\n' % name),
+     '        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 25,\n' % name),
     ('    GO: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
      '    GO: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
      '        "Check out the PR head commit (not the synthetic merge ref)": {\n' % (name, uses)),
@@ -424,13 +424,13 @@ python3 - "$testing" <<'INNER'
 import sys, pathlib
 path = pathlib.Path(sys.argv[1])
 lines = path.read_text().split("\n")
-row = next(line for line in lines if line.startswith("| Build |"))
+row = next(line for line in lines if line.startswith("| Migration immutability checker regression tests |"))
 lines.remove(row)
 lines.insert(next(i for i, line in enumerate(lines) if line.startswith("| Runner namespace setting |")), row)
 path.write_text("\n".join(lines))
 INNER
-check_case 'a row moved across the table boundary fails' 1 'the qualification local proofs table starts at position 7'
-also_expect 'the moved row names the step the boundary fell on' "runs 'go build'"
+check_case 'a row moved across the table boundary fails' 1 'the qualification local proofs table starts at position 9'
+also_expect 'the moved row names the step the boundary fell on' "runs 'Migration immutability checker regression tests'"
 also_expect 'the moved row names the step the boundary list declares' "but the checker's table boundary list names 'Allow unprivileged user namespaces (hosted runner AppArmor)'"
 
 reset_fixture
@@ -1322,14 +1322,14 @@ reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)'
 sorted_case 'moving the toolchain install changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml declares position 3, but the step runs at position 22"
+check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml declares position 3, but the step runs at position 24"
 also_expect 'the move says what an exempt step loses by moving' 'changes which documented steps it runs before'
 
 reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the go checkout changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml declares position 1, but the step runs at position 22"
+check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml declares position 1, but the step runs at position 24"
 
 reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
