@@ -1,0 +1,30 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:validation_target:1",
+ "description": "Validation Target revision (schemas.md Validation Target/Run; validation.md Terms and Target status): its state (state-machines.md); the capability and intended behavior; the Requirements and intended-use scenarios; the exact integrated version set, which may span repositories; the configuration; target-blocking Findings; the recorded basis when no validation is required; and, once validated, the evidence for this revision.",
+ "type": "object", "additionalProperties": false,
+ "allOf": [
+  {"if": {"properties": {"state": {"const": "NOT_REQUIRED"}}}, "then": {"required": ["basis"]}},
+  {"if": {"properties": {"state": {"const": "VALIDATION_FAILED"}}}, "then": {"properties": {"blockers": {"minItems": 1}}}},
+  {"if": {"properties": {"state": {"const": "VALIDATED"}}}, "then": {"required": ["evidence"]}}
+ ],
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "state", "capability", "intended_behavior", "requirements", "scenarios", "version_set", "configuration", "blockers"],
+ "properties": {
+  "kind": {"const": "validation_target"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^vt_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "state": {"enum": ["NOT_REQUIRED", "PENDING_VALIDATION", "VALIDATION_FAILED", "VALIDATED"]},
+  "capability": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "intended_behavior": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "requirements": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "requirement"}}}},
+  "scenarios": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "version_set": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["repository", "commit", "tree"], "properties": {"repository": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "repository"}}}, "commit": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}, "tree": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}}}},
+  "configuration": {"$ref": "urn:prifly:schema:common:1#/$defs/artifact_ref"},
+  "blockers": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "finding"}}}},
+  "basis": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "evidence": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}}}
+ }
+}
