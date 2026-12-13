@@ -480,6 +480,20 @@ func TestNonCanonicalBytesAreRefused(t *testing.T) {
 			t.Errorf("%s: want ErrNotCanonical, got %v", name, err)
 		}
 	}
+	// Canonical form is checked first: bytes that are also of an unknown kind, or also
+	// refused by their schema, are refused as not canonical.
+	for name, v := range map[string]any{
+		"unknown kind":   patch(t, decode(t, b), "/kind", "zz_unknown", false),
+		"schema-invalid": patch(t, decode(t, b), "/repository_name", nil, true),
+	} {
+		var ind bytes.Buffer
+		if err := json.Indent(&ind, canonical(t, v), "", " "); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ValidateRecord(ind.Bytes()); !errors.Is(err, ErrNotCanonical) {
+			t.Errorf("indented and %s: want ErrNotCanonical, got %v", name, err)
+		}
+	}
 	if err := s.ValidateRecord([]byte("{")); err == nil {
 		t.Error("truncated bytes accepted")
 	}
