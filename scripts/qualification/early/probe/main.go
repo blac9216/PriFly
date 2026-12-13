@@ -652,7 +652,10 @@ func commit(st *runState, a []string) (map[string]any, error) {
 	return map[string]any{"before": before, "after": after, "dbBytes": size}, nil
 }
 
-// syncStep RUN SEQ: sync and wait for the remote, after checking the database is at SEQ.
+// syncStep RUN SEQ: sync and wait for the remote, after checking the database is at SEQ. The replica may be
+// ahead of the local TXID the sync reports, because Litestream writes to the database too (_litestream_seq) and
+// can replicate its own transaction before the sync answers; it may not be behind. The TXID reported is the
+// local one, which holds SEQ, and the restore step reads it back.
 func syncStep(st *runState, a []string) (map[string]any, error) {
 	v, err := counts(a)
 	if err != nil {
@@ -669,8 +672,8 @@ func syncStep(st *runState, a []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if txid == 0 || replicated != txid {
-		return nil, fmt.Errorf("replicated TXID %d is not the local TXID %d", replicated, txid)
+	if txid == 0 || replicated < txid {
+		return nil, fmt.Errorf("replicated TXID %d is behind the local TXID %d", replicated, txid)
 	}
 	return map[string]any{"txid": fmt.Sprintf("%016x", txid), "lineage": st.Lineage}, nil
 }

@@ -375,9 +375,11 @@ func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
 	if _, _, err := generate(filepath.Join(dir3, "q13.db"), 9216, "L"); err != nil {
 		t.Fatal(err)
 	}
+	// Litestream's own transaction can reach the replica before the sync answers: the replica is ahead, and
+	// the step reports the local TXID.
 	fakeLitestream(t, dir3, 0x2a, 0x2b)
-	if _, err := syncStep(&runState{Dir: dir3, Lineage: "L"}, []string{"0"}); err == nil {
-		t.Fatal("a sync whose replica is ahead of the database was accepted")
+	if out, err := syncStep(&runState{Dir: dir3, Lineage: "L"}, []string{"0"}); err != nil || out["txid"] != "000000000000002a" {
+		t.Fatalf("a sync whose replica is ahead of the database: %v %v, want the local TXID", out, err)
 	}
 	// The database ahead of SEQ, with a replica that agrees with it: only the sequence check refuses.
 	st.Pending = &pending{N: 1, Kind: "attempt-result", PayloadSha256: strings.Repeat("b", 64), PayloadBytes: 1}
