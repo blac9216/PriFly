@@ -75,11 +75,11 @@ on:
       codex_version:
         description: Codex CLI version for the derive job
         type: string
-        default: 0.177.0
+        default: 0.177.4
       claude_version:
         description: Claude Code version for the derive job
         type: string
-        default: 2.1.341
+        default: 2.1.346
 concurrency:
   group: live-probe
   cancel-in-progress: false
