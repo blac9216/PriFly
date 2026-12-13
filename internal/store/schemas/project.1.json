@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:project:1",
+ "description": "Project (PRD §28.6): system boundary, owner, allowed Routes, baseline policy, documentation locations, validation environments and standards profiles. Its repository set is the Repository records that name it; each Repository holds its default target branch. A Project is its own subject.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "name", "system_boundary", "owner", "allowed_routes", "baseline_policy", "documentation_locations", "validation_environments", "standards_profiles"],
+ "properties": {
+  "kind": {"const": "project"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^prj_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "name": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "system_boundary": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "owner": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "actor"}}},
+  "allowed_routes": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "route"}}}},
+  "baseline_policy": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "policy"}}},
+  "documentation_locations": {"type": "array", "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["repository", "path"],
+   "properties": {
+    "repository": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "repository"}}},
+    "path": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+   }
+  }},
+  "validation_environments": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "validation_environment"}}}},
+  "standards_profiles": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "rubric_profile"}}}}
+ }
+}

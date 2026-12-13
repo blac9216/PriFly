@@ -1,0 +1,19 @@
+{
+ "valid": [
+  {"kind": "repository", "schema_version": 1, "id": "repo_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000002"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000002"}, "application_sequence": 1}, "project": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "provider": "github", "owner_name": "blac9216", "repository_name": "PriFly", "observed_provider_id": 123456, "default_target_branch": "main", "capabilities": [{"operation": "READ", "evidence": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}}, {"operation": "BRANCH_PUBLICATION", "evidence": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000002", "revision": 1}}, {"operation": "PR_MERGE", "evidence": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000003", "revision": 1}}], "protection_evidence": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000004", "revision": 1}}
+ ],
+ "optional": ["/observed_provider_id", "/protection_evidence"],
+ "zero": [],
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "prj_00000000000000000000000000000001", "at": "/id"},
+  {"name": "project that is not a project", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000007"}, "at": "/project"},
+  {"name": "project with a revision", "set": "/project/revision", "value": 1, "at": "/project"},
+  {"name": "unknown provider", "set": "/provider", "value": "gitlab", "at": "/provider"},
+  {"name": "provider ID zero", "set": "/observed_provider_id", "value": 0, "at": "/observed_provider_id"},
+  {"name": "unknown capability", "set": "/capabilities/0/operation", "value": "ADMIN", "at": "/capabilities/0/operation"},
+  {"name": "capability evidence that is not evidence", "set": "/capabilities/0/evidence", "value": {"kind": "finding", "id": "fnd_00000000000000000000000000000007", "revision": 1}, "at": "/capabilities/0/evidence"},
+  {"name": "same capability entry twice", "set": "/capabilities/1", "value": {"operation": "READ", "evidence": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}}, "at": "/capabilities"},
+  {"name": "protection evidence that is not evidence", "set": "/protection_evidence", "value": {"kind": "review_result", "id": "rvr_00000000000000000000000000000007", "revision": 1}, "at": "/protection_evidence"},
+  {"name": "protection evidence without revision", "delete": "/protection_evidence/revision", "at": "/protection_evidence"}
+ ]
+}

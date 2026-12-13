@@ -1,0 +1,634 @@
+package store
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// A fixture file, testdata/records/<kind>.json, holds positive records and adverse cases for
+// one family. Besides the listed adverse cases, every positive record is swept: each object
+// refuses an unknown property, each property refuses deletion unless "optional" lists it,
+// each string refuses "", each integer refuses 0 unless "zero" lists it, and each value
+// refuses replacement by true. Each value "accepted" lists for a pointer must be accepted
+// there, so every enum value is used. The sweeps read the record, not the schema, so a schema that
+// loses a rule fails them. "*" in a listed path matches any array index.
+//
+// Historical read compatibility is vacuous: these are the first schema versions, so no
+// record was written under an earlier one. The first later version of a family must add a
+// fixture showing that records of the earlier version still validate under the schema
+// they were written under, which it keeps.
+type fixture struct {
+	Valid    []json.RawMessage            `json:"valid"`
+	Optional []string                     `json:"optional"`
+	Zero     []string                     `json:"zero"`
+	Accepted map[string][]json.RawMessage `json:"accepted"`
+	Adverse  []struct {
+		Name   string          `json:"name"`
+		Set    *string         `json:"set"`
+		Delete *string         `json:"delete"`
+		Value  json.RawMessage `json:"value"`
+		At     string          `json:"at"`
+	} `json:"adverse"`
+}
+
+func decode(t *testing.T, b []byte) any {
+	t.Helper()
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var v any
+	if err := d.Decode(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func schemas(t *testing.T) *Schemas {
+	t.Helper()
+	s, err := RecordSchemas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func fixtures(t *testing.T) map[string]fixture {
+	t.Helper()
+	files, err := filepath.Glob("testdata/records/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no fixtures: %v", err)
+	}
+	out := map[string]fixture{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fx fixture
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&fx); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if len(fx.Valid) == 0 {
+			t.Fatalf("%s: no positive record", f)
+		}
+		out[strings.TrimSuffix(filepath.Base(f), ".json")] = fx
+	}
+	return out
+}
+
+func canonical(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := Canonical(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// clone copies a decoded value so a patch does not reach the original.
+func clone(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		m := map[string]any{}
+		for k, x := range t {
+			m[k] = clone(x)
+		}
+		return m
+	case []any:
+		a := make([]any, len(t))
+		for i, x := range t {
+			a[i] = clone(x)
+		}
+		return a
+	}
+	return v
+}
+
+// patch sets (or, with del, deletes) the value at a JSON pointer. Setting an array index
+// one past the end appends.
+func patch(t *testing.T, root any, ptr string, val any, del bool) any {
+	t.Helper()
+	root = clone(root)
+	parts := strings.Split(ptr, "/")[1:]
+	parent := root
+	for _, p := range parts[:len(parts)-1] {
+		switch c := parent.(type) {
+		case map[string]any:
+			parent = c[p]
+		case []any:
+			i, _ := strconv.Atoi(p)
+			parent = c[i]
+		}
+	}
+	last := parts[len(parts)-1]
+	switch c := parent.(type) {
+	case map[string]any:
+		if _, ok := c[last]; !ok && del {
+			t.Fatalf("delete %s: no such property", ptr)
+		}
+		if del {
+			delete(c, last)
+		} else {
+			c[last] = val
+		}
+	case []any:
+		i, err := strconv.Atoi(last)
+		if err != nil || i > len(c) || del {
+			t.Fatalf("patch %s: bad array index", ptr)
+		}
+		if i == len(c) {
+			c = append(c, val)
+			return patch(t, root, strings.Join(append([]string{""}, parts[:len(parts)-1]...), "/"), c, false)
+		}
+		c[i] = val
+	default:
+		t.Fatalf("patch %s: no such container", ptr)
+	}
+	return root
+}
+
+func get(root any, ptr string) any {
+	for _, p := range strings.Split(ptr, "/")[1:] {
+		switch c := root.(type) {
+		case map[string]any:
+			root = c[p]
+		case []any:
+			i, _ := strconv.Atoi(p)
+			root = c[i]
+		}
+	}
+	return root
+}
+
+// node is one value inside a record, by JSON pointer.
+type node struct {
+	ptr  string
+	val  any
+	prop bool // an object property, so deletable
+}
+
+func walk(ptr string, v any, prop bool, out *[]node) {
+	*out = append(*out, node{ptr, v, prop})
+	switch t := v.(type) {
+	case map[string]any:
+		for k, x := range t {
+			walk(ptr+"/"+k, x, true, out)
+		}
+	case []any:
+		for i, x := range t {
+			walk(ptr+"/"+strconv.Itoa(i), x, false, out)
+		}
+	}
+}
+
+var index = regexp.MustCompile(`/[0-9]+(/|$)`)
+
+func listed(ptr string, list []string) bool {
+	g := index.ReplaceAllString(ptr, "/*$1")
+	g = index.ReplaceAllString(g, "/*$1")
+	for _, l := range list {
+		if l == g {
+			return true
+		}
+	}
+	return false
+}
+
+func leaves(e *jsonschema.ValidationError, out *[]string) {
+	if len(e.Causes) == 0 {
+		loc := ""
+		for _, p := range e.InstanceLocation {
+			loc += "/" + p
+		}
+		*out = append(*out, loc)
+	}
+	for _, c := range e.Causes {
+		leaves(c, out)
+	}
+}
+
+// refused checks that the schema refuses v, and only at the pointer at or below it, so the
+// case fails for the reason it names. A reference's kind and ID are checked against each
+// other, so a fault in either is located at the reference.
+func refused(t *testing.T, s *Schemas, name string, v any, at string) {
+	t.Helper()
+	err := s.ValidateRecord(canonical(t, v))
+	var ve *jsonschema.ValidationError
+	if !errors.As(err, &ve) {
+		t.Errorf("%s: want a schema refusal at %q, got %v", name, at, err)
+		return
+	}
+	var locs []string
+	leaves(ve, &locs)
+	for _, l := range locs {
+		if l != at && !strings.HasPrefix(l, at+"/") {
+			t.Errorf("%s: refused at %q, outside %q", name, l, at)
+		}
+	}
+}
+
+func TestEverySchemaHasFixtures(t *testing.T) {
+	s, fx := schemas(t), fixtures(t)
+	var a, b []string
+	for k := range s.byKey {
+		a = append(a, k)
+	}
+	for k := range fx {
+		b = append(b, k+":1")
+	}
+	sort.Strings(a)
+	sort.Strings(b)
+	if strings.Join(a, " ") != strings.Join(b, " ") {
+		t.Fatalf("schemas %v, fixtures %v", a, b)
+	}
+}
+
+func TestPositiveRecordsRoundTrip(t *testing.T) {
+	s, db := schemas(t), layoutDB(t)
+	for kind, fx := range fixtures(t) {
+		for i, raw := range fx.Valid {
+			b := canonical(t, decode(t, raw))
+			if err := s.ValidateRecord(b); err != nil {
+				t.Errorf("%s valid[%d]: %v", kind, i, err)
+				continue
+			}
+			if i == 0 {
+				for ptr, vals := range fx.Accepted {
+					for _, v := range vals {
+						if err := s.ValidateRecord(canonical(t, patch(t, decode(t, raw), ptr, decode(t, v), false))); err != nil {
+							t.Errorf("%s %s = %s: %v", kind, ptr, v, err)
+						}
+					}
+				}
+			}
+			if again := canonical(t, decode(t, b)); !bytes.Equal(again, b) {
+				t.Errorf("%s valid[%d]: re-encoding changed the bytes", kind, i)
+			}
+			sum := sha256.Sum256(b)
+			d := hex.EncodeToString(sum[:])
+			if _, err := db.Exec("INSERT OR IGNORE INTO record_content VALUES (?, ?, 1, ?)", d, kind, b); err != nil {
+				t.Fatal(err)
+			}
+			var back []byte
+			if err := db.QueryRow("SELECT bytes FROM record_content WHERE digest = ?", d).Scan(&back); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(back, b) || s.ValidateRecord(back) != nil {
+				t.Errorf("%s valid[%d]: stored bytes did not read back valid and identical", kind, i)
+			}
+		}
+	}
+}
+
+func TestAdverseRecordsAreRefused(t *testing.T) {
+	s := schemas(t)
+	for kind, fx := range fixtures(t) {
+		base := decode(t, fx.Valid[0])
+		for _, a := range fx.Adverse {
+			switch {
+			case a.Set != nil && a.Delete == nil:
+				refused(t, s, kind+": "+a.Name, patch(t, base, *a.Set, decode(t, a.Value), false), a.At)
+			case a.Delete != nil && a.Set == nil:
+				refused(t, s, kind+": "+a.Name, patch(t, base, *a.Delete, nil, true), a.At)
+			default:
+				t.Fatalf("%s: %s: give set or delete", kind, a.Name)
+			}
+		}
+	}
+}
+
+// provenanceOptional are the provenance fields common.1.json makes optional: an owner's
+// command has no Worker Attempt or Route.
+var provenanceOptional = []string{"/provenance/worker_attempt", "/provenance/route"}
+
+func TestSweptRecordsAreRefused(t *testing.T) {
+	s := schemas(t)
+	for kind, fx := range fixtures(t) {
+		for i, raw := range fx.Valid {
+			rec := decode(t, raw)
+			var nodes []node
+			walk("", rec, false, &nodes)
+			name := func(what, ptr string) string { return kind + " valid[" + strconv.Itoa(i) + "] " + what + " " + ptr }
+			for _, n := range nodes {
+				if n.ptr == "" || n.ptr == "/kind" || n.ptr == "/schema_version" {
+					if m, ok := n.val.(map[string]any); ok {
+						m2 := clone(m).(map[string]any)
+						m2["zz_unknown"] = "x"
+						refused(t, s, name("unknown property in", "/"), m2, "")
+					}
+					continue
+				}
+				parent := n.ptr[:strings.LastIndex(n.ptr, "/")]
+				at := n.ptr
+				if p, _ := get(rec, parent).(map[string]any); p["kind"] != nil && p["id"] != nil {
+					at = parent
+				}
+				if _, ok := n.val.(map[string]any); ok {
+					refused(t, s, name("unknown property in", n.ptr), patch(t, rec, n.ptr+"/zz_unknown", "x", false), n.ptr)
+				}
+				if n.prop && !listed(n.ptr, append(fx.Optional, provenanceOptional...)) {
+					refused(t, s, name("deleting", n.ptr), patch(t, rec, n.ptr, nil, true), parent)
+				}
+				if _, ok := n.val.(string); ok {
+					refused(t, s, name("empty", n.ptr), patch(t, rec, n.ptr, "", false), at)
+				}
+				if _, ok := n.val.(json.Number); ok && !listed(n.ptr, fx.Zero) {
+					refused(t, s, name("zero", n.ptr), patch(t, rec, n.ptr, json.Number("0"), false), at)
+				}
+				refused(t, s, name("true for", n.ptr), patch(t, rec, n.ptr, true, false), at)
+			}
+		}
+		for _, l := range append(fx.Optional, fx.Zero...) {
+			found := false
+			for _, raw := range fx.Valid {
+				var nodes []node
+				walk("", decode(t, raw), false, &nodes)
+				for _, n := range nodes {
+					found = found || listed(n.ptr, []string{l})
+				}
+			}
+			if !found {
+				t.Errorf("%s: listed path %s is in no positive record", kind, l)
+			}
+		}
+	}
+}
+
+// TestRecordIDsAreRefused changes each positive record's own ID. The prefix comes from the
+// record, not the schema.
+func TestRecordIDsAreRefused(t *testing.T) {
+	s := schemas(t)
+	for kind, fx := range fixtures(t) {
+		base := decode(t, fx.Valid[0])
+		id := base.(map[string]any)["id"].(string)
+		p, hex, _ := strings.Cut(id, "_")
+		for name, bad := range map[string]string{
+			"after a letter":  "x" + id,
+			"one digit long":  id + "0",
+			"one digit short": id[:len(id)-1],
+			"upper-case hex":  p + "_" + strings.ToUpper(hex[:31]) + "A",
+			"not hex":         p + "_g" + hex[1:],
+		} {
+			refused(t, s, kind+" id "+name, patch(t, base, "/id", bad, false), "/id")
+		}
+	}
+}
+
+// TestSchemasStandAlone validates against each family's schema directly, past the lookup by
+// kind and schema version, so a schema refuses another kind, version or shape by itself.
+func TestSchemasStandAlone(t *testing.T) {
+	s := schemas(t)
+	for kind, fx := range fixtures(t) {
+		sch := s.byKey[kind+":1"]
+		base := decode(t, fx.Valid[0])
+		other := "project"
+		if kind == other {
+			other = "repository"
+		}
+		for _, c := range []struct {
+			name string
+			v    any
+			at   string
+		}{
+			{"another kind", patch(t, base, "/kind", other, false), "/kind"},
+			{"another version", patch(t, base, "/schema_version", json.Number("2"), false), "/schema_version"},
+			{"no kind", patch(t, base, "/kind", nil, true), ""},
+			{"no version", patch(t, base, "/schema_version", nil, true), ""},
+			{"an array", []any{base}, ""},
+		} {
+			err := sch.Validate(c.v)
+			var ve *jsonschema.ValidationError
+			if !errors.As(err, &ve) {
+				t.Errorf("%s %s: want a refusal, got %v", kind, c.name, err)
+				continue
+			}
+			var locs []string
+			leaves(ve, &locs)
+			for _, l := range locs {
+				if l != c.at && !strings.HasPrefix(l, c.at+"/") {
+					t.Errorf("%s %s: refused at %q, outside %q", kind, c.name, l, c.at)
+				}
+			}
+		}
+	}
+}
+
+func TestUnknownVersionsAreRefused(t *testing.T) {
+	s := schemas(t)
+	for kind, fx := range fixtures(t) {
+		base := decode(t, fx.Valid[0])
+		for _, c := range []struct {
+			ptr string
+			val any
+			del bool
+		}{
+			{"/schema_version", json.Number("2"), false},
+			{"/schema_version", json.Number("0"), false},
+			{"/schema_version", "1", false},
+			{"/schema_version", nil, true},
+			{"/kind", kind + "_v2", false},
+			{"/kind", nil, true},
+		} {
+			err := s.ValidateRecord(canonical(t, patch(t, base, c.ptr, c.val, c.del)))
+			if !errors.Is(err, ErrUnknownSchema) {
+				t.Errorf("%s: %s=%v (delete %v): want ErrUnknownSchema, got %v", kind, c.ptr, c.val, c.del, err)
+			}
+		}
+	}
+}
+
+func TestNonCanonicalBytesAreRefused(t *testing.T) {
+	s := schemas(t)
+	fx := fixtures(t)["repository"]
+	b := canonical(t, decode(t, fx.Valid[0]))
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, b, "", " "); err != nil {
+		t.Fatal(err)
+	}
+	body := string(b[1:])
+	for name, c := range map[string]string{
+		"indented":             indented.String(),
+		"trailing newline":     string(b) + "\n",
+		"leading space":        " " + string(b),
+		"second value":         string(b) + "{}",
+		"keys out of order":    `{"schema_version":1,` + strings.Replace(body, `"schema_version":1,`, "", 1),
+		"duplicate key":        `{"revision":1,` + body,
+		"number with fraction": strings.Replace(string(b), `"revision":1`, `"revision":1.0`, 1),
+		"number with exponent": strings.Replace(string(b), `"revision":1`, `"revision":1e0`, 1),
+		"number past 64 bits":  strings.Replace(string(b), `"revision":1`, `"revision":99999999999999999999`, 1),
+		"escaped character":    strings.Replace(string(b), `"main"`, `"m`+string(rune(92))+`u0061in"`, 1),
+		"invalid UTF-8":        strings.Replace(string(b), `"main"`, "\"ma\xffin\"", 1),
+	} {
+		if c == string(b) {
+			t.Fatalf("%s: case does not change the bytes", name)
+		}
+		if err := s.ValidateRecord([]byte(c)); !errors.Is(err, ErrNotCanonical) {
+			t.Errorf("%s: want ErrNotCanonical, got %v", name, err)
+		}
+	}
+	if err := s.ValidateRecord([]byte("{")); err == nil {
+		t.Error("truncated bytes accepted")
+	}
+}
+
+// TestReferencePrefixesMatchTheLayout pins each reference kind's ID prefix in
+// common.1.json, one prefix per kind, and the tabled kinds to the prefixes the migration
+// ties them to; then checks that a reference's ID must be its kind's prefix, "_" and 32
+// lowercase hex digits.
+func TestReferencePrefixesMatchTheLayout(t *testing.T) {
+	b, err := os.ReadFile("schemas/common.1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var common struct {
+		Defs struct {
+			Typed struct {
+				Properties struct {
+					Kind struct{ Enum []string }
+				}
+				AllOf []struct {
+					If struct {
+						Properties struct{ Kind struct{ Const string } }
+					}
+					Then struct {
+						Properties struct{ ID struct{ Pattern string } }
+					}
+				}
+			}
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(b, &common); err != nil {
+		t.Fatal(err)
+	}
+	typed := common.Defs.Typed
+	prefix, kindOf := map[string]string{}, map[string]string{}
+	for _, r := range typed.AllOf {
+		k, p := r.If.Properties.Kind.Const, strings.TrimSuffix(strings.TrimPrefix(r.Then.Properties.ID.Pattern, "^"), "_")
+		if prefix[k] != "" || kindOf[p] != "" {
+			t.Errorf("kind %q or prefix %q has two rows", k, p)
+		}
+		prefix[k], kindOf[p] = p, k
+	}
+	if len(prefix) != len(typed.Properties.Kind.Enum) {
+		t.Errorf("%d kinds but %d prefix rows", len(typed.Properties.Kind.Enum), len(prefix))
+	}
+	for _, k := range typed.Properties.Kind.Enum {
+		if prefix[k] == "" {
+			t.Errorf("kind %q has no prefix row", k)
+		}
+	}
+	for p, k := range kinds {
+		if prefix[k] != p {
+			t.Errorf("kind %q: schema prefix %q, layout prefix %q", k, prefix[k], p)
+		}
+	}
+	if len(prefix) != len(referenceKinds) {
+		t.Errorf("schema has %d kinds, want %d", len(prefix), len(referenceKinds))
+	}
+	s := schemas(t)
+	base := decode(t, fixtures(t)["requirement"].Valid[0])
+	hex := strings.Repeat("0123456789abcdef", 2)
+	for k, p := range referenceKinds {
+		if prefix[k] != p {
+			t.Errorf("kind %q: schema prefix %q, want %q", k, prefix[k], p)
+		}
+		target := func(id string) any {
+			return patch(t, base, "/edges/0/target", map[string]any{"kind": k, "id": id, "revision": json.Number("1")}, false)
+		}
+		if err := s.ValidateRecord(canonical(t, target(p+"_"+hex))); err != nil {
+			t.Errorf("kind %q: reference refused: %v", k, err)
+		}
+		for name, id := range map[string]string{
+			"after a letter":  "x" + p + "_" + hex,
+			"one digit long":  p + "_" + hex + "0",
+			"one digit short": p + "_" + hex[1:],
+			"upper-case hex":  p + "_" + strings.ToUpper(hex),
+			"not hex":         p + "_g" + hex[1:],
+			"no separator":    p + hex,
+			"a second prefix": p + "_x_" + hex,
+		} {
+			refused(t, s, k+" reference ID "+name, target(id), "/edges/0/target")
+		}
+	}
+}
+
+// referenceKinds is every kind a reference may name, with its ID prefix: the tabled kinds
+// and the kinds referenced before they have a table.
+var referenceKinds = map[string]string{
+	"project": "prj", "repository": "repo", "delivery_baseline": "dbl", "requirement": "req",
+	"work_item": "wi", "work_item_dependency": "dep", "work_item_blocker": "blk", "worker_attempt": "att",
+	"finding": "fnd", "review_result": "rvr", "validation_target": "vt", "package_annotation": "ann",
+	"verification_evidence": "evd", "command_result": "cmd", "ledger_event": "evt", "worker_job": "job",
+	"actor": "act", "route": "rte", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg",
+	"policy": "pol", "rubric_profile": "rbp", "change_request": "chr", "goal": "gol", "constraint": "cst",
+	"validation_environment": "ven",
+}
+
+func TestCompileSchemasRefusesABadSet(t *testing.T) {
+	doc := func(id, extra string) []byte {
+		return []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"` + id + `"` + extra + `}`)
+	}
+	good := doc("urn:prifly:schema:x:1", "")
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, fsys := range map[string]fstest.MapFS{
+		"bad file name":    {"s/x.json": {Data: good}},
+		"version zero":     {"s/x.0.json": {Data: doc("urn:prifly:schema:x:0", "")}},
+		"$id mismatch":     {"s/x.1.json": {Data: doc("urn:prifly:schema:y:1", "")}},
+		"no $schema":       {"s/x.1.json": {Data: []byte(`{"$id":"urn:prifly:schema:x:1"}`)}},
+		"draft 7":          {"s/x.1.json": {Data: []byte(`{"$schema":"http://json-schema.org/draft-07/schema#","$id":"urn:prifly:schema:x:1"}`)}},
+		"not JSON":         {"s/x.1.json": {Data: []byte(`{`)}},
+		"not an object":    {"s/x.1.json": {Data: []byte(`[]`)}},
+		"file $ref":        {"s/x.1.json": {Data: doc("urn:prifly:schema:x:1", `,"$ref":"file://`+filepath.ToSlash(outside)+`"`)}},
+		"symlink":          {"s/x.1.json": {Data: []byte("../t/x.1.json"), Mode: os.ModeSymlink}, "t/x.1.json": {Data: good}},
+		"no such dir":      {},
+		"unresolvable ref": {"s/x.1.json": {Data: doc("urn:prifly:schema:x:1", `,"$ref":"urn:prifly:schema:y:1"`)}},
+	} {
+		if _, err := CompileSchemas(fsys, "s"); err == nil {
+			t.Errorf("%s: compiled", name)
+		}
+	}
+	for name, fsys := range map[string]fstest.MapFS{
+		"one schema":     {"s/x.1.json": {Data: good}},
+		"symlink target": {"s/x.1.json": {Data: good}, "t/x.1.json": {Data: good}},
+		"a reference":    {"s/x.1.json": {Data: doc("urn:prifly:schema:x:1", `,"$ref":"urn:prifly:schema:common:1"`)}, "s/common.1.json": {Data: doc("urn:prifly:schema:common:1", "")}},
+	} {
+		if _, err := CompileSchemas(fsys, "s"); err != nil {
+			t.Errorf("control %s: %v", name, err)
+		}
+	}
+}
+
+func TestCanonicalEncoding(t *testing.T) {
+	got, err := Canonical(decode(t, []byte(` {"b": "<&>", "a": [1, {"d": -2, "c": "é", "e": 0}]}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"a":[1,{"c":"é","d":-2,"e":0}],"b":"<&>"}`; string(got) != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	for _, n := range []string{"-0", "1.0", "1e0", "-1.5", "9223372036854775808"} {
+		if _, err := Canonical(decode(t, []byte(`{"a":[{"b":`+n+`}]}`))); !errors.Is(err, ErrNotCanonical) {
+			t.Errorf("number %s: want ErrNotCanonical, got %v", n, err)
+		}
+	}
+	if _, err := Canonical(map[string]any{"a": 1.0}); !errors.Is(err, ErrNotCanonical) {
+		t.Errorf("float64: want ErrNotCanonical, got %v", err)
+	}
+}

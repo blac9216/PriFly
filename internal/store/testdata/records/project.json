@@ -1,0 +1,32 @@
+{
+ "valid": [
+  {"kind": "project", "schema_version": 1, "id": "prj_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000002"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000002"}, "application_sequence": 1}, "name": "PriFly", "system_boundary": "The Factory service, its CLI and its replica", "owner": {"kind": "actor", "id": "act_00000000000000000000000000000002"}, "allowed_routes": [{"kind": "route", "id": "rte_00000000000000000000000000000001"}, {"kind": "route", "id": "rte_00000000000000000000000000000002"}], "baseline_policy": {"kind": "policy", "id": "pol_00000000000000000000000000000001", "revision": 3}, "documentation_locations": [{"repository": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "path": "docs/"}], "validation_environments": [{"kind": "validation_environment", "id": "ven_00000000000000000000000000000001"}], "standards_profiles": [{"kind": "rubric_profile", "id": "rbp_00000000000000000000000000000001", "revision": 2}]},
+  {"kind": "project", "schema_version": 1, "id": "prj_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "name": "PriFly", "system_boundary": "The Factory service, its CLI and its replica", "owner": {"kind": "actor", "id": "act_00000000000000000000000000000002"}, "allowed_routes": [{"kind": "route", "id": "rte_00000000000000000000000000000001"}, {"kind": "route", "id": "rte_00000000000000000000000000000002"}], "baseline_policy": {"kind": "policy", "id": "pol_00000000000000000000000000000001", "revision": 3}, "documentation_locations": [{"repository": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "path": "docs/"}], "validation_environments": [{"kind": "validation_environment", "id": "ven_00000000000000000000000000000001"}], "standards_profiles": [{"kind": "rubric_profile", "id": "rbp_00000000000000000000000000000001", "revision": 2}]}
+ ],
+ "optional": [],
+ "zero": [],
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "repo_00000000000000000000000000000001", "at": "/id"},
+  {"name": "id with upper-case hex", "set": "/id", "value": "prj_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "at": "/id"},
+  {"name": "id one hex digit short", "set": "/id", "value": "prj_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": "/id"},
+  {"name": "revision zero", "set": "/revision", "value": 0, "at": "/revision"},
+  {"name": "owner that is not an actor", "set": "/owner", "value": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "at": "/owner"},
+  {"name": "owner kind and prefix disagree", "set": "/owner/id", "value": "rte_00000000000000000000000000000001", "at": "/owner"},
+  {"name": "unknown kind in a reference", "set": "/owner/kind", "value": "stranger", "at": "/owner"},
+  {"name": "route that is not a route", "set": "/allowed_routes/1", "value": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "at": "/allowed_routes/1"},
+  {"name": "same route twice", "set": "/allowed_routes/1", "value": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "at": "/allowed_routes"},
+  {"name": "policy without its revision", "set": "/baseline_policy", "value": {"kind": "policy", "id": "pol_00000000000000000000000000000001"}, "at": "/baseline_policy"},
+  {"name": "policy that is not a policy", "set": "/baseline_policy", "value": {"kind": "rubric_profile", "id": "rbp_00000000000000000000000000000007", "revision": 1}, "at": "/baseline_policy"},
+  {"name": "documentation in a non-repository", "set": "/documentation_locations/0/repository", "value": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "at": "/documentation_locations/0/repository"},
+  {"name": "same documentation location twice", "set": "/documentation_locations/1", "value": {"repository": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "path": "docs/"}, "at": "/documentation_locations"},
+  {"name": "environment that is not an environment", "set": "/validation_environments/0", "value": {"kind": "validation_target", "id": "vt_00000000000000000000000000000007"}, "at": "/validation_environments/0"},
+  {"name": "same environment twice", "set": "/validation_environments/1", "value": {"kind": "validation_environment", "id": "ven_00000000000000000000000000000001"}, "at": "/validation_environments"},
+  {"name": "profile that is not a rubric profile", "set": "/standards_profiles/0", "value": {"kind": "policy", "id": "pol_00000000000000000000000000000007", "revision": 1}, "at": "/standards_profiles/0"},
+  {"name": "same profile twice", "set": "/standards_profiles/1", "value": {"kind": "rubric_profile", "id": "rbp_00000000000000000000000000000001", "revision": 2}, "at": "/standards_profiles"},
+  {"name": "provenance attempt that is not an attempt", "set": "/provenance/worker_attempt", "value": {"kind": "worker_job", "id": "job_00000000000000000000000000000001"}, "at": "/provenance/worker_attempt"},
+  {"name": "provenance route that is not a route", "set": "/provenance/route", "value": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "at": "/provenance/route"},
+  {"name": "provenance actor that is not an actor", "set": "/provenance/actor", "value": {"kind": "route", "id": "rte_00000000000000000000000000000007"}, "at": "/provenance/actor"},
+  {"name": "causation that is not a command", "set": "/provenance/causation", "value": {"kind": "ledger_event", "id": "evt_00000000000000000000000000000001"}, "at": "/provenance/causation"},
+  {"name": "application sequence zero", "set": "/provenance/application_sequence", "value": 0, "at": "/provenance/application_sequence"}
+ ]
+}
