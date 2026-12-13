@@ -38,12 +38,55 @@ printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; s="${1/./}"; echo $((c
 chmod +x "$work"/vclock/*
 P="$EARLY/probe.sh"
 log="$work/s3/requests.log"
+# When an accept case fails, the job log is the only evidence that outlives the runner, so print what says why,
+# bounded: the runner's exit and output tails, the trace's cmd count and last line, every entry that did not
+# publish (ev run n kind reason), each probe error with the step it ended and that step's stdout, and the run
+# daemons' and Litestream's log lines from that step's wall-clock window (their tails when no step reported an
+# error), and the stand-in's stderr. The runner's stderr is stamped with UTC wall time as it is read, since the
+# runner's own clock is virtual. The windows hold only on a host whose zone (/etc/localtime) is UTC, as GitHub's
+# runners are: the run daemon logs in TZ=UTC0, but Litestream runs with PATH and HOME alone and logs in the host's
+# zone. Every credential in this test is the fixed stand-in value probe-key / probe-secret.
+stamp() { local l t; while IFS= read -r l || [[ -n $l ]]; do t=$EPOCHREALTIME; TZ=UTC0 printf '%(%Y-%m-%dT%H:%M:%S)T.%s %s\n' "${t%.*}" "${t#*.}" "$l"; done; }
+logs() {  # FROM TO: each run log's lines stamped FROM to TO (UTC, to the millisecond), at most 40 a log; no FROM: last 10
+  local f
+  for f in "$d"/work/run*/serve.log "$d"/work/run*/litestream.log; do
+    [[ -e $f ]] || continue
+    if [[ -z $1 ]]; then echo "--- ${f#"$d/"}, last 10 lines"; tail -n 10 "$f" | cut -c1-400; continue; fi
+    echo "--- ${f#"$d/"}, lines from $1 to $2"
+    awk -v a="$1" -v b="$2" '{k = substr($1, 1, 5) == "time=" ? substr($1, 6, 23) : $1 "T" substr($2, 1, 12); gsub("/", "-", k)}
+      k >= a && k <= b && ++c <= 40 {print substr($0, 1, 400)} END {if (c > 40) print "... " c - 40 " more"}' "$f"
+  done
+}
+report() {  # DIR: the accept group's directory
+  local d="$1" t="$1/work/trace.jsonl" w=0 from to k line
+  echo "--- accept failure report"
+  echo "publication.sh exit: $(cat "$d/rc" 2>/dev/null || echo none)"
+  echo "--- publication.sh stdout, last 10 lines"; tail -n 10 "$d/out" 2>/dev/null | cut -c1-400
+  echo "--- publication.sh stderr, last 10 lines"; tail -n 10 "$d/err" 2>/dev/null | cut -c1-400
+  [[ -e $t ]] && echo "--- trace: $(grep -c '"ev":"cmd"' "$t") cmd lines; last line:" && tail -n 1 "$t" | cut -c1-2000 || echo "--- no trace"
+  echo "--- trace entries not published (ev run n kind reason), first 40"
+  jq -r 'select(has("outcome") and .outcome != "published") | "\(.ev) \(.run) \(.n // "-") \(.kind // "renewal") \(.reason)"' "$t" 2>/dev/null |
+    awk 'NR <= 40 {print} END {if (NR > 40) print "... " NR - 40 " more"}'
+  # Each stderr line that is not a STEP line, with the STEP line before it: the k-th STEP is the k-th probe call,
+  # whose stdout publication.sh keeps as work/probe.k. The first three such errors get their logs' window.
+  while IFS='|' read -r from to k line; do
+    ((++w <= 3)) || { echo "... more probe errors follow in stderr"; break; }
+    echo "--- probe error $w: $line"
+    [[ -z $k ]] || { echo "--- its step's stdout (work/probe.$k), last 3 lines"; tail -n 3 "$d/work/probe.$k" 2>/dev/null | cut -c1-400; }
+    logs "$from" "$to"
+  done < <(awk '{t = substr($1, 1, 23); sub(/^[^ ]* /, "")} /^STEP / {s = t; k++; st = $0; next}
+    {print s "|" t "|" k "|" substr(st, 1, 200) " -> " substr($0, 1, 300)}' "$d/err" 2>/dev/null)
+  ((w)) || logs ""
+  echo "--- standin.err, last 10 lines"; tail -n 10 "$work/standin.err" | cut -c1-400
+  echo "--- end of accept failure report"
+}
 
 if group accept; then
+  before=$fails
   d="$work/accept"; mkdir -p "$d"; echo 1789000000000 >"$d/clock"; echo '{"bytes":0,"requests":0}' >"$d/ledger.json"
   set +e
-  timeout -k 5 1500 env PATH="$work/vclock:$PATH" VCLOCK="$d/clock" bash "$EARLY/publication.sh" --manifest "$HERE/manifest.json" \
-    --probe "$P" --ledger "$d/ledger.json" --work "$d/work" >"$d/out" 2>"$d/err"; echo $? >"$d/rc"
+  timeout -k 5 1500 env TZ=UTC0 PATH="$work/vclock:$PATH" VCLOCK="$d/clock" bash "$EARLY/publication.sh" --manifest "$HERE/manifest.json" \
+    --probe "$P" --ledger "$d/ledger.json" --work "$d/work" 2>&1 >"$d/out" | stamp >"$d/err"; echo "${PIPESTATUS[0]}" >"$d/rc"
   set -e
   t="$d/work/trace.jsonl"
   ok "the runner's trace with the probe is accepted (exit 0)" grep -qx 0 "$d/rc"
@@ -66,6 +109,7 @@ if group accept; then
   ok "every run renewed its grant through a published renewal" jq -se 'map(select(.ev == "grant" and .ticket)) | group_by(.run) | length == 3 and all(.[]; any(.[]; .outcome == "published"))' "$t"
   ok "each run's frontier ends at its last sequence" jq -se 'map(select(.ev == "cmd" or .ticket)) | group_by(.run) | all(map(.casSeq) | max == length)' "$t"
   ok "the ledger file is the prior use plus every charge" jq -se --slurpfile l "$d/ledger.json" '$l[0] == {bytes: (map(.bytes // 0) | add), requests: (map(.requests // 0) | add)}' "$t"
+  ((fails == before)) || report "$d" || :  # || : so set -e and pipefail never end the script inside the report
   "$P" stop
 fi
 
