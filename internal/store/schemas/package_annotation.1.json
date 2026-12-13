@@ -1,0 +1,36 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:package_annotation:1",
+ "description": "Package Annotation revision (PRD 9.9; planning.md Annotation, revision, and release identity; PF-PLN-09): the exact Review Package revision and digest it annotates; its author; where it applies, when that can be named (a record, file path, section, figure or line range); the feedback; and, once a later package answers it, the disposition that package records: addressed with exact change references, a reasoned alternative, an unresolved question, or withdrawn by the owner.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "package", "package_digest", "author", "body"],
+ "properties": {
+  "kind": {"const": "package_annotation"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^ann_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "package": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "review_package"}}},
+  "package_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
+  "author": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "actor"}}},
+  "location": {"type": "object", "additionalProperties": false, "minProperties": 1, "properties": {
+   "record": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"},
+   "path": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+   "section": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+   "figure": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+   "lines": {"type": "object", "additionalProperties": false, "required": ["start", "end"], "properties": {"start": {"type": "integer", "minimum": 1}, "end": {"type": "integer", "minimum": 1}}}}},
+  "body": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "disposition": {"type": "object", "additionalProperties": false, "required": ["outcome", "package", "rationale"],
+   "allOf": [
+    {"if": {"properties": {"outcome": {"const": "ADDRESSED"}}}, "then": {"required": ["changes"]}},
+    {"if": {"properties": {"outcome": {"const": "WITHDRAWN"}}}, "then": {"required": ["withdrawn_by"]}}
+   ],
+   "properties": {
+    "outcome": {"enum": ["ADDRESSED", "ALTERNATIVE", "UNRESOLVED_QUESTION", "WITHDRAWN"]},
+    "package": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "review_package"}}},
+    "rationale": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+    "changes": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+    "withdrawn_by": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "actor"}}}}}
+ }
+}

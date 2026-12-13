@@ -1,0 +1,33 @@
+{
+ "valid": [
+  {"kind": "command_result", "schema_version": 1, "id": "cmd_00000000000000000000000000000003", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "command_type": "finding.record", "command_type_version": 1, "correlation": "q13-cycle-0042", "target": {"kind": "finding", "id": "fnd_00000000000000000000000000000001", "revision": 1}, "request_digest": "7777777777777777777777777777777777777777777777777777777777777777", "disposition": "REJECTED", "rejected": {"reason": "STALE_REVISION", "detail": "Expected revision 1, current revision 2", "next_action": "Refresh the Finding and submit a new command"}},
+  {"kind": "command_result", "schema_version": 1, "id": "cmd_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "command_type": "finding.record", "command_type_version": 1, "correlation": "q13-cycle-0042", "target": {"kind": "finding", "id": "fnd_00000000000000000000000000000001", "revision": 1}, "request_digest": "7777777777777777777777777777777777777777777777777777777777777777", "disposition": "RELEASED", "released": {"changed": [{"kind": "finding", "id": "fnd_00000000000000000000000000000001", "revision": 2}, {"kind": "review_result", "id": "rvr_00000000000000000000000000000001", "revision": 1}]}},
+  {"kind": "command_result", "schema_version": 1, "id": "cmd_00000000000000000000000000000002", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "command_type": "finding.record", "command_type_version": 1, "correlation": "q13-cycle-0042", "target": {"kind": "finding", "id": "fnd_00000000000000000000000000000001", "revision": 1}, "request_digest": "7777777777777777777777777777777777777777777777777777777777777777", "disposition": "OUTCOME_UNRESOLVED", "unresolved": {"reason": "The replica upload's outcome is not yet observed"}}
+ ],
+ "optional": ["/target"],
+ "zero": [],
+ "accepted": {"/command_type": ["planning.annotation.submit", "finding_record"], "/rejected/reason": ["IDEMPOTENCY_CONFLICT", "STALE_REVISION", "INSUFFICIENT_AUTHORITY", "UNSUPPORTED_SCHEMA", "ABSENT_CAPACITY"]},
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "evt_00000000000000000000000000000001", "at": "/id"},
+  {"name": "command type with a capital", "set": "/command_type", "value": "Finding.record", "at": "/command_type"},
+  {"name": "command type with a space", "set": "/command_type", "value": "finding record", "at": "/command_type"},
+  {"name": "command type ending in a dot", "set": "/command_type", "value": "finding.", "at": "/command_type"},
+  {"name": "command type version zero", "set": "/command_type_version", "value": 0, "at": "/command_type_version"},
+  {"name": "target without its revision", "delete": "/target/revision", "at": "/target"},
+  {"name": "request digest that is not SHA-256", "set": "/request_digest", "value": "777777777777777777777777777777777777777777777777777777777777777", "at": "/request_digest"},
+  {"name": "unknown disposition", "set": "/disposition", "value": "FAILED", "at": "/disposition"},
+  {"name": "released without what it changed", "base": 1, "delete": "/released", "at": ""},
+  {"name": "released that changed nothing", "base": 1, "set": "/released/changed", "value": [], "at": "/released/changed"},
+  {"name": "changed record without its revision", "base": 1, "delete": "/released/changed/0/revision", "at": "/released/changed/0"},
+  {"name": "released also rejected", "base": 1, "set": "/rejected", "value": {"reason": "STALE_REVISION", "detail": "Expected revision 1, current revision 2", "next_action": "Refresh the Finding and submit a new command"}, "at": "/rejected"},
+  {"name": "released also unresolved", "base": 1, "set": "/unresolved", "value": {"reason": "The replica upload's outcome is not yet observed"}, "at": "/unresolved"},
+  {"name": "unresolved without a reason", "base": 2, "delete": "/unresolved", "at": ""},
+  {"name": "unresolved also released", "base": 2, "set": "/released", "value": {"changed": [{"kind": "finding", "id": "fnd_00000000000000000000000000000001", "revision": 2}, {"kind": "review_result", "id": "rvr_00000000000000000000000000000001", "revision": 1}]}, "at": "/released"},
+  {"name": "unresolved also rejected", "base": 2, "set": "/rejected", "value": {"reason": "STALE_REVISION", "detail": "Expected revision 1, current revision 2", "next_action": "Refresh the Finding and submit a new command"}, "at": "/rejected"},
+  {"name": "rejected without its reason", "base": 0, "delete": "/rejected", "at": ""},
+  {"name": "rejected also released", "base": 0, "set": "/released", "value": {"changed": [{"kind": "finding", "id": "fnd_00000000000000000000000000000001", "revision": 2}, {"kind": "review_result", "id": "rvr_00000000000000000000000000000001", "revision": 1}]}, "at": "/released"},
+  {"name": "rejected also unresolved", "base": 0, "set": "/unresolved", "value": {"reason": "The replica upload's outcome is not yet observed"}, "at": "/unresolved"},
+  {"name": "untyped rejection", "base": 0, "set": "/rejected/reason", "value": "Something went wrong", "at": "/rejected/reason"},
+  {"name": "provider ambiguity as a rejection", "base": 0, "set": "/rejected/reason", "value": "PROVIDER_AMBIGUITY", "at": "/rejected/reason"}
+ ]
+}

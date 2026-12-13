@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:command_result:1",
+ "description": "Command result (api-contract.md Commands and Command outcome; state-machines.md Command disposition; PF-API-01/02): the command identity is the record ID and its idempotency key; its versioned operation type, correlation, target and expected revision where relevant, and the digest of its request bytes; and its disposition: RELEASED with the records it changed, a final REJECTED with a typed reason and next action, or OUTCOME_UNRESOLVED with why publication is not yet known. The authenticated actor and the application sequence that wrote each revision are the provenance's.",
+ "type": "object", "additionalProperties": false,
+ "allOf": [
+  {"if": {"properties": {"disposition": {"const": "RELEASED"}}}, "then": {"required": ["released"], "properties": {"rejected": false, "unresolved": false}}},
+  {"if": {"properties": {"disposition": {"const": "REJECTED"}}}, "then": {"required": ["rejected"], "properties": {"released": false, "unresolved": false}}},
+  {"if": {"properties": {"disposition": {"const": "OUTCOME_UNRESOLVED"}}}, "then": {"required": ["unresolved"], "properties": {"released": false, "rejected": false}}}
+ ],
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "command_type", "command_type_version", "correlation", "request_digest", "disposition"],
+ "properties": {
+  "kind": {"const": "command_result"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^cmd_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "command_type": {"type": "string", "pattern": "^[a-z]+([._][a-z]+)*$"},
+  "command_type_version": {"type": "integer", "minimum": 1},
+  "correlation": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "target": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"},
+  "request_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
+  "disposition": {"enum": ["OUTCOME_UNRESOLVED", "RELEASED", "REJECTED"]},
+  "released": {"type": "object", "additionalProperties": false, "required": ["changed"], "properties": {"changed": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"}}}},
+  "rejected": {"type": "object", "additionalProperties": false, "required": ["reason", "detail", "next_action"], "properties": {"reason": {"enum": ["IDEMPOTENCY_CONFLICT", "STALE_REVISION", "INSUFFICIENT_AUTHORITY", "UNSUPPORTED_SCHEMA", "ABSENT_CAPACITY"]}, "detail": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "next_action": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+  "unresolved": {"type": "object", "additionalProperties": false, "required": ["reason"], "properties": {"reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}
+ }
+}
