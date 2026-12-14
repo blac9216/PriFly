@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:prifly:schema:command_result:1",
- "description": "Command result (api-contract.md Commands and Command outcome; state-machines.md Command disposition; PF-API-01/02): the command identity is the record ID and its idempotency key; its versioned operation type, correlation, target and expected revision where relevant, and the digest of its request bytes; and its disposition: RELEASED with the records it changed, a final REJECTED with a typed reason and next action, or OUTCOME_UNRESOLVED with why publication is not yet known. The authenticated actor and the application sequence that wrote each revision are the provenance's.",
+ "description": "Command result (api-contract.md Commands and Command outcome; state-machines.md Command disposition; PF-API-01/02): the command identity is the record ID and its idempotency key; its versioned operation type, correlation, the command or Ledger event that caused it where there is one, target and expected revision where relevant, and the digest of its request bytes; and its disposition: RELEASED with the records it changed, a final REJECTED with a typed reason and next action, or OUTCOME_UNRESOLVED with why publication is not yet known. The authenticated actor and the application sequence that wrote each revision are the provenance's.",
  "type": "object", "additionalProperties": false,
  "allOf": [
   {"if": {"properties": {"disposition": {"const": "RELEASED"}}}, "then": {"required": ["released"], "properties": {"rejected": false, "unresolved": false}}},
@@ -19,6 +19,7 @@
   "command_type": {"type": "string", "pattern": "^[a-z]+([._][a-z]+)*$"},
   "command_type_version": {"type": "integer", "minimum": 1},
   "correlation": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "causation": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"enum": ["command_result", "ledger_event"]}}},
   "target": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"},
   "request_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
   "disposition": {"enum": ["OUTCOME_UNRESOLVED", "RELEASED", "REJECTED"]},
