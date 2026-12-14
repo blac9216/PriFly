@@ -16,6 +16,7 @@
   {"name": "validated without evidence", "set": "/state", "value": "VALIDATED", "at": ""},
   {"name": "validated with no evidence", "base": 3, "set": "/evidence", "value": [], "at": "/evidence"},
   {"name": "validated without its evidence", "base": 3, "delete": "/evidence", "at": ""},
+  {"name": "evidence named twice", "base": 3, "set": "/evidence/1", "value": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000003", "revision": 1}, "at": "/evidence"},
   {"name": "no state, with every state's fields", "base": 2, "delete": "/state", "at": ""},
   {"name": "project that is not a Project", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "at": "/project"},
   {"name": "requirement named twice", "set": "/requirements/1", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000001", "revision": 1}, "at": "/requirements"},
