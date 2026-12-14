@@ -61,9 +61,12 @@ func payload(seed int64, n int, kind string, size int) []byte {
 	return stream(fmt.Sprintf("payload|%d|%d|%s", seed, n, kind), size)
 }
 
-// openDB opens path with the P4 settings: WAL, synchronous FULL, foreign keys on.
+// openDB opens path with the P4 settings: WAL, synchronous FULL, foreign keys on. Every transaction begins
+// IMMEDIATE, taking the write lock first: Litestream writes to the database too (_litestream_seq), and a
+// transaction that read first and then needed the write lock while Litestream held it would fail at once with
+// SQLITE_BUSY, because SQLite does not wait on the busy timeout for a reader's upgrade.
 func openDB(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
