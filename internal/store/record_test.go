@@ -19,7 +19,8 @@ import (
 )
 
 // A fixture file, testdata/records/<kind>.json, holds positive records and adverse cases for
-// one family. Besides the listed adverse cases, every positive record is swept: each object
+// one family. An adverse case patches the positive record "base" names, the first by
+// default. Besides the listed adverse cases, every positive record is swept: each object
 // refuses an unknown property, each property refuses deletion unless "optional" lists it,
 // each string refuses "", each integer refuses 0 unless "zero" lists it, and each value
 // refuses replacement by true. Each value "accepted" lists for a pointer must be accepted
@@ -37,6 +38,7 @@ type fixture struct {
 	Accepted map[string][]json.RawMessage `json:"accepted"`
 	Adverse  []struct {
 		Name   string          `json:"name"`
+		Base   int             `json:"base"`
 		Set    *string         `json:"set"`
 		Delete *string         `json:"delete"`
 		Value  json.RawMessage `json:"value"`
@@ -297,8 +299,11 @@ func TestPositiveRecordsRoundTrip(t *testing.T) {
 func TestAdverseRecordsAreRefused(t *testing.T) {
 	s := schemas(t)
 	for kind, fx := range fixtures(t) {
-		base := decode(t, fx.Valid[0])
 		for _, a := range fx.Adverse {
+			if a.Base < 0 || a.Base >= len(fx.Valid) {
+				t.Fatalf("%s: %s: no positive record %d", kind, a.Name, a.Base)
+			}
+			base := decode(t, fx.Valid[a.Base])
 			switch {
 			case a.Set != nil && a.Delete == nil:
 				refused(t, s, kind+": "+a.Name, patch(t, base, *a.Set, decode(t, a.Value), false), a.At)
@@ -589,7 +594,100 @@ var referenceKinds = map[string]string{
 	"verification_evidence": "evd", "command_result": "cmd", "ledger_event": "evt", "worker_job": "job",
 	"actor": "act", "route": "rte", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg",
 	"policy": "pol", "rubric_profile": "rbp", "change_request": "chr", "goal": "gol", "constraint": "cst",
-	"validation_environment": "ven",
+	"validation_environment": "ven", "lane": "lan", "implementation_envelope": "ien", "execution_envelope": "xen",
+	"workspace": "wsp", "workspace_lease": "wsl", "verification_plan": "vpl", "design_baseline": "dsb",
+}
+
+// jobRoles maps each job contract prefix in worker-prompts.md to its role, and roleModule
+// each role to its role contract's name.
+var jobRoles = map[string]string{
+	"scout": "SCOUT", "research": "RESEARCHER", "architect": "ARCHITECT", "planner": "PLANNER",
+	"estimate": "ESTIMATOR", "implement": "IMPLEMENTER", "rebase": "REBASER", "review": "REVIEWER",
+	"validate": "VALIDATOR", "triage": "TRIAGE", "audit": "AUDITOR", "arbitrate": "ARBITER", "curate": "CURATOR",
+}
+
+var roleModule = map[string]string{
+	"SCOUT": "scout", "RESEARCHER": "researcher", "ARCHITECT": "architect", "PLANNER": "planner",
+	"ESTIMATOR": "estimator", "IMPLEMENTER": "implementer", "REBASER": "rebaser", "REVIEWER": "reviewer",
+	"VALIDATOR": "validator", "TRIAGE": "triage", "AUDITOR": "auditor", "ARBITER": "arbiter", "CURATOR": "curator",
+}
+
+// TestEveryJobContractIsAccepted reads every job contract worker-prompts.md names and checks
+// that an attempt of its role accepts it with that role's contract, and that each role
+// refuses another role's job or role contract and a malformed one.
+func TestEveryJobContractIsAccepted(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/reference/worker-prompts.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contracts := regexp.MustCompile("`([a-z]+)[.]([a-z-]+)/v([0-9]+)`").FindAllStringSubmatch(string(doc), -1)
+	s := schemas(t)
+	base := decode(t, fixtures(t)["worker_attempt"].Valid[0])
+	set := func(role, rc, jc string) any {
+		v := patch(t, base, "/role", role, false)
+		v = patch(t, v, "/role_contract", rc, false)
+		return patch(t, v, "/job_contract", jc, false)
+	}
+	jobs, cases, seenRole := 0, 0, map[string]bool{}
+	for _, m := range contracts {
+		if m[1] == "role" {
+			continue
+		}
+		role, ok := jobRoles[m[1]]
+		if !ok {
+			t.Errorf("job contract %s: prefix %q names no role", m[0], m[1])
+			continue
+		}
+		jobs++
+		seenRole[role] = true
+		jc, rc := strings.Trim(m[0], "`"), "role."+roleModule[role]+"/v2"
+		if err := s.ValidateRecord(canonical(t, set(role, rc, jc))); err != nil {
+			t.Errorf("%s as %s: %v", jc, role, err)
+		}
+		other := "IMPLEMENTER"
+		if role == other {
+			other = "REVIEWER"
+		}
+		refused(t, s, jc+" with role "+other, set(other, "role."+roleModule[other]+"/v2", jc), "/job_contract")
+		refused(t, s, jc+" with another role contract", set(role, "role."+roleModule[other]+"/v2", jc), "/role_contract")
+		refused(t, s, jc+" after a letter", set(role, rc, "x"+jc), "/job_contract")
+		refused(t, s, jc+" with trailing text", set(role, rc, jc+"x"), "/job_contract")
+		refused(t, s, "role contract after a letter for "+role, set(role, "x"+rc, jc), "/role_contract")
+		refused(t, s, "role contract with trailing text for "+role, set(role, rc+"x", jc), "/role_contract")
+		for _, bad := range malformedContracts(jc) {
+			refused(t, s, "job contract "+bad, set(role, rc, bad), "/job_contract")
+			cases++
+		}
+		for _, bad := range malformedContracts(rc) {
+			refused(t, s, "role contract "+bad+" for "+role, set(role, bad, jc), "/role_contract")
+			cases++
+		}
+	}
+	if cases != jobs*2*len(malformedContracts("a.b/v1")) {
+		t.Errorf("ran %d malformed-contract cases over %d contracts", cases, jobs)
+	}
+	if jobs < 35 || len(seenRole) != len(jobRoles) {
+		t.Errorf("read %d job contracts over %d roles, want at least 35 over %d", jobs, len(seenRole), len(jobRoles))
+	}
+}
+
+// malformedContracts returns contract c, of the form "<prefix>.<name>/v<N>", broken in each way
+// a role row's pattern refuses: version zero, a leading zero, no version, an underscore or a
+// capital at the start of the name, and an underscore or a capital inside it.
+func malformedContracts(c string) []string {
+	head := c[:strings.LastIndex(c, "/v")]
+	dot := strings.Index(head, ".")
+	prefix, name := head[:dot+1], head[dot+1:]
+	return []string{
+		head + "/v0",
+		head + "/v01",
+		head,
+		head + "/",
+		prefix + "_" + name + c[len(head):],
+		prefix + strings.ToUpper(name[:1]) + name[1:] + c[len(head):],
+		head + "_x" + c[len(head):],
+		head + "X" + c[len(head):],
+	}
 }
 
 func TestCompileSchemasRefusesABadSet(t *testing.T) {

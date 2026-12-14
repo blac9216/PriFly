@@ -1,0 +1,13 @@
+{
+ "valid": [
+  {"kind": "work_item_dependency", "schema_version": 1, "id": "dep_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000002"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000002"}, "application_sequence": 1}, "work_item": {"kind": "work_item", "id": "wi_00000000000000000000000000000003"}, "prerequisite": {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 2}, "condition": "The prerequisite's pull request is integrated"}
+ ],
+ "optional": [],
+ "zero": [],
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "blk_00000000000000000000000000000001", "at": "/id"},
+  {"name": "dependent that is not a Work Item", "set": "/work_item", "value": {"kind": "requirement", "id": "req_00000000000000000000000000000007"}, "at": "/work_item"},
+  {"name": "prerequisite without its revision", "delete": "/prerequisite/revision", "at": "/prerequisite"},
+  {"name": "prerequisite kind and prefix disagree", "set": "/prerequisite/kind", "value": "validation_target", "at": "/prerequisite"}
+ ]
+}
