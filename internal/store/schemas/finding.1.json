@@ -9,8 +9,7 @@
   {"if": {"properties": {"treatment": {"const": "HELD"}}}, "then": {"required": ["hold_reason", "reconsideration"]}},
   {"if": {"properties": {"treatment": {"const": "GROUPED"}}}, "then": {"required": ["batch"]}},
   {"if": {"properties": {"treatment": {"enum": ["RELEASED_TO_PLANNING", "WORK_IN_PROGRESS"]}}}, "then": {"required": ["links"]}},
-  {"if": {"properties": {"treatment": {"const": "RESOLVED"}}}, "then": {"required": ["closure"]}},
-  {"if": {"properties": {"treatment": {"const": "RESOLVED"}}, "not": {"required": ["duplicate_of"]}}, "then": {"properties": {"closure": {"required": ["evidence"]}}}},
+  {"if": {"properties": {"treatment": {"const": "RESOLVED"}}}, "then": {"required": ["closure"], "if": {"not": {"required": ["duplicate_of"]}}, "then": {"properties": {"closure": {"required": ["evidence"]}}}}},
   {"if": {"required": ["duplicate_of"]}, "then": {"properties": {"treatment": {"const": "RESOLVED"}}}}
  ],
  "properties": {
