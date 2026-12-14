@@ -98,14 +98,17 @@ env:
   MF_AUTHORIZATION_REF: https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065
   # q12 on the host (scripts/qualification/early/launcher/): the outer engine's socket, the private HerdR
   # server's socket (host.sh starts it there), the attempt workspaces' root; then the two harness tuples'
-  # exact model and effort (P3), which the manifest records and the launcher passes to each harness.
+  # exact model and effort (P3), which the manifest records and the launcher passes to each harness. Each is
+  # the cheapest model its pinned harness lists, at the lowest effort that model takes: Codex 0.177.4's
+  # bundled catalog calls GPT-6-Luna its efficient model (low..max), Claude Code 2.1.346 knows Haiku 5.5
+  # (low..max).
   MF_ENGINE_SOCKET: /var/run/docker.sock
   HERDR_SOCKET: /home/ubuntu/prifly/launcher/herdr/herdr.sock
   MF_WORKSPACE_ROOT: /home/ubuntu/prifly/ws
-  MF_CODEX_MODEL: gpt-6.2-sol
-  MF_CODEX_EFFORT: high
-  MF_CLAUDE_MODEL: claude-opus-5-5
-  MF_CLAUDE_EFFORT: high
+  MF_CODEX_MODEL: gpt-6-luna
+  MF_CODEX_EFFORT: low
+  MF_CLAUDE_MODEL: claude-haiku-5-5
+  MF_CLAUDE_EFFORT: low
 jobs:
   budget:
     runs-on: ubuntu-latest

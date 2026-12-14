@@ -105,7 +105,7 @@ for h in codex-cli claude-code; do
     "$(jq -r --arg h "$h" '.properties.subscription_tuples.allOf[].contains.properties | select(.harness.const == $h) | .harness_version.const' "$ROOT/schemas/qualification/early-environment.json")"
 done
 r="$(new)"
-CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-opus-5-5 MF_CLAUDE_EFFORT=low bash "$L" launch claude-code 2.1.346 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
+CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-haiku-5-5 MF_CLAUDE_EFFORT=low bash "$L" launch claude-code 2.1.346 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
 if seen "$p" "Run this exact shell command once, then stop and wait: sh /prifly/submit.sh" 30 && seen "$p" "don't ask on" 5 &&
   seen "$p" "Claude Code v2.1.346" 1 && seen "$p" "with low effort" 1 && ! hc pane read "$p" --source recent | grep -qiE 'trust (this|the files)|choose the text style|select login method'; then
@@ -117,7 +117,7 @@ CODEX_AUTH_JSON="$(python3 -c 'import base64, json, time
 b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
 j = b({"alg": "none"}) + "." + b({"exp": int(time.time()) + 3600, "https://api.openai.com/auth": {"chatgpt_account_id": "stand-in"}}) + ".x"
 print(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"id_token": j, "access_token": j, "refresh_token": "stand-in", "account_id": "stand-in"}}))')" \
-  MF_CODEX_MODEL=gpt-6.2-sol MF_CODEX_EFFORT=high bash "$L" launch codex-cli 0.177.4 "$r" "$(ws real-codex)" >"$T/real-codex" 2>&1
+  MF_CODEX_MODEL=gpt-6-luna MF_CODEX_EFFORT=low bash "$L" launch codex-cli 0.177.4 "$r" "$(ws real-codex)" >"$T/real-codex" 2>&1
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"; sleep 15; hc pane read "$p" --source recent >"$T/screen" 2>&1
 if grep -qF "PRIFLY-ATTEMPT $r codex-cli START" "$T/screen" && ! grep -qiE 'sign in with chatgpt|do you trust|update available' "$T/screen"; then
   ok "real Codex starts with the derived argv and reads its auth file: no sign-in, trust or update screen"
