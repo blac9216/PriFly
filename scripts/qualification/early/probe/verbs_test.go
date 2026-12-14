@@ -434,6 +434,13 @@ func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
 			t.Fatalf("a fixture whose first sync reports TXID %d replicated %d: %v, %d PUTs", c[0], c[1], err, len(o.puts))
 		}
 	}
+	// The record is validated before it is written: one the schema refuses (no bucket reference) is never PUT.
+	st, o = objSetup(t)
+	st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq = testLineage, "fac_"+strings.Repeat("1", 32), "", 6830
+	fakeLitestream(t, st.Dir, 1, 1)
+	if _, err := fixtureRemote(st, nil); err == nil || !strings.Contains(err.Error(), "coordination record") || len(o.puts) != 0 {
+		t.Fatalf("a fixture with no bucket reference: %v, %d PUTs", err, len(o.puts))
+	}
 }
 
 func TestFixtureRefusesABucketReferenceNotTheOperators(t *testing.T) {
