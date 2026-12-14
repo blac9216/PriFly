@@ -1,0 +1,18 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:ledger_event:1",
+ "description": "Ledger event, immutable (PRD 21.7; api-contract.md Events): a stable ID; versioned event type; the exact subject revision; and its index within the transaction that published it. The actor, the causing command and the application sequence are the provenance's, so the ordered position is (provenance application sequence, event index), not a wall-clock time.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "event_type", "event_type_version", "subject", "event_index"],
+ "properties": {
+  "kind": {"const": "ledger_event"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^evt_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "event_type": {"type": "string", "pattern": "^[a-z]+([._][a-z]+)*$"},
+  "event_type_version": {"type": "integer", "minimum": 1},
+  "subject": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"},
+  "event_index": {"type": "integer", "minimum": 0}
+ }
+}
