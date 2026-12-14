@@ -323,6 +323,37 @@ func miniDB(t *testing.T, dir string) {
 	}
 }
 
+// put refuses a record its family's schema refuses, and a record that is not canonical JSON.
+func TestWriterRefusesARecordItsSchemaRefuses(t *testing.T) {
+	dir := t.TempDir()
+	miniDB(t, dir)
+	db, _ := openDB(filepath.Join(dir, "q13.db"))
+	defer db.Close()
+	tx, _ := db.Begin()
+	defer tx.Rollback()
+	w, err := newWriter(tx, 9216, nil, randomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.begin("2026-01-01T00:00:00Z")
+	good := map[string]any{"kind": "work_item_dependency", "schema_version": 1, "id": w.newID("dep"), "revision": 1, "provenance": w.provenance(),
+		"work_item": ref("wi_"+testLineage, "work_item"), "prerequisite": rref("wi_"+testLineage, "work_item", 1), "condition": "c"}
+	if err := w.put(good); err != nil {
+		t.Fatalf("a valid record: %v", err)
+	}
+	delete(good, "condition")
+	if err := w.put(good); err == nil {
+		t.Fatal("a record without a required field was accepted")
+	}
+	good["condition"] = 1.5
+	if err := w.put(good); err == nil {
+		t.Fatal("a record with a non-integer number was accepted")
+	}
+	if len(w.queued) != 1 {
+		t.Fatalf("%d records queued, want the valid one", len(w.queued))
+	}
+}
+
 // renewOnce commits a renewal on a mini database: one more application sequence.
 func renewOnce(t *testing.T, dir string) {
 	t.Helper()

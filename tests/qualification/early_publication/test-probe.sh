@@ -189,7 +189,7 @@ EOF
   ok "the gateway refuses an object outside the run prefix" gw GET /q13-bucket/q13-refusals/run6/x
   ok "the gateway refuses a prefix escape by dot segments" gw GET /q13-bucket/q13-refusals/run7/../run6/x
   ok "the gateway refuses another bucket" gw GET /other-bucket/q13-refusals/run7/x
-  ok "the gateway refuses DELETE" gw DELETE /q13-bucket/q13-refusals/run7/frontier.json
+  ok "the gateway refuses DELETE" gw DELETE /q13-bucket/q13-refusals/run7/coordination.json
   ok "the gateway refuses POST (multipart, batch delete)" gw POST "/q13-bucket/q13-refusals/run7/x?uploads"
   ok "the gateway refuses a PUT with a query it does not name" gw PUT "/q13-bucket/q13-refusals/run7/x?partNumber=1"
   ok "the gateway refuses a listing outside the run prefix" gw GET "/q13-bucket?list-type=2&prefix=q13-refusals/"

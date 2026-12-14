@@ -139,6 +139,8 @@ func TestFixtureIsTheP13WorkloadAndReproducible(t *testing.T) {
 		"SELECT count(*) FROM verification_evidence WHERE inline_digest IS NOT NULL": paddingRecords,
 		"SELECT count(*) FROM package_annotation":                                    annotations,
 		"SELECT count(*) FROM worker_attempt WHERE state = 'TERMINATED'":             600,
+		"SELECT count(*) FROM work_item_requirement":                                 500,
+		"SELECT count(*) FROM delivery_baseline_member":                              requirements,
 		"SELECT count(*) FROM project":                                               1,
 		"SELECT count(*) FROM repository":                                            1,
 		"SELECT count(*) FROM pragma_foreign_key_check":                              0,

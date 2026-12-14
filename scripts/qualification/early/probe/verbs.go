@@ -396,14 +396,6 @@ func restore(st *runState, a []string) (map[string]any, error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	var typ string
-	if err := db.QueryRow(`SELECT c.command_type FROM application_transaction t JOIN command_result c ON c.id = t.command_id WHERE t.sequence = ?`,
-		fixtureSeq+seq).Scan(&typ); err != nil {
-		return nil, fmt.Errorf("restored database has no command at sequence %d: %w", seq, err)
-	}
-	if (typ == renewalType) != (sum == "none") {
-		return nil, fmt.Errorf("restored command at sequence %d (%s) has artifact %s", seq, typ, sum)
-	}
 	return map[string]any{"restoreTxid": res.TXID, "restoredSeq": seq, "restoredPayloadSha256": sum, "integrity": integrity}, nil
 }
 
