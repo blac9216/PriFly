@@ -15,7 +15,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/blac9216/PriFly/internal/store"
 )
+
+const testLineage = "0123456789abcdef0123456789abcdef"
 
 func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 	for _, c := range []struct {
@@ -47,114 +51,7 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 	}
 }
 
-func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
-	dir := t.TempDir()
-	if _, _, err := generate(filepath.Join(dir, "q13.db"), 9216, "L"); err != nil {
-		t.Fatal(err)
-	}
-	st := &runState{Run: 1, Dir: dir, Lineage: "L", Seed: 9216}
-	if _, err := commit(st, []string{"1", "1"}); err == nil {
-		t.Fatal("a command committed with no uploaded artifact")
-	}
-	st.Pending = &pending{N: 1, Kind: "package-revision", PayloadSha256: strings.Repeat("a", 64), PayloadBytes: 262144}
-	if _, err := commit(st, []string{"1", "2"}); err == nil {
-		t.Fatal("command 2 committed with command 1's artifact")
-	}
-	if _, err := commit(st, []string{"2", "1"}); err == nil {
-		t.Fatal("sequence 2 committed onto sequence 0")
-	}
-	one, err := commit(st, []string{"1", "1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := commit(st, []string{"1", "1"}); err == nil {
-		t.Fatal("sequence 1 committed twice")
-	}
-	two, err := commit(st, []string{"2", "0"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.Pending = &pending{N: 2, Kind: "attempt-result", PayloadSha256: strings.Repeat("c", 64), PayloadBytes: 1}
-	three, err := commit(st, []string{"3", "2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Commands chain through a renewal: the renewal keeps the token, the next command moves it.
-	if one["after"] == one["before"] || two["before"] != one["after"] || two["after"] != two["before"] ||
-		three["before"] != one["after"] || three["after"] == three["before"] {
-		t.Fatalf("state chain %v -> %v -> %v", one, two, three)
-	}
-	seq, lineage, err := localSeq(filepath.Join(dir, "q13.db"))
-	if err != nil || seq != 3 || lineage != "L" {
-		t.Fatalf("database at %d %q %v", seq, lineage, err)
-	}
-	db, _ := openDB(filepath.Join(dir, "q13.db"))
-	defer db.Close()
-	var rev int64
-	var kinds string
-	_ = db.QueryRow("SELECT revision FROM work_items WHERE id = 1").Scan(&rev)
-	_ = db.QueryRow("SELECT group_concat(kind || ':' || payload_sha256, ',') FROM commands ORDER BY seq").Scan(&kinds)
-	if rev != 1 || kinds != "package-revision:"+strings.Repeat("a", 64)+",renewal:none,attempt-result:"+strings.Repeat("c", 64) {
-		t.Fatalf("revision %d commands %q", rev, kinds)
-	}
-	// A command that would leave the database over the in-run ceiling is refused and rolled back.
-	defer func(c int64) { dbCeilingBytes = c }(dbCeilingBytes)
-	dbCeilingBytes = dbMinBytes
-	if _, err := commit(st, []string{"4", "0"}); err == nil {
-		t.Fatal("a command over the database ceiling committed")
-	}
-	if seq, _, err := localSeq(filepath.Join(dir, "q13.db")); err != nil || seq != 3 {
-		t.Fatalf("after the refused command the database is at %d %v, want 3", seq, err)
-	}
-}
-
-// Litestream writes to the database too (its _litestream_seq table), so a commit can meet another
-// connection's write transaction. A commit takes the write lock before it reads the sequence, and waits for
-// it within the busy timeout: a transaction that read first and then wrote could not wait, and failed at
-// once with SQLITE_BUSY.
-func TestCommitWaitsForAnotherWriter(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "q13.db")
-	if _, _, err := generate(path, 9216, "L"); err != nil {
-		t.Fatal(err)
-	}
-	other, err := openDB(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	if _, err := other.Exec("CREATE TABLE writer (x)"); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := other.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.ExecContext(context.Background(), "INSERT INTO writer VALUES (1)"); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := commit(&runState{Run: 1, Dir: dir, Lineage: "L", Seed: 9216}, []string{"1", "0"})
-		done <- err
-	}()
-	time.Sleep(300 * time.Millisecond)
-	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("a commit beside another writer failed: %v", err)
-	}
-	if seq, _, err := localSeq(path); err != nil || seq != 1 {
-		t.Fatalf("database at %d %v, want 1", seq, err)
-	}
-}
-
-// fakeStore is the gateway as cas sees it: one frontier object with an ETag, and a hook between a GET and
+// fakeStore is the gateway as cas sees it: one coordination record with an ETag, and a hook between a GET and
 // the next PUT.
 type fakeStore struct {
 	mu       sync.Mutex
@@ -195,9 +92,27 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// casState is a run whose fixture ends at application sequence 100.
+func casState(dir string) *runState {
+	return &runState{Dir: dir, Bucket: "b", BucketRef: "bucket:example", Prefix: "p/", Lineage: testLineage, Factory: "fac_" + strings.Repeat("1", 32),
+		FixtureSeq: 100}
+}
+
+func coordinationAt(t *testing.T, st *runState, seq int64, txid string, change func(map[string]any)) []byte {
+	t.Helper()
+	rec := coordinationRecord(st, st.FixtureSeq+seq, txid)
+	if change != nil {
+		change(rec)
+	}
+	b, err := store.Canonical(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func casSetup(t *testing.T, seq int64) (*runState, *fakeStore) {
 	f := &fakeStore{}
-	f.body, _ = json.Marshal(frontier{Seq: seq, Txid: "0000000000000001", Lineage: "L"})
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
@@ -205,10 +120,12 @@ func casSetup(t *testing.T, seq int64) (*runState, *fakeStore) {
 	if err := os.WriteFile(filepath.Join(dir, "port"), []byte(u.Port()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &runState{Dir: dir, Bucket: "b", Prefix: "p/", Lineage: "L"}, f
+	st := casState(dir)
+	f.body = coordinationAt(t, st, seq, "0000000000000001", nil)
+	return st, f
 }
 
-func TestCASMovesTheFrontierOnlyFromItsPredecessor(t *testing.T) {
+func TestCASMovesTheCoordinationRecordOnlyFromItsPredecessor(t *testing.T) {
 	st, f := casSetup(t, 4)
 	out, err := cas(st, []string{"5", "00000000000000aa"})
 	if err != nil || out["casSeq"] != int64(5) || out["casTxid"] != "00000000000000aa" {
@@ -217,15 +134,29 @@ func TestCASMovesTheFrontierOnlyFromItsPredecessor(t *testing.T) {
 	if len(f.ifMatch) != 1 || f.ifMatch[0] != `"v0"` {
 		t.Fatalf("PUT carried If-Match %q, want the ETag it read", f.ifMatch)
 	}
+	if string(f.body) != string(coordinationAt(t, st, 5, "00000000000000aa", nil)) {
+		t.Fatalf("wrote %s", f.body)
+	}
 	for _, c := range [][]string{{"5", "00000000000000ab"}, {"7", "00000000000000ab"}, {"6", "AB"}, {"6", "00000000000000a"}} {
 		if _, err := cas(st, c); err == nil {
 			t.Errorf("cas %v succeeded", c)
 		}
 	}
+	for name, change := range map[string]func(*runState){
+		"another lineage's record":     func(st *runState) { st.Lineage = strings.Repeat("f", 32) },
+		"another Factory's record":     func(st *runState) { st.Factory = "fac_" + strings.Repeat("2", 32) },
+		"a record at another sequence": func(st *runState) { st.FixtureSeq = 99 },
+	} {
+		st, f = casSetup(t, 4)
+		change(st)
+		if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil || len(f.ifMatch) != 0 {
+			t.Errorf("cas onto %s: %v, %d PUTs", name, err, len(f.ifMatch))
+		}
+	}
 	st, f = casSetup(t, 4)
-	st.Lineage = "M"
+	f.body = coordinationAt(t, st, 4, "0000000000000001", func(r map[string]any) { r["generation"] = 1 })
 	if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil || len(f.ifMatch) != 0 {
-		t.Errorf("cas onto another lineage's frontier: %v, %d PUTs", err, len(f.ifMatch))
+		t.Errorf("cas onto a record its schema refuses: %v, %d PUTs", err, len(f.ifMatch))
 	}
 	st, f = casSetup(t, 4)
 	f.afterGet = func(f *fakeStore) { f.version++ } // another writer between the read and the write
@@ -236,14 +167,20 @@ func TestCASMovesTheFrontierOnlyFromItsPredecessor(t *testing.T) {
 		t.Errorf("a lost CAS was retried: %d PUTs", len(f.ifMatch))
 	}
 	st, f = casSetup(t, 4)
-	f.afterPut = func(f *fakeStore) { f.body, _ = json.Marshal(frontier{Seq: 9, Txid: "0000000000000009", Lineage: "L"}) }
+	f.afterPut = func(f *fakeStore) { f.body = coordinationAt(t, st, 9, "0000000000000009", nil) }
 	if out, err := cas(st, []string{"5", "00000000000000aa"}); err != nil || out["casSeq"] != int64(9) || out["casTxid"] != "0000000000000009" {
 		t.Errorf("cas reports %v (%v), not what it read back", out, err)
 	}
-	st, f = casSetup(t, 4)
-	f.afterPut = func(f *fakeStore) { f.body, _ = json.Marshal(frontier{Seq: 5, Txid: "00000000000000aa", Lineage: "M"}) }
-	if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil {
-		t.Error("cas accepted a read-back of another lineage")
+	for name, change := range map[string]func(map[string]any){
+		"another lineage": func(r map[string]any) { r["replica"].(map[string]any)["lineage"] = strings.Repeat("f", 32) },
+		"another Factory": func(r map[string]any) { r["factory"].(map[string]any)["id"] = "fac_" + strings.Repeat("2", 32) },
+		"no schema":       func(r map[string]any) { r["generation"] = 1 },
+	} {
+		st, f = casSetup(t, 4)
+		f.afterPut = func(f *fakeStore) { f.body = coordinationAt(t, st, 5, "00000000000000aa", change) }
+		if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil {
+			t.Errorf("cas accepted a read-back of %s", name)
+		}
 	}
 	st, f = casSetup(t, 4)
 	f.noETag = true // a store that gives no ETag leaves nothing to make the write conditional on
@@ -349,43 +286,93 @@ func fakeLitestream(t *testing.T, dir string, txid, replicated uint64) {
 	t.Cleanup(func() { srv.Close() })
 }
 
-func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
-	dir := t.TempDir()
-	if _, _, err := generate(filepath.Join(dir, "q13.db"), 9216, "L"); err != nil {
+// miniDB is a database with Item L's layout, the provenance table and one command at application sequence 1,
+// for the steps that read the sequence but not the fixture.
+func miniDB(t *testing.T, dir string) {
+	t.Helper()
+	db, err := openDB(filepath.Join(dir, "q13.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	st := &runState{Dir: dir, Lineage: "L"}
-	fakeLitestream(t, dir, 0x2a, 0x2a)
-	out, err := syncStep(st, []string{"0"})
-	if err != nil || out["txid"] != "000000000000002a" || out["lineage"] != "L" {
+	defer db.Close()
+	lin, err := store.Lineage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyDisposable(context.Background(), db, lin, factoryVersion, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(provenanceDDL); err != nil {
+		t.Fatal(err)
+	}
+	tx, _ := db.Begin()
+	defer tx.Rollback()
+	w, err := newWriter(tx, 9216, nil, randomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{w: w, seed: 9216}
+	if err := f.planning(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("INSERT INTO q13_fixture_provenance VALUES (1, 'g', 9216, ?, ?)", testLineage, w.seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// renewOnce commits a renewal on a mini database: one more application sequence.
+func renewOnce(t *testing.T, dir string) {
+	t.Helper()
+	db, _ := openDB(filepath.Join(dir, "q13.db"))
+	defer db.Close()
+	tx, _ := db.Begin()
+	defer tx.Rollback()
+	w, err := newWriter(tx, 9216, nil, randomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.begin(time.Now().UTC().Format(time.RFC3339Nano))
+	if err := w.end(renewalType, "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
+	sync := func(txid, replicated uint64, seq string) (map[string]any, error) {
+		dir := t.TempDir()
+		miniDB(t, dir)
+		fakeLitestream(t, dir, txid, replicated)
+		return syncStep(&runState{Dir: dir, Lineage: testLineage}, []string{seq})
+	}
+	if out, err := sync(0x2a, 0x2a, "0"); err != nil || out["txid"] != "000000000000002a" || out["lineage"] != testLineage {
 		t.Fatalf("sync %v %v", out, err)
 	}
-	if _, err := syncStep(st, []string{"1"}); err == nil {
+	if _, err := sync(0x2a, 0x2a, "1"); err == nil {
 		t.Fatal("sync at a sequence the database is not at")
 	}
-	dir2 := t.TempDir()
-	if _, _, err := generate(filepath.Join(dir2, "q13.db"), 9216, "L"); err != nil {
-		t.Fatal(err)
-	}
-	fakeLitestream(t, dir2, 0x2a, 0x29)
-	if _, err := syncStep(&runState{Dir: dir2, Lineage: "L"}, []string{"0"}); err == nil {
+	if _, err := sync(0x2a, 0x29, "0"); err == nil {
 		t.Fatal("a sync whose replica is behind was accepted")
 	}
-	dir3 := t.TempDir()
-	if _, _, err := generate(filepath.Join(dir3, "q13.db"), 9216, "L"); err != nil {
-		t.Fatal(err)
+	if _, err := sync(0, 0, "0"); err == nil {
+		t.Fatal("a sync that reports TXID 0 was accepted")
 	}
 	// Litestream's own transaction can reach the replica before the sync answers: the replica is ahead, and
 	// the step reports the local TXID.
-	fakeLitestream(t, dir3, 0x2a, 0x2b)
-	if out, err := syncStep(&runState{Dir: dir3, Lineage: "L"}, []string{"0"}); err != nil || out["txid"] != "000000000000002a" {
+	if out, err := sync(0x2a, 0x2b, "0"); err != nil || out["txid"] != "000000000000002a" {
 		t.Fatalf("a sync whose replica is ahead of the database: %v %v, want the local TXID", out, err)
 	}
 	// The database ahead of SEQ, with a replica that agrees with it: only the sequence check refuses.
-	st.Pending = &pending{N: 1, Kind: "attempt-result", PayloadSha256: strings.Repeat("b", 64), PayloadBytes: 1}
-	if _, err := commit(st, []string{"1", "1"}); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	miniDB(t, dir)
+	renewOnce(t, dir)
+	fakeLitestream(t, dir, 0x2a, 0x2a)
+	st := &runState{Dir: dir, Lineage: testLineage}
 	if _, err := syncStep(st, []string{"1"}); err != nil {
 		t.Fatalf("sync at the committed sequence: %v", err)
 	}
@@ -394,65 +381,27 @@ func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
 	}
 }
 
-func TestRestoreReadsTheRestoredDatabase(t *testing.T) {
-	src := t.TempDir()
-	if _, _, err := generate(filepath.Join(src, "q13.db"), 9216, "L"); err != nil {
-		t.Fatal(err)
-	}
-	st := &runState{Dir: src, Lineage: "L", Pending: &pending{N: 1, Kind: "attempt-result", PayloadSha256: strings.Repeat("b", 64), PayloadBytes: 1}}
-	if _, err := commit(st, []string{"1", "1"}); err != nil {
-		t.Fatal(err)
-	}
-	db, _ := openDB(filepath.Join(src, "q13.db"))
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	db.Close()
-	// A stand-in for "litestream restore": copies the database to -o and prints the TXID it was asked for.
-	fake := filepath.Join(src, "litestream")
-	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(src, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	st.Litestream = fake
-	out, err := restore(st, []string{"1", "000000000000000b"})
-	if err != nil || out["restoreTxid"] != "000000000000000b" || out["restoredSeq"] != int64(1) || out["integrity"] != "ok" || out["restoredPayloadSha256"] != strings.Repeat("b", 64) {
-		t.Fatalf("restore %v %v", out, err)
-	}
-	st.Lineage = "M"
-	if out, err := restore(st, []string{"1", "000000000000000b"}); err != nil || out["integrity"] == "ok" {
-		t.Fatalf("a restore of another lineage reads integrity %v (%v)", out["integrity"], err)
-	}
-	if _, err := restore(st, []string{"1", "B"}); err == nil {
-		t.Fatal("a malformed TXID was restored")
-	}
-	if left, _ := filepath.Glob(filepath.Join(src, "restore-*")); len(left) != 0 {
-		t.Fatalf("restored files left behind: %v", left)
-	}
-}
-
-func TestFixtureFrontierIsCreatedOnlyIfAbsent(t *testing.T) {
+func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
 	st, o := objSetup(t)
-	if _, _, err := generate(filepath.Join(st.Dir, "q13.db"), 9216, "L"); err != nil {
-		t.Fatal(err)
-	}
+	st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq, st.Generator = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", 6830, "g"
 	fakeLitestream(t, st.Dir, 1, 1)
 	out, err := fixtureRemote(st, nil)
-	if err != nil || out["lineage"] != "L" || out["litestream"] != litestreamVersion || out["seed"] != int64(9216) {
+	if err != nil || out["lineage"] != testLineage || out["litestream"] != litestreamVersion || out["seed"] != int64(9216) || out["generator"] != "g" {
 		t.Fatalf("fixture %v %v", out, err)
 	}
-	var f frontier
-	if err := json.Unmarshal(o.objects["/b/p/"+frontierKey], &f); err != nil || f != (frontier{Seq: 0, Txid: "0000000000000001", Lineage: "L"}) {
-		t.Fatalf("frontier %+v %v", f, err)
+	if got := o.objects["/b/p/"+coordinationKey]; string(got) != string(coordinationAt(t, st, 0, "0000000000000001", nil)) || o.puts[0] != "/b/p/"+coordinationKey+" *" {
+		t.Fatalf("coordination record %s, puts %v", got, o.puts)
 	}
 	if _, err := fixtureRemote(st, nil); err == nil {
-		t.Fatal("a second fixture replaced an existing frontier")
+		t.Fatal("a second fixture replaced an existing coordination record")
 	}
-	st, o = objSetup(t)
-	if _, _, err := generate(filepath.Join(st.Dir, "q13.db"), 9216, "L"); err != nil {
-		t.Fatal(err)
-	}
-	fakeLitestream(t, st.Dir, 2, 1)
-	if _, err := fixtureRemote(st, nil); err == nil || len(o.puts) != 0 {
-		t.Fatalf("a fixture whose first sync stopped short of the local TXID: %v, %d PUTs", err, len(o.puts))
+	for _, c := range [][2]uint64{{2, 1}, {0, 0}} {
+		st, o = objSetup(t)
+		st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", 6830
+		fakeLitestream(t, st.Dir, c[0], c[1])
+		if _, err := fixtureRemote(st, nil); err == nil || len(o.puts) != 0 {
+			t.Fatalf("a fixture whose first sync reports TXID %d replicated %d: %v, %d PUTs", c[0], c[1], err, len(o.puts))
+		}
 	}
 }
 

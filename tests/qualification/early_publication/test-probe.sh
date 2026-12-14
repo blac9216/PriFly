@@ -3,10 +3,13 @@
 # S3-compatible stand-in that checks SigV4: no R2, no credential, and never a Q13 PASS. Group "accept" runs
 # publication.sh over the fixed procedure with the real probe, the pinned Litestream daemon and the runner's
 # date and sleep on the virtual clock of test-publication.sh, and compares the trace with what the stand-in
-# received. Group "refusals" calls the probe and its gateway directly. Litestream: LITESTREAM names the 0.5.20
+# received. Group "refusals" calls the probe and its gateway directly. Group "fixture" runs the probe package's Go
+# tests without the race detector, the only place the fixture tests run: they generate the 50 MiB P13 fixture
+# several times, which takes minutes under -race, so "go test -race ./..." leaves them out. Litestream: LITESTREAM names the 0.5.20
 # executable, or scripts/live/litestream-install.sh downloads the pinned release archive and checks it against
 # the digest pinned there before extracting it. EARLY may name a scratch copy of
-# scripts/qualification/early (mutant pass), with the repository's go.mod beside it as for the original;
+# scripts/qualification/early (mutant pass), in a tree that also holds the repository's go.mod, go.sum and
+# internal/store where they are beside the original, since probe.sh binds and builds those too;
 # ONLY may list the groups to run. Prints one ok line per case and "N failed".
 # shellcheck disable=SC2016  # jq filters and shim bodies expand later
 set -euo pipefail
@@ -109,6 +112,29 @@ if group accept; then
   ok "every run renewed its grant through a published renewal" jq -se 'map(select(.ev == "grant" and .ticket)) | group_by(.run) | length == 3 and all(.[]; any(.[]; .outcome == "published"))' "$t"
   ok "each run's frontier ends at its last sequence" jq -se 'map(select(.ev == "cmd" or .ticket)) | group_by(.run) | all(map(.casSeq) | max == length)' "$t"
   ok "the ledger file is the prior use plus every charge" jq -se --slurpfile l "$d/ledger.json" '$l[0] == {bytes: (map(.bytes // 0) | add), requests: (map(.requests // 0) | add)}' "$t"
+  # P13: the database stays at or under 64 MiB through each whole run, with the JSON record bytes every command writes.
+  ok "every command left its run's database at or under 64 MiB" jq -se 'map(select(.ev == "cmd")) | length == 450 and all(.[]; .dbBytes >= 50331648 and .dbBytes <= 67108864)' "$t"
+  jq -sr '"measured: initial \(map(select(.ev == "run") | .dbBytes) | max) bytes, largest after a command \(map(select(.ev == "cmd") | .dbBytes) | max) bytes"' "$t"
+  # The coordination record each run leaves on the stand-in (key: the run's prefix and coordination.json, stored
+  # under the key's hex): PRD 23.4's field set, the two fields a qualification run cannot know recorded UNKNOWN
+  # with their reasons, no predecessor, the run's replica, and the run's last published frontier.
+  coordination() {
+    local r p f
+    for r in 1 2 3; do
+      p=$(jq -r --argjson r "$r" 'select(.ev == "run" and .run == $r) | .prefix' "$t")
+      f="$work/s3/objects/$(printf '%s' "${p}coordination.json" | od -An -tx1 | tr -d ' \n')"
+      jq -se --slurpfile c "$f" --argjson r "$r" '
+        (map(select(.run == $r and (.ev == "cmd" or .ticket) and .outcome == "published")) | max_by(.casSeq)) as $last
+        | (map(select(.ev == "run" and .run == $r))[0]) as $run
+        | $c[0] | (keys == ["factory", "generation", "kind", "lifecycle_state", "predecessor", "published_application_sequence", "replica",
+            "restore_position", "schema_version", "unknown"]) and .kind == "coordination_record" and .schema_version == 1
+          and .factory.scope == "QUALIFICATION_RUN" and .generation == "UNKNOWN" and .lifecycle_state == "UNKNOWN"
+          and (.unknown | keys) == ["generation", "lifecycle_state"] and .predecessor == null
+          and .replica.lineage == $run.lineage and .replica.prefix == $run.prefix and .replica.adapter == "litestream 0.5.20"
+          and .restore_position.txid == $last.casTxid and .published_application_sequence == 6830 + $last.casSeq' "$t" >/dev/null || return 1
+    done
+  }
+  ok "each run's coordination record: PRD 23.4's fields, generation and lifecycle UNKNOWN with reasons, its last frontier" coordination
   ((fails == before)) || report "$d" || :  # || : so set -e and pipefail never end the script inside the report
   "$P" stop
 fi
@@ -170,10 +196,27 @@ EOF
   no "none of the refused requests reached the store" grep -qE '(run6|other-bucket|run7/x|^DELETE|^POST)' <(tail -n +"$((before + 1))" "$log")
   "$P" stop
   ok "stop ends the run daemon and its Litestream" test ! -e "$work/run7/port"
-  cp -r "$EARLY" "$work/early" && mkdir -p "$work/tree/scripts/qualification" && mv "$work/early" "$work/tree/scripts/qualification/early" && cp "$EARLY/../../../go."{mod,sum} "$work/tree/"
-  echo '// changed' >>"$work/tree/scripts/qualification/early/probe/main.go"
-  set +e; "$work/tree/scripts/qualification/early/probe.sh" declare >/dev/null 2>&1; rc=$?; set -e
-  ok "probe.sh refuses sources it does not bind (exit 3)" test "$rc" -eq 3
+  # A scratch tree holding exactly what probe.sh binds: a copy runs (control), and an edit to any part refuses.
+  tree() { rm -rf "$work/tree"; mkdir -p "$work/tree/scripts/qualification" "$work/tree/internal"; cp -r "$EARLY" "$work/tree/scripts/qualification/early"
+    cp -r "$EARLY/../../../internal/store" "$work/tree/internal/store"; cp "$EARLY/../../../go."{mod,sum} "$work/tree/"; }
+  declared() { local rc; tree; [[ -z $1 ]] || printf '%s\n' "$2" >>"$work/tree/$1"
+    set +e; "$work/tree/scripts/qualification/early/probe.sh" declare >/dev/null 2>&1; rc=$?; set -e; echo "$rc"; }
+  ok "probe.sh runs an unedited copy of the sources it binds (exit 0)" test "$(declared "")" -eq 0
+  ok "probe.sh refuses an edited probe source (exit 3)" test "$(declared scripts/qualification/early/probe/main.go '// changed')" -eq 3
+  ok "probe.sh refuses an edited migration file (exit 3)" test "$(declared "$(cd "$EARLY/../../.." && ls internal/store/migrations/*.sql | head -n1)" '-- changed')" -eq 3
+  ok "probe.sh refuses an edited record schema (exit 3)" test "$(declared internal/store/schemas/work_item.1.json ' ')" -eq 3
+  ok "probe.sh refuses an edited internal/store source (exit 3)" test "$(declared internal/store/migrate.go '// changed')" -eq 3
+  ok "probe.sh refuses an edited coordination record schema (exit 3)" test "$(declared scripts/qualification/early/probe/coordination/coordination_record.1.json ' ')" -eq 3
+fi
+
+if group fixture; then
+  # The probe package's tests, the fixture tests included, without the race detector: P13 counts and states, the
+  # golden identity and size, the schema digest, the migration ledger row, every record against its schema, commit,
+  # restore and the commit-beside-another-writer case.
+  set +e; (cd "$EARLY/probe" && go test -count=1 -v .) >"$work/gotest" 2>&1; rc=$?; set -e
+  ok "the probe package's tests pass" test "$rc" -eq 0
+  ok "and the fixture tests ran in them" grep -qx -- '--- PASS: TestFixtureIsTheP13WorkloadAndReproducible ([0-9.]*s)' "$work/gotest"
+  ((rc == 0)) || tail -n 40 "$work/gotest"
 fi
 echo "$fails failed"
 ((fails == 0))
