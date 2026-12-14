@@ -193,9 +193,9 @@ func (w *writer) put(rec map[string]any) error {
 	}
 	s := sha256.Sum256(b)
 	w.queued = append(w.queued, queued{rec, b, hex.EncodeToString(s[:])})
-	if k := rec["kind"]; k != "ledger_event" && k != "command_result" {
-		w.written = append(w.written, rref(rec["id"].(string), k.(string), num(rec["revision"])))
-	}
+	// end reads written before it puts the command's Ledger events and its result, so those never name
+	// themselves.
+	w.written = append(w.written, rref(rec["id"].(string), rec["kind"].(string), num(rec["revision"])))
 	return nil
 }
 
