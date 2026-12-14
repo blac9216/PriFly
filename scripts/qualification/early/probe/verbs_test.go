@@ -454,3 +454,25 @@ func TestLitestreamConfig(t *testing.T) {
 		}
 	}
 }
+
+// The generator refuses any database that is not new, including one that already carries Item L's migration and
+// nothing else: the applier would accept that one, so only the generator's own check keeps a fixture from being
+// written over another migration ledger.
+func TestGeneratorRefusesADatabaseThatIsNotNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "q13.db")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lin, err := store.Lineage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyDisposable(context.Background(), db, lin, factoryVersion, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, _, err := generate(path, 9216, testLineage); err == nil || !strings.Contains(err.Error(), "must be new") {
+		t.Fatalf("generating over a migrated database: %v", err)
+	}
+}
