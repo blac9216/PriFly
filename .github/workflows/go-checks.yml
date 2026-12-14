@@ -67,8 +67,10 @@
 #   here that uses the network: scripts/live/litestream-install.sh downloads the Litestream
 #   release archive from GitHub and checks it against the SHA-256 pinned there before
 #   extracting it. Each command
-#   restores the 50 MiB fixture database and checks it, so the proof takes about 12 minutes,
-#   measured locally; timeout-minutes is 45 rather than 25 for it.
+#   restores the 50 MiB fixture database and checks it, and since #415 the proof also builds
+#   that fixture through the record schemas and runs the probe's fixture tests, so it takes
+#   about 21 minutes, measured locally beside a concurrent mutation sweep (no unloaded
+#   measurement was taken); timeout-minutes is 45 rather than 25 for it.
 # - The Q12 launcher proof (#221) runs last: test-launcher.sh runs the real launcher
 #   (scripts/qualification/early/launcher/) on this runner's Docker, a second dockerd it starts
 #   through sudo as Worker Docker, and a HerdR 0.9.5 server, after host.sh builds both real

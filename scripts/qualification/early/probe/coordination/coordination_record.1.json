@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:prifly:schema:coordination_record:1",
+  "description": "The R2 coordination record (PRD 23.2 and 23.4, ADR-0006; schemas.md Publication/recovery): Factory identity, generation, lifecycle state, published application sequence, concrete restore position, replica identity and predecessor frontier. Its object version is the store's ETag, which every conditional update compares, so the body does not repeat it. A value that cannot be known is UNKNOWN, and unknown names exactly those fields with the reason. A Factory identity whose scope is QUALIFICATION_RUN is a per-run qualification identity, not a Factory: it has no generation, lifecycle state or predecessor, so those are UNKNOWN or null.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "schema_version", "factory", "generation", "lifecycle_state", "published_application_sequence", "restore_position", "replica", "predecessor", "unknown"],
+  "properties": {
+    "kind": {"const": "coordination_record"},
+    "schema_version": {"const": 1},
+    "factory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "scope"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^fac_[0-9a-f]{32}$"},
+        "scope": {"enum": ["FACTORY", "QUALIFICATION_RUN"]}
+      }
+    },
+    "generation": {"oneOf": [{"type": "integer", "minimum": 1}, {"const": "UNKNOWN"}]},
+    "lifecycle_state": {"description": "The states the design names (recovery.md: INITIALIZING, ACTIVE); the closed set is not yet specified.", "enum": ["INITIALIZING", "ACTIVE", "UNKNOWN"]},
+    "published_application_sequence": {"type": "integer", "minimum": 1},
+    "restore_position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["txid"],
+      "properties": {"txid": {"description": "The Litestream transaction the replica restores exactly.", "type": "string", "pattern": "^[0-9a-f]{16}$"}}
+    },
+    "replica": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter", "lineage", "bucket_ref", "prefix"],
+      "properties": {
+        "adapter": {"type": "string", "minLength": 1},
+        "lineage": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        "bucket_ref": {"type": "string", "minLength": 1},
+        "prefix": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*/$"}
+      }
+    },
+    "predecessor": {
+      "description": "The predecessor generation's frontier a successor retains while INITIALIZING (recovery.md), or null when no generation preceded this one.",
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["generation", "published_application_sequence", "restore_position"],
+          "properties": {
+            "generation": {"type": "integer", "minimum": 1},
+            "published_application_sequence": {"type": "integer", "minimum": 1},
+            "restore_position": {"$ref": "#/properties/restore_position"}
+          }
+        }
+      ]
+    },
+    "unknown": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generation": {"type": "string", "minLength": 1},
+        "lifecycle_state": {"type": "string", "minLength": 1}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"generation": {"const": "UNKNOWN"}}},
+      "then": {"properties": {"unknown": {"required": ["generation"]}}},
+      "else": {"properties": {"unknown": {"properties": {"generation": false}}}}
+    },
+    {
+      "if": {"properties": {"lifecycle_state": {"const": "UNKNOWN"}}},
+      "then": {"properties": {"unknown": {"required": ["lifecycle_state"]}}},
+      "else": {"properties": {"unknown": {"properties": {"lifecycle_state": false}}}}
+    },
+    {
+      "if": {"properties": {"factory": {"properties": {"scope": {"const": "QUALIFICATION_RUN"}}}}},
+      "then": {"properties": {"generation": {"const": "UNKNOWN"}, "lifecycle_state": {"const": "UNKNOWN"}, "predecessor": {"type": "null"}}}
+    }
+  ]
+}

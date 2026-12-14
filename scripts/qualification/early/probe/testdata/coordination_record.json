@@ -1,0 +1,2059 @@
+{
+ "adverse": [
+  {
+   "name": "generation UNKNOWN with no reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "lifecycle UNKNOWN with no reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "qualification run claims a generation",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": 1,
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "qualification run claims a lifecycle state",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "ACTIVE",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "qualification run names a predecessor",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": {
+     "generation": 1,
+     "published_application_sequence": 1,
+     "restore_position": {
+      "txid": "0000000000000001"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "reason for a field that is known",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run",
+     "restore_position": "x"
+    }
+   }
+  },
+  {
+   "name": "a known generation with a reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 3,
+    "kind": "coordination_record",
+    "lifecycle_state": "ACTIVE",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "x"
+    }
+   }
+  },
+  {
+   "name": "a known lifecycle state with a reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 3,
+    "kind": "coordination_record",
+    "lifecycle_state": "ACTIVE",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "lifecycle_state": "x"
+    }
+   }
+  },
+  {
+   "name": "generation zero",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 0,
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an unnamed lifecycle state",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "RUNNING",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an unknown scope",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "TEST"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a malformed Factory ID",
+   "record": {
+    "factory": {
+     "id": "fac_1",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "sequence zero",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 0,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a TXID of 15 digits",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "00000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an upper-case TXID",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002A"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a lineage of 31 digits",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0000000000000000000000000000000",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a prefix without its slash",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an empty adapter",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an empty bucket reference",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an unknown field",
+   "record": {
+    "extra": 1,
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "another kind",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "frontier",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "schema version 2",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 2,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a predecessor with no restore position",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "published_application_sequence": 6830
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a predecessor with a malformed TXID",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "published_application_sequence": 6830,
+     "restore_position": {
+      "txid": "x"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a predecessor at generation zero",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 0,
+     "published_application_sequence": 6830,
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "no factory",
+   "record": {
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "no generation",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "no lifecycle_state",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "no published_application_sequence",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "no restore_position",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "no replica",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "no predecessor",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "no unknown",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1
+   }
+  },
+  {
+   "name": "replica without adapter",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "replica without lineage",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "replica without bucket_ref",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "replica without prefix",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "factory without id",
+   "record": {
+    "factory": {
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "factory without scope",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "factory is not an object",
+   "record": {
+    "factory": "fac_11111111111111111111111111111111",
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an unknown field in factory",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "name": "x",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a numeric Factory ID",
+   "record": {
+    "factory": {
+     "id": 1,
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a sequence written as a string",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": "6830",
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "restore position is not an object",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": "000000000000002a",
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an unknown field in restore position",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "seq": 1,
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "restore position without txid",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {},
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a numeric TXID",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": 42
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "replica is not an object",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": "q13/run1/",
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an unknown field in replica",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/",
+     "region": "auto"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a numeric adapter",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": 5,
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a numeric lineage",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": 1,
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a numeric bucket reference",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": 1,
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a numeric prefix",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": 1
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an unknown field in the predecessor",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "published_application_sequence": 6830,
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a predecessor with no generation",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "published_application_sequence": 6830,
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a predecessor with no sequence",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a predecessor generation written as a string",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": "3",
+     "published_application_sequence": 6830,
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a predecessor sequence written as a string",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "published_application_sequence": "6830",
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a predecessor at sequence zero",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "published_application_sequence": 0,
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "unknown is not an object",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "published_application_sequence": 6830,
+     "restore_position": {
+      "txid": "000000000000002a"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": "none"
+   }
+  },
+  {
+   "name": "a numeric generation reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": 1,
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "an empty generation reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a numeric lifecycle reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": 1
+    }
+   }
+  },
+  {
+   "name": "an empty lifecycle reason",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": ""
+    }
+   }
+  },
+  {
+   "name": "a TXID with a stray character before its 16 digits",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "x000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a TXID with a stray character after its 16 digits",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002ax"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a predecessor TXID with a stray character after its 16 digits",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "FACTORY"
+    },
+    "generation": 4,
+    "kind": "coordination_record",
+    "lifecycle_state": "INITIALIZING",
+    "predecessor": {
+     "generation": 3,
+     "published_application_sequence": 6830,
+     "restore_position": {
+      "txid": "000000000000002ax"
+     }
+    },
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "q13/run1/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {}
+   }
+  },
+  {
+   "name": "a prefix that starts with a dot segment",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "../p/"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a prefix with an empty segment",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "p//"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  },
+  {
+   "name": "a prefix with a dot-dot segment",
+   "record": {
+    "factory": {
+     "id": "fac_11111111111111111111111111111111",
+     "scope": "QUALIFICATION_RUN"
+    },
+    "generation": "UNKNOWN",
+    "kind": "coordination_record",
+    "lifecycle_state": "UNKNOWN",
+    "predecessor": null,
+    "published_application_sequence": 6830,
+    "replica": {
+     "adapter": "litestream 0.5.20",
+     "bucket_ref": "bucket:example",
+     "lineage": "0123456789abcdef0123456789abcdef",
+     "prefix": "p/../"
+    },
+    "restore_position": {
+     "txid": "000000000000002a"
+    },
+    "schema_version": 1,
+    "unknown": {
+     "generation": "No Factory exists in a qualification run",
+     "lifecycle_state": "No Factory exists in a qualification run"
+    }
+   }
+  }
+ ],
+ "valid": [
+  {
+   "factory": {
+    "id": "fac_11111111111111111111111111111111",
+    "scope": "QUALIFICATION_RUN"
+   },
+   "generation": "UNKNOWN",
+   "kind": "coordination_record",
+   "lifecycle_state": "UNKNOWN",
+   "predecessor": null,
+   "published_application_sequence": 6830,
+   "replica": {
+    "adapter": "litestream 0.5.20",
+    "bucket_ref": "bucket:example",
+    "lineage": "0123456789abcdef0123456789abcdef",
+    "prefix": "q13/run1/"
+   },
+   "restore_position": {
+    "txid": "000000000000002a"
+   },
+   "schema_version": 1,
+   "unknown": {
+    "generation": "No Factory exists in a qualification run",
+    "lifecycle_state": "No Factory exists in a qualification run"
+   }
+  },
+  {
+   "factory": {
+    "id": "fac_11111111111111111111111111111111",
+    "scope": "FACTORY"
+   },
+   "generation": 3,
+   "kind": "coordination_record",
+   "lifecycle_state": "ACTIVE",
+   "predecessor": null,
+   "published_application_sequence": 6830,
+   "replica": {
+    "adapter": "litestream 0.5.20",
+    "bucket_ref": "bucket:example",
+    "lineage": "0123456789abcdef0123456789abcdef",
+    "prefix": "q13/run1/"
+   },
+   "restore_position": {
+    "txid": "000000000000002a"
+   },
+   "schema_version": 1,
+   "unknown": {}
+  },
+  {
+   "factory": {
+    "id": "fac_11111111111111111111111111111111",
+    "scope": "FACTORY"
+   },
+   "generation": 4,
+   "kind": "coordination_record",
+   "lifecycle_state": "INITIALIZING",
+   "predecessor": {
+    "generation": 3,
+    "published_application_sequence": 6830,
+    "restore_position": {
+     "txid": "000000000000002a"
+    }
+   },
+   "published_application_sequence": 6830,
+   "replica": {
+    "adapter": "litestream 0.5.20",
+    "bucket_ref": "bucket:example",
+    "lineage": "0123456789abcdef0123456789abcdef",
+    "prefix": "q13/run1/"
+   },
+   "restore_position": {
+    "txid": "000000000000002a"
+   },
+   "schema_version": 1,
+   "unknown": {}
+  },
+  {
+   "factory": {
+    "id": "fac_11111111111111111111111111111111",
+    "scope": "FACTORY"
+   },
+   "generation": 3,
+   "kind": "coordination_record",
+   "lifecycle_state": "UNKNOWN",
+   "predecessor": null,
+   "published_application_sequence": 6830,
+   "replica": {
+    "adapter": "litestream 0.5.20",
+    "bucket_ref": "bucket:example",
+    "lineage": "0123456789abcdef0123456789abcdef",
+    "prefix": "q13/run1/"
+   },
+   "restore_position": {
+    "txid": "000000000000002a"
+   },
+   "schema_version": 1,
+   "unknown": {
+    "lifecycle_state": "The successor has not reported"
+   }
+  }
+ ]
+}

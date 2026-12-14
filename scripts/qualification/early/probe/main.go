@@ -58,12 +58,11 @@ const (
 	litestreamSHA256 = "0ca229bea9eded73f715375a2785041e4a5d588860a12c44dd5a0901bcfe5e8c"
 	// Plan bounds. Bytes: the payload, plus a whole-database LTX file (a snapshot or compaction Litestream may
 	// write inside any entry) at the 64 MiB database ceiling, plus 1 MiB for LTX framing and the frontier
-	// object. Writes and requests are caps, not measurements: the gateway enforces them, and an entry that
+	// coordination record. Writes and requests are caps, not measurements: the gateway enforces them, and an entry that
 	// needs more fails at the gateway rather than exceeding them. All are within the P12b ticket maxima.
 	planSlackBytes = dbMaxBytes + 1<<20
 	planWrites     = 64
 	planRequests   = 2048
-	frontierKey    = "frontier.json"
 )
 
 func main() {
@@ -166,10 +165,12 @@ func contains(s []string, x string) bool {
 
 // runState is what fixture records in DIR/state.json for the run's later verbs and its daemon.
 type runState struct {
-	Run                                                 int64
-	Dir, Bucket, Prefix, Lineage, Generator, Litestream string
-	Seed                                                int64
-	Pending                                             *pending `json:",omitempty"`
+	Run                                                                     int64
+	Dir, Bucket, BucketRef, Prefix, Lineage, Generator, Litestream, Factory string
+	Seed                                                                    int64
+	// FixtureSeq is the application sequence the fixture ends at; the runner's SEQ n is FixtureSeq + n.
+	FixtureSeq int64
+	Pending    *pending `json:",omitempty"`
 }
 
 // pending is the artifact a command's commit records.
@@ -360,8 +361,12 @@ func prepareFixture(run int64, a []string) (*runState, error) {
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, err
 	}
-	st := &runState{Run: run, Dir: dir, Bucket: bucket, Prefix: prefix, Lineage: hex.EncodeToString(id[:]), Litestream: ls, Seed: seed[0]}
+	st := &runState{Run: run, Dir: dir, Bucket: bucket, BucketRef: bucketRef, Prefix: prefix, Lineage: hex.EncodeToString(id[:]), Litestream: ls,
+		Seed: seed[0], Factory: randomID("fac")}
 	if st.Generator, _, err = generate(filepath.Join(dir, "q13.db"), st.Seed, st.Lineage); err != nil {
+		return nil, err
+	}
+	if _, st.FixtureSeq, _, err = localState(filepath.Join(dir, "q13.db")); err != nil {
 		return nil, err
 	}
 	if err := st.save(); err != nil {
@@ -511,276 +516,4 @@ func litestreamSync(st *runState) (uint64, uint64, error) {
 		return 0, 0, fmt.Errorf("litestream sync: status %d %s %v", resp.StatusCode, r.Error, err)
 	}
 	return r.TXID, r.ReplicatedTXID, nil
-}
-
-type frontier struct {
-	Seq     int64  `json:"seq"`
-	Txid    string `json:"txid"`
-	Lineage string `json:"lineage"`
-}
-
-// fixtureRemote replicates the new database (Litestream's first sync) and creates the frontier object at
-// sequence 0, only if none exists.
-func fixtureRemote(st *runState, _ []string) (map[string]any, error) {
-	txid, replicated, err := litestreamSync(st)
-	if err != nil {
-		return nil, err
-	}
-	if txid == 0 || replicated < txid {
-		return nil, fmt.Errorf("initial sync replicated TXID %d of %d", replicated, txid)
-	}
-	o, err := st.objects()
-	if err != nil {
-		return nil, err
-	}
-	f, _ := json.Marshal(frontier{Seq: 0, Txid: fmt.Sprintf("%016x", txid), Lineage: st.Lineage})
-	if code, err := o.put(frontierKey, f, map[string]string{"If-None-Match": "*", "Content-Type": "application/json"}); err != nil || code != http.StatusOK {
-		return nil, fmt.Errorf("frontier create: status %d %v", code, err)
-	}
-	size, err := fileSize(st)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"generator": st.Generator, "seed": st.Seed, "litestream": litestreamVersion, "dbBytes": size, "lineage": st.Lineage}, nil
-}
-
-func fileSize(st *runState) (int64, error) {
-	db, err := openDB(filepath.Join(st.Dir, "q13.db"))
-	if err != nil {
-		return 0, err
-	}
-	defer db.Close()
-	return dbSize(db)
-}
-
-// artifact RUN N KIND PAYLOAD_BYTES: upload command n's content-addressed payload, never over an existing
-// object, and read it back.
-func artifact(st *runState, a []string) (map[string]any, error) {
-	v, err := counts([]string{a[0], a[2]})
-	if err != nil {
-		return nil, err
-	}
-	n, kind, size := v[0], a[1], v[1]
-	if n < 1 || !contains(validKinds, kind) || size < 1 || size > maxObject {
-		return nil, fmt.Errorf("artifact n %d kind %q of %d bytes is outside the contract", n, kind, size)
-	}
-	body := payload(st.Seed, int(n), kind, int(size))
-	s := sha256.Sum256(body)
-	sum := hex.EncodeToString(s[:])
-	o, err := st.objects()
-	if err != nil {
-		return nil, err
-	}
-	if code, err := o.put("artifacts/"+sum, body, map[string]string{"If-None-Match": "*"}); err != nil || code != http.StatusOK {
-		return nil, fmt.Errorf("artifact upload: status %d %v", code, err)
-	}
-	back, _, err := o.get("artifacts/" + sum)
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(back, body) {
-		return nil, errors.New("artifact read-back differs from the upload")
-	}
-	st.Pending = &pending{N: n, Kind: kind, PayloadSha256: sum, PayloadBytes: size}
-	if err := st.save(); err != nil {
-		return nil, err
-	}
-	return map[string]any{"payloadSha256": sum, "payloadBytes": size}, nil
-}
-
-// commit RUN SEQ N: apply command n (0: a renewal) as sequence SEQ, one transaction after SEQ-1: its domain
-// change, its commands row, a Ledger event and the application sequence together.
-func commit(st *runState, a []string) (map[string]any, error) {
-	v, err := counts(a)
-	if err != nil {
-		return nil, err
-	}
-	seq, n := v[0], v[1]
-	kind, sum, size := "renewal", "none", int64(0)
-	if n > 0 {
-		if st.Pending == nil || st.Pending.N != n {
-			return nil, fmt.Errorf("command %d has no uploaded artifact", n)
-		}
-		kind, sum, size = st.Pending.Kind, st.Pending.PayloadSha256, st.Pending.PayloadBytes
-	}
-	db, err := openDB(filepath.Join(st.Dir, "q13.db"))
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	var cur int64
-	var before string
-	if err := tx.QueryRow("SELECT seq, state FROM application_sequence WHERE id = 1").Scan(&cur, &before); err != nil {
-		return nil, err
-	}
-	if cur != seq-1 {
-		return nil, fmt.Errorf("database is at sequence %d, not %d", cur, seq-1)
-	}
-	// The state token chains commands: each command's before is the previous command's after, which is
-	// the chain the evaluator reads. A renewal advances the sequence and commits its own row, and leaves
-	// the token where the last command left it.
-	after := before
-	if n > 0 {
-		h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|%s|%s", before, seq, n, kind, sum)))
-		after = hex.EncodeToString(h[:])
-	}
-	q, qa := kindChange(kind, int(n))
-	stmts := [][]any{{q}, {"INSERT INTO commands VALUES (?, ?, ?, ?, ?, ?, ?)", seq, n, kind, sum, size, before, after},
-		{"INSERT INTO ledger(item, kind, body) VALUES (?, ?, ?)", (max(n, 1)-1)%500 + 1, "command-" + kind, after},
-		{"UPDATE application_sequence SET seq = ?, state = ? WHERE id = 1", seq, after}}
-	stmts[0] = append(stmts[0], qa...)
-	for _, s := range stmts {
-		if _, err := tx.Exec(s[0].(string), s[1:]...); err != nil {
-			return nil, err
-		}
-	}
-	size, err = dbSize(tx)
-	if err != nil {
-		return nil, err
-	}
-	if size > dbCeilingBytes {
-		return nil, fmt.Errorf("database would grow to %d bytes, over %d", size, dbCeilingBytes)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return map[string]any{"before": before, "after": after, "dbBytes": size}, nil
-}
-
-// syncStep RUN SEQ: sync and wait for the remote, after checking the database is at SEQ. The replica may be
-// ahead of the local TXID the sync reports, because Litestream writes to the database too (_litestream_seq) and
-// can replicate its own transaction before the sync answers; it may not be behind. The TXID reported is the
-// local one, which holds SEQ, and the restore step reads it back.
-func syncStep(st *runState, a []string) (map[string]any, error) {
-	v, err := counts(a)
-	if err != nil {
-		return nil, err
-	}
-	seq, _, err := localSeq(filepath.Join(st.Dir, "q13.db"))
-	if err != nil {
-		return nil, err
-	}
-	if seq != v[0] {
-		return nil, fmt.Errorf("database is at sequence %d, not %d", seq, v[0])
-	}
-	txid, replicated, err := litestreamSync(st)
-	if err != nil {
-		return nil, err
-	}
-	if txid == 0 || replicated < txid {
-		return nil, fmt.Errorf("replicated TXID %d is behind the local TXID %d", replicated, txid)
-	}
-	return map[string]any{"txid": fmt.Sprintf("%016x", txid), "lineage": st.Lineage}, nil
-}
-
-func localSeq(path string) (seq int64, lineage string, err error) {
-	db, err := openDB(path)
-	if err != nil {
-		return 0, "", err
-	}
-	defer db.Close()
-	if err := db.QueryRow("SELECT seq FROM application_sequence WHERE id = 1").Scan(&seq); err != nil {
-		return 0, "", err
-	}
-	err = db.QueryRow("SELECT value FROM meta WHERE key = 'lineage'").Scan(&lineage)
-	return seq, lineage, err
-}
-
-var txidShape = regexp.MustCompile(`^[0-9a-f]{16}$`)
-
-// restore RUN SEQ TXID: restore exactly TXID from the remote into a new file and read it: integrity, the
-// application sequence, and the payload hash the command at that sequence recorded.
-func restore(st *runState, a []string) (map[string]any, error) {
-	v, err := counts(a[:1])
-	if err != nil {
-		return nil, err
-	}
-	if !txidShape.MatchString(a[1]) {
-		return nil, fmt.Errorf("TXID %q is not 16 lowercase hex digits", a[1])
-	}
-	out := filepath.Join(st.Dir, fmt.Sprintf("restore-%d.db", v[0]))
-	defer func() {
-		for _, s := range []string{"", "-wal", "-shm"} {
-			_ = os.Remove(out + s)
-		}
-	}()
-	cmd := exec.Command(st.Litestream, "restore", "-config", filepath.Join(st.Dir, "litestream.yml"), "-txid", a[1], "-o", out, "-json", filepath.Join(st.Dir, "q13.db"))
-	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + st.Dir}, st.Dir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("litestream restore: %v: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	var res struct {
-		TXID string `json:"txid"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
-		return nil, fmt.Errorf("litestream restore output: %v", err)
-	}
-	db, err := openDB(out)
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	integrity := ""
-	if err := db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil {
-		return nil, err
-	}
-	var seq int64
-	var lineage, sum string
-	if err := db.QueryRow("SELECT seq FROM application_sequence WHERE id = 1").Scan(&seq); err != nil {
-		return nil, err
-	}
-	if err := db.QueryRow("SELECT value FROM meta WHERE key = 'lineage'").Scan(&lineage); err != nil {
-		return nil, err
-	}
-	if integrity == "ok" && lineage != st.Lineage {
-		integrity = "lineage " + lineage
-	}
-	if err := db.QueryRow("SELECT payload_sha256 FROM commands WHERE seq = ?", seq).Scan(&sum); err != nil {
-		return nil, fmt.Errorf("restored database has no command at sequence %d: %w", seq, err)
-	}
-	return map[string]any{"restoreTxid": res.TXID, "restoredSeq": seq, "restoredPayloadSha256": sum, "integrity": integrity}, nil
-}
-
-// cas RUN SEQ TXID: move the frontier object from SEQ-1 to (SEQ, TXID) with If-Match on the ETag it read,
-// then read it back. A lost race or any other answer fails the step; nothing retries.
-func cas(st *runState, a []string) (map[string]any, error) {
-	v, err := counts(a[:1])
-	if err != nil {
-		return nil, err
-	}
-	if !txidShape.MatchString(a[1]) {
-		return nil, fmt.Errorf("TXID %q is not 16 lowercase hex digits", a[1])
-	}
-	o, err := st.objects()
-	if err != nil {
-		return nil, err
-	}
-	body, etag, err := o.get(frontierKey)
-	if err != nil {
-		return nil, err
-	}
-	var cur frontier
-	if err := json.Unmarshal(body, &cur); err != nil || cur.Seq != v[0]-1 || cur.Lineage != st.Lineage || etag == "" {
-		return nil, fmt.Errorf("frontier is %s (ETag %q), not sequence %d of this lineage", body, etag, v[0]-1)
-	}
-	next, _ := json.Marshal(frontier{Seq: v[0], Txid: a[1], Lineage: st.Lineage})
-	if code, err := o.put(frontierKey, next, map[string]string{"If-Match": etag, "Content-Type": "application/json"}); err != nil || code != http.StatusOK {
-		return nil, fmt.Errorf("frontier CAS: status %d %v", code, err)
-	}
-	body, _, err = o.get(frontierKey)
-	if err != nil {
-		return nil, err
-	}
-	var got frontier
-	if err := json.Unmarshal(body, &got); err != nil || got.Lineage != st.Lineage {
-		return nil, fmt.Errorf("frontier read-back %s", body)
-	}
-	return map[string]any{"casSeq": got.Seq, "casTxid": got.Txid}, nil
 }

@@ -77,7 +77,7 @@ func TestGatewayScope(t *testing.T) {
 		ok                  bool
 	}{
 		{"GET", "/b/p/run1-x/0000/a.ltx", "p/run1-x/0000/a.ltx", true},
-		{"PUT", "/b/p/run1-x/frontier.json?x-id=PutObject", "p/run1-x/frontier.json", true},
+		{"PUT", "/b/p/run1-x/coordination.json?x-id=PutObject", "p/run1-x/coordination.json", true},
 		{"HEAD", "/b/p/run1-x/a?x-id=HeadObject", "p/run1-x/a", true},
 		{"GET", "/b?list-type=2&prefix=p/run1-x/0000/&start-after=p/run1-x/0000/1", "", true},
 		{"GET", "/b/?list-type=2&prefix=p/run1-x/&continuation-token=t&max-keys=5", "", true},
