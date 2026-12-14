@@ -27,7 +27,7 @@ func canonicalOf(t *testing.T, raw json.RawMessage) []byte {
 }
 
 // The coordination record's schema fixtures: each valid record is accepted, and each adverse one is refused by
-// the schema (not for its encoding).
+// the schema (not for its encoding, and not only by the Go decoding after it).
 func TestCoordinationRecordFixtures(t *testing.T) {
 	raw, err := os.ReadFile("testdata/coordination_record.json")
 	if err != nil {
@@ -51,8 +51,14 @@ func TestCoordinationRecordFixtures(t *testing.T) {
 			t.Errorf("valid %d refused: %v", i, err)
 		}
 	}
+	s, err := coordinationSchemas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The schema itself must refuse each adverse record: decodeCoordination's struct decoding would also refuse
+	// a field of the wrong JSON type, which would leave the schema's own type rules unpinned.
 	for _, a := range fx.Adverse {
-		_, err := decodeCoordination(canonicalOf(t, a.Record))
+		err := s.ValidateRecord(canonicalOf(t, a.Record))
 		if err == nil || errors.Is(err, store.ErrNotCanonical) {
 			t.Errorf("adverse %q: %v", a.Name, err)
 		}
