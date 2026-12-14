@@ -43,8 +43,8 @@ func TestCoordinationRecordFixtures(t *testing.T) {
 	if err := json.Unmarshal(raw, &fx); err != nil {
 		t.Fatal(err)
 	}
-	if len(fx.Valid) != 4 || len(fx.Adverse) != 39 {
-		t.Fatalf("%d valid and %d adverse fixtures, want 4 and 39", len(fx.Valid), len(fx.Adverse))
+	if len(fx.Valid) != 4 || len(fx.Adverse) != 64 {
+		t.Fatalf("%d valid and %d adverse fixtures, want 4 and 64", len(fx.Valid), len(fx.Adverse))
 	}
 	for i, v := range fx.Valid {
 		if _, err := decodeCoordination(canonicalOf(t, v)); err != nil {
