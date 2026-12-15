@@ -78,12 +78,23 @@ for s in in_progress queued waiting pending unknown action_required neutral; do
 done
 runs '[{"name": "live-probe q12 4h #221 extra", "budget": "success"}]'
 budget "a counted run whose name does not parse refuses" q12 2 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
+runs '[{"name": "live-probe q12 4h", "budget": "success"}]'
+budget "a counted name without its issue (run-name before #427) counts at its hours" q12 2 0 "earlier admitted this month: 1 budget job(s), 4 instance-hour(s), worst case USD 1.6128"
+runs '[{"name": "live-probe q12 4h #", "budget": "success"}]'
+budget "a counted name with an empty issue refuses" q12 2 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
+runs '[{"name": "live-probe q12 4h ", "budget": "success"}]'
+budget "a counted name with a trailing space refuses" q12 2 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
 runs '[{"name": "something else", "budget": "failure"}]'
 budget "an uncounted run's name is not read" q12 2 0 "ADMITTED"
 runs '{"name": "live-probe q12 4h #221", "budget": "success"}'
 budget "a runs file that is not an array" q12 2 20 "REFUSED: the runs file is not an array of {name, budget} strings"
 runs '[{"name": "live-probe q12 4h #221"}]'
 budget "a job without its budget state" q12 2 20 "REFUSED: the runs file is not an array of {name, budget} strings"
+
+# --- live-probe.yml: the run-name budget.sh reads (#427) ---
+# Unquoted, YAML cuts the run-name at " #" and the run is named without its issue, so the line must be single quoted.
+same "live-probe.yml: run-name is the single-quoted 'live-probe PROBE Hh #ISSUE'" \
+  "run-name: 'live-probe \${{ inputs.probe }} \${{ inputs.hours }}h #\${{ inputs.issue }}'" "$(grep '^run-name:' "$WF")"
 
 # --- budget-runs.sh: which budget job attempts count against this month, through a gh shim ---
 # The shim answers the two Actions API lists from $GH_DB as the API does: the runs list honours created>=DATE

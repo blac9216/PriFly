@@ -8,7 +8,9 @@
 # counts against this calendar month (started in it, or not completed), the current attempt left out. STATE
 # is the job's conclusion once it completed, otherwise its status. A job counts as passed unless its conclusion is failure, cancelled, skipped
 # or timed_out, so a job still queued or running counts too. A counted job's hours come from its run name,
-# which live-probe.yml writes as "live-probe PROBE Hh #ISSUE"; a counted name of any other shape refuses.
+# which live-probe.yml writes as "live-probe PROBE Hh #ISSUE"; a counted name of any other shape refuses. A
+# name without " #ISSUE" is read too: live-probe.yml's run-name was unquoted until #427, so YAML cut it at
+# " #", and runs dispatched before then are named "live-probe PROBE Hh". The hours, all the sum reads, are kept.
 # Each counted job is charged at the hours its run name declares, and this dispatch at its own hours, times
 # the rate, whatever the run's conclusion. The rate and the cap are kept in ten-thousandths of a US dollar so
 # the sums are exact. Changing the rate is a profile change (P1a).
@@ -47,7 +49,7 @@ counted="$(jq -r '
 prior=0 jobs=0
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue
-  [[ "$name" =~ ^live-probe\ (rehearsal|q12-derive|q12|q13)\ (0|[1-9][0-9]{0,2})h\ \#[1-9][0-9]{0,8}$ ]] ||
+  [[ "$name" =~ ^live-probe\ (rehearsal|q12-derive|q12|q13)\ (0|[1-9][0-9]{0,2})h(\ \#[1-9][0-9]{0,8})?$ ]] ||
     refuse "a counted run's name does not read as live-probe PROBE Hh #ISSUE"
   prior=$((prior + BASH_REMATCH[2])) jobs=$((jobs + 1))
 done <<<"$counted"
