@@ -91,6 +91,11 @@ budget "a runs file that is not an array" q12 2 20 "REFUSED: the runs file is no
 runs '[{"name": "live-probe q12 4h #221"}]'
 budget "a job without its budget state" q12 2 20 "REFUSED: the runs file is not an array of {name, budget} strings"
 
+# --- live-probe.yml: the run-name budget.sh reads (#427) ---
+# Unquoted, YAML cuts the run-name at " #" and the run is named without its issue, so the line must be single quoted.
+same "live-probe.yml: run-name is the single-quoted 'live-probe PROBE Hh #ISSUE'" \
+  "run-name: 'live-probe \${{ inputs.probe }} \${{ inputs.hours }}h #\${{ inputs.issue }}'" "$(grep '^run-name:' "$WF")"
+
 # --- budget-runs.sh: which budget job attempts count against this month, through a gh shim ---
 # The shim answers the two Actions API lists from $GH_DB as the API does: the runs list honours created>=DATE
 # and pages by 100; the jobs list gives every attempt's jobs with filter=all and only the latest attempt's
@@ -530,11 +535,6 @@ same "run-live: every ssh call is ssh \"\${S[@]}\" \"ubuntu@\$ip\" and nothing m
   "$(grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE '(^|[^-[:alnum:]_/."])ssh( +[^ ]+){0,2}' | sed -E 's/^.*ssh +//' | sort | uniq -c | sed -E 's/^ +//')"
 same "run-live: keys, then pin, then the first ssh call" "keys pin ssh" \
   "$(grep -noE 'ssh-pin\.sh" (keys|pin)|ssh "\$\{S\[@\]\}"' "$LIVE/run-live.sh" | sort -t: -k1,1n | awk -F'[: "]+' '{print ($2 ~ /ssh-pin/) ? $3 : "ssh"}' | uniq | paste -sd' ' | cut -d' ' -f1-3)"
-
-# --- live-probe.yml: the run-name budget.sh reads (#427) ---
-# Unquoted, YAML cuts the run-name at " #" and the run is named without its issue, so the line must be single quoted.
-same "live-probe.yml: run-name is the single-quoted 'live-probe PROBE Hh #ISSUE'" \
-  "run-name: 'live-probe \${{ inputs.probe }} \${{ inputs.hours }}h #\${{ inputs.issue }}'" "$(grep '^run-name:' "$WF")"
 
 # --- live-probe.yml: only run and teardown can mint an OIDC token; the rehearsal runs in its own job (#395) ---
 # Per job (or "(workflow)" above jobs:), the lines that grant id-token or write-all, and the job each script runs in.
