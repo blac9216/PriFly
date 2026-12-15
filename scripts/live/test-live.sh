@@ -78,6 +78,12 @@ for s in in_progress queued waiting pending unknown action_required neutral; do
 done
 runs '[{"name": "live-probe q12 4h #221 extra", "budget": "success"}]'
 budget "a counted run whose name does not parse refuses" q12 2 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
+runs '[{"name": "live-probe q12 4h", "budget": "success"}]'
+budget "a counted name without its issue (run-name before #427) counts at its hours" q12 2 0 "earlier admitted this month: 1 budget job(s), 4 instance-hour(s), worst case USD 1.6128"
+runs '[{"name": "live-probe q12 4h #", "budget": "success"}]'
+budget "a counted name with an empty issue refuses" q12 2 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
+runs '[{"name": "live-probe q12 4h ", "budget": "success"}]'
+budget "a counted name with a trailing space refuses" q12 2 20 "REFUSED: a counted run's name does not read as live-probe PROBE Hh #ISSUE"
 runs '[{"name": "something else", "budget": "failure"}]'
 budget "an uncounted run's name is not read" q12 2 0 "ADMITTED"
 runs '{"name": "live-probe q12 4h #221", "budget": "success"}'
@@ -524,6 +530,11 @@ same "run-live: every ssh call is ssh \"\${S[@]}\" \"ubuntu@\$ip\" and nothing m
   "$(grep -v '^ *#' "$LIVE/run-live.sh" | grep -oE '(^|[^-[:alnum:]_/."])ssh( +[^ ]+){0,2}' | sed -E 's/^.*ssh +//' | sort | uniq -c | sed -E 's/^ +//')"
 same "run-live: keys, then pin, then the first ssh call" "keys pin ssh" \
   "$(grep -noE 'ssh-pin\.sh" (keys|pin)|ssh "\$\{S\[@\]\}"' "$LIVE/run-live.sh" | sort -t: -k1,1n | awk -F'[: "]+' '{print ($2 ~ /ssh-pin/) ? $3 : "ssh"}' | uniq | paste -sd' ' | cut -d' ' -f1-3)"
+
+# --- live-probe.yml: the run-name budget.sh reads (#427) ---
+# Unquoted, YAML cuts the run-name at " #" and the run is named without its issue, so the line must be single quoted.
+same "live-probe.yml: run-name is the single-quoted 'live-probe PROBE Hh #ISSUE'" \
+  "run-name: 'live-probe \${{ inputs.probe }} \${{ inputs.hours }}h #\${{ inputs.issue }}'" "$(grep '^run-name:' "$WF")"
 
 # --- live-probe.yml: only run and teardown can mint an OIDC token; the rehearsal runs in its own job (#395) ---
 # Per job (or "(workflow)" above jobs:), the lines that grant id-token or write-all, and the job each script runs in.

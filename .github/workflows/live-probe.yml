@@ -50,7 +50,8 @@
 #   by digest in scripts/live/litestream-install.sh, and Go by go-checks.yml's own pin, which
 #   scripts/live/go-toolchain.sh reads.
 name: live-probe
-run-name: live-probe ${{ inputs.probe }} ${{ inputs.hours }}h #${{ inputs.issue }}
+# run-name is quoted: unquoted, YAML reads " #" as the start of a comment and the name loses its issue (#427).
+run-name: 'live-probe ${{ inputs.probe }} ${{ inputs.hours }}h #${{ inputs.issue }}'
 on:
   workflow_dispatch:
     inputs:
