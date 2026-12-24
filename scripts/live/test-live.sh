@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local proof for scripts/live/: the budget check, the budget runs list (through a gh shim), both ledgers, the
-# harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder, the SSH host-key
+# harness-time bound, the reaper's selection, the encrypted bundle and its two keys, the manifest builder, the SSH host-key
 # pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
@@ -314,20 +314,31 @@ same "reap: exactly the aged, unreadably tagged and stopped hosts, and every ing
   "$rc $(paste -sd'|' "$work/out")"
 
 # --- bundle.sh ---
-age-keygen -o "$work/key.txt" 2>/dev/null; R="$(age-keygen -y "$work/key.txt")"
+# Two recipients, each with its own throwaway key (#431), and a third key that is neither's.
+for k in key key2 key3; do age-keygen -o "$work/$k.txt" 2>/dev/null; done
+R="$(age-keygen -y "$work/key.txt")" R2="$(age-keygen -y "$work/key2.txt")"
 mkdir -p "$work/b"; echo "canary-7f3a" >"$work/b/canary.txt"; echo "results" >"$work/b/run.txt"
-set +e; PROBE_CANARY=canary-7f3a bash "$LIVE/bundle.sh" --dir "$work/b" --recipient "$R" --out "$work/b.age" --absent-env PROBE_CANARY >"$work/out" 2>&1; rc=$?; set -e
-check "bundle: prints only the ciphertext digest" 0 "$rc" "bundle sha256: $(sha256sum "$work/b.age" | cut -d' ' -f1)" "$work/out"
-same "bundle: one line of output" 1 "$(wc -l <"$work/out")"
+B() {  # name, want exit, want line, out name, then the arguments after --out FILE's place: recipients, then the rest
+  set +e; PROBE_CANARY=canary-7f3a HDR=age-encryption.org/v1 bash "$LIVE/bundle.sh" --dir "$work/b" "${@:5:$RC}" --out "$work/$4" "${@:5+$RC}" >"$work/out" 2>&1; rc=$?; set -e
+  check "bundle: $1" "$2" "$rc" "$3" "$work/out"
+}
+opened() { age -d -i "$work/$1.txt" "$work/b.age" 2>/dev/null | tar -xOf - ./canary.txt 2>/dev/null || echo "does not open"; }
+two=(--recipient "$R" --recipient "$R2") RC=4
+B "two recipients" 0 "" b.age "${two[@]}" --absent-env PROBE_CANARY
+same "bundle: prints only the ciphertext digest" "bundle sha256: $(sha256sum "$work/b.age" | cut -d' ' -f1)" "$(cat "$work/out")"
 same "bundle: the canary is not in the ciphertext" absent "$(grep -aqF canary-7f3a "$work/b.age" && echo present || echo absent)"
-same "bundle: the canary is in the decrypted bundle" canary-7f3a "$(age -d -i "$work/key.txt" "$work/b.age" | tar -xOf - ./canary.txt)"
-set +e; HDR=age-encryption.org/v1 bash "$LIVE/bundle.sh" --dir "$work/b" --recipient "$R" --out "$work/c.age" --absent-env HDR >"$work/out" 2>&1; rc=$?; set -e
-check "bundle: a value found in the ciphertext refuses" 20 "$rc" "REFUSED: bundle: HDR's value appears in the ciphertext" "$work/out"
+same "bundle: the first recipient's key alone opens it" canary-7f3a "$(opened key)"
+same "bundle: the second recipient's key alone opens it" canary-7f3a "$(opened key2)"
+same "bundle: another key does not" "does not open" "$(opened key3)"
+B "a value found in the ciphertext refuses" 20 "REFUSED: bundle: HDR's value appears in the ciphertext" c.age "${two[@]}" --absent-env HDR
 same "bundle: and removes the file" absent "$([[ -e "$work/c.age" ]] && echo present || echo absent)"
-set +e; bash "$LIVE/bundle.sh" --dir "$work/b" --recipient "$R" --out "$work/d.age" --absent-env UNSET_CANARY_VAR >"$work/out" 2>&1; rc=$?; set -e
-check "bundle: an unset canary refuses" 20 "$rc" "REFUSED: bundle: UNSET_CANARY_VAR is unset or empty" "$work/out"
-set +e; bash "$LIVE/bundle.sh" --dir "$work/b" --recipient "${R}x" --out "$work/e.age" >"$work/out" 2>&1; rc=$?; set -e
-check "bundle: a malformed recipient refuses" 20 "$rc" "REFUSED: bundle: the recipient is not an age1 X25519 recipient" "$work/out"
+B "an unset canary refuses" 20 "REFUSED: bundle: UNSET_CANARY_VAR is unset or empty" d.age "${two[@]}" --absent-env UNSET_CANARY_VAR
+B "a malformed first recipient refuses" 20 "REFUSED: bundle: a recipient is not an age1 X25519 recipient" e.age --recipient "${R}x" --recipient "$R2"
+B "a malformed second recipient refuses" 20 "REFUSED: bundle: a recipient is not an age1 X25519 recipient" e.age --recipient "$R" --recipient "${R2}x"
+B "an empty second recipient refuses" 20 "REFUSED: bundle: a recipient is not an age1 X25519 recipient" e.age --recipient "$R" --recipient ""
+B "the same recipient twice refuses" 20 "REFUSED: bundle: the two recipients are the same" e.age --recipient "$R" --recipient "$R"
+RC=2 B "one recipient is a usage error" 2 "" e.age --recipient "$R"
+same "bundle: and none of the refused recipients wrote a file" absent "$([[ -e "$work/e.age" ]] && echo present || echo absent)"
 
 # --- manifest.sh ---
 mf=(MF_HOST_RESERVATION_REF=p1a:i-0abc:run-9 MF_HOST_REF=aws-ec2:i-0abc MF_ENGINE_SOCKET=/run/docker.sock
@@ -404,6 +415,14 @@ RL "a budget pass of an earlier attempt" "REFUSED: budget admitted attempt '1', 
 RL "no budget pass handed on" "REFUSED: budget admitted attempt '', not this attempt 2; re-run all jobs" \
   LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2
 RL "the same attempt passes that check" "REFUSED: AWS_REGION is not set" LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=2
+# The job log's last line names the step a non-zero exit came from (#431): before any step, in a step that fails,
+# and, after a failed host run, the host step and not the ledger step that follows it.
+same "run-live: a refusal before the first step ends the log with it" "ended at step: checks before the first step (exit 20)" "$(tail -n1 "$work/out")"
+RL "a step that fails is named last, with its exit" "ended at step: mint R2 keys (host prefix, ledger prefix) (exit 20)" LIVE_PROBE=scripts/live/budget.sh \
+  GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=2 AWS_REGION=r AWS_ROLE_ARN=a PROBE_AMI_PARAMETER=p PROBE_SECURITY_GROUP=g INSTANCE_TYPE=t STEP_DEADLINE_MS=10000
+same "run-live: and that line is the last" "ended at step: mint R2 keys (host prefix, ledger prefix) (exit 20)" "$(tail -n1 "$work/out")"
+same "run-live: a host run's exit is the host step's" 'STEP="run on the host"  # the exit is host-run.sh'"'"'s, not the ledger step'"'"'s|exit "$rc"' \
+  "$(tail -n2 "$LIVE/run-live.sh" | paste -sd'|')"
 
 # --- the q13 arm on the host (#400): the Litestream pin, the probe's environment, and host-run.sh's calls ---
 # litestream-install.sh through a curl shim that serves a stand-in archive: the pinned digest refuses it with
@@ -592,6 +611,18 @@ same "live-probe.yml: the rehearse job names the live-probe environment and cont
   "environment: live-probe|permissions:|contents: read" \
   "$(awk '/^  rehearse:/ {j = 1; next} /^  [A-Za-z0-9_-]+:/ {j = 0} !j {next}
     /^    permissions:/ {p = 1; print; next} p && /^      / {print; next} {p = 0} /^    environment:/' "$WF" | sed 's/^ *//' | paste -sd'|')"
+
+# --- live-probe.yml: both results bundles go to the owner's key and the project's (#431) ---
+# In each job, the one bundle.sh call with its environment as written; the project's recipient is pinned once, in
+# the workflow's own env:, and age encrypts to it (a mistyped character fails its checksum).
+for j in rehearse run; do
+  same "live-probe.yml: the $j job encrypts to both recipients" \
+    'RESULTS_AGE_RECIPIENT: ${{ vars.RESULTS_AGE_RECIPIENT }}|bash scripts/live/bundle.sh --dir "$RUNNER_TEMP/bundle" --recipient "$RESULTS_AGE_RECIPIENT" \|--recipient "$PROJECT_AGE_RECIPIENT" --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"' \
+    "$(awk -v j="  $j:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [^ ]/ {in_j = 0} in_j && /_AGE_RECIPIENT|bundle\.sh/' "$WF" | sed 's/^ *//' | paste -sd'|')"
+done
+pinned="$(sed -n 's/^  PROJECT_AGE_RECIPIENT: //p' "$WF")"
+same "live-probe.yml: PROJECT_AGE_RECIPIENT is set once" 1 "$(grep -cE '^[^#]*PROJECT_AGE_RECIPIENT[^A-Za-z0-9_]*:' "$WF")"
+same "live-probe.yml: and is a recipient age encrypts to" 0 "$(set +e; age -r "$pinned" -o /dev/null </dev/null >/dev/null 2>&1; echo $?)"
 
 # --- the three lines of probe-host deletion (#401) ---
 # The host terminates itself at its run's hours (run-live.sh's launch, with ssh-pin.sh's shutdown line above);
