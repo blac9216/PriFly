@@ -9,9 +9,10 @@
 # its results back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
 # Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
 # Environment: from live-probe.yml (pinned settings, the live-probe environment's variables and secrets).
-# Only the step names and exits reach stdout (the job log); every command's output goes to DIR/run-live.out,
-# which is bundled and encrypted. Exit: host-run.sh's exit; 20 refused before any host existed; any other
-# non-zero exit once a host may exist (teardown removes it).
+# Only the step names and exits reach stdout (the job log), and on a non-zero exit a last line that names the
+# step it came from; every command's output goes to DIR/run-live.out, which is bundled and encrypted.
+# Exit: host-run.sh's exit; 20 refused before any host existed; any other non-zero exit once a host may exist
+# (teardown removes it).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -21,7 +22,9 @@ PROBE="$2" HOURS="$4" ISSUE="$6" WORK="$8" OUT="${10}" RUN="$GITHUB_RUN_ID"
 refuse() { echo "REFUSED: $*" >&3; echo "REFUSED: $*"; exit 20; }
 mkdir -p "$WORK" "$OUT" "$WORK/store"; chmod 700 "$WORK"
 exec 3>&1 >"$OUT/run-live.out" 2>&1
-step() { echo "$1" >&3; echo "== $1"; }
+STEP="checks before the first step"
+step() { STEP="$1"; echo "$1" >&3; echo "== $1"; }
+trap 'rc=$?; ((rc == 0)) || echo "ended at step: $STEP (exit $rc)" >&3' EXIT
 
 case "$PROBE" in
   q12) EXE="${LIVE_LAUNCHER:-}" what="launcher (#221)" ;;
@@ -150,4 +153,5 @@ else
   echo "publication.sh did not exit normally: the full envelope charge stands until an owner-approved inventory (P12b)"
 fi
 cp "$store"/*.json "$OUT/" 2>/dev/null || true
+STEP="run on the host"  # the exit is host-run.sh's, not the ledger step's
 exit "$rc"

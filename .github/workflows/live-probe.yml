@@ -25,7 +25,8 @@
 #   (probe-reaper.yml) are the other two lines.
 # - Public log: the rehearse and run jobs' scripts print step names, exit codes, refusal reasons and the ciphertext's
 #   SHA-256 only. Runner, launcher and probe output, traces and (in a rehearsal) the derive record go into one age-encrypted
-#   bundle (scripts/live/bundle.sh). derive's own record holds public tool versions, digests, help text,
+#   bundle (scripts/live/bundle.sh), which either of two keys opens: the owner's (RESULTS_AGE_RECIPIENT) and the
+#   project's (PROJECT_AGE_RECIPIENT below, #431). derive's own record holds public tool versions, digests, help text,
 #   runner facts and its install log, with no harness signed in, and is a plain artifact.
 # - A paid probe is inert until its executable is pinned here: scripts/live/run-live.sh refuses before minting a
 #   key or creating a host while the one its probe needs is empty or not executable in this tree. LIVE_LAUNCHER
@@ -111,6 +112,10 @@ env:
   MF_CODEX_EFFORT: low
   MF_CLAUDE_MODEL: claude-haiku-5-5
   MF_CLAUDE_EFFORT: low
+  # The second recipient of the results bundle (#431): a public key, so it is pinned here and not a setting.
+  # Its private key is held in the owner's private project files, outside this repository, so the owner's agents
+  # can read a run's results; the owner's own key (the RESULTS_AGE_RECIPIENT variable) opens every bundle too.
+  PROJECT_AGE_RECIPIENT: age1ppwf5g6xk3fnefqvllun7lu8kzd8dl7x4celg3q4p4t33yycnquqglplsq
 jobs:
   budget:
     runs-on: ubuntu-latest
@@ -200,7 +205,7 @@ jobs:
         env:
           PROBE_CANARY: ${{ secrets.PROBE_CANARY }}
         run: bash scripts/live/rehearse.sh --work "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/bundle/run"
-      - name: Encrypt the bundle to the owner's key (prints only its SHA-256)
+      - name: Encrypt the bundle to the owner's and the project's keys (prints only its SHA-256)
         if: always()
         env:
           RESULTS_AGE_RECIPIENT: ${{ vars.RESULTS_AGE_RECIPIENT }}
@@ -209,7 +214,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/out"
           bash scripts/live/bundle.sh --dir "$RUNNER_TEMP/bundle" --recipient "$RESULTS_AGE_RECIPIENT" \
-            --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"
+            --recipient "$PROJECT_AGE_RECIPIENT" --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload the encrypted bundle
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -265,7 +270,7 @@ jobs:
           MF_CRED_CODEX: CODEX_AUTH_JSON
           MF_CRED_CLAUDE: CLAUDE_CODE_OAUTH_TOKEN
         run: bash scripts/live/run-live.sh --probe "$PROBE" --hours "$HOURS" --issue "$ISSUE" --work "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/bundle/run"
-      - name: Encrypt the bundle to the owner's key (prints only its SHA-256)
+      - name: Encrypt the bundle to the owner's and the project's keys (prints only its SHA-256)
         if: always()
         env:
           RESULTS_AGE_RECIPIENT: ${{ vars.RESULTS_AGE_RECIPIENT }}
@@ -274,7 +279,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/out"
           bash scripts/live/bundle.sh --dir "$RUNNER_TEMP/bundle" --recipient "$RESULTS_AGE_RECIPIENT" \
-            --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"
+            --recipient "$PROJECT_AGE_RECIPIENT" --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload the encrypted bundle
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
