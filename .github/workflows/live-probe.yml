@@ -11,7 +11,8 @@
 #   secret. teardown names probe-reaper, which has no reviewer, so deletion never waits on a person.
 # - AWS: no stored key. scripts/live/oidc.sh writes the job's OIDC token to a file and the AWS CLI assumes the
 #   environment's role from it on each call. Each role's trust policy pins the token's sub to
-#   repo:blac9216/PriFly:environment:live-probe or :environment:probe-reaper (setup session). Only run and
+#   repo:blac9216@105811339/PriFly@1368449923:environment:live-probe or :environment:probe-reaper (GitHub's
+#   id-based form, the default for repositories created after 15 July 2026, #429). Only run and
 #   teardown hold id-token: write. The rehearsal is its own job (rehearse) with contents: read only, so a
 #   rehearsal, which budget admits at 0 hours, cannot mint a token that assumes the paid-host role (#395).
 #   permissions takes no expression (GitHub's docs), so one job could not drop it for the rehearsal alone.
