@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local proof for scripts/live/: the budget check, the budget runs list (through a gh shim), both ledgers, the
 # harness-time bound, the reaper's selection, the encrypted bundle, the manifest builder, the SSH host-key
-# pin, the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
+# pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
 # shim (#401); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
@@ -348,6 +348,48 @@ for c in MF_HOST_RESERVATION_REF:10 MF_CRED_CLAUDE:11 MF_AUTHORIZATION_REF:12 MF
 done
 M MF_PREFIX=prifly-221-9
 check "manifest: a malformed prefix is invalid, not guessed" 4 "$rc" "" "$work/out"
+
+# --- r2-mint.sh: the two R2 key sets, signed locally (#429) ---
+# Each want is what Cloudflare's published createTempCredentials example (source register S74), run with jose
+# 6.3.1, gives for the same inputs and clock. The secret is the SHA-256 of the signed JWT, so it pins every
+# byte of the JWT, its key and signature included. python3 is shimmed to record its argv; curl, to show no request.
+mkdir -p "$work/mbin"; real_py="$(command -v python3)"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >>%q\nexec %q "$@"\n' "$work/mint-argv" "$real_py" >"$work/mbin/python3"
+printf '#!/usr/bin/env bash\ntouch %q\nexit 7\n' "$work/mint-curl" >"$work/mbin/curl"
+printf '#!/usr/bin/env bash\n[[ "$*" == "-u +%%s" ]] && echo 1798149600\n' >"$work/mbin/date"; chmod +x "$work/mbin/"*
+MINT() {  # name, want exit, want line, scope, hours [, assignment]
+  rm -f "$work/mint.env"
+  set +e; env -i PATH="$work/mbin:$PATH" R2_PARENT_TOKEN=parent-token-4e1 R2_ACCOUNT_ID=acct4e1 R2_BUCKET=prifly-live \
+    R2_PARENT_ACCESS_KEY_ID=kid-4e1 "${@:6}" bash "$LIVE/r2-mint.sh" --scope "$4" --issue 221 --run 7 --hours "$5" \
+    --out "$work/mint.env" >"$work/out" 2>&1; rc=$?; set -e
+  check "r2-mint: $1" "$2" "$rc" "$3" "$work/out"
+}
+MINTED() {  # scope, prefix, exp, secret -> the file, the claims and the job log of the set just signed
+  local tok jwt; tok="$(sed -n 's/^R2_SESSION_TOKEN=//p' "$work/mint.env")"; jwt="$(base64 -d <<<"$tok")"
+  same "r2-mint: the $1 set's claims" \
+    '{"bucket":"prifly-live","scope":"object-read-write","paths":{"prefixPaths":["'"$2"'"],"objectPaths":[]},"sub":"acct4e1","iss":"kid-4e1","aud":"acct4e1.r2.cloudflarestorage.com","iat":1798149600,"exp":'"$3"'}' \
+    "$(jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d' <<<"$jwt")"
+  same "r2-mint: the $1 set's session token is jwt/ and the JWT its secret digests" "jwt/ $4" \
+    "${jwt:0:4} $(printf %s "${jwt#jwt/}" | sha256sum | cut -c1-64)"
+  same "r2-mint: the $1 set's file, mode 600" \
+    "600|R2_ACCESS_KEY_ID=kid-4e1|R2_SECRET_ACCESS_KEY=$4|R2_SESSION_TOKEN=$tok|R2_ENDPOINT=https://acct4e1.r2.cloudflarestorage.com|R2_BUCKET=prifly-live|R2_PREFIX=$2" \
+    "$(stat -c %a "$work/mint.env")|$(paste -sd'|' "$work/mint.env")"
+  same "r2-mint: the $1 set's log masks each value and prints nothing else but the summary" \
+    "::add-mask::kid-4e1|::add-mask::$4|::add-mask::$tok" "$(sed '$d' "$work/out" | paste -sd'|')"
+}
+MINT "the job set is signed" 0 "r2-mint: job credentials signed for prifly-ledger/, TTL 2h" job 2
+MINTED job prifly-ledger/ 1798156800 363541067f3c50b4804eb6c679ada934a107132192970c2b632de78ba73d40c3
+MINT "the host set is signed" 0 "r2-mint: host credentials signed for prifly-221-7/, TTL 3h" host 3
+MINTED host prifly-221-7/ 1798160400 8dda07165134205f3b2e18ac9fcad97e5fc105b6ace2bee782927060d058f9a4
+same "r2-mint: neither the parent token nor its S3 secret reaches python3's argv, and no request is sent" "prifly-live|0|absent" \
+  "$(sed -n 3p "$work/mint-argv")|$(grep -cF -e parent-token-4e1 -e "$(printf %s parent-token-4e1 | sha256sum | cut -c1-64)" "$work/mint-argv" || true)|$([[ -e "$work/mint-curl" ]] && echo present || echo absent)"
+for v in R2_PARENT_TOKEN R2_ACCOUNT_ID R2_BUCKET R2_PARENT_ACCESS_KEY_ID; do
+  MINT "an empty $v refuses" 20 "REFUSED: r2-mint: $v is not set" job 2 "$v="
+  MINT "a trailing newline in $v refuses" 20 "REFUSED: r2-mint: $v holds white space" job 2 "$v=x"$'\n'
+done
+printf '#!/usr/bin/env bash\nexit 1\n' >"$work/mbin/python3"
+MINT "a failed signing refuses" 20 "REFUSED: r2-mint: the job credentials were not signed" job 2
+same "r2-mint: and writes no file" absent "$([[ -e "$work/mint.env" ]] && echo present || echo absent)"
 
 # --- run-live.sh: the refusals before any key, AWS call or host ---
 RL() {  # name, want line, env assignments...
