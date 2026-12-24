@@ -421,6 +421,7 @@ same "run-live: a refusal before the first step ends the log with it" "ended at 
 RL "a step that fails is named last, with its exit" "ended at step: mint R2 keys (host prefix, ledger prefix) (exit 20)" LIVE_PROBE=scripts/live/budget.sh \
   GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=2 AWS_REGION=r AWS_ROLE_ARN=a PROBE_AMI_PARAMETER=p PROBE_SECURITY_GROUP=g INSTANCE_TYPE=t STEP_DEADLINE_MS=10000
 same "run-live: and that line is the last" "ended at step: mint R2 keys (host prefix, ledger prefix) (exit 20)" "$(tail -n1 "$work/out")"
+same "run-live: its exit trap prints nothing on exit 0" "" "$(bash -c "exec 3>&1; STEP=s; $(grep '^trap .* EXIT$' "$LIVE/run-live.sh"); exit 0" 2>&1)"
 same "run-live: a host run's exit is the host step's" 'STEP="run on the host"  # the exit is host-run.sh'"'"'s, not the ledger step'"'"'s|exit "$rc"' \
   "$(tail -n2 "$LIVE/run-live.sh" | paste -sd'|')"
 
