@@ -459,7 +459,7 @@ CS "a token with an empty signature refuses" q12 2 "$unreadable" "$(auth "${good
 CS "a payload with a character outside base64url refuses" q12 2 "$unreadable" "$(auth "h.${pay:0:4}*${pay:4}.canary-5d0e")"
 CS "a payload that is not JSON refuses" q12 2 "$unreadable" "$(auth "$(jwt 'exp canary-5d0e')")"
 CS "a payload without exp refuses" q12 2 "$unreadable" "$(auth "$(jwt '{"iat":1}')")"
-for e in null '"1799013600"' 1799013600.5 true 1799013600000; do
+for e in null '"1799013600"' 1799013600.5 true 1799013600000 0 -10000000000000000000; do
   CS "an exp of $e refuses" q12 2 "$unreadable" "$(auth "$(jwt "{\"exp\":$e}")")" "$e"
 done
 for a in "" "--hours 0" "--hours 10" "--hour 2" "--hours 2 x"; do
