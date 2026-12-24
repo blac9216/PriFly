@@ -94,7 +94,10 @@ secrets come from the owner's setup session. The #221 launcher
 (`scripts/qualification/early/launcher/`) is pinned in the workflow; until the #229 probe is
 too, a `q13` dispatch refuses before any key or host exists. A `q12` run's host first runs
 `launcher/host.sh up` (the private HerdR server, Worker Docker and both attempt images), and its
-first launch of each harness is where a signed-in start is first checked. The free paths are `rehearsal` (the fake launcher and fake probe
+first launch of each harness is where a signed-in start is first checked. Before any key or host
+exists, a `q12` run refuses a `CODEX_AUTH_JSON` whose access token expires sooner than the run's
+hours plus 30 minutes, or whose expiry it cannot read (`scripts/live/codex-signin.sh`); a revoked
+sign-in is not seen there. The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
 `q12-derive`. The rehearse and run jobs' own scripts print step names, exit codes, refusal reasons and the

@@ -4,7 +4,7 @@
 # pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
-# shim (#401); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
+# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
 # R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
@@ -404,6 +404,68 @@ RL "a budget pass of an earlier attempt" "REFUSED: budget admitted attempt '1', 
 RL "no budget pass handed on" "REFUSED: budget admitted attempt '', not this attempt 2; re-run all jobs" \
   LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2
 RL "the same attempt passes that check" "REFUSED: AWS_REGION is not set" LIVE_PROBE=scripts/live/budget.sh GITHUB_RUN_ATTEMPT=2 BUDGET_ATTEMPT=2
+
+# --- codex-signin.sh, called by run-live.sh for q12 before any key, AWS call or host (#433) ---
+# date -u +%s is the shim's (from budget-runs.sh's cases), so each bound is met to the second. A sign-in that passes
+# gets as far as r2-mint.sh, which refuses here because it has no token.
+snow=1798149600
+b64u() { printf '%s' "$1" | base64 -w0 | tr '+/' '-_' | tr -d '='; }
+jwt() { printf '%s.%s.%s' "$(b64u '{"alg":"RS256"}')" "$(b64u "$1")" c2ln-canary-5d0e; }  # payload
+auth() { jq -nc --arg t "$1" '{auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: {id_token: "id-canary-5d0e", access_token: $t, refresh_token: "rt-canary-5d0e", account_id: "acc"}, last_refresh: "2026-12-24T00:00:00Z"}'; }
+CS() {  # name, probe, hours, want line, CODEX_AUTH_JSON
+  rm -rf "$work/cs" "$work/cso"
+  set +e; env -i PATH="$work/bin:$PATH" HOME="$work" FAKE_NOW="$snow" GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 BUDGET_ATTEMPT=1 \
+    LIVE_LAUNCHER=scripts/live/budget.sh LIVE_PROBE=scripts/live/budget.sh AWS_REGION=r AWS_ROLE_ARN=a PROBE_AMI_PARAMETER=p \
+    PROBE_SECURITY_GROUP=g INSTANCE_TYPE=t STEP_DEADLINE_MS=10000 CODEX_AUTH_JSON="$5" \
+    bash "$LIVE/run-live.sh" --probe "$2" --hours "$3" --issue 221 --work "$work/cs" --out "$work/cso" >"$work/out" 2>&1; rc=$?; set -e
+  check "codex-signin: $1" 20 "$rc" "$4" "$work/out"
+  local s="mint R2 keys (host prefix, ledger prefix)"
+  same "codex-signin: $1, $([[ "$4" == "$passes" ]] && echo "goes on to" || echo "before") the key step" \
+    "$([[ "$4" == "$passes" ]] && echo 1 || echo 0)" "$(grep -cxF "$s" "$work/out" || true)"
+  local seen=absent v
+  # the secret's marked values, the token's payload, its expiry and a parser's error, in the job log and in the bundled output
+  for v in canary-5d0e Traceback "$(cut -s -d. -f2 <<<"$5")" "$(grep -oE '[0-9]{10,}' <<<"${6:-}" || true)"; do
+    [[ -z "$v" ]] || ! cat "$work/out" "$work/cso/run-live.out" | grep -qF -- "$v" || seen=present
+  done
+  same "codex-signin: $1, nothing from the secret is printed" absent "$seen"
+}
+passes="REFUSED: r2-mint: R2_PARENT_TOKEN is not set"
+expired="REFUSED: codex-signin: the Codex access token has expired; store a fresh Codex sign-in in CODEX_AUTH_JSON"
+unreadable="REFUSED: codex-signin: the access token's expiry in CODEX_AUTH_JSON cannot be read; store a fresh Codex sign-in"
+soon() { echo "REFUSED: codex-signin: the Codex access token expires before the run's $1 h plus 30 min; store a fresh Codex sign-in in CODEX_AUTH_JSON"; }
+CE() { CS "$1" "$2" "$3" "$4" "$(auth "$(jwt "{\"exp\":$((snow + $5))}")")" "$((snow + $5))"; }  # name, probe, hours, want line, seconds left
+CE "a token that expired ten days ago refuses" q12 2 "$expired" -864000
+CE "a token that expires now refuses as expired" q12 2 "$expired" 0
+CE "a token with a second left refuses" q12 2 "$(soon 2)" 1
+CE "a token a second short of 2 h 30 min refuses a 2-hour run" q12 2 "$(soon 2)" 8999
+CE "a token with 2 h 30 min left passes a 2-hour run" q12 2 "$passes" 9000
+CE "and refuses a 4-hour run" q12 4 "$(soon 4)" 9000
+CE "a token with 4 h 30 min left passes a 4-hour run" q12 4 "$passes" 16200
+CE "a fresh ten-day token passes" q12 2 "$passes" 864000
+CE "a q13 run does not read the sign-in" q13 3 "$passes" -864000
+# Payloads whose base64url holds - and _, and each length modulo 4, are read.
+for p in '"sub":"??>>~~"' '"sub":"a"' '"sub":"ab"' '"sub":"abc"'; do
+  CS "a payload with $p is read" q12 2 "$passes" "$(auth "$(jwt "{$p,\"exp\":$((snow + 9000))}")")"
+done
+CS "an unset secret refuses" q12 2 "REFUSED: codex-signin: CODEX_AUTH_JSON is not set" ""
+good="$(jwt "{\"exp\":$((snow + 864000))}")" pay="$(b64u "{\"exp\":$((snow + 864000))}")"
+CS "a secret that is not JSON refuses" q12 2 "$unreadable" "canary-5d0e {"
+CS "a secret that is a bare token refuses" q12 2 "$unreadable" "$good"
+CS "an API-key sign-in, with no tokens, refuses" q12 2 "$unreadable" '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-canary-5d0e","tokens":null}'
+CS "a null access token refuses" q12 2 "$unreadable" '{"tokens":{"access_token":null,"refresh_token":"rt-canary-5d0e"}}'
+CS "an opaque access token refuses" q12 2 "$unreadable" "$(auth opaque-canary-5d0e)"
+CS "a token without its signature refuses" q12 2 "$unreadable" "$(auth "${good%.*}")"
+CS "a token with an empty signature refuses" q12 2 "$unreadable" "$(auth "${good%.*}.")"
+CS "a payload with a character outside base64url refuses" q12 2 "$unreadable" "$(auth "h.${pay:0:4}*${pay:4}.canary-5d0e")"
+CS "a payload that is not JSON refuses" q12 2 "$unreadable" "$(auth "$(jwt 'exp canary-5d0e')")"
+CS "a payload without exp refuses" q12 2 "$unreadable" "$(auth "$(jwt '{"iat":1}')")"
+for e in null '"1799013600"' 1799013600.5 true 1799013600000; do
+  CS "an exp of $e refuses" q12 2 "$unreadable" "$(auth "$(jwt "{\"exp\":$e}")")" "$e"
+done
+for a in "" "--hours 0" "--hours 10" "--hour 2" "--hours 2 x"; do
+  set +e; read -ra args <<<"$a"; CODEX_AUTH_JSON="$(auth "$good")" bash "$LIVE/codex-signin.sh" "${args[@]}" >"$work/out" 2>&1; rc=$?; set -e
+  check "codex-signin: usage refuses '$a'" 2 "$rc" "usage: codex-signin.sh --hours H" "$work/out"
+done
 
 # --- the q13 arm on the host (#400): the Litestream pin, the probe's environment, and host-run.sh's calls ---
 # litestream-install.sh through a curl shim that serves a stand-in archive: the pinned digest refuses it with

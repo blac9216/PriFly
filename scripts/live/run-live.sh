@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The paid part of live-probe.yml's run job, probe q12 or q13, on the GitHub runner after the owner approved
 # the live-probe environment. Order: refuse unless the probe's launcher (#221) or probe (#229) is in this tree;
+# for q12, refuse a Codex sign-in that expires before the run would end (codex-signin.sh);
 # mint the two R2 key sets; read and check the run's ledger; assume the live-probe role through OIDC; create
 # the tagged host (a dry run first) that terminates itself at the run's hours; open port 22 to this runner's
 # own address only (the rule's description carries the run and its expiry); connect with the host key this
@@ -37,6 +38,11 @@ for v in AWS_REGION AWS_ROLE_ARN PROBE_AMI_PARAMETER PROBE_SECURITY_GROUP INSTAN
 done
 A=$((4 * STEP_DEADLINE_MS / 1000 + 2))
 store="$WORK/store" keys="$WORK/job-keys.env" hostkeys="$WORK/host-keys.env"
+
+if [[ "$PROBE" == q12 ]]; then
+  step "check the Codex sign-in's expiry"
+  bash "$HERE/codex-signin.sh" --hours "$HOURS" >&3
+fi
 
 step "mint R2 keys (host prefix, ledger prefix)"
 bash "$HERE/r2-mint.sh" --scope job --issue "$ISSUE" --run "$RUN" --hours "$HOURS" --out "$keys" >&3
