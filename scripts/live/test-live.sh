@@ -4,7 +4,7 @@
 # pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
-# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437, #439); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
+# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437, #439); the host setup's apt-get calls, through a shim (#444); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
 # R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
@@ -338,6 +338,7 @@ B "a malformed second recipient refuses" 20 "REFUSED: bundle: a recipient is not
 B "an empty second recipient refuses" 20 "REFUSED: bundle: a recipient is not an age1 X25519 recipient" e.age --recipient "$R" --recipient ""
 B "the same recipient twice refuses" 20 "REFUSED: bundle: the two recipients are the same" e.age --recipient "$R" --recipient "$R"
 RC=2 B "one recipient is a usage error" 2 "" e.age --recipient "$R"
+B "a recipient that age itself refuses (a wrong checksum) fails" 1 "" e.age --recipient "$R" --recipient "${R2%?}$([[ "$R2" == *q ]] && echo p || echo q)"
 same "bundle: and none of the refused recipients wrote a file" absent "$([[ -e "$work/e.age" ]] && echo present || echo absent)"
 
 # --- manifest.sh ---
@@ -500,8 +501,8 @@ set -euo pipefail
 log() { echo "$*" >>"$FAKE/log"; }
 case "$1 $2" in
   "s3api --endpoint-url")
-    op="$4" key="" body="" prefix="" file=""; shift 4
-    while (($#)); do case "$1" in --key) key="$2"; shift ;; --body) body="$2"; shift ;; --prefix) prefix="$2"; shift ;; --bucket | --max-keys) shift ;;
+    op="$4" max=all key="" body="" prefix="" file=""; shift 4
+    while (($#)); do case "$1" in --key) key="$2"; shift ;; --body) body="$2"; shift ;; --prefix) prefix="$2"; shift ;; --max-keys) max="$2"; shift ;; --bucket) shift ;;
       --no-paginate) ;; *) file="$1" ;; esac; shift; done
     scope="$(base64 -d <<<"$AWS_SESSION_TOKEN" | python3 -I -c 'import base64, json, sys
 p = sys.stdin.read().split(".")[1]; print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["paths"]["prefixPaths"][0])')"
@@ -510,7 +511,7 @@ p = sys.stdin.read().split(".")[1]; print(json.loads(base64.urlsafe_b64decode(p 
       put-object) log "put $key as $scope $(cat "$body")"
         [[ "$(grep -c '^put ' "$FAKE/log")" != "$FAKE_PUT" ]] || exit 1
         cp "$body" "$FAKE/r2/$key" ;;
-      list-objects-v2) log "list $prefix as $scope"; exit "$FAKE_LIST" ;;
+      list-objects-v2) log "list $max under $prefix as $scope"; exit "$FAKE_LIST" ;;
     esac ;;
   "sts "*) echo arn:aws:sts::0:assumed-role/x ;;
   "ssm "*) echo ami-0a1 ;;
@@ -523,6 +524,7 @@ cat >"$work/rlbin/ssh" <<'A'
 #!/usr/bin/env bash
 [[ "$1 $3" == "-F ubuntu@192.0.2.7" && $# -eq 4 ]] || exit 9
 [[ "$4" != *secrets.env* ]] || echo "credentials sent, ledger $(cat "$FAKE/r2/prifly-ledger/p12a.json")" >>"$FAKE/log"
+umask 022
 HOME="$FAKE/host" exec bash -c "$4"
 A
 printf '#!/usr/bin/env bash\n[[ "$*" == *checkip* ]] && echo 192.0.2.9 || echo %s\n' "'{\"value\":\"oidc-test-token\"}'" >"$work/rlbin/curl"
@@ -548,7 +550,7 @@ WL() {  # name, want exit, want job-log line, probe, prior requests, list exit, 
   check "run-live whole: $1" "$2" "$rc" "$3" "$work/out"
 }
 E='{"bytes":8589934592,"requests":100000}' p=prifly-ledger/p12a.json k='as prifly-ledger/'  # the envelope; the ledger and its key
-checked="get $p $k|put $p $k {\"bytes\":5,\"requests\":10}|list prifly-229-7/ as prifly-229-7/"
+checked="get $p $k|put $p $k {\"bytes\":5,\"requests\":10}|list 1 under prifly-229-7/ as prifly-229-7/"
 ready="$checked|host created|host-run q13-setup, ledger {\"bytes\":5,\"requests\":10}, credentials none"
 ran="$ready|put $p $k $E|credentials sent, ledger $E|host-run q13, ledger $E, credentials prifly-229-7/"
 WLOG() { same "run-live whole: $1" "$2" "$(paste -sd'|' "$FAKE/log")"; }  # name, want log
@@ -556,6 +558,7 @@ WL "a q13 run that passes" 0 "host-run exit: 0" q13 7 0 0 0
 WLOG "q13 charges its list before sending it, sets the host up with no credential, charges the envelope, then sends the credentials; each of its 5 requests is counted once" \
   "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
 same "run-live whole: the bundle has both host calls' results" "from q13-setup from q13" "$(cat "$work/rlo/host/q13-setup.txt" "$work/rlo/host/q13.txt" | paste -sd' ')"
+same "run-live whole: the credentials file on the host is mode 600" 600 "$(stat -c %a "$FAKE/host/prifly/secrets.env")"
 WL "a q13 run whose verdict is a rejection" 1 "ended at step: run on the host (exit 1)" q13 7 0 0 1
 WLOG "exit 1 is settled too" "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
 for x in 20 21 255; do
@@ -674,7 +677,8 @@ QE "a key scoped to another prefix refuses" 20 "REFUSED: q13-probe-env: the host
 T="$work/hr/tree"; mkdir -p "$T/scripts/live" "$T/scripts/qualification/early" "$work/hr/bin" "$work/hr/go"
 cp "$LIVE/host-run.sh" "$LIVE/q13-probe-env.sh" "$T/scripts/live/"
 # sudo drops the caller's environment, as the real one does; systemd-run's options are kept in ~/scopes. tail never
-# fills memory here, and the sampler's 10 s are 0.1 s. timedatectl, lsblk and vmstat need a real host.
+# fills memory here, and a 10 s sleep (the sampler's, or between apt-get tries) is 0.1 s. timedatectl, lsblk and vmstat
+# need a real host. ~/apt keeps each apt-get call and 10 s sleep in order; ~/apt-busy, "COMMAND N", fails that command's first N calls.
 for c in sudo apt-get sysctl docker dpkg-query ps curl findmnt free df nproc lsblk vmstat timedatectl setpriv tail sleep; do
   case "$c" in sudo) body='[[ "$1" != -n ]] || shift
 if [[ "$1" == systemd-run ]]; then o="$*"; echo "$o" >>"$HOME/scope-commands"; echo "${o%% -- *}" >>"$HOME/scopes"; while [[ "$1" != -- ]]; do shift; done; shift; exec env -i PATH="$PATH" "$@"; fi
@@ -682,12 +686,15 @@ exec env "$@"' ;;
     setpriv) body='while [[ "$1" == --* ]]; do [[ "$1" == --init-groups ]] || shift; shift; done; exec "$@"' ;;
     tail) body='[[ "$*" == /dev/zero ]] && exit 137; exec '"$(command -v tail)"' "$@"' ;;
     findmnt|free|df|lsblk|vmstat|ps|timedatectl) body='echo "${0##*/} $*"' ;;
-    sleep) body='[[ "$1" != 10 ]] || set -- 0.1; exec '"$(command -v sleep)"' "$@"' ;; curl) body='exit 7' ;; *) body='exit 0' ;; esac  # curl: no IMDS here
+    sleep) body='[[ "$1" != 10 ]] || { echo "sleep 10" >>"$HOME/apt"; set -- 0.1; }; exec '"$(command -v sleep)"' "$@"' ;; curl) body='exit 7' ;;
+    apt-get) body='echo "$DEBIAN_FRONTEND apt-get $*" >>"$HOME/apt"; read -r c n <"$HOME/apt-busy"
+[[ " $* " != *" $c "* ]] || (($(grep -c " $c" "$HOME/apt") > n)) || exit 100' ;;
+    *) body='exit 0' ;; esac  # curl: no IMDS here
   printf '#!/usr/bin/env bash\n%s\n' "$body" >"$work/hr/bin/$c"
 done
 printf '#!/usr/bin/env bash\necho "go version go1.27.5 linux/amd64"\n' >"$work/hr/go/go"
 printf '#!/usr/bin/env bash\necho %q\n' "$work/hr/go" >"$T/scripts/live/go-toolchain.sh"
-printf '#!/usr/bin/env bash\necho {} >"$2"\n' >"$T/scripts/live/manifest.sh"
+printf '#!/usr/bin/env bash\necho {} >"$2"; exit "$(cat "$HOME/mf-rc")"\n' >"$T/scripts/live/manifest.sh"
 printf '#!/usr/bin/env bash\nrc="$(cat "$HOME/li-rc")"; ((rc == 0)) || exit "$rc"; mkdir -p "$2"; echo "$2/litestream"\n' >"$T/scripts/live/litestream-install.sh"
 # Each fake appends its name and argv, then its environment as exec gave it (read from /proc, since a shell adds
 # PWD, SHLVL and _ to its own): each Q13_* name with its value, and every other name alone.
@@ -712,9 +719,11 @@ HS() { printf 'R2_ENDPOINT=https://acct.r2.cloudflarestorage.com\nR2_BUCKET=prif
 HR() {  # name, want exit, want line, litestream-install exit, build exit [, runner exit]; with a runner exit, q13 after q13-setup
   local h="$work/hr/home"; rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo "${CG:-.}" >"$h/cg"
   echo "${WORKS:-for i in \$(seq 50); do ((\$(wc -l <$work/hr/out/enforcement.jsonl) < 3)) || break; sleep 0.1; done}" >"$h/runner-work"
+  echo "${BUSY:-none 0}" >"$h/apt-busy"; echo "${MF:-0}" >"$h/mf-rc"
   echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo "${6:-0}" >"$h/runner-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
   printf 'LIVE_PROBE=scripts/qualification/early/probe.sh\nMF_WORKSPACE_ROOT=%q\nMF_BUCKET_REF=r2-bucket:prifly\nMF_PREFIX=prifly-400-7/\n' "$h/ws" >"$h/prifly/refs.env"
   set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13-setup --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
+  ws="$([[ -d "$h/ws" ]] && echo made || echo absent)"
   if [[ $# -lt 6 ]]; then check "host-run q13-setup: $1" "$2" "$rc" "$3" "$work/hr/out/host-setup.out"; return; fi
   check "host-run q13-setup: before $1" 0 "$rc" "setup finished" "$work/hr/out/host-setup.out"
   cp "$h/calls" "$h/setup-calls"; HS
@@ -729,6 +738,25 @@ same "host-run q13: the probe is built, with PATH and HOME alone, then the runne
 same "host-run q13: q13-setup calls the probe's build and not the runner" "CALL probe.sh build" "$(grep '^CALL' "$h/setup-calls" | paste -sd'|')"
 same "host-run q13: the runner has the pinned Go that q13-setup installed" "$work/hr/go/go" "$(cat "$h/runner-go")"
 same "host-run q13: the final ledger is copied out" '{"bytes":1,"requests":1}' "$(cat "$work/hr/out/ledger-final.json")"
+same "host-run q13: q13-setup made the workspace root" made "$ws"
+MF=20 HR "a manifest that preflight refuses is a refusal" 20 "REFUSED: host-run: preflight exit 20" 0 0
+WORKS='echo traced >"$HOME/ws/trace.jsonl"' HR "a runner that wrote a trace and aborted" 21 "runner exit: 21" 0 0 21
+same "host-run q13: and the runner's trace is copied" traced "$(cat "$work/hr/out/publication-trace.jsonl" 2>/dev/null)"
+# apt-get against a held lock (#444): the exact calls and waits. Here the fake fails, as the real one does at once on a held
+# package-list or archive lock; for the dpkg locks the real one waits as DPkg::Lock::Timeout says.
+apt="noninteractive apt-get -qq -o DPkg::Lock::Timeout=10" pk="install -y jq docker.io python3 acl"
+APT() { same "host-run q13-setup: $1" "$2" "$(uniq -c "$h/apt" | sed 's/^ *//' | paste -sd'|')"; }  # name, want calls and waits, each with its count
+tries() { local i; for ((i = 1; i < $1; i++)); do printf '1 %s %s|1 sleep 10|' "$apt" "$2"; done; printf '1 %s %s' "$apt" "$2"; }
+HR "free locks" 0 "setup finished" 0 0
+APT "one update, then one install" "1 $apt update|1 $apt $pk"
+BUSY="update 2" HR "a package-list lock held for two tries is waited out" 0 "setup finished" 0 0
+APT "the update is tried again after 10 s each time, then the install runs" "$(tries 3 update)|1 $apt $pk"
+BUSY="install 2" HR "an archive lock held for two tries is waited out" 0 "setup finished" 0 0
+APT "the install is tried again after 10 s each time" "1 $apt update|$(tries 3 "$pk")"
+BUSY="update 99" HR "a package-list lock that stays held refuses" 20 "REFUSED: host-run: apt-get update failed 30 times" 0 0
+APT "after 30 updates, with no install" "$(tries 30 update)"
+BUSY="install 99" HR "an install that keeps failing refuses" 20 "REFUSED: host-run: apt-get install failed 30 times" 0 0
+APT "after 30 installs" "1 $apt update|$(tries 30 "$pk")"
 HR "the runner's exit 1 is host-run's exit" 1 "runner exit: 1" 0 0 1
 HR "the runner's exit 2 is host-run's exit" 2 "runner exit: 2" 0 0 2
 HR "a failed Litestream install refuses" 20 "REFUSED: host-run: litestream install exit 3" 3 0
@@ -785,11 +813,11 @@ check "host-run q13: refuses on a host whose setup did not finish" 20 "$rc" "REF
 cp "$LIVE/timed.sh" "$T/scripts/live/"; mkdir -p "$T/scripts/qualification/early/launcher"
 q12rec='echo "CALL $(basename "$0") $*, token ${CLAUDE_CODE_OAUTH_TOKEN:-none}, go $(command -v go)" >>"$HOME/calls"'
 printf '#!/usr/bin/env bash\n%s\nexit "$(cat "$HOME/up-rc")"\n' "$q12rec" >"$T/scripts/qualification/early/launcher/host.sh"
-printf '#!/usr/bin/env bash\n%s\nfor r in a1 b2; do mkdir -p "$HOME/prifly/launcher/runs/$r"; echo "rec $r" >"$HOME/prifly/launcher/runs/$r/limits.jsonl"; echo x >"$HOME/prifly/launcher/runs/$r/cred"; done\nexit "$(cat "$HOME/runner-rc")"\n' "$q12rec" >"$T/scripts/qualification/early/harness.sh"
+printf '#!/usr/bin/env bash\n%s\necho traced >"$HOME/ws/trace.jsonl"\nfor r in a1 b2; do mkdir -p "$HOME/prifly/launcher/runs/$r"; echo "rec $r" >"$HOME/prifly/launcher/runs/$r/limits.jsonl"; echo x >"$HOME/prifly/launcher/runs/$r/cred"; done\nexit "$(cat "$HOME/runner-rc")"\n' "$q12rec" >"$T/scripts/qualification/early/harness.sh"
 printf '#!/usr/bin/env bash\n' >"$T/scripts/qualification/early/launcher/launcher.sh"; chmod +x "$T"/scripts/qualification/early/launcher/*.sh
 HQ() {  # name, want exit, want line, probe [, host.sh exit, runner exit: a fresh host]
   if [[ $# -gt 4 ]]; then
-    rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo "$5" >"$h/up-rc"; echo "$6" >"$h/runner-rc"
+    rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo none 0 >"$h/apt-busy"; echo 0 >"$h/mf-rc"; echo "$5" >"$h/up-rc"; echo "$6" >"$h/runner-rc"
     printf 'LIVE_LAUNCHER=scripts/qualification/early/launcher/launcher.sh\nMF_WORKSPACE_ROOT=%q\nHERDR_SOCKET=/s\nOBSERVE_MS=5\nSTEP_DEADLINE_MS=1000\n' "$h/ws" >"$h/prifly/refs.env"
   fi
   [[ "$4" == *-setup ]] || HS
@@ -807,6 +835,7 @@ for x in 0 7; do
     "$(paste -sd'|' "$h/calls")"
   same "host-run q12: each attempt's limit records are copied, and nothing else of its run directory" "a1.jsonl:rec a1|b2.jsonl:rec b2" \
     "$(cd "$work/hr/out/limits" && grep -r . | LC_ALL=C sort | paste -sd'|')"
+  same "host-run q12: the harness's trace is copied" traced "$(cat "$work/hr/out/harness-trace.jsonl" 2>/dev/null)"
   same "host-run q12: and its time is recorded" number "$(jq -r '.seconds | type' "$work/hr/out/harness-time.json")"
 done
 HQ "a failed host.sh up refuses" 20 "REFUSED: host-run: launcher host setup exit 5" q12-setup 5 0
@@ -897,6 +926,17 @@ for j in rehearse run; do
   same "live-probe.yml: the $j job encrypts to both recipients" \
     'RESULTS_AGE_RECIPIENT: ${{ vars.RESULTS_AGE_RECIPIENT }}|bash scripts/live/bundle.sh --dir "$RUNNER_TEMP/bundle" --recipient "$RESULTS_AGE_RECIPIENT" \|--recipient "$PROJECT_AGE_RECIPIENT" --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"' \
     "$(awk -v j="  $j:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [^ ]/ {in_j = 0} in_j && /_AGE_RECIPIENT|bundle\.sh/' "$WF" | sed 's/^ *//' | paste -sd'|')"
+done
+# Every step of the job that names upload-artifact, whole but for its action's pin and comment lines: so a second path, or a
+# second upload, is seen.
+uploads() {  # job
+  awk -v j="  $1:" 'function flush() { if (step ~ /upload-artifact/) printf "%s", step; step = "" }
+    /^ *(#|$)/ {next} /^  [^ ]/ {flush(); in_j = $0 == j; next} !in_j {next} /^      - / {flush()} {step = step $0 "\n"} END {flush()}' "$WF" |
+    sed 's/^ *//; s/\(upload-artifact\)@.*/\1/' | paste -sd'|'
+}
+for j in rehearse run; do
+  same "live-probe.yml: the $j job uploads the encrypted bundle and nothing else (#444)" \
+    '- name: Upload the encrypted bundle|if: always()|uses: actions/upload-artifact|with:|name: results-encrypted|path: ${{ runner.temp }}/out/results.tar.age|if-no-files-found: error|retention-days: 90' "$(uploads "$j")"
 done
 pinned="$(sed -n 's/^  PROJECT_AGE_RECIPIENT: //p' "$WF")"
 same "live-probe.yml: PROJECT_AGE_RECIPIENT is set once" 1 "$(grep -cE '^[^#]*PROJECT_AGE_RECIPIENT[^A-Za-z0-9_]*:' "$WF")"
