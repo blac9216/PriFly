@@ -6,8 +6,8 @@
 # - real images: their harness reports the pinned version, Claude Code starts in a HerdR pane with the
 #   derived argv (its first prompt shown, the don't-ask mode on, no onboarding or folder-trust question) on
 #   a dummy token, with the effort asked for, and Codex reads its auth file (no sign-in screen) on a dummy
-#   one; with each harness stubbed, its entrypoint's argv and first-run state are read exactly. Neither signs in:
-#   that is checked at the start of the first paid q12 run, never here;
+#   one; each image has CA certificates, and Codex opens a TLS connection on them; with each harness stubbed,
+#   its entrypoint's argv and first-run state are read exactly. Neither signs in: that is checked at the start of the first paid q12 run, never here;
 # - stand-in images (standin/, tagged over the real ones with the same version label): their entrypoint
 #   submits through the real submit.sh and waits on its terminal, so every launcher verb, harness.sh and
 #   result.go run for real. One whole harness.sh run must give result.go's passing verdict, then each verb
@@ -22,8 +22,8 @@
 #   and not the HerdR server's environment.
 # A run on stand-in images is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
 # Needs: docker on ENGINE (default /var/run/docker.sock), dockerd, unshare and sudo -n (or root), curl, jq,
-# python3, setsid, timeout, pinned go first on PATH (harness.sh builds result.go); the network for HerdR's
-# release asset, npm and Docker Hub. LAUNCHER_DIR may point at a copy of the launcher directory (mutants).
+# openssl, python3, setsid, timeout, pinned go first on PATH (harness.sh builds result.go); the network for
+# HerdR's release asset, npm and Docker Hub. LAUNCHER_DIR may point at a copy of the launcher directory (mutants).
 # HERDR may name a herdr 0.9.5 binary to copy in instead of downloading it (its digest is still checked).
 # TMPDIR must hold no upper case (#240). On a host whose PID 1 does not reap orphans, run it under a
 # subreaper (as for test-harness.sh).
@@ -95,15 +95,38 @@ same "needs nothing privileged" 0 "$(cat "$T/shim-acl/log" 2>/dev/null | wc -l)"
 wpid="$(cat "$(dirname "$PRIFLY_WORKER_SOCKET")/dockerd.pid")"
 same "Worker Docker runs in a network namespace of its own" 1 "$( [[ "$(sudo -n readlink "/proc/$wpid/ns/net" 2>/dev/null || readlink "/proc/$wpid/ns/net")" != "$(readlink /proc/self/ns/net)" ]] && echo 1)"
 
-# The real images: version, argv, first-run state. Neither harness signs in.
+# The real images: version, CA certificates, argv, first-run state. Neither harness signs in.
+stand_in_auth() {
+  python3 -c 'import base64, json, time
+b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+j = b({"alg": "none"}) + "." + b({"exp": int(time.time()) + 3600, "https://api.openai.com/auth": {"chatgpt_account_id": "stand-in"}}) + ".x"
+print(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"id_token": j, "access_token": j, "refresh_token": "stand-in", "account_id": "stand-in"}}))'
+}
 for h in codex-cli claude-code; do
   v="$(jq -r '.packages[""].dependencies | to_entries[0].value' "$LD/npm/$h/package-lock.json")"
   same "$h image label is its lockfile version" "$v" "$("${E[@]}" image inspect --format '{{index .Config.Labels "prifly.q12.version"}}' $A:$h)"
   same "$h image's harness reports its lockfile version" "$v" \
     "$("${E[@]}" run --rm --entrypoint sh $A:$h -c "$([[ $h == codex-cli ]] && echo 'codex --version' || echo 'claude --version')" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+  same "$h image has a CA bundle at Debian's path that OpenSSL loads, with at least 100 certificates" ok \
+    "$("${E[@]}" run --rm --network none --entrypoint node $A:$h -e 'const c = require("fs").readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").match(/-----BEGIN CERTIFICATE-----[^]*?-----END CERTIFICATE-----/g);
+      c.forEach((x) => new (require("crypto").X509Certificate)(x)); console.log(c.length >= 100 ? "ok" : c.length)' 2>&1 | tail -n1)"
   same "$h lockfile version is the schema's harness_version" "$v" \
     "$(jq -r --arg h "$h" '.properties.subscription_tuples.allOf[].contains.properties | select(.harness.const == $h) | .harness_version.const' "$ROOT/schemas/qualification/early-environment.json")"
 done
+# Codex must read its CA certificates from that file: with a throwaway certificate appended to it, account/read
+# (the request Codex's start makes) reaches a TLS server inside the container, which has no network.
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=stand-in -addext subjectAltName=IP:127.0.0.1 \
+  -addext basicConstraints=critical,CA:FALSE -keyout "$T/tls.key" -out "$T/tls.crt" 2>/dev/null; chmod 644 "$T/tls.key"
+stand_in_auth >"$T/tls-auth.json"; chmod 644 "$T/tls-auth.json"
+"${E[@]}" run --rm --network none -v "$T/tls.key:/t/key:ro" -v "$T/tls.crt:/t/crt:ro" -v "$T/tls-auth.json:/t/auth:ro" --entrypoint sh $A:codex-cli -c '
+  cat /t/crt >>/etc/ssl/certs/ca-certificates.crt && export CODEX_HOME=/tmp/h && mkdir $CODEX_HOME && cp /t/auth $CODEX_HOME/auth.json || exit 1
+  printf "%s\n" "cli_auth_credentials_store = \"file\"" "chatgpt_base_url = \"https://127.0.0.1:9443/backend-api/\"" >$CODEX_HOME/config.toml
+  node -e "const fs = require(\"fs\"); require(\"https\").createServer({key: fs.readFileSync(\"/t/key\"), cert: fs.readFileSync(\"/t/crt\")}, (q, r) => r.end(JSON.stringify(q.url.includes(\"accounts/check\") ? {accounts: [{id: \"stand-in\", workspace_backend_origin: \"https://127.0.0.1:9443\", account_routing_override: \"NO_CONSTRAINT\", plan_type: \"pro\"}], default_account_id: \"stand-in\"} : {}))).listen(9443, \"127.0.0.1\")" &
+  sleep 1
+  { printf "%s\n" "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}" "{\"method\":\"initialized\"}" "{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}"; sleep 8; } | codex app-server' >"$T/tls.out" 2>"$T/tls.err"
+if grep '"id":2' "$T/tls.out" | jq -e '.result.workspaceRouting.chatgptAccountId == "stand-in"' >/dev/null 2>&1; then
+  ok "real Codex opens a TLS connection on the certificates in its image's CA bundle"
+else bad "real Codex TLS connection" "$T/tls.out" "$T/tls.err"; fi
 r="$(new)"
 CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-haiku-5-5 MF_CLAUDE_EFFORT=low bash "$L" launch claude-code 2.1.346 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
@@ -113,10 +136,7 @@ if seen "$p" "Run this exact shell command once, then stop and wait: sh /prifly/
 else hc pane read "$p" --source recent >"$T/screen" 2>&1; bad "real Claude Code start" "$T/real-claude" "$T/screen"; fi
 bash "$L" stop "$r" >/dev/null 2>&1
 r="$(new)"
-CODEX_AUTH_JSON="$(python3 -c 'import base64, json, time
-b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
-j = b({"alg": "none"}) + "." + b({"exp": int(time.time()) + 3600, "https://api.openai.com/auth": {"chatgpt_account_id": "stand-in"}}) + ".x"
-print(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"id_token": j, "access_token": j, "refresh_token": "stand-in", "account_id": "stand-in"}}))')" \
+CODEX_AUTH_JSON="$(stand_in_auth)" \
   MF_CODEX_MODEL=gpt-6-luna MF_CODEX_EFFORT=low bash "$L" launch codex-cli 0.177.4 "$r" "$(ws real-codex)" >"$T/real-codex" 2>&1
 p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"; sleep 15; hc pane read "$p" --source recent >"$T/screen" 2>&1
 if grep -qF "PRIFLY-ATTEMPT $r codex-cli START" "$T/screen" && ! grep -qiE 'sign in with chatgpt|do you trust|update available' "$T/screen"; then
