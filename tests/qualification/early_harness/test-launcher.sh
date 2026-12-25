@@ -185,7 +185,7 @@ screen() { hc pane read "$p" --source recent >"$T/screen" 2>&1; }
 real_run() {  # harness, version, model, the credential the harness must send
   "${E[@]}" tag "$A:$1" "$A-real:$1"
   "${E[@]}" build -q --build-arg "FROM_IMAGE=$A-real:$1" --label "prifly.q12.version=$2" -t "$A:$1" "$T/provider" >/dev/null || bad "building the test image of $1"
-  "${E[@]}" run -d --name "$PROVIDER" --label prifly.q12=provider --network none --dns 127.0.0.1 -v "$T/tls.key:/p/key:ro" -v "$T/tls.crt:/p/crt:ro" \
+  "${E[@]}" run -d --name "$PROVIDER" --label prifly.q12=provider --network none --dns 127.0.0.1 --dns-search . -v "$T/tls.key:/p/key:ro" -v "$T/tls.crt:/p/crt:ro" \
     -v "$HERE/provider/provider.js:/p/provider.js:ro" "$WRITER_IMAGE" node /p/provider.js /p/key /p/crt "$4" "sh /prifly/submit.sh" >/dev/null
   # A lookup from the provider's own container: refused, and logged. So the log below would show any other.
   local refused=
