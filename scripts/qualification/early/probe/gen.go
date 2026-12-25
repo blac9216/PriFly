@@ -65,17 +65,42 @@ func payload(seed int64, n int, kind string, size int) []byte {
 
 func hexOf(label string, n int) string { return hex.EncodeToString(stream(label, n)) }
 
-// openDB opens path with the P4 settings: WAL, synchronous FULL, foreign keys on. Every transaction begins
-// IMMEDIATE, taking the write lock first: Litestream writes to the database too (_litestream_seq), and a
-// transaction that read first and then needed the write lock while Litestream held it would fail at once with
-// SQLITE_BUSY, because SQLite does not wait on the busy timeout for a reader's upgrade.
+// openDB opens path with the P4 settings: WAL, synchronous FULL, foreign keys on, and refuses unless its one
+// connection reads them back. Every transaction begins IMMEDIATE, taking the write lock first: Litestream
+// writes to the database too (_litestream_seq), and a transaction that read first and then needed the write lock
+// while Litestream held it would fail at once with SQLITE_BUSY, because SQLite does not wait on the busy timeout
+// for a reader's upgrade.
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	return db, db.Ping()
+	if _, err := settings(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// settings reads the SQLite version and the P4 settings back from db's connection, and refuses any other value:
+// SQLite answers a setting it did not apply with the value in force, not an error.
+func settings(db *sql.DB) (string, error) {
+	var version, journal string
+	var synchronous, foreignKeys int
+	for _, c := range []struct {
+		query string
+		to    any
+	}{{"SELECT sqlite_version()", &version}, {"PRAGMA journal_mode", &journal}, {"PRAGMA synchronous", &synchronous}, {"PRAGMA foreign_keys", &foreignKeys}} {
+		if err := db.QueryRow(c.query).Scan(c.to); err != nil {
+			return "", fmt.Errorf("%s: %w", c.query, err)
+		}
+	}
+	got := fmt.Sprintf("sqlite=%s journal_mode=%s synchronous=%d foreign_keys=%d", version, journal, synchronous, foreignKeys)
+	if journal != "wal" || synchronous != 2 || foreignKeys != 1 {
+		return "", fmt.Errorf("the database is open with %s, not P4's WAL, FULL (2) and foreign keys on (1)", got)
+	}
+	return got, nil
 }
 
 func dbSize(q interface {

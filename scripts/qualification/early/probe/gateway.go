@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,8 +126,12 @@ type gateway struct {
 	writes         chan struct{} // one entry per PUT in flight, capacity maxWrites
 }
 
+// newGateway sends through a copy of client that follows no redirect: a 3xx is the store's answer to one charged
+// request, and following it would send another, uncharged, with the session token to whatever host it names.
 func newGateway(m *meter, up upstream, bucket, prefix string, client *http.Client, logf func(string, ...any)) *gateway {
-	return &gateway{meter: m, up: up, bucket: bucket, prefix: prefix, client: client, logf: logf, writes: make(chan struct{}, maxWrites)}
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &gateway{meter: m, up: up, bucket: bucket, prefix: prefix, client: &c, logf: logf, writes: make(chan struct{}, maxWrites)}
 }
 
 type connKey struct{}
@@ -226,6 +231,34 @@ func amzRefusal(r *http.Request) string {
 // forwarded are the request headers passed upstream and signed; everything else is dropped.
 var forwarded = []string{"Content-Type", "Content-Md5", "If-Match", "If-None-Match", "Range", "Cache-Control", "Content-Encoding", "Content-Disposition"}
 
+// recorded are the response headers a "forwarded" log line repeats, those the store sent: its own identifiers
+// for the answer, never a request header, so no key, signature or session token.
+var recorded = []string{"Etag", "Date", "Server", "X-Amz-Request-Id", "Cf-Ray"}
+
+// errorCode finds an S3 error body's code. The rest of the body is not logged: a signature error's repeats the
+// key ID and the string that was signed.
+var errorCode = regexp.MustCompile(`<Code>([A-Za-z0-9]{1,64})</Code>`)
+
+// record logs one answered request, on one line: what was asked and its body bytes, the status, the answer's body
+// bytes passed on, the milliseconds from send to the end of that body, and the store's error code and recorded
+// headers. A body that ended early (the store's connection or the client's) adds the error.
+func (g *gateway) record(r *http.Request, sent int, resp *http.Response, received int64, took time.Duration, first []byte, err error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "forwarded %s %s sent=%d status=%d received=%d ms=%d proto=%s", r.Method, r.URL, sent, resp.StatusCode, received, took.Milliseconds(), resp.Proto)
+	if m := errorCode.FindSubmatch(first); m != nil {
+		fmt.Fprintf(&b, " code=%s", m[1])
+	}
+	for _, h := range recorded {
+		if v := resp.Header.Get(h); v != "" {
+			fmt.Fprintf(&b, " %s=%.200q", strings.ToLower(h), v)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(&b, " body-error=%q", err.Error())
+	}
+	g.logf("%s", b.String())
+}
+
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key, refusal := g.scope(r)
 	if refusal == "" && r.Method == http.MethodPut && (r.ContentLength < 0 || r.ContentLength > maxObject) {
@@ -279,9 +312,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := sha256.Sum256(body)
 	signV4(out, hex.EncodeToString(sum[:]), g.up.region, g.up.keyID, g.up.secret, time.Now())
+	start := time.Now()
 	resp, err := g.client.Do(out)
 	if err != nil {
-		g.logf("upstream %s %s: %v", r.Method, r.URL, err)
+		g.logf("upstream %s %s sent=%d ms=%d: %v", r.Method, r.URL, len(body), time.Since(start).Milliseconds(), err)
 		s3Error(w, http.StatusBadGateway, "InternalError", "probe gateway: upstream request failed")
 		return
 	}
@@ -291,8 +325,16 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header()[h] = v
 		}
 	}
+	if resp.StatusCode/100 == 3 {
+		w.Header().Del("Location") // a client that followed it would go past the gateway, unmetered
+	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	var first []byte // the start of an error's body, for its code
+	if resp.StatusCode >= 300 {
+		first, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+	}
+	n, err := io.Copy(w, io.MultiReader(bytes.NewReader(first), resp.Body))
+	g.record(r, len(body), resp, n, time.Since(start), first, err)
 }
 
 func s3Error(w http.ResponseWriter, status int, code, msg string) {
@@ -381,7 +423,8 @@ dbs:
 `, filepath.Join(dir, "l.sock"), filepath.Join(dir, "q13.db"), bucket, strings.TrimSuffix(prefix, "/"), port)
 }
 
-// serve runs the run daemon for DIR until "quit", SIGTERM, Litestream exiting, or idleLimit with no step.
+// serve logs the settings read back from the run's database, then one line per request (gateway.record), and
+// runs the run daemon for DIR until "quit", SIGTERM, Litestream exiting, or idleLimit with no step.
 func serve(dir string) error {
 	st, err := loadState(dir)
 	if err != nil {
@@ -392,6 +435,18 @@ func serve(dir string) error {
 		return err
 	}
 	logger := log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds)
+	db, err := openDB(filepath.Join(dir, "q13.db"))
+	if err != nil {
+		return err
+	}
+	set, err := settings(db)
+	if cerr := db.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	logger.Printf("database %s", set)
 	m := &meter{last: time.Now()}
 	g := newGateway(m, up, st.Bucket, st.Prefix,
 		&http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true, MaxIdleConnsPerHost: 4}}, logger.Printf)
