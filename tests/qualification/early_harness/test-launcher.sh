@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # Local proof for the real Q12 launcher (scripts/qualification/early/launcher/, #221) on real Docker and a
-# real HerdR 0.9.5 server, with no provider, credential or rented host. host.sh up runs first: it installs
+# real HerdR 0.9.5 server, with made-up credentials and no rented host.
+# What it contacts: GitHub for HerdR's release asset, Docker Hub for the base image and npm for the harnesses,
+# all while host.sh sets up and builds. It contacts no model provider: every container that runs a real
+# harness has no network but loopback, so the names the harnesses look up there (logged, and printed) do not
+# exist, and a made-up credential reaches only provider/, the stand-in the proof runs.
+# host.sh up runs first: it installs
 # HerdR (checked against its pinned SHA-256), starts the private server and Worker Docker (a second dockerd,
 # root through sudo -n), and builds both real attempt images from the pinned lockfiles. Then:
-# - real images: their harness reports the pinned version, Claude Code starts in a HerdR pane with the
-#   derived argv (its first prompt shown, the don't-ask mode on, no onboarding or folder-trust question) on
-#   a dummy token, with the effort asked for, and Codex reads its auth file (no sign-in screen) on a dummy
-#   one; each image has CA certificates, and Codex opens a TLS connection on them; with each harness stubbed,
-#   its entrypoint's argv and first-run state are read exactly. Neither signs in: that is checked at the start of the first paid q12 run, never here;
+# - real images: their harness reports the pinned version; each image has CA certificates; with each harness
+#   stubbed, its entrypoint's argv and first-run state are read exactly. Then launcher.sh launches each real
+#   harness on a test image built on the real one (provider/Dockerfile, #445): it calls the model at the
+#   stand-in provider, Codex over TLS it trusts only through its image's CA bundle, with its made-up
+#   credential and the model and effort asked for, runs the submit command, and launcher.sh result prints
+#   that run's result. Its screen shows no sign-in, trust or onboarding question. A harness that exits at its
+#   start, or never submits, fails there. This shows nothing about a real sign-in, a provider's real answers
+#   or the first-run screens they lead to: that is checked at the start of the first paid q12 run, never here;
 # - stand-in images (standin/, tagged over the real ones with the same version label): their entrypoint
 #   submits through the real submit.sh and waits on its terminal, so every launcher verb, harness.sh and
 #   result.go run for real. One whole harness.sh run must give result.go's passing verdict, then each verb
@@ -21,7 +29,7 @@
 #   that the limits P9a gives an attempt are measured, applied, read back and recorded (#441), and
 #   that a canary credential reaches the attempt's /prifly/cred but no output, no container configuration
 #   and not the HerdR server's environment.
-# A run on stand-in images is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
+# A run on stand-in images, or against the stand-in provider, is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
 # Needs: a cgroup v2 host with at least 3 CPUs, 5 GiB of free memory and loop devices; docker on ENGINE (default /var/run/docker.sock), dockerd, unshare and sudo -n (or root), curl, jq,
 # openssl, python3, setsid, timeout, pinned go first on PATH (harness.sh builds result.go); the network for
 # HerdR's release asset, npm and Docker Hub. LAUNCHER_DIR may point at a copy of the launcher directory (mutants).
@@ -50,6 +58,7 @@ export HOME="$T/home" PRIFLY_LAUNCHER_HOME="$T/launcher" HERDR_SOCKET="$T/launch
 export MF_ENGINE_SOCKET="${ENGINE:-/var/run/docker.sock}" PRIFLY_WORKER_SOCKET="$T/worker/docker.sock" PRIFLY_WORKER_ROOT="$T/worker-root" MF_WORKSPACE_ROOT="$T/ws"
 mkdir -p "$HOME" "$T/launcher/bin" "$T/ws"
 [[ -z "${HERDR:-}" ]] || cp "$HERDR" "$T/launcher/bin/herdr"
+PROVIDER="prifly-q12-provider-${T##*-}"   # the stand-in provider's container
 E=(docker -H "unix://$MF_ENGINE_SOCKET") W=(docker -H "unix://$PRIFLY_WORKER_SOCKET")
 hc() { HERDR_SOCKET_PATH="$HERDR_SOCKET" "$T/launcher/bin/herdr" "$@"; }
 cleanup() {
@@ -57,6 +66,7 @@ cleanup() {
   for r in "$T"/launcher/runs/*; do r="${r##*/}"; [[ "$r" == "*" ]] && continue; for e in "unix://$MF_ENGINE_SOCKET" "unix://$PRIFLY_WORKER_SOCKET"; do
     ids="$(docker -H "$e" ps -aq --filter "label=prifly.run=$r" 2>/dev/null)"; [[ -z "$ids" ]] || docker -H "$e" rm -f $ids >/dev/null 2>&1
   done; done
+  "${E[@]}" rm -f "$PROVIDER" >/dev/null 2>&1
   bash "$LD/host.sh" down >/dev/null 2>&1
   # A host.sh that wrongly accepted the altered binary has a server on the bad socket: stop it too.
   [[ ! -S "$T/bad/h.sock" ]] || PRIFLY_LAUNCHER_HOME="$T/bad" HERDR_SOCKET="$T/bad/h.sock" bash "$LD/host.sh" down >/dev/null 2>&1
@@ -140,62 +150,89 @@ same "needs nothing privileged" 0 "$(cat "$T/shim-acl/log" 2>/dev/null | wc -l)"
 wpid="$(cat "$(dirname "$PRIFLY_WORKER_SOCKET")/dockerd.pid")"
 same "Worker Docker runs in a network namespace of its own" 1 "$( [[ "$(sudo -n readlink "/proc/$wpid/ns/net" 2>/dev/null || readlink "/proc/$wpid/ns/net")" != "$(readlink /proc/self/ns/net)" ]] && echo 1)"
 
-# The real images: version, CA certificates, argv, first-run state. Neither harness signs in.
+# The real images: version, CA certificates, argv, first-run state, and each harness through a submission.
+# Every container here that runs a real harness has no network but loopback.
 stand_in_auth() {
   python3 -c 'import base64, json, time
 b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
 j = b({"alg": "none"}) + "." + b({"exp": int(time.time()) + 3600, "https://api.openai.com/auth": {"chatgpt_account_id": "stand-in"}}) + ".x"
-print(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"id_token": j, "access_token": j, "refresh_token": "stand-in", "account_id": "stand-in"}}))'
+print(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {"id_token": j, "access_token": j, "refresh_token": "stand-in", "account_id": "stand-in"},
+  "last_refresh": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))'   # without last_refresh, Codex sends no credential at all
 }
 for h in codex-cli claude-code; do
   v="$(jq -r '.packages[""].dependencies | to_entries[0].value' "$LD/npm/$h/package-lock.json")"
   same "$h image label is its lockfile version" "$v" "$("${E[@]}" image inspect --format '{{index .Config.Labels "prifly.q12.version"}}' $A:$h)"
   same "$h image's harness reports its lockfile version" "$v" \
-    "$("${E[@]}" run --rm --entrypoint sh $A:$h -c "$([[ $h == codex-cli ]] && echo 'codex --version' || echo 'claude --version')" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+    "$("${E[@]}" run --rm --network none --entrypoint sh $A:$h -c "$([[ $h == codex-cli ]] && echo 'codex --version' || echo 'claude --version')" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
   same "$h image has a CA bundle at Debian's path that OpenSSL loads, with at least 100 certificates" ok \
     "$("${E[@]}" run --rm --network none --entrypoint node $A:$h -e 'const c = require("fs").readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").match(/-----BEGIN CERTIFICATE-----[^]*?-----END CERTIFICATE-----/g);
       c.forEach((x) => new (require("crypto").X509Certificate)(x)); console.log(c.length >= 100 ? "ok" : c.length)' 2>&1 | tail -n1)"
   same "$h lockfile version is the schema's harness_version" "$v" \
     "$(jq -r --arg h "$h" '.properties.subscription_tuples.allOf[].contains.properties | select(.harness.const == $h) | .harness_version.const' "$ROOT/schemas/qualification/early-environment.json")"
 done
-# Codex must read its CA certificates from that file: with a throwaway certificate appended to it, account/read
-# (the request Codex's start makes) reaches a TLS server inside the container, which has no network.
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=stand-in -addext subjectAltName=IP:127.0.0.1 \
-  -addext basicConstraints=critical,CA:FALSE -keyout "$T/tls.key" -out "$T/tls.crt" 2>/dev/null; chmod 644 "$T/tls.key"
-stand_in_auth >"$T/tls-auth.json"; chmod 644 "$T/tls-auth.json"
-"${E[@]}" run --rm --network none -v "$T/tls.key:/t/key:ro" -v "$T/tls.crt:/t/crt:ro" -v "$T/tls-auth.json:/t/auth:ro" --entrypoint sh $A:codex-cli -c '
-  cat /t/crt >>/etc/ssl/certs/ca-certificates.crt && export CODEX_HOME=/tmp/h && mkdir $CODEX_HOME && cp /t/auth $CODEX_HOME/auth.json || exit 1
-  printf "%s\n" "cli_auth_credentials_store = \"file\"" "chatgpt_base_url = \"https://127.0.0.1:9443/backend-api/\"" >$CODEX_HOME/config.toml
-  node -e "const fs = require(\"fs\"); require(\"https\").createServer({key: fs.readFileSync(\"/t/key\"), cert: fs.readFileSync(\"/t/crt\")}, (q, r) => r.end(JSON.stringify(q.url.includes(\"accounts/check\") ? {accounts: [{id: \"stand-in\", workspace_backend_origin: \"https://127.0.0.1:9443\", account_routing_override: \"NO_CONSTRAINT\", plan_type: \"pro\"}], default_account_id: \"stand-in\"} : {}))).listen(9443, \"127.0.0.1\")" &
-  sleep 1
-  { printf "%s\n" "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}" "{\"method\":\"initialized\"}" "{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}"; sleep 8; } | codex app-server' >"$T/tls.out" 2>"$T/tls.err"
-if grep '"id":2' "$T/tls.out" | jq -e '.result.workspaceRouting.chatgptAccountId == "stand-in"' >/dev/null 2>&1; then
-  ok "real Codex opens a TLS connection on the certificates in its image's CA bundle"
-else bad "real Codex TLS connection" "$T/tls.out" "$T/tls.err"; fi
-r="$(new)"
-CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-haiku-5-5 MF_CLAUDE_EFFORT=low bash "$L" launch claude-code 2.1.346 "$r" "$(ws real-claude)" >"$T/real-claude" 2>&1
-p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
+# Each real harness through launcher.sh, a model call and a submission (#445), against provider/provider.js. The
+# provider's container has no network but loopback, and a docker shim makes the attempt share it: launcher.sh's
+# own create puts the attempt on Docker's default network. The test image, built on the real one, holds the
+# addresses. The provider's certificate comes from a throwaway authority that only the image's CA bundle names.
+mkdir -p "$T/net-shim" "$T/provider"; cp "$HERE/provider/Dockerfile" "$T/provider/"
+printf '%s\n' '#!/usr/bin/env bash' "[[ \"\$3\" != create ]] || set -- \"\${@:1:3}\" --network container:$PROVIDER \"\${@:4}\"" "exec $real_docker \"\$@\"" >"$T/net-shim/docker"
+chmod +x "$T/net-shim/docker"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=stand-in authority" -keyout "$T/ca.key" -out "$T/provider/ca.crt" 2>/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=stand-in -addext subjectAltName=IP:127.0.0.1 -addext basicConstraints=critical,CA:FALSE \
+  -CA "$T/provider/ca.crt" -CAkey "$T/ca.key" -keyout "$T/tls.key" -out "$T/tls.crt" 2>/dev/null
+events() { "${E[@]}" logs "$PROVIDER" 2>"$T/provider.err" | jq -r "$1"; }
+screen() { hc pane read "$p" --source recent >"$T/screen" 2>&1; }
+real_run() {  # harness, version, model, the credential the harness must send
+  "${E[@]}" tag "$A:$1" "$A-real:$1"
+  "${E[@]}" build -q --build-arg "FROM_IMAGE=$A-real:$1" --label "prifly.q12.version=$2" -t "$A:$1" "$T/provider" >/dev/null || bad "building the test image of $1"
+  "${E[@]}" run -d --name "$PROVIDER" --label prifly.q12=provider --network none --dns 127.0.0.1 --dns-search . -v "$T/tls.key:/p/key:ro" -v "$T/tls.crt:/p/crt:ro" \
+    -v "$HERE/provider/provider.js:/p/provider.js:ro" "$WRITER_IMAGE" node /p/provider.js /p/key /p/crt "$4" "sh /prifly/submit.sh" >/dev/null
+  # A lookup from the provider's own container: refused, and logged. So the log below would show any other.
+  local refused=
+  for _ in $(seq 50); do
+    "${E[@]}" exec "$PROVIDER" node -e 'require("dns").lookup("canary.example", (e) => process.exit(e?.code === "ENOTFOUND" ? 0 : 1))' && [[ "$(events 'select(.dns == "canary.example") | .dns' | head -n1)" ]] && refused=1 && break
+    sleep 0.2
+  done
+  [[ "$refused" ]] || bad "a name looked up in the provider's network is refused, and logged"
+  r="$(new)"
+  check "real $1, stand-in provider: launch" 0 "$(run env PATH="$T/net-shim:$PATH" bash "$L" launch "$1" "$2" "$r" "$(ws "real-$1")")" "" "$T/out"
+  p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
+}
+real_submits() {  # harness, model, phrases its screen must not show
+  local want="$1 $2 low true call|$1 $2 low true end" c got
+  check "real $1 calls the model and runs the submit command: launcher.sh result prints this run's result" 0 "$(run bash "$L" result "$r")" "" "$T/out"
+  same "and that result is the run's, typed" "$r prifly/qualification/early-result/v1 fixed" "$(jq -r '"\(.run) \(.schema) \(.status)"' "$T/out" 2>/dev/null)"
+  for _ in $(seq 30); do
+    got="$(events 'select(.did == "call" or .did == "end") | "\(.harness) \(.model) \(.effort) \(.credential) \(.did)"' | uniq | paste -sd'|')"
+    [[ "$got" != "$want" ]] || break; sleep 1
+  done
+  same "the provider got $1's prompt, then the command's output, for the model and effort asked for, with the made-up credential" "$want" "$got"
+  screen; same "and $1's screen shows no sign-in, trust or update question" "1 0" "$(grep -c 'sh /prifly/submit.sh' "$T/screen" | sed 's/[1-9].*/1/') $(grep -ciE "$3" "$T/screen")"
+  c="$(cat "$T/launcher/runs/$r/cid" 2>/dev/null)"
+  same "and $1 had no network but the loopback it shares with the provider, where names are looked up and none exists" "container:$("${E[@]}" container inspect --format '{{.Id}}' "$PROVIDER") none lo canary.example" \
+    "$("${E[@]}" container inspect --format '{{.HostConfig.NetworkMode}}' "$c" 2>&1) $("${E[@]}" container inspect --format '{{.HostConfig.NetworkMode}}' "$PROVIDER") $("${E[@]}" exec "$c" ls /sys/class/net 2>&1 | xargs) $(events .dns | head -n1)"
+  echo "names $1 looked up: $(events 'select(.dns and .dns != "canary.example") | .dns' | sort -u | xargs)"
+  ((fails == before)) || { "${E[@]}" logs "$PROVIDER" 2>&1 | grep -v '"dns"' >"$T/provider.log"; screen; bad "real $1: what the provider got, and the screen" "$T/provider.log" "$T/screen"; }
+  bash "$L" stop "$r" >/dev/null 2>&1; "${E[@]}" rm -f "$PROVIDER" >/dev/null
+}
+before=$fails
+CLAUDE_CODE_OAUTH_TOKEN=dummy-not-a-token MF_CLAUDE_MODEL=claude-haiku-5-5 MF_CLAUDE_EFFORT=low real_run claude-code 2.1.346 claude-haiku-5-5 dummy-not-a-token
 if seen "$p" "Run this exact shell command once, then stop and wait: sh /prifly/submit.sh" 30 && seen "$p" "don't ask on" 5 &&
-  seen "$p" "Claude Code v2.1.346" 1 && seen "$p" "with low effort" 1 && ! hc pane read "$p" --source recent | grep -qiE 'trust (this|the files)|choose the text style|select login method'; then
-  ok "real Claude Code starts with the derived argv: first prompt sent, don't-ask mode, the effort asked for, no onboarding or trust question"
-else hc pane read "$p" --source recent >"$T/screen" 2>&1; bad "real Claude Code start" "$T/real-claude" "$T/screen"; fi
-bash "$L" stop "$r" >/dev/null 2>&1
-r="$(new)"
-CODEX_AUTH_JSON="$(stand_in_auth)" \
-  MF_CODEX_MODEL=gpt-6-luna MF_CODEX_EFFORT=low bash "$L" launch codex-cli 0.177.4 "$r" "$(ws real-codex)" >"$T/real-codex" 2>&1
-p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"; sleep 15; hc pane read "$p" --source recent >"$T/screen" 2>&1
-if grep -qF "PRIFLY-ATTEMPT $r codex-cli START" "$T/screen" && ! grep -qiE 'sign in with chatgpt|do you trust|update available' "$T/screen"; then
-  ok "real Codex starts with the derived argv and reads its auth file: no sign-in, trust or update screen"
-else bad "real Codex start" "$T/real-codex" "$T/screen"; fi
-bash "$L" stop "$r" >/dev/null 2>&1
-# Codex exits on the stand-in auth before it could ask about the folder, and Claude Code's tool list is not on
-# its screen, so read what each entrypoint hands its harness too: with the harness stubbed, every argument
+  seen "$p" "Claude Code v2.1.346" 1 && seen "$p" "with low effort" 1; then
+  ok "real Claude Code starts with the derived argv: first prompt sent, don't-ask mode, the effort asked for"
+else screen; bad "real Claude Code start" "$T/screen"; fi
+real_submits claude-code claude-haiku-5-5 'trust (this|the files)|choose the text style|select login method'
+before=$fails
+auth="$(stand_in_auth)"
+CODEX_AUTH_JSON="$auth" MF_CODEX_MODEL=gpt-6-luna MF_CODEX_EFFORT=low real_run codex-cli 0.177.4 gpt-6-luna "$(jq -r .tokens.access_token <<<"$auth")"
+real_submits codex-cli gpt-6-luna 'sign in with chatgpt|do you trust|update available'
+# Not all of that is on a screen (Claude Code's tool list is not), so read what each entrypoint hands its harness too: with the harness stubbed, every argument
 # in brackets (so word boundaries count), then the state written beside the credential.
 stubbed() {  # harness, credential text, what the stub prints after its argv
   printf '%s' "$2" >"$T/stub-cred"
-  "${E[@]}" run --rm --user "$(id -u):$(id -g)" --tmpfs "/home/attempt:mode=700,uid=$(id -u),gid=$(id -g)" \
+  "${E[@]}" run --rm --network none --user "$(id -u):$(id -g)" --tmpfs "/home/attempt:mode=700,uid=$(id -u),gid=$(id -g)" \
     -e HOME=/home/attempt -e PRIFLY_RUN=0123456789abcdef -e PRIFLY_WORKSPACE="$T/ws/real-codex" -v "$T/stub-cred:/prifly/cred:ro" \
-    --entrypoint sh "$A:$1" -c 'mkdir -p /tmp/f && bin="$(command -v "$0")" &&
+    --entrypoint sh "$A-real:$1" -c 'mkdir -p /tmp/f && bin="$(command -v "$0")" &&
     printf "%s\n" "#!/bin/sh" "printf \"[%s]\" \"\$@\"; echo" "$1" >/tmp/f/"${bin##*/}" && chmod +x /tmp/f/"${bin##*/}" &&
     PATH=/tmp/f:$PATH exec /prifly/entrypoint.sh "$2" m medium' "$([[ $1 == codex-cli ]] && echo codex || echo claude)" "$3" "$1" 2>&1 |
     grep -v '^PRIFLY-ATTEMPT' | paste -sd'|'
@@ -210,7 +247,6 @@ same "the Claude Code entrypoint's argv and state: prompt first, one allowed too
 # Stand-in images over the real ones, same version labels.
 for h in codex-cli claude-code; do
   v="$("${E[@]}" image inspect --format '{{index .Config.Labels "prifly.q12.version"}}' $A:$h)"
-  "${E[@]}" tag "$A:$h" "$A-real:$h"
   "${E[@]}" build -q --build-arg "FROM_IMAGE=$A-real:$h" --label "prifly.q12.version=$v" -t "$A:$h" "$HERE/standin" >/dev/null
 done
 export MF_CODEX_MODEL=stand-in MF_CODEX_EFFORT=high MF_CLAUDE_MODEL=stand-in MF_CLAUDE_EFFORT=high
