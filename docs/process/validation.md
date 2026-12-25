@@ -99,7 +99,7 @@ exists, a `q12` run refuses a `CODEX_AUTH_JSON` whose access token expires soone
 hours plus 30 minutes, or whose expiry it cannot read (`scripts/live/codex-signin.sh`); a revoked
 sign-in is not seen there. A `q13` run first sends one signed list request with the host's R2 key,
 from the runner, and refuses before any host exists if R2 does not answer it with success. That
-request and the ledger's own are charged to P12a before it is sent. The host's setup, through the
+request and the ledger's own requests up to it are charged to P12a before it is sent. The host's setup, through the
 probe build, then finishes with no credential on the host and before the rest of the P12a envelope
 is charged, so a setup failure does not hold the next `q13` run
 ([#437](https://github.com/blac9216/PriFly/issues/437)). Once the envelope is charged, only

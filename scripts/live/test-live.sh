@@ -507,7 +507,9 @@ case "$1 $2" in
 p = sys.stdin.read().split(".")[1]; print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["paths"]["prefixPaths"][0])')"
     case "$op" in
       get-object) log "get $key as $scope"; cp "$FAKE/r2/$key" "$file" ;;
-      put-object) log "put $key as $scope $(cat "$body")"; cp "$body" "$FAKE/r2/$key" ;;
+      put-object) log "put $key as $scope $(cat "$body")"
+        [[ "$(grep -c '^put ' "$FAKE/log")" != "$FAKE_PUT" ]] || exit 1
+        cp "$body" "$FAKE/r2/$key" ;;
       list-objects-v2) log "list $prefix as $scope"; exit "$FAKE_LIST" ;;
     esac ;;
   "sts "*) echo arn:aws:sts::0:assumed-role/x ;;
@@ -535,10 +537,10 @@ echo "from $probe" >"$out/$probe.txt"
 [[ "$probe" != q12 ]] || echo '{"seconds":9}' >"$out/harness-time.json"
 [[ "$probe" == *-setup ]] && exit "$FAKE_SETUP"; exit "$FAKE_RUN"
 A
-WL() {  # name, want exit, want job-log line, probe, prior requests, list exit, setup exit, run exit
+WL() {  # name, want exit, want job-log line, probe, prior requests, list exit, setup exit, run exit [, the number of the put R2 refuses]
   export FAKE="$work/rlf"; rm -rf "$FAKE" "$work/rlw" "$work/rlo"; mkdir -p "$FAKE/r2/prifly-ledger" "$FAKE/host"; : >"$FAKE/log"
   echo "{\"bytes\":5,\"requests\":$5}" >"$FAKE/r2/prifly-ledger/p12a.json"; echo '{"seconds":100}' >"$FAKE/r2/prifly-ledger/harness.json"
-  set +e; env -i PATH="$work/rlbin:$PATH" HOME="$work" FAKE="$FAKE" FAKE_LIST="$6" FAKE_SETUP="$7" FAKE_RUN="$8" GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 \
+  set +e; env -i PATH="$work/rlbin:$PATH" HOME="$work" FAKE="$FAKE" FAKE_LIST="$6" FAKE_SETUP="$7" FAKE_RUN="$8" FAKE_PUT="${9:-0}" GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 \
     BUDGET_ATTEMPT=1 LIVE_LAUNCHER=scripts/live/budget.sh LIVE_PROBE=scripts/live/budget.sh AWS_REGION=r AWS_ROLE_ARN=a PROBE_AMI_PARAMETER=p \
     PROBE_SECURITY_GROUP=g INSTANCE_TYPE=t STEP_DEADLINE_MS=10000 R2_ACCOUNT_ID=acct R2_BUCKET=b R2_PARENT_TOKEN=tok R2_PARENT_ACCESS_KEY_ID=kid \
     CODEX_AUTH_JSON="$(auth "$(jwt "{\"exp\":$(($(date +%s) + 864000))}")")" ACTIONS_ID_TOKEN_REQUEST_URL='http://x?y' ACTIONS_ID_TOKEN_REQUEST_TOKEN=t \
@@ -570,6 +572,10 @@ bash "$LIVE/ledger.sh" check-p12a --store "$FAKE/r2/prifly-ledger" --procedure "
 check "run-live whole: the next q13 run is admitted after a failed setup" 0 "$rc" "" "$work/out"
 WL "a host key R2 refuses" 20 "REFUSED: R2 did not answer the host key's list" q13 7 1 0 0
 WLOG "the refused list is counted, and no host is created" "$checked"
+WL "a first ledger write R2 refuses" 20 "ended at step: read and check the ledger (exit 20)" q13 7 0 0 0 1
+WLOG "nothing is listed, and no host is created" "get $p $k|put $p $k {\"bytes\":5,\"requests\":10}"
+WL "a pre-charge R2 refuses" 20 "ended at step: pre-charge the ledger (exit 20)" q13 7 0 0 0 2
+WLOG "no credential is sent, and the runner is not called" "$ready|put $p $k $E"
 WL "a ledger the check would bring to the envelope" 20 "REFUSED: P12a ledger" q13 99997 0 0 0
 WLOG "nothing is written or listed, and no host is created" "get $p $k"
 WL "a ledger one request short of that" 0 "host-run exit: 0" q13 99996 0 0 0
