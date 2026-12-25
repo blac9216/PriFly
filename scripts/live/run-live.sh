@@ -5,15 +5,14 @@
 # mint the two R2 key sets; read and check the run's ledger; assume the live-probe role through OIDC; create
 # the tagged host (a dry run first) that terminates itself at the run's hours; open port 22 to this runner's
 # own address only (the rule's description carries the run and its expiry); connect with the host key this
-# run minted and installed through user-data (ssh-pin.sh); send the tree and references; for q12, send the credentials,
-# pre-charge the ledger and run host-run.sh; copy its results back; settle the ledger. Teardown is a separate job
-# in the probe-reaper environment.
-# For q13 (#437) the whole P12a envelope is charged after the host's setup. Before any host exists, the run charges
-# the ledger's requests so far and one more, then sends that one: a list under the run's own prefix, signed with
-# the host's key set, so a key R2 refuses ends the run there. host-run.sh then does the host's setup, through the
-# probe build, on a host that has been sent no credential, so a setup failure leaves the envelope uncharged. Only
-# then is the ledger pre-charged, the credentials sent and the probe run. Once pre-charged, the charge is settled
-# only if publication.sh exits 0 or 1; no other exit gives any of it back (P12b).
+# run minted and installed through user-data (ssh-pin.sh); send the tree and references; have host-run.sh set the
+# host up; pre-charge the ledger; send the credentials; have host-run.sh run the harness or probe; copy its results
+# back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
+# The host's setup runs with no credential on the host and before the charge (#437, #439), so a setup failure leaves
+# q13's P12a envelope and q12's harness time uncharged. What a pre-charge gives back is decided by the settle alone:
+# q13's only if publication.sh exits 0 or 1 (P12b: no early credit), q12's only if harness.sh's exit was seen.
+# Before any q13 host exists, the run also charges the ledger's requests so far and one more, then sends that one: a
+# list under the run's own prefix, signed with the host's key set, so a key R2 refuses ends the run there.
 # Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
 # Environment: from live-probe.yml (pinned settings, the live-probe environment's variables and secrets).
 # Only the step names and exits reach stdout (the job log), and on a non-zero exit a last line that names the
@@ -134,19 +133,26 @@ send_credentials() {
 }
 host_run() {  # host-run.sh's --probe value: runs it on the host, sets rc to its exit and copies its results back
   set +e
-  # shellcheck disable=SC2029  # q12, q13-setup or q13, expanded here on purpose
+  # shellcheck disable=SC2029  # q12 or q13, with -setup or without, expanded here on purpose
   ssh "${S[@]}" "ubuntu@$ip" "bash ~/prifly/tree/scripts/live/host-run.sh --probe $1 --out ~/prifly/out"
   rc=$?; set -e
   echo "host-run exit: $rc" >&3
   mkdir -p "$OUT/host"
   ssh "${S[@]}" "ubuntu@$ip" 'tar -C ~/prifly/out -cf - .' | tar -C "$OUT/host" -xf - || echo "copying the host's results failed"
 }
-if [[ "$PROBE" == q12 ]]; then
-  send_credentials
-else
-  step "set up the host"
-  host_run q13-setup
-  ((rc == 0)) || { echo "the host's setup did not finish, so the envelope was not charged"; cp "$store"/*.json "$OUT/"; exit "$rc"; }
+charge_q12_requests() {  # a q12 run's ledger requests, this get and put included, go to P12a
+  bash "$HERE/r2-ledger.sh" get p12a.json --store "$store" --keys "$keys"
+  bash "$HERE/ledger.sh" add-requests --store "$store" --requests $(($(cat "$store/.requests") + 1))
+  bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
+}
+
+step "set up the host"
+host_run "$PROBE-setup"
+if ((rc != 0)); then
+  echo "the host's setup did not finish, so nothing is charged for the harness or probe"
+  [[ "$PROBE" != q12 ]] || charge_q12_requests
+  cp "$store"/*.json "$OUT/"
+  exit "$rc"
 fi
 
 step "pre-charge the ledger"
@@ -157,8 +163,8 @@ else
   bash "$HERE/ledger.sh" precharge-p12a --store "$store" --procedure "$ROOT/scripts/qualification/early/publication.json" --prior "$WORK/p12a-prior.json"
   bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
   ssh "${S[@]}" "ubuntu@$ip" 'cat >~/prifly/ledger.json' <"$WORK/p12a-prior.json"
-  send_credentials
 fi
+send_credentials
 
 step "run on the host"
 host_run "$PROBE"
@@ -171,9 +177,7 @@ if [[ "$PROBE" == q12 ]]; then
   else
     echo "harness.sh's exit was not seen: the 3600 s plus ${A}s pre-charge stands"
   fi
-  bash "$HERE/r2-ledger.sh" get p12a.json --store "$store" --keys "$keys"
-  bash "$HERE/ledger.sh" add-requests --store "$store" --requests $(($(cat "$store/.requests") + 1))
-  bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
+  charge_q12_requests
 elif [[ ($rc -eq 0 || $rc -eq 1) && -s "$OUT/host/ledger-final.json" ]]; then
   bash "$HERE/ledger.sh" settle-p12a --store "$store" --final "$OUT/host/ledger-final.json" --requests $(($(cat "$store/.requests") + 1))
   bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"

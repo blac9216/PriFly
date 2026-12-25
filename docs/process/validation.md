@@ -92,19 +92,43 @@ reference the environment does not define is left out, so `preflight.sh` holds t
 rather than a value being guessed. The environments, the AWS roles and budget, and the
 secrets come from the owner's setup session. The #221 launcher
 (`scripts/qualification/early/launcher/`) and the #229 probe are pinned in the workflow; a paid
-run refuses before any key or host exists if the one it needs is not. A `q12` run's host first runs
-`launcher/host.sh up` (the private HerdR server, Worker Docker and both attempt images), and its
-first launch of each harness is where a signed-in start is first checked. Before any key or host
-exists, a `q12` run refuses a `CODEX_AUTH_JSON` whose access token expires sooner than the run's
-hours plus 30 minutes, or whose expiry it cannot read (`scripts/live/codex-signin.sh`); a revoked
-sign-in is not seen there. A `q13` run first sends one signed list request with the host's R2 key,
-from the runner, and refuses before any host exists if R2 does not answer it with success. That
-request and the ledger's own requests up to it are charged to P12a before it is sent. The host's setup, through the
-probe build, then finishes with no credential on the host and before the rest of the P12a envelope
-is charged, so a setup failure does not hold the next `q13` run
-([#437](https://github.com/blac9216/PriFly/issues/437)). Once the envelope is charged, only
-`publication.sh`'s exit 0 or 1 settles it; after any other exit it stands until an owner-approved
-inventory. The free paths are `rehearsal` (the fake launcher and fake probe
+run refuses before any key or host exists if the one it needs is not.
+A run's host is set up, with no credential on it, before the run's harness time (`q12`) or P12a
+envelope (`q13`) is charged, so a setup failure charges only the ledger's own requests and
+`q13`'s key check below ([#437](https://github.com/blac9216/PriFly/issues/437),
+[#439](https://github.com/blac9216/PriFly/issues/439)). For `q12` that setup ends with
+`launcher/host.sh up` (the private HerdR server, Worker Docker, both attempt images and the
+measurement of the attempts' limits below), and
+the first launch of each harness, after the charge, is where a signed-in start is first
+checked. Before any key or host exists, a `q12` run refuses a `CODEX_AUTH_JSON` whose access
+token expires sooner than the run's hours plus 30 minutes, or whose expiry it cannot read
+(`scripts/live/codex-signin.sh`); a revoked sign-in is not seen there. A `q13` run first sends
+one signed list request with the host's R2 key, from the runner, and refuses before any host
+exists if R2 does not answer it with success. That request and the ledger's own requests up to
+it are charged to P12a before it is sent. Its host setup ends with the probe build. Once the
+envelope is charged, only `publication.sh`'s exit 0 or 1 settles it; after any other exit it
+stands until an owner-approved inventory.
+
+The bundle holds the "measured resource enforcement" P1a asks for
+([#441](https://github.com/blac9216/PriFly/issues/441)), read from the host's cgroup v2 files by
+`launcher/cgroup.sh`. No record is written where an attempt could reach it. `host/` below is the host's part of the bundle.
+
+- **`q12`** is held to P9a's limits per attempt: 2 CPUs, 4 GiB with no swap, 256 PIDs, and a workspace on
+  an 8 GiB file system that both attempts share. `host/launcher-host.out` has the setup's measurement of each limit,
+  in a container on the same engine that takes its limits from the same definition as an attempt; a limit
+  that does not hold refuses the run before its harness time is charged. `host/limits/RUN.jsonl`
+  has each attempt's effective limits at launch, its loop, detached and Docker writers', and the
+  peaks and event counts before the stop. Writes outside the workspace are not limited in size.
+- **`q13`** has no attempt, so it is held to P1's reservation as a whole: the runner, the probe and
+  Litestream run in one systemd scope with 8 CPUs, 16 GiB and no swap. `host/scope-measure.json` is the
+  setup's measurement of the memory limit, before the envelope is charged. `host/enforcement.jsonl` has the scope's limits, peaks and
+  event counts, where the three programs' processes were, and the root volume's use, from before
+  the runner to after it, every 10 seconds. On an 8-vCPU host the CPU quota cannot bind: the
+  hardware is the CPU limit. The root volume is the disk limit, and it is not filled to show it. If a
+  process in the scope was killed for memory, or one of the three programs was never seen or was seen outside it, a passing
+  exit becomes 1. `host/logs/` has each run's gateway and Litestream logs.
+
+The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
 `q12-derive`. The rehearse and run jobs' own scripts print step names, exit codes, refusal reasons and the
