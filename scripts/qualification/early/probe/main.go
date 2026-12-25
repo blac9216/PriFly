@@ -23,8 +23,10 @@
 // Verbs other than declare and plan account their use at the run daemon's gateway: the step opens its
 // allowance there, and every remote request of the run, Litestream's included, is charged against it before
 // it is sent, or refused. So a step never exceeds its argv allowance, and the use it reports is what the
-// gateway forwarded during it, whichever process sent it. The extra verbs "build" (probe.sh), "serve DIR"
-// (the run daemon) and "stop" (end every run daemon under Q13_PROBE_STATE) are outside the runner contract.
+// gateway forwarded during it, whichever process sent it. The daemon's log, DIR/serve.log, holds the database
+// settings read back and one line for each of those requests with the store's answer (gateway.record). The
+// extra verbs "build" (probe.sh), "serve DIR" (the run daemon) and "stop" (end every run daemon under
+// Q13_PROBE_STATE) are outside the runner contract.
 package main
 
 import (

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -368,6 +369,79 @@ func TestGatewaySignsTheSessionTokenAndRefusesTheClients(t *testing.T) {
 			t.Errorf("token %q: charged %d %d %d, want 5 1 1 (the refused PUT charged nothing)", token, b, w, rr)
 		}
 		srv.Close()
+	}
+}
+
+// Every answered request leaves one log line with what the store answered: its status, S3 error code, identifiers
+// and byte counts. No line holds the key, the signature, the session token or the rest of an error's body.
+func TestGatewayRecordsEveryAnswer(t *testing.T) {
+	const errorBody = `<?xml version="1.0"?><Error><Code>SlowDown</Code><StringToSign>SIGNED-STRING</StringToSign></Error>`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header()["Date"] = nil
+		w.Header().Set("ETag", `"e1"`)
+		w.Header().Set("Cf-Ray", "ray-SJC")
+		w.Header().Set("X-Amz-Request-Id", "rid\tx")
+		w.Header().Set("X-Other", "UNLISTED")
+		switch r.URL.Path {
+		case "/b/p/slow":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, errorBody)
+		case "/b/p/big": // an error body longer than the part searched for a code
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, strings.Repeat("x", 5000)+errorBody)
+		case "/b/p/cut": // a body shorter than its Content-Length
+			w.Header().Set("Content-Length", "10")
+			fmt.Fprint(w, "four")
+		case "/b/p/later": // the body ends 300 ms after the headers
+			w.(http.Flusher).Flush()
+			time.Sleep(300 * time.Millisecond)
+			fmt.Fprint(w, "late")
+		default: // a success whose content looks like an error
+			fmt.Fprint(w, "<Code>Content</Code>")
+		}
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	var mu sync.Mutex
+	var logs []string
+	g := newGateway(&meter{}, upstream{endpoint: u, region: "auto", keyID: "KEY-ID", secret: "SECRET", token: "TOKEN"}, "b", "p/", up.Client(),
+		func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
+	_ = g.meter.begin(100, 10, 10)
+	ms := regexp.MustCompile(` ms=([0-9]+) `)
+	const ids = ` etag="\"e1\"" x-amz-request-id="rid\tx" cf-ray="ray-SJC"`
+	for _, c := range []struct{ method, target, body, want, answer string }{
+		{"PUT", "/b/p/a?x-id=PutObject", "hello", "sent=5 status=200 received=20 MS proto=HTTP/1.1" + ids, "<Code>Content</Code>"},
+		{"GET", "/b/p/slow", "", fmt.Sprintf("sent=0 status=503 received=%d MS proto=HTTP/1.1 code=SlowDown", len(errorBody)) + ids, errorBody},
+		{"GET", "/b/p/big", "", fmt.Sprintf("sent=0 status=500 received=%d MS proto=HTTP/1.1", 5000+len(errorBody)) + ids, strings.Repeat("x", 5000) + errorBody},
+		{"GET", "/b/p/cut", "", "sent=0 status=200 received=4 MS proto=HTTP/1.1" + ids + ` body-error="unexpected EOF"`, "four"},
+		{"GET", "/b/p/later", "", "sent=0 status=200 received=4 MS proto=HTTP/1.1" + ids, "late"},
+	} {
+		logs = nil
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest(c.method, c.target, strings.NewReader(c.body)))
+		if w.Body.String() != c.answer {
+			t.Errorf("%s: the client read %d bytes, want the store's %d unchanged", c.target, w.Body.Len(), len(c.answer))
+		}
+		if len(logs) != 1 {
+			t.Fatalf("%s: %d log lines %q, want one", c.target, len(logs), logs)
+		}
+		if got, want := ms.ReplaceAllString(logs[0], " MS "), "forwarded "+c.method+" "+c.target+" "+c.want; got != want {
+			t.Errorf("logged\n %s\nwant\n %s", got, want)
+		}
+		if m := ms.FindStringSubmatch(logs[0]); c.target == "/b/p/later" && (m == nil || len(m[1]) < 3 || m[1] < "290" && len(m[1]) == 3) {
+			t.Errorf("%s: want at least the 300 ms its body took", logs[0])
+		}
+		for _, secret := range []string{"KEY-ID", "SECRET", "TOKEN", "Signature", "SIGNED-STRING", "UNLISTED"} {
+			if strings.Contains(logs[0], secret) {
+				t.Errorf("the log line holds %s: %s", secret, logs[0])
+			}
+		}
+	}
+	up.Close()
+	logs = nil
+	g.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PUT", "/b/p/a", strings.NewReader("hello")))
+	if len(logs) != 1 || !regexp.MustCompile(`^upstream PUT /b/p/a sent=5 ms=[0-9]+: .+`).MatchString(logs[0]) {
+		t.Errorf("a store that did not answer logged %q, want one upstream line", logs)
 	}
 }
 
