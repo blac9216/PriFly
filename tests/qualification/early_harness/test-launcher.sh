@@ -80,7 +80,7 @@ same "and left no container and no file" "0 0" "$("${E[@]}" ps -aq --filter labe
 same "the workspaces are on an ext4 file system of their own, of at most 8 GiB, that this user can write" "ext4 $T/ws 1 1" \
   "$(findmnt -no FSTYPE,TARGET -T "$T/ws" | xargs) $(($(df -B1 --output=size "$T/ws" | tail -n1) <= 8589934592)) $( [[ -w "$T/ws" ]] && echo 1)"
 # measure.sh with one reading changed, or one limit set too low, must fail at that limit and leave nothing behind.
-cp -r "$LD" "$T/lying"
+cp -R "$LD" "$T/lying"
 printf '%s\n' '#!/usr/bin/env bash' 'set -o pipefail' "bash $LD/cgroup.sh \"\$@\" | jq -c \"\$READING\"" >"$T/lying/cgroup.sh"
 MF() {  # limit, reading (a jq filter), sed script for env.sh
   sed "${3:-}" "$LD/env.sh" >"$T/lying/env.sh"
@@ -88,19 +88,31 @@ MF() {  # limit, reading (a jq filter), sed script for env.sh
 }
 MF cpu '.usage["cpu.stat"].nr_throttled = 0'
 MF cpu . 's/--cpus 2 --memory 4g --memory-swap 4g --pids/--cpus 1 --memory 4g --memory-swap 4g --pids/; s/{"cpus":2,\(.*"pids"\)/{"cpus":1,\1/'
+MF cpu '.usage["cpu.stat"].usage_usec *= 1.5'
 MF disk . 's/^WORKSPACE_BYTES=.*/WORKSPACE_BYTES=$((15 * 1024 ** 3 \/ 2))/'
 MF memory '.usage["memory.events"].oom_kill = 0'
+MF memory '.usage["memory.peak"] += 1'
 MF pids '.usage["pids.events"].max = 0'
 MF pids '.usage["pids.peak"] -= 1'
 check "measure.sh: a container whose effective limits differ" 1 "$(run env READING='.effective.pids = 1024' bash "$T/lying/measure.sh")" \
   "measure: the effective limits are not $ATTEMPT_EFFECTIVE" "$T/out"
+check "host.sh up fails when a limit does not hold" 1 "$(run env READING='.effective.pids = 1024' bash "$T/lying/host.sh" up)" "host: the attempt's limits do not hold" "$T/out"
 same "measure.sh leaves nothing behind when it fails" "0 0" "$("${E[@]}" ps -aq --filter label=prifly.q12=measure | wc -l) $(find "$T/ws" -mindepth 1 -maxdepth 1 -name '.m*' | wc -l)"
 cp "$LD/env.sh" "$T/lying/env.sh"
 # The effective limit is the smallest on the path: a 2 GiB scope inside a 1 GiB slice has 1 GiB.
 sudo -n systemctl set-property --runtime prifly-test.slice MemoryMax=1G CPUQuota=150%
 same "cgroup.sh: an ancestor's lower limit is the effective one" "2147483648 1073741824 1.5" \
-  "$(sudo -n systemd-run --scope --quiet --collect --slice=prifly-test.slice -p MemoryMax=2G -p CPUQuota=300% bash -c 'exec bash "$1" $$' _ "$LD/cgroup.sh" |
+  "$(sudo -n systemd-run --scope --quiet --collect --expand-environment=no --slice=prifly-test.slice -p MemoryMax=2G -p CPUQuota=300% bash -c 'exec bash "$1" $$' _ "$LD/cgroup.sh" |
     jq -r '"\(.path[0]["memory.max"]) \(.effective.memory) \(.effective.cpus)"')"
+# A named process in the group is inside it. One in a sibling group whose path starts with the group's is not.
+sudo -n systemd-run --scope --quiet --collect --expand-environment=no --slice=prifly-test.slice --unit=prifly-in.scope-b.scope \
+  bash -c 'bash -c "sleep 60; :" prifly-marker' >/dev/null 2>&1 &
+for _ in $(seq 50); do pgrep -f ' prifly-marker$' >/dev/null && break; sleep 0.1; done
+same "cgroup.sh: a named process is inside its own group, and one in a sibling group is not" \
+  "/prifly.slice/prifly-test.slice/prifly-in.scope [false,true]" \
+  "$(sudo -n systemd-run --scope --quiet --collect --expand-environment=no --slice=prifly-test.slice --unit=prifly-in.scope -p MemoryMax=2G -p CPUQuota=300% bash -c 'bash -c "sleep 20; :" prifly-marker >/dev/null &
+    sleep 1; exec bash "$1" $$ --named prifly-marker' _ "$LD/cgroup.sh" | jq -r '"\(.cgroup) \(.named["prifly-marker"] | map(.inside) | sort | tostring)"')"
+sudo -n systemctl stop prifly-in.scope prifly-in.scope-b.scope 2>/dev/null
 sudo -n systemctl revert prifly-test.slice; sudo -n systemctl stop prifly-test.slice
 check "cgroup.sh refuses a process that does not exist" 1 "$(run bash "$LD/cgroup.sh" 4194305)" "" "$T/out"
 same "HerdR's configuration: no onboarding, no update or manifest checks, no agent resume on restore" \

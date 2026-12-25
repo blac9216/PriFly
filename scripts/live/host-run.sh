@@ -39,7 +39,8 @@ PROBE="$2" OUT="$4"
 Q13_MEMORY=$((16 * 1024 ** 3))
 Q13_SCOPE=(-p CPUQuota=800% -p "MemoryMax=$Q13_MEMORY" -p MemorySwapMax=0 -p OOMPolicy=continue)
 scoped() {  # NAME COMMAND...: runs COMMAND as this user in a new systemd scope NAME with Q13_SCOPE's limits
-  sudo -n systemd-run --scope --quiet --collect --unit="$1" "${Q13_SCOPE[@]}" -- \
+  # Without --expand-environment=no, systemd versions after the host's 255 expand dollar signs in COMMAND.
+  sudo -n systemd-run --scope --quiet --collect --expand-environment=no --unit="$1" "${Q13_SCOPE[@]}" -- \
     setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups env HOME="$HOME" PATH="$PATH" PRIFLY_SCOPE="$1" "${@:2}"
 }
 if [[ "$PROBE" == q13 && "${PRIFLY_SCOPE:-}" != prifly-q13 ]]; then

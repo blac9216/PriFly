@@ -677,10 +677,11 @@ cp "$LIVE/host-run.sh" "$LIVE/q13-probe-env.sh" "$T/scripts/live/"
 # fills memory here, and the sampler's 10 s are 0.1 s. timedatectl, lsblk and vmstat need a real host.
 for c in sudo apt-get sysctl docker dpkg-query ps curl findmnt free df nproc lsblk vmstat timedatectl setpriv tail sleep; do
   case "$c" in sudo) body='[[ "$1" != -n ]] || shift
-if [[ "$1" == systemd-run ]]; then o="$*"; echo "${o%% -- *}" >>"$HOME/scopes"; while [[ "$1" != -- ]]; do shift; done; shift; exec env -i PATH="$PATH" "$@"; fi
+if [[ "$1" == systemd-run ]]; then o="$*"; echo "$o" >>"$HOME/scope-commands"; echo "${o%% -- *}" >>"$HOME/scopes"; while [[ "$1" != -- ]]; do shift; done; shift; exec env -i PATH="$PATH" "$@"; fi
 exec env "$@"' ;;
     setpriv) body='while [[ "$1" == --* ]]; do [[ "$1" == --init-groups ]] || shift; shift; done; exec "$@"' ;;
     tail) body='[[ "$*" == /dev/zero ]] && exit 137; exec '"$(command -v tail)"' "$@"' ;;
+    findmnt|free|df|lsblk|vmstat|ps|timedatectl) body='echo "${0##*/} $*"' ;;
     sleep) body='[[ "$1" != 10 ]] || set -- 0.1; exec '"$(command -v sleep)"' "$@"' ;; curl) body='exit 7' ;; *) body='exit 0' ;; esac  # curl: no IMDS here
   printf '#!/usr/bin/env bash\n%s\n' "$body" >"$work/hr/bin/$c"
 done
@@ -735,10 +736,16 @@ same "host-run q13: and neither the probe nor the runner is called" absent "$([[
 HR "a failed probe build refuses" 20 "REFUSED: host-run: probe build exit 4" 0 4
 same "host-run q13: and the runner is not called" "CALL probe.sh build" "$(grep '^CALL' "$h/calls" | paste -sd'|')"
 # q13's limits (#441): the scopes' properties, the records and what they are held to, and the logs.
-limits="--scope --quiet --collect --unit=UNIT -p CPUQuota=800% -p MemoryMax=17179869184 -p MemorySwapMax=0 -p OOMPolicy=continue"
+limits="--scope --quiet --collect --expand-environment=no --unit=UNIT -p CPUQuota=800% -p MemoryMax=17179869184 -p MemorySwapMax=0 -p OOMPolicy=continue"
 HR "its limits hold" 0 "runner exit: 0" 0 0 0
 same "host-run q13: setup measures in a scope with the limits the runner's scope has" \
   "systemd-run ${limits/UNIT/prifly-q13-measure}|systemd-run ${limits/UNIT/prifly-q13}" "$(paste -sd'|' "$h/scopes")"
+same "host-run q13: and neither scope's command line holds a value of secrets.env" "2|0" \
+  "$(wc -l <"$h/scope-commands")|$(cut -d= -f2- "$h/prifly/secrets.env" | grep -cFf - "$h/scope-commands")"
+idle="lsblk -b|df -B1 / $h/ws|findmnt -T $h/ws|free -b|vmstat -w 5 2|ps -eo rss,time,comm --sort=-rss"
+same "host-run q13-setup: the volume, the mounts and the host's own use are recorded" "$idle" "$(paste -sd'|' "$work/hr/out/tuple/idle.txt")"
+same "host-run q13: the clock's state is recorded before and after the runner" "timedatectl show|timedatectl show" \
+  "$(cat "$work/hr/out/tuple/clock-before.txt" "$work/hr/out/tuple/clock-after.txt" | paste -sd'|')"
 same "host-run q13: the scope is recorded with the volume and the three programs before, during and after the run" \
   "prifly-q13 --disk / --named publication.sh prifly-q13-probe-* litestream|true" \
   "$(grep '^prifly-q13 ' "$h/cg-args" | sort -u)|$(jq -s 'length >= 4 and all(.cgroup == "/system.slice/prifly-q13.scope")' "$work/hr/out/enforcement.jsonl")"
@@ -793,6 +800,7 @@ up="CALL host.sh up, token none, go $work/hr/go/go"
 for x in 0 7; do
   HQ "host.sh up passes, so the setup finishes" 0 "setup finished" q12-setup 0 "$x"
   same "host-run q12-setup: only host.sh up is called, with no credential" "$up" "$(cat "$h/calls")"
+  same "host-run q12-setup: the volume, the mounts and the host's own use are recorded" "$idle" "$(paste -sd'|' "$work/hr/out/tuple/idle.txt")"
   HQ "the harness's exit $x is host-run's exit" "$x" "runner exit: $x" q12
   same "host-run q12: harness.sh alone is called, with the credential and the pinned Go" \
     "$up|CALL harness.sh --manifest $work/hr/out/manifest.json --launcher $T/scripts/qualification/early/launcher/launcher.sh --herdr-socket /s --work $h/ws --observe-ms 5 --step-deadline-ms 1000, token claude-4e1, go $work/hr/go/go" \
