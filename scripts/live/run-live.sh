@@ -5,8 +5,15 @@
 # mint the two R2 key sets; read and check the run's ledger; assume the live-probe role through OIDC; create
 # the tagged host (a dry run first) that terminates itself at the run's hours; open port 22 to this runner's
 # own address only (the rule's description carries the run and its expiry); connect with the host key this
-# run minted and installed through user-data (ssh-pin.sh); send the tree, references and credentials; pre-charge the ledger; run host-run.sh; copy
-# its results back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
+# run minted and installed through user-data (ssh-pin.sh); send the tree and references; for q12, send the credentials,
+# pre-charge the ledger and run host-run.sh; copy its results back; settle the ledger. Teardown is a separate job
+# in the probe-reaper environment.
+# For q13 (#437) the whole P12a envelope is charged after the host's setup. Before any host exists, the run charges
+# the ledger's requests so far and one more, then sends that one: a list under the run's own prefix, signed with
+# the host's key set, so a key R2 refuses ends the run there. host-run.sh then does the host's setup, through the
+# probe build, on a host that has been sent no credential, so a setup failure leaves the envelope uncharged. Only
+# then is the ledger pre-charged, the credentials sent and the probe run. Once pre-charged, the charge is settled
+# only if publication.sh exits 0 or 1; no other exit gives any of it back (P12b).
 # Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
 # Environment: from live-probe.yml (pinned settings, the live-probe environment's variables and secrets).
 # Only the step names and exits reach stdout (the job log), and on a non-zero exit a last line that names the
@@ -57,7 +64,14 @@ if [[ "$PROBE" == q12 ]]; then
   bash "$HERE/ledger.sh" check-harness --store "$store" --allowance-s "$A" || refuse "harness-time ledger"
 else
   bash "$HERE/r2-ledger.sh" get p12a.json --store "$store" --keys "$keys"
+  # Charged and put before the list is sent: the get above, this put and the list. .requests then starts again, for the
+  # settle to add the pre-charge's put and its own.
+  bash "$HERE/ledger.sh" add-requests --store "$store" --requests $(($(cat "$store/.requests") + 2)) || refuse "P12a ledger"
   bash "$HERE/ledger.sh" check-p12a --store "$store" --procedure "$ROOT/scripts/qualification/early/publication.json" || refuse "P12a ledger"
+  bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
+  step "check the host's R2 key (one list request)"
+  bash "$HERE/r2-ledger.sh" list host-prefix --store "$store" --keys "$hostkeys" || refuse "R2 did not answer the host key's list"
+  rm "$store/.requests"
 fi
 
 step "assume the live-probe role (OIDC)"
@@ -95,7 +109,7 @@ bash "$HERE/oidc.sh" --token-file "$AWS_WEB_IDENTITY_TOKEN_FILE" >&3
 aws ec2 authorize-security-group-ingress --group-id "$PROBE_SECURITY_GROUP" \
   --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$me/32,Description=prifly-run-$RUN-expires-$(($(date +%s) + HOURS * 3600))}]"
 
-step "send the tree, references and credentials"
+step "send the tree and references"
 # Every connection checks the host's key against the one this run minted (ssh-pin.sh); until the user-data
 # has installed it, the host answers with the image's key and the attempt fails and is retried.
 S=(-F "$WORK/ssh-config")
@@ -111,10 +125,29 @@ git -C "$ROOT" archive --format=tar HEAD | ssh "${S[@]}" "ubuntu@$ip" 'tar -C ~/
   printf 'MF_HOST_RESERVATION_REF=%q\nMF_HOST_REF=%q\nMF_PREFIX=%q\n' "p1a:$iid:run-$RUN" "aws-ec2:$iid" "prifly-$ISSUE-$RUN/"
 } >"$WORK/refs.env"
 ssh "${S[@]}" "ubuntu@$ip" 'cat >~/prifly/refs.env' <"$WORK/refs.env"
-( umask 077
-  cat "$hostkeys"
-  printf 'CLAUDE_CODE_OAUTH_TOKEN=%q\nCODEX_AUTH_JSON=%q\n' "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${CODEX_AUTH_JSON:-}"
-) | ssh "${S[@]}" "ubuntu@$ip" 'umask 077; cat >~/prifly/secrets.env'
+send_credentials() {
+  step "send the credentials"
+  ( umask 077
+    cat "$hostkeys"
+    printf 'CLAUDE_CODE_OAUTH_TOKEN=%q\nCODEX_AUTH_JSON=%q\n' "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${CODEX_AUTH_JSON:-}"
+  ) | ssh "${S[@]}" "ubuntu@$ip" 'umask 077; cat >~/prifly/secrets.env'
+}
+host_run() {  # host-run.sh's --probe value: runs it on the host, sets rc to its exit and copies its results back
+  set +e
+  # shellcheck disable=SC2029  # q12, q13-setup or q13, expanded here on purpose
+  ssh "${S[@]}" "ubuntu@$ip" "bash ~/prifly/tree/scripts/live/host-run.sh --probe $1 --out ~/prifly/out"
+  rc=$?; set -e
+  echo "host-run exit: $rc" >&3
+  mkdir -p "$OUT/host"
+  ssh "${S[@]}" "ubuntu@$ip" 'tar -C ~/prifly/out -cf - .' | tar -C "$OUT/host" -xf - || echo "copying the host's results failed"
+}
+if [[ "$PROBE" == q12 ]]; then
+  send_credentials
+else
+  step "set up the host"
+  host_run q13-setup
+  ((rc == 0)) || { echo "the host's setup did not finish, so the envelope was not charged"; cp "$store"/*.json "$OUT/"; exit "$rc"; }
+fi
 
 step "pre-charge the ledger"
 if [[ "$PROBE" == q12 ]]; then
@@ -124,16 +157,11 @@ else
   bash "$HERE/ledger.sh" precharge-p12a --store "$store" --procedure "$ROOT/scripts/qualification/early/publication.json" --prior "$WORK/p12a-prior.json"
   bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
   ssh "${S[@]}" "ubuntu@$ip" 'cat >~/prifly/ledger.json' <"$WORK/p12a-prior.json"
+  send_credentials
 fi
 
 step "run on the host"
-set +e
-# shellcheck disable=SC2029  # PROBE is q12 or q13, checked above, expanded here on purpose
-ssh "${S[@]}" "ubuntu@$ip" "bash ~/prifly/tree/scripts/live/host-run.sh --probe $PROBE --out ~/prifly/out"
-rc=$?; set -e
-echo "host-run exit: $rc" >&3
-mkdir -p "$OUT/host"
-ssh "${S[@]}" "ubuntu@$ip" 'tar -C ~/prifly/out -cf - .' | tar -C "$OUT/host" -xf - || echo "copying the host's results failed"
+host_run "$PROBE"
 
 step "settle the ledger"
 if [[ "$PROBE" == q12 ]]; then
