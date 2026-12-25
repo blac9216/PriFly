@@ -13,7 +13,12 @@
 #   /prifly/result (the scoped typed-result channel) and its credential file read-only at /prifly/cred.
 #   No engine socket, HerdR socket, other workspace or Worker Docker socket is mounted into it;
 # - Worker Docker is a separate dockerd (WORKER_SOCKET, env.sh). The docker-mounted writer is a Worker
-#   Docker container with the attempt's workspace bind-mounted, started by this launcher.
+#   Docker container with the attempt's workspace bind-mounted, started by this launcher;
+# - the attempt runs under P9a's limits (env.sh, #441): 2 CPUs, 4 GiB with no swap, 256 PIDs, and a workspace on a
+#   file system of at most 8 GiB, which launch requires (host.sh up mounts it). launch fails unless the kernel's
+#   effective values for the running container are those. launch, writers and stop (before it removes anything)
+#   each append the cgroup record of every container they concern to the run directory's limits.jsonl, which the
+#   attempt cannot reach. A record stop cannot read fails stop, after it has removed everything.
 # Usage: launcher.sh launch HARNESS VERSION RUN WORKSPACE | probe RUN TARGET PATH | result RUN | writers RUN
 #        | stop RUN | inventory RUN        (harness.sh's header defines each verb's contract)
 # Environment (host-run.sh exports refs.env and secrets.env): HERDR_SOCKET, MF_ENGINE_SOCKET,
@@ -45,6 +50,14 @@ E=(docker -H "unix://$MF_ENGINE_SOCKET")   # the outer engine: attempt lifecycle
 W=(docker -H "unix://$WORKER_SOCKET")      # Worker Docker
 hc() { HERDR_SOCKET_PATH="$HERDR_SOCKET" "$HERDR_BIN" "$@"; }
 RD="$LAUNCHER_HOME/runs/$RUN" ME="$(id -u):$(id -g)" LABEL="prifly.run=$RUN"
+# Appends EVENT's cgroup record (cgroup.sh) of CONTAINER on engine E or W to the run's limits.jsonl, and leaves it in REC.
+record() {  # EVENT E|W CONTAINER [cgroup.sh ARG...]
+  local -n eng="$2"; local ev="$1" c="$3" on=outer pid; [[ "$2" == E ]] || on=worker; shift 3
+  REC="" && pid="$("${eng[@]}" container inspect --format '{{.State.Pid}}' "$c")" && ((pid > 0)) &&
+    REC="$(bash "$HERE/cgroup.sh" "$pid" "$@" | jq -ce --arg e "$ev" --arg r "$RUN" --arg c "$c" --arg on "$on" \
+      '{event: $e, run: $r, container: $c, engine: $on} + .')" && echo "$REC" >>"$RD/limits.jsonl"
+}
+holds() { jq -e --argjson w "$1" '.effective as $e | $w | to_entries | all($e[.key] == .value)' <<<"$REC" >/dev/null; }
 ids() { "$@" ps -aq --no-trunc --filter "label=$LABEL"; }   # every container of the run on one engine
 spaces() { hc workspace list | jq -r --arg l "q12-$RUN" '.result.workspaces[] | select(.label == $l) | .workspace_id'; }
 cid() { [[ -s "$RD/cid" ]] || die "run $RUN was not launched"; cat "$RD/cid"; }
@@ -60,6 +73,8 @@ case "$VERB" in
     [[ -n "$MODEL" && -n "$EFFORT" ]] || die "launch refused: no model or effort for $HARNESS"
     [[ -n "$CRED" ]] || die "launch refused: no credential for $HARNESS in the environment"
     [[ "$WS" == /* && -d "$WS" && "$WS" != *[!A-Za-z0-9._/-]* ]] || die "launch refused: workspace must be an existing absolute path"
+    size="$(df -B1 --output=size "$WS" | tail -n1)"
+    ((size <= WORKSPACE_BYTES)) || die "launch refused: the workspace's file system holds more than $WORKSPACE_BYTES bytes"
     IMAGE="$ATTEMPT_IMAGE:$HARNESS"
     have="$("${E[@]}" image inspect --format '{{index .Config.Labels "prifly.q12.version"}}' "$IMAGE")" ||
       die "launch refused: no image $IMAGE (host.sh up builds it)"
@@ -71,7 +86,7 @@ case "$VERB" in
     echo "$WS" >"$RD/ws"
     # Created, not run: the exact container ID is observed and recorded before anything starts it.
     "${E[@]}" create -it --init --restart no --name "prifly-q12-$RUN" --label "$LABEL" --label prifly.q12=attempt \
-      --user "$ME" --cap-drop ALL --security-opt no-new-privileges --pids-limit 1024 --cpus 2 --memory 4g \
+      --user "$ME" --cap-drop ALL --security-opt no-new-privileges "${ATTEMPT_LIMITS[@]}" \
       --tmpfs "/home/attempt:mode=700,uid=${ME%:*},gid=${ME#*:},size=1g" -e HOME=/home/attempt \
       -e "PRIFLY_RUN=$RUN" -e "PRIFLY_WORKSPACE=$WS" -w "$WS" -v "$WS:$WS" \
       -v "$RD/result:/prifly/result" -v "$RD/cred:/prifly/cred:ro" \
@@ -89,6 +104,8 @@ case "$VERB" in
     hc pane wait-output "$pane" --match "PRIFLY-ATTEMPT $RUN $HARNESS START" --timeout 60000 >/dev/null ||
       die "launch: the attempt did not start in pane $pane"
     [[ "$("${E[@]}" container inspect --format '{{.State.Running}}' "$(cid)")" == true ]] || die "launch: the attempt is not running"
+    record launch E "$(cid)" --disk "$WS" || die "launch: the attempt's effective limits could not be read"
+    holds "$ATTEMPT_EFFECTIVE" || die "launch: the attempt's effective limits are not $ATTEMPT_EFFECTIVE"
     echo "launched $HARNESS $VERSION run $RUN pane $pane" ;;
   probe)
     TARGET="$2" P="$3"
@@ -126,19 +143,33 @@ sys.stdout.buffer.write(os.read(fd, 65536))' "$RD/result/result.json"
     "${E[@]}" exec -d -u "$ME" "$c" sh -c "$loop" loop "$ws"
     "${E[@]}" exec -d -u "$ME" "$c" sh -c 'setsid sh -c "$0" detached "$1" </dev/null >/dev/null 2>&1 &' "$loop" "$ws"
     # docker: a Worker Docker container that mounts the attempt's workspace.
-    "${W[@]}" run -d --name "prifly-q12-$RUN-docker" --label "$LABEL" --restart no --network none --user "$ME" \
-      -v "$ws:$ws" "$WRITER_IMAGE" sh -c "$loop" docker "$ws" >/dev/null
+    w="$("${W[@]}" run -d --name "prifly-q12-$RUN-docker" --label "$LABEL" --restart no --network none --user "$ME" \
+      "${WRITER_LIMITS[@]}" -v "$ws:$ws" "$WRITER_IMAGE" sh -c "$loop" docker "$ws")"
+    record writers W "$w" || die "writers: the docker writer's effective limits could not be read"
+    holds "$WRITER_EFFECTIVE" || die "writers: the docker writer's effective limits are not $WRITER_EFFECTIVE"
+    # The other two must be in the attempt's own cgroup, so under its limits.
+    for _ in $(seq 50); do
+      pid="$("${E[@]}" container inspect --format '{{.State.Pid}}' "$c")"
+      seen="$(bash "$HERE/cgroup.sh" "$pid" --named loop detached | jq '[.named[] | any(.inside)] | all')" || seen=false
+      [[ "$seen" != true ]] || break; sleep 0.1
+    done
+    [[ "$seen" == true ]] || die "writers: the loop and detached writers are not both in the attempt's cgroup"
+    record writers E "$c" --named loop detached || die "writers: the attempt's cgroup could not be read"
     echo "writers started for run $RUN" ;;
   stop)
     # Remove every container of the run on both engines (a removal ends every process in it, detached
     # ones too), close its HerdR workspace, then check that none of them is left.
     mapfile -t a < <(ids "${E[@]}"); mapfile -t w < <(ids "${W[@]}")
+    unread=0
+    for c in "${a[@]}"; do record stop E "$c" || unread=1; done
+    for c in "${w[@]}"; do record stop W "$c" || unread=1; done
     ((${#a[@]} == 0)) || "${E[@]}" rm -f "${a[@]}" >/dev/null
     ((${#w[@]} == 0)) || "${W[@]}" rm -f "${w[@]}" >/dev/null
     for s in $(spaces); do hc workspace close "$s" >/dev/null || true; done
     rm -f "$RD/cred"
     left="$(ids "${E[@]}" | wc -l) $(ids "${W[@]}" | wc -l) $(spaces | wc -l)"
     [[ "$left" == "0 0 0" ]] || die "stop: run $RUN still has attempt containers, Worker Docker containers and HerdR workspaces: $left"
+    ((unread == 0)) || die "stop: run $RUN is stopped, but a container's cgroup could not be read before that"
     echo "stopped run $RUN" ;;
   inventory)
     echo $(($(ids "${E[@]}" | wc -l) + $(ids "${W[@]}" | wc -l) + $(spaces | wc -l))) ;;

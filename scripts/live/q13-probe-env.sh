@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs one command, on the probe host, with the Q13 probe's operator environment (probe/main.go's header) and
-# nothing else but PATH and HOME: host-run.sh's q13 arm calls "probe.sh build" and publication.sh through it,
-# so the Q13_* names exist for those calls only, and the host's R2_* names and the harness credentials
+# nothing else but PATH and HOME: host-run.sh's q13 call runs publication.sh through it,
+# so the Q13_* names exist for that call only, and the host's R2_* names and the harness credentials
 # secrets.env also holds do not reach the runner, the probe or Litestream.
 # Mapping: Q13_BUCKET_REF from MF_BUCKET_REF (the manifest's r2.bucket_ref, which the runner passes to fixture);
 # Q13_S3_ENDPOINT, Q13_S3_BUCKET, Q13_S3_KEY_ID, Q13_S3_SECRET and Q13_S3_SESSION_TOKEN from the host's R2 key

@@ -9,10 +9,13 @@
 # no iptables rules, since a second dockerd in the host's namespace deletes the outer engine's docker0
 # bridge at start (measured with Docker 29.9.3) and its containers need no network; builds both attempt images on the
 # outer engine from attempt.Dockerfile and the npm lockfiles; and loads the writer image into Worker
-# Docker. It prints what it set up (versions, protocol, image IDs, cgroup mode) for the bundle.
-# down: stops the HerdR server and Worker Docker. engine: only up's outer-engine access step, alone.
+# Docker. It puts MF_WORKSPACE_ROOT, which the attempt workspaces are made in, on a file system of its own of 8 GiB
+# (env.sh's WORKSPACE_BYTES, #441), an ext4 image on a loop device, so P9a's limit on workspace growth holds for
+# all of them together. It prints what it set up (versions, protocol, image IDs, cgroup mode, the mount) for the bundle,
+# then measure.sh's records, and fails if a limit does not hold.
+# down: stops the HerdR server and Worker Docker, and unmounts the workspace file system and deletes it. engine: only up's outer-engine access step, alone.
 # Usage: host.sh up|down|engine
-# Environment: HERDR_SOCKET, MF_ENGINE_SOCKET; PRIFLY_ATTEMPT_BASE replaces env.sh's ATTEMPT_BASE (only for a
+# Environment: HERDR_SOCKET, MF_ENGINE_SOCKET, MF_WORKSPACE_ROOT (up and down; an existing directory); PRIFLY_ATTEMPT_BASE replaces env.sh's ATTEMPT_BASE (only for a
 # local proof behind a TLS-intercepting proxy, whose CA the pinned base lacks; the base used is printed).
 # Root-owned steps use sudo -n when this user is not root.
 # Exit: 0; 1 a step failed (named on stderr); 2 usage.
@@ -36,14 +39,23 @@ engine_access() {
 }
 if [[ "$1" == engine ]]; then engine_access; exit 0; fi
 
+[[ -d "${MF_WORKSPACE_ROOT:-}" ]] || die "MF_WORKSPACE_ROOT is not a directory"
 if [[ "$1" == down ]]; then
   hc server stop >/dev/null 2>&1 || true
+  IMG="$LAUNCHER_HOME/workspace.img"
+  [[ ! -e "$IMG" ]] || { "${SUDO[@]}" umount "$MF_WORKSPACE_ROOT" && rm -f "$IMG"; } || true
   [[ ! -s "$WRUN/dockerd.pid" ]] || "${SUDO[@]}" kill "$(cat "$WRUN/dockerd.pid")" 2>/dev/null || true
   exit 0
 fi
 
 mkdir -p "$LAUNCHER_HOME/bin" "$HHOME/.config/herdr" "$(dirname "$HERDR_SOCKET")"
 chmod 700 "$LAUNCHER_HOME" "$(dirname "$HERDR_SOCKET")"
+# ext4 keeps no blocks back for root (-m 0), and its root directory belongs to this user.
+if ! mountpoint -q "$MF_WORKSPACE_ROOT"; then
+  truncate -s "$WORKSPACE_BYTES" "$LAUNCHER_HOME/workspace.img"
+  mkfs.ext4 -q -F -m 0 -E "root_owner=$(id -u):$(id -g)" "$LAUNCHER_HOME/workspace.img" &&
+    "${SUDO[@]}" mount -o loop,nodev,nosuid "$LAUNCHER_HOME/workspace.img" "$MF_WORKSPACE_ROOT" || die "mounting the workspace file system failed"
+fi
 if [[ ! -x "$HERDR_BIN" ]]; then
   curl -fsSL --proto '=https' --proto-redir '=https' -o "$HERDR_BIN.part" \
     "https://github.com/herdrdev/herdr/releases/download/v$HERDR_VERSION/herdr-linux-x86_64"
@@ -92,3 +104,5 @@ for h in codex-cli claude-code; do
   echo "image $ATTEMPT_IMAGE:$h: $("${E[@]}" image inspect --format '{{.Id}} {{index .Config.Labels "prifly.q12.version"}}' "$ATTEMPT_IMAGE:$h")"
 done
 echo "cgroup: $(stat -fc %T /sys/fs/cgroup)"
+echo "workspaces: $(findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS -T "$MF_WORKSPACE_ROOT") $(df -B1 --output=size "$MF_WORKSPACE_ROOT" | tail -n1) bytes"
+bash "$HERE/measure.sh" || die "the attempt's limits do not hold"

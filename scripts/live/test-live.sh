@@ -4,7 +4,7 @@
 # pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
-# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
+# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437, #439); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
 # R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
@@ -487,7 +487,7 @@ for a in "" "--hours 0" "--hours 10" "--hour 2" "--hours 2 x"; do
   check "codex-signin: usage refuses '$a'" 2 "$rc" "usage: codex-signin.sh --hours H" "$work/out"
 done
 
-# --- run-live.sh whole, on shims for aws, ssh, curl and git: what is charged when (#437) ---
+# --- run-live.sh whole, on shims for aws, ssh, curl and git: what is charged when (#437, #439) ---
 # The aws shim keeps R2's ledger documents in $FAKE/r2 and logs each R2 request with the prefix its session token is
 # scoped to (read from the token r2-mint.sh signed), and "host created" for a launch that is not a dry run. The ssh
 # shim runs the command here with HOME=$FAKE/host. The git shim sends a tree that holds one file, a stand-in
@@ -534,7 +534,7 @@ creds=none; [[ ! -e ~/prifly/secrets.env ]] || creds="$(sed -n 's/^R2_PREFIX=//p
 echo "host-run $probe, ledger $(cat "$FAKE/r2/prifly-ledger/p12a.json"), credentials $creds" >>"$FAKE/log"
 echo "from $probe" >"$out/$probe.txt"
 [[ "$probe" != q13 ]] || jq -c '{bytes: (.bytes + 40), requests: (.requests + 50)}' ~/prifly/ledger.json >"$out/ledger-final.json"
-[[ "$probe" != q12 ]] || echo '{"seconds":9}' >"$out/harness-time.json"
+[[ "$probe" != q12 || "$FAKE_RUN" == 255 ]] || echo '{"seconds":9}' >"$out/harness-time.json"
 [[ "$probe" == *-setup ]] && exit "$FAKE_SETUP"; exit "$FAKE_RUN"
 A
 WL() {  # name, want exit, want job-log line, probe, prior requests, list exit, setup exit, run exit [, the number of the put R2 refuses]
@@ -579,9 +579,22 @@ WLOG "no credential is sent, and the runner is not called" "$ready|put $p $k $E"
 WL "a ledger the check would bring to the envelope" 20 "REFUSED: P12a ledger" q13 99997 0 0 0
 WLOG "nothing is written or listed, and no host is created" "get $p $k"
 WL "a ledger one request short of that" 0 "host-run exit: 0" q13 99996 0 0 0
+hl=prifly-ledger/harness.json L7='{"bytes":5,"requests":7}'
+q12ready="get $hl $k|host created|host-run q12-setup, ledger $L7, credentials none"
+q12ran="$q12ready|put $hl $k {\"seconds\":3742}|credentials sent, ledger $L7|host-run q12, ledger $L7, credentials prifly-229-7/"
 WL "a q12 run" 0 "host-run exit: 0" q12 7 0 0 0
-WLOG "q12 sends the credentials, charges its harness time and runs in one call, with no list" \
-  "get prifly-ledger/harness.json $k|host created|credentials sent, ledger {\"bytes\":5,\"requests\":7}|put prifly-ledger/harness.json $k {\"seconds\":3742}|host-run q12, ledger {\"bytes\":5,\"requests\":7}, credentials prifly-229-7/|put prifly-ledger/harness.json $k {\"seconds\":109}|get $p $k|put $p $k {\"bytes\":5,\"requests\":12}"
+WLOG "q12 sets the host up with no credential, charges its harness time, then sends the credentials and runs, with no list" \
+  "$q12ran|put $hl $k {\"seconds\":109}|get $p $k|put $p $k {\"bytes\":5,\"requests\":12}"
+WL "a q12 run whose harness exit is not seen" 255 "ended at step: run on the host (exit 255)" q12 7 0 0 255
+WLOG "the harness-time pre-charge stands" "$q12ran|get $p $k|put $p $k {\"bytes\":5,\"requests\":11}"
+for x in 20 1 255; do
+  WL "a q12 host setup that exits $x" "$x" "ended at step: set up the host (exit $x)" q12 7 0 "$x" 0
+  WLOG "a q12 setup that exits $x charges no harness time, only its 3 ledger requests, and the harness is not called" \
+    "$q12ready|get $p $k|put $p $k {\"bytes\":5,\"requests\":10}"
+  same "run-live whole: a q12 setup that exits $x leaves the harness-time ledger at its prior use" '{"seconds":100}' "$(cat "$FAKE/r2/$hl")"
+done
+WL "a harness-time pre-charge R2 refuses" 20 "ended at step: pre-charge the ledger (exit 20)" q12 7 0 0 0 1
+WLOG "no credential is sent, and the harness is not called" "$q12ready|put $hl $k {\"seconds\":3742}"
 
 # --- the q13 arm on the host (#400): the Litestream pin, the probe's environment, and host-run.sh's calls ---
 # litestream-install.sh through a curl shim that serves a stand-in archive: the pinned digest refuses it with
@@ -655,13 +668,21 @@ for v in MF_BUCKET_REF MF_PREFIX R2_ENDPOINT R2_BUCKET R2_PREFIX R2_ACCESS_KEY_I
   same "q13-probe-env: and the command does not run without $v" absent "$(grep -q '^command ran' "$work/out" && echo present || echo absent)"
 done
 QE "a key scoped to another prefix refuses" 20 "REFUSED: q13-probe-env: the host key's prefix prifly-400-8/ is not the manifest's prifly-400-7/" R2_PREFIX=prifly-400-8/
-# host-run.sh's q13 arm, run in a scratch tree: the real host-run.sh and q13-probe-env.sh, with shims for the
+# host-run.sh's q13 calls, run in a scratch tree: the real host-run.sh and q13-probe-env.sh, with shims for the
 # host setup (sudo, apt-get, docker, curl, the Go install, the manifest), for litestream-install.sh, and for the
 # probe and publication.sh, which record their argv and the exact environment exec gave them.
 T="$work/hr/tree"; mkdir -p "$T/scripts/live" "$T/scripts/qualification/early" "$work/hr/bin" "$work/hr/go"
 cp "$LIVE/host-run.sh" "$LIVE/q13-probe-env.sh" "$T/scripts/live/"
-for c in sudo apt-get sysctl docker dpkg-query ps curl findmnt free df nproc; do
-  case "$c" in sudo) body='exec env "$@"' ;; curl) body='exit 7' ;; *) body='exit 0' ;; esac  # curl: no IMDS here
+# sudo drops the caller's environment, as the real one does; systemd-run's options are kept in ~/scopes. tail never
+# fills memory here, and the sampler's 10 s are 0.1 s. timedatectl, lsblk and vmstat need a real host.
+for c in sudo apt-get sysctl docker dpkg-query ps curl findmnt free df nproc lsblk vmstat timedatectl setpriv tail sleep; do
+  case "$c" in sudo) body='[[ "$1" != -n ]] || shift
+if [[ "$1" == systemd-run ]]; then o="$*"; echo "$o" >>"$HOME/scope-commands"; echo "${o%% -- *}" >>"$HOME/scopes"; while [[ "$1" != -- ]]; do shift; done; shift; exec env -i PATH="$PATH" "$@"; fi
+exec env "$@"' ;;
+    setpriv) body='while [[ "$1" == --* ]]; do [[ "$1" == --init-groups ]] || shift; shift; done; exec "$@"' ;;
+    tail) body='[[ "$*" == /dev/zero ]] && exit 137; exec '"$(command -v tail)"' "$@"' ;;
+    findmnt|free|df|lsblk|vmstat|ps|timedatectl) body='echo "${0##*/} $*"' ;;
+    sleep) body='[[ "$1" != 10 ]] || set -- 0.1; exec '"$(command -v sleep)"' "$@"' ;; curl) body='exit 7' ;; *) body='exit 0' ;; esac  # curl: no IMDS here
   printf '#!/usr/bin/env bash\n%s\n' "$body" >"$work/hr/bin/$c"
 done
 printf '#!/usr/bin/env bash\necho "go version go1.27.5 linux/amd64"\n' >"$work/hr/go/go"
@@ -672,12 +693,25 @@ printf '#!/usr/bin/env bash\nrc="$(cat "$HOME/li-rc")"; ((rc == 0)) || exit "$rc
 # PWD, SHLVL and _ to its own): each Q13_* name with its value, and every other name alone.
 rec='{ echo "CALL $(basename "$0") $*"; tr "\0" "\n" </proc/$$/environ | sed -nE "s/^(Q13_[A-Z0-9_]*=.*)/  \1/p; s/^([A-Za-z_][A-Za-z0-9_]*)=.*/  name \1/p" | LC_ALL=C sort; } >>"$HOME/calls"'
 printf '#!/usr/bin/env bash\n%s\nexit "$(cat "$HOME/build-rc")"\n' "$rec" >"$T/scripts/qualification/early/probe.sh"
-printf '#!/usr/bin/env bash\n%s\necho "{\\"bytes\\":1,\\"requests\\":1}" >"$6"\ncommand -v go >"$HOME/runner-go"\nexit "$(cat "$HOME/runner-rc")"\n' "$rec" >"$T/scripts/qualification/early/publication.sh"
+printf '#!/usr/bin/env bash\n%s\necho "{\\"bytes\\":1,\\"requests\\":1}" >"$6"\ncommand -v go >"$HOME/runner-go"\n. "$HOME/runner-work"\nexit "$(cat "$HOME/runner-rc")"\n' "$rec" >"$T/scripts/qualification/early/publication.sh"
+# The stand-in cgroup record: 8 CPUs, 16 GiB, no swap, all three programs inside; ~/cg, a jq filter, changes it ($scope,
+# and $n, the record's number in that scope). ~/cg-args keeps its arguments. The runner waits for a record made while it runs.
+mkdir -p "$T/scripts/qualification/early/launcher"
+cat >"$T/scripts/qualification/early/launcher/cgroup.sh" <<'A'
+#!/usr/bin/env bash
+echo "$PRIFLY_SCOPE ${*:2}" >>"$HOME/cg-args"
+jq -nce --arg scope "$PRIFLY_SCOPE" --argjson n "$(grep -c "^$PRIFLY_SCOPE " "$HOME/cg-args")" '($scope == "prifly-q13-measure") as $m
+  | {cgroup: "/system.slice/\($scope).scope", effective: {cpus: 8.0, memory: 17179869184, swap: 0, pids: 9000},
+     usage: {"memory.peak": 17179869184, "memory.events": {oom_kill: (if $m then 1 else 0 end)}},
+     named: ({"publication.sh": 1, "prifly-q13-probe-*": 2, litestream: 3} | map_values(if $n == 1 then [] else [{pid: ., inside: true}] end))}
+  | '"$(cat "$HOME/cg")"
+A
 chmod +x "$work"/hr/bin/* "$work/hr/go/go" "$T"/scripts/live/*.sh "$T"/scripts/qualification/early/*.sh
 # secrets.env is absent during q13-setup, as run-live.sh leaves it, and written before q13 (HS)
 HS() { printf 'R2_ENDPOINT=https://acct.r2.cloudflarestorage.com\nR2_BUCKET=prifly-probe\nR2_PREFIX=prifly-400-7/\nR2_ACCESS_KEY_ID=kid-4e1\nR2_SECRET_ACCESS_KEY=secret-4e1\nR2_SESSION_TOKEN=token-4e1\nCLAUDE_CODE_OAUTH_TOKEN=claude-4e1\n' >"$h/prifly/secrets.env"; }
 HR() {  # name, want exit, want line, litestream-install exit, build exit [, runner exit]; with a runner exit, q13 after q13-setup
-  local h="$work/hr/home"; rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"
+  local h="$work/hr/home"; rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo "${CG:-.}" >"$h/cg"
+  echo "${WORKS:-for i in \$(seq 50); do ((\$(wc -l <$work/hr/out/enforcement.jsonl) < 3)) || break; sleep 0.1; done}" >"$h/runner-work"
   echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo "${6:-0}" >"$h/runner-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
   printf 'LIVE_PROBE=scripts/qualification/early/probe.sh\nMF_WORKSPACE_ROOT=%q\nMF_BUCKET_REF=r2-bucket:prifly\nMF_PREFIX=prifly-400-7/\n' "$h/ws" >"$h/prifly/refs.env"
   set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13-setup --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
@@ -701,8 +735,83 @@ HR "a failed Litestream install refuses" 20 "REFUSED: host-run: litestream insta
 same "host-run q13: and neither the probe nor the runner is called" absent "$([[ -e "$h/calls" ]] && echo present || echo absent)"
 HR "a failed probe build refuses" 20 "REFUSED: host-run: probe build exit 4" 0 4
 same "host-run q13: and the runner is not called" "CALL probe.sh build" "$(grep '^CALL' "$h/calls" | paste -sd'|')"
+# q13's limits (#441): the scopes' properties, the records and what they are held to, and the logs.
+limits="--scope --quiet --collect --expand-environment=no --unit=UNIT -p CPUQuota=800% -p MemoryMax=17179869184 -p MemorySwapMax=0 -p OOMPolicy=continue"
+HR "its limits hold" 0 "runner exit: 0" 0 0 0
+same "host-run q13: setup measures in a scope with the limits the runner's scope has" \
+  "systemd-run ${limits/UNIT/prifly-q13-measure}|systemd-run ${limits/UNIT/prifly-q13}" "$(paste -sd'|' "$h/scopes")"
+same "host-run q13: and neither scope's command line holds a value of secrets.env" "2|0" \
+  "$(wc -l <"$h/scope-commands")|$(cut -d= -f2- "$h/prifly/secrets.env" | grep -cFf - "$h/scope-commands")"
+idle="lsblk -b|df -B1 / $h/ws|findmnt -T $h/ws|free -b|vmstat -w 5 2|ps -eo rss,time,comm --sort=-rss"
+same "host-run q13-setup: the volume, the mounts and the host's own use are recorded" "$idle" "$(paste -sd'|' "$work/hr/out/tuple/idle.txt")"
+same "host-run q13: the clock's state is recorded before and after the runner" "timedatectl show|timedatectl show" \
+  "$(cat "$work/hr/out/tuple/clock-before.txt" "$work/hr/out/tuple/clock-after.txt" | paste -sd'|')"
+same "host-run q13: the scope is recorded with the volume and the three programs before, during and after the run" \
+  "prifly-q13 --disk / --named publication.sh prifly-q13-probe-* litestream|true" \
+  "$(grep '^prifly-q13 ' "$h/cg-args" | sort -u)|$(jq -s 'length >= 4 and all(.cgroup == "/system.slice/prifly-q13.scope")' "$work/hr/out/enforcement.jsonl")"
+same "host-run q13: and the measurement is kept" 17179869184 "$(jq '.usage["memory.peak"]' "$work/hr/out/scope-measure.json")"
+for f in '.usage["memory.events"].oom_kill = 0' '.usage["memory.peak"] = 17000000000' '.usage["memory.peak"] += 1' \
+  '.effective.memory += 1' '.effective.cpus = 7' '.effective.swap = null'; do
+  CG="if \$m then $f else . end" HR "a measurement with $f refuses" 20 "REFUSED: host-run: the scope's limits do not hold" 0 0
+  same "host-run q13: and the probe is not built" absent "$([[ -e "$h/calls" ]] && echo present || echo absent)"
+done
+CG='if $m then error("no") else . end' HR "a measurement that cannot be read refuses" 20 "REFUSED: host-run: the scope's memory limit could not be measured" 0 0
+for f in '.effective.memory = null' '.effective.cpus = null' '.effective.swap = null' '.cgroup = "/system.slice/x.scope"'; do
+  CG="if \$m then . else $f end" HR "a scope with $f refuses" 20 "REFUSED: host-run: the scope's effective limits are not Q13_SCOPE's" 0 0 0
+  same "host-run q13: and the runner is not called" "CALL probe.sh build" "$(grep '^CALL' "$h/calls" | paste -sd'|')"
+done
+CG='if $m then . else error("no") end' HR "a scope that cannot be read refuses" 20 "REFUSED: host-run: the scope's limits could not be read" 0 0 0
+held="the records of the scope's limits do not hold: exit"
+CG='if $m then . else .usage["memory.events"].oom_kill = $n - 1 end' HR "a passing run with an OOM kill does not pass" 1 "$held 1" 0 0 0
+CG='if $m then . else .usage["memory.events"].oom_kill = $n - 1 end' HR "another exit stays with an OOM kill" 21 "$held 21" 0 0 21
+for p in publication.sh 'prifly-q13-probe-*' litestream; do
+  CG="if \$n == 2 then .named[\"$p\"] += [{pid: 9, inside: false}] else . end" HR "a passing run with $p once outside the scope does not pass" 1 "$held 1" 0 0 0
+  CG=".named[\"$p\"] = []" HR "a passing run where $p was never seen does not pass" 1 "$held 1" 0 0 0
+done
+WORKS='echo "error(\"no\")" >"$HOME/cg"' HR "a passing run whose last record cannot be read does not pass" 1 "$held 1" 0 0 0
+WORKS='for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestream.log litestream.yml q13.db; do echo "$n $f" >"$HOME/ws/run$n/$f"; done; done; rm "$HOME/ws/run3/litestream.log"; rm -r "$HOME/ws/run2"' \
+  HR "an aborted run's exit is host-run's" 21 "runner exit: 21" 0 0 21
+same "host-run q13: and each run's logs are copied, never a database" \
+  "run1/litestream.log:1 litestream.log|run1/litestream.yml:1 litestream.yml|run1/serve.log:1 serve.log|run3/litestream.yml:3 litestream.yml|run3/serve.log:3 serve.log" \
+  "$(cd "$work/hr/out/logs" && grep -r . | LC_ALL=C sort | paste -sd'|')"
+mv "$work/hr/bin/sudo" "$work/hr/sudo"; printf '#!/bin/sh\nexit 1\n' >"$work/hr/bin/sudo"; chmod +x "$work/hr/bin/sudo"; rm "$work/hr/out/host-run.out"
+set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >"$work/out" 2>&1; rc=$?; set -e; mv "$work/hr/sudo" "$work/hr/bin/sudo"
+check "host-run q13: a scope that does not start refuses, not the runner's exit 1" 20 "$rc" "REFUSED: host-run: the scope did not start" "$work/out"
+HR "a failed probe build refuses" 20 "REFUSED: host-run: probe build exit 4" 0 4
 HS; set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
 check "host-run q13: refuses on a host whose setup did not finish" 20 "$rc" "REFUSED: host-run: q13-setup did not finish on this host" "$work/hr/out/host-run.out"
+# host-run.sh's q12 calls (#439), in the same scratch tree, with the real timed.sh and stand-ins for launcher/host.sh and
+# harness.sh. The canary is the credential secrets.env holds: q12-setup must not have it, and q12 must.
+cp "$LIVE/timed.sh" "$T/scripts/live/"; mkdir -p "$T/scripts/qualification/early/launcher"
+q12rec='echo "CALL $(basename "$0") $*, token ${CLAUDE_CODE_OAUTH_TOKEN:-none}, go $(command -v go)" >>"$HOME/calls"'
+printf '#!/usr/bin/env bash\n%s\nexit "$(cat "$HOME/up-rc")"\n' "$q12rec" >"$T/scripts/qualification/early/launcher/host.sh"
+printf '#!/usr/bin/env bash\n%s\nfor r in a1 b2; do mkdir -p "$HOME/prifly/launcher/runs/$r"; echo "rec $r" >"$HOME/prifly/launcher/runs/$r/limits.jsonl"; echo x >"$HOME/prifly/launcher/runs/$r/cred"; done\nexit "$(cat "$HOME/runner-rc")"\n' "$q12rec" >"$T/scripts/qualification/early/harness.sh"
+printf '#!/usr/bin/env bash\n' >"$T/scripts/qualification/early/launcher/launcher.sh"; chmod +x "$T"/scripts/qualification/early/launcher/*.sh
+HQ() {  # name, want exit, want line, probe [, host.sh exit, runner exit: a fresh host]
+  if [[ $# -gt 4 ]]; then
+    rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo "$5" >"$h/up-rc"; echo "$6" >"$h/runner-rc"
+    printf 'LIVE_LAUNCHER=scripts/qualification/early/launcher/launcher.sh\nMF_WORKSPACE_ROOT=%q\nHERDR_SOCKET=/s\nOBSERVE_MS=5\nSTEP_DEADLINE_MS=1000\n' "$h/ws" >"$h/prifly/refs.env"
+  fi
+  [[ "$4" == *-setup ]] || HS
+  set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe "$4" --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
+  check "host-run $4: $1" "$2" "$rc" "$3" "$work/hr/out/host-$([[ "$4" == *-setup ]] && echo setup || echo run).out"
+}
+up="CALL host.sh up, token none, go $work/hr/go/go"
+for x in 0 7; do
+  HQ "host.sh up passes, so the setup finishes" 0 "setup finished" q12-setup 0 "$x"
+  same "host-run q12-setup: only host.sh up is called, with no credential" "$up" "$(cat "$h/calls")"
+  same "host-run q12-setup: the volume, the mounts and the host's own use are recorded" "$idle" "$(paste -sd'|' "$work/hr/out/tuple/idle.txt")"
+  HQ "the harness's exit $x is host-run's exit" "$x" "runner exit: $x" q12
+  same "host-run q12: harness.sh alone is called, with the credential and the pinned Go" \
+    "$up|CALL harness.sh --manifest $work/hr/out/manifest.json --launcher $T/scripts/qualification/early/launcher/launcher.sh --herdr-socket /s --work $h/ws --observe-ms 5 --step-deadline-ms 1000, token claude-4e1, go $work/hr/go/go" \
+    "$(paste -sd'|' "$h/calls")"
+  same "host-run q12: each attempt's limit records are copied, and nothing else of its run directory" "a1.jsonl:rec a1|b2.jsonl:rec b2" \
+    "$(cd "$work/hr/out/limits" && grep -r . | LC_ALL=C sort | paste -sd'|')"
+  same "host-run q12: and its time is recorded" number "$(jq -r '.seconds | type' "$work/hr/out/harness-time.json")"
+done
+HQ "a failed host.sh up refuses" 20 "REFUSED: host-run: launcher host setup exit 5" q12-setup 5 0
+HQ "refuses on a host whose setup did not finish" 20 "REFUSED: host-run: q12-setup did not finish on this host" q12
+same "host-run q12: and neither call reaches the harness" "$up|absent" "$(cat "$h/calls")|$([[ -e "$work/hr/out/harness-time.json" ]] && echo present || echo absent)"
 same "live-probe.yml: LIVE_PROBE is the probe, executable in this tree" "scripts/qualification/early/probe.sh x" \
   "$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF") $([[ -x "$HERE/../../$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF")" ]] && echo x)"
 

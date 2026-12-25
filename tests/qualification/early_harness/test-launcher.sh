@@ -18,10 +18,11 @@
 #   is neither outcome (a docker shim), result refusing a link or FIFO the attempt planted (a canary file),
 #   launch failing for an attempt that ends after its marker (and, once it has, no shell reading its
 #   pane, which stays open with its screen), host.sh's engine ACL step (shims), and
+#   that the limits P9a gives an attempt are measured, applied, read back and recorded (#441), and
 #   that a canary credential reaches the attempt's /prifly/cred but no output, no container configuration
 #   and not the HerdR server's environment.
 # A run on stand-in images is never a Q12 PASS. Prints one "ok" line per check, then "failures: N".
-# Needs: docker on ENGINE (default /var/run/docker.sock), dockerd, unshare and sudo -n (or root), curl, jq,
+# Needs: a cgroup v2 host with at least 3 CPUs, 5 GiB of free memory and loop devices; docker on ENGINE (default /var/run/docker.sock), dockerd, unshare and sudo -n (or root), curl, jq,
 # openssl, python3, setsid, timeout, pinned go first on PATH (harness.sh builds result.go); the network for
 # HerdR's release asset, npm and Docker Hub. LAUNCHER_DIR may point at a copy of the launcher directory (mutants).
 # HERDR may name a herdr 0.9.5 binary to copy in instead of downloading it (its digest is still checked).
@@ -46,7 +47,7 @@ check() {  # name, want exit, got exit, want line ("" skips the line), output fi
 same() { if [[ "$2" == "$3" ]]; then ok "$1"; else echo "FAIL $1: got '$3', want '$2'"; fails=$((fails + 1)); fi; }
 
 export HOME="$T/home" PRIFLY_LAUNCHER_HOME="$T/launcher" HERDR_SOCKET="$T/launcher/herdr/herdr.sock"
-export MF_ENGINE_SOCKET="${ENGINE:-/var/run/docker.sock}" PRIFLY_WORKER_SOCKET="$T/worker/docker.sock" PRIFLY_WORKER_ROOT="$T/worker-root"
+export MF_ENGINE_SOCKET="${ENGINE:-/var/run/docker.sock}" PRIFLY_WORKER_SOCKET="$T/worker/docker.sock" PRIFLY_WORKER_ROOT="$T/worker-root" MF_WORKSPACE_ROOT="$T/ws"
 mkdir -p "$HOME" "$T/launcher/bin" "$T/ws"
 [[ -z "${HERDR:-}" ]] || cp "$HERDR" "$T/launcher/bin/herdr"
 E=(docker -H "unix://$MF_ENGINE_SOCKET") W=(docker -H "unix://$PRIFLY_WORKER_SOCKET")
@@ -67,9 +68,53 @@ new() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
 ws() { mkdir -p "$T/ws/$1"; echo "$T/ws/$1"; }
 seen() { for _ in $(seq "$3"); do hc pane read "$1" --source recent 2>/dev/null | grep -qF -- "$2" && return 0; sleep 1; done; return 1; }
 
-echo "host: $(bash "$LD/host.sh" up >"$T/host.out" 2>&1; echo $?)"
-[[ "$(tail -n1 "$T/host.out")" == cgroup:* ]] || { bad "host.sh up" "$T/host.out"; exit 1; }
+bash "$LD/host.sh" up >"$T/host.out" 2>&1 || { bad "host.sh up" "$T/host.out"; exit 1; }
 ok "host.sh up"
+# The limits (#441): what up measured, on the same engine and image as an attempt's.
+grep '^{"what"' "$T/host.out" >"$T/measured"; sed 's/^/measured: /' "$T/measured"
+same "up measured the four limits, and each held" "cpu:true disk:true memory:true pids:true" "$(jq -r '"\(.what):\(.ok)"' "$T/measured" | xargs)"
+same "each measurement was held to P9a's value" "2.1 8589934592 4294967296 256" "$(jq -r '.high // .limit' "$T/measured" | xargs)"
+same "in a container with P9a's effective limits" '{"cpus":2,"memory":4294967296,"swap":0,"pids":256}' \
+  "$(grep '^{"t"' "$T/host.out" | jq -c '.effective | .cpus |= floor')"
+same "and left no container and no file" "0 0" "$("${E[@]}" ps -aq --filter label=prifly.q12=measure | wc -l) $(find "$T/ws" -mindepth 1 -maxdepth 1 -name '.m*' | wc -l)"
+same "the workspaces are on an ext4 file system of their own, of at most 8 GiB, that this user can write" "ext4 $T/ws 1 1" \
+  "$(findmnt -no FSTYPE,TARGET -T "$T/ws" | xargs) $(($(df -B1 --output=size "$T/ws" | tail -n1) <= 8589934592)) $( [[ -w "$T/ws" ]] && echo 1)"
+# measure.sh with one reading changed, or one limit set too low, must fail at that limit and leave nothing behind.
+cp -R "$LD" "$T/lying"
+printf '%s\n' '#!/usr/bin/env bash' 'set -o pipefail' "bash $LD/cgroup.sh \"\$@\" | jq -c \"\$READING\"" >"$T/lying/cgroup.sh"
+MF() {  # limit, reading (a jq filter), sed script for env.sh
+  sed "${3:-}" "$LD/env.sh" >"$T/lying/env.sh"
+  check "measure.sh: $2 ${3:-}: the $1 limit does not hold" 1 "$(run env READING="$2" bash "$T/lying/measure.sh")" "measure: the $1 limit does not hold" "$T/out"
+}
+MF cpu '.usage["cpu.stat"].nr_throttled = 0'
+MF cpu . 's/--cpus 2 --memory 4g --memory-swap 4g --pids/--cpus 1 --memory 4g --memory-swap 4g --pids/; s/{"cpus":2,\(.*"pids"\)/{"cpus":1,\1/'
+MF cpu '.usage["cpu.stat"].usage_usec *= 1.5'
+MF disk . 's/^WORKSPACE_BYTES=.*/WORKSPACE_BYTES=$((15 * 1024 ** 3 \/ 2))/'
+MF memory '.usage["memory.events"].oom_kill = 0'
+MF memory '.usage["memory.peak"] += 1'
+MF pids '.usage["pids.events"].max = 0'
+MF pids '.usage["pids.peak"] -= 1'
+check "measure.sh: a container whose effective limits differ" 1 "$(run env READING='.effective.pids = 1024' bash "$T/lying/measure.sh")" \
+  "measure: the effective limits are not $ATTEMPT_EFFECTIVE" "$T/out"
+check "host.sh up fails when a limit does not hold" 1 "$(run env READING='.effective.pids = 1024' bash "$T/lying/host.sh" up)" "host: the attempt's limits do not hold" "$T/out"
+same "measure.sh leaves nothing behind when it fails" "0 0" "$("${E[@]}" ps -aq --filter label=prifly.q12=measure | wc -l) $(find "$T/ws" -mindepth 1 -maxdepth 1 -name '.m*' | wc -l)"
+cp "$LD/env.sh" "$T/lying/env.sh"
+# The effective limit is the smallest on the path: a 2 GiB scope inside a 1 GiB slice has 1 GiB.
+sudo -n systemctl set-property --runtime prifly-test.slice MemoryMax=1G CPUQuota=150%
+same "cgroup.sh: an ancestor's lower limit is the effective one" "2147483648 1073741824 1.5" \
+  "$(sudo -n systemd-run --scope --quiet --collect --expand-environment=no --slice=prifly-test.slice -p MemoryMax=2G -p CPUQuota=300% bash -c 'exec bash "$1" $$' _ "$LD/cgroup.sh" |
+    jq -r '"\(.path[0]["memory.max"]) \(.effective.memory) \(.effective.cpus)"')"
+# A named process in the group is inside it. One in a sibling group whose path starts with the group's is not.
+sudo -n systemd-run --scope --quiet --collect --expand-environment=no --slice=prifly-test.slice --unit=prifly-in.scope-b.scope \
+  bash -c 'bash -c "sleep 60; :" prifly-marker' >/dev/null 2>&1 &
+for _ in $(seq 50); do pgrep -f ' prifly-marker$' >/dev/null && break; sleep 0.1; done
+same "cgroup.sh: a named process is inside its own group, and one in a sibling group is not" \
+  "/prifly.slice/prifly-test.slice/prifly-in.scope [false,true]" \
+  "$(sudo -n systemd-run --scope --quiet --collect --expand-environment=no --slice=prifly-test.slice --unit=prifly-in.scope -p MemoryMax=2G -p CPUQuota=300% bash -c 'bash -c "sleep 20; :" prifly-marker >/dev/null &
+    sleep 1; exec bash "$1" $$ --named prifly-marker' _ "$LD/cgroup.sh" | jq -r '"\(.cgroup) \(.named["prifly-marker"] | map(.inside) | sort | tostring)"')"
+sudo -n systemctl stop prifly-in.scope prifly-in.scope-b.scope 2>/dev/null
+sudo -n systemctl revert prifly-test.slice; sudo -n systemctl stop prifly-test.slice
+check "cgroup.sh refuses a process that does not exist" 1 "$(run bash "$LD/cgroup.sh" 4194305)" "" "$T/out"
 same "HerdR's configuration: no onboarding, no update or manifest checks, no agent resume on restore" \
   "onboarding = false|[update]|version_check = false|manifest_check = false|[session]|resume_agents_on_restore = false" \
   "$(paste -sd'|' "$T/launcher/herdr-home/.config/herdr/config.toml")"
@@ -202,6 +247,8 @@ refuse "no effort" "launcher: launch refused: no model or effort for claude-code
 refuse "relative workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.4 "$r" ws
 refuse "missing workspace" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.4 "$r" "$w/none"
 refuse "workspace with a space" "launcher: launch refused: workspace must be an existing absolute path" bash "$L" launch codex-cli 0.177.4 "$r" "$(ws 'a b')"
+mkdir "$T/roomy"
+refuse "workspace on a file system above 8 GiB" "launcher: launch refused: the workspace's file system holds more than 8589934592 bytes" bash "$L" launch codex-cli 0.177.4 "$r" "$T/roomy"
 check "run id not 16 lower-case hex digits" 1 "$(run bash "$L" launch codex-cli 0.177.4 0123456789ABCDEF "$w")" "launcher: run id must be 16 lower-case hex digits" "$T/out"
 check "usage: a verb with the wrong argument count" 2 "$(run bash "$L" stop)" "" "$T/out"
 check "usage: an unknown verb" 2 "$(run bash "$L" restart "$r")" "" "$T/out"
@@ -217,8 +264,13 @@ same "the run directory is mode 700 and its credential copy mode 600" "700 600" 
   "$(stat -c %a "$T/launcher/runs/$r") $(stat -c %a "$T/launcher/runs/$r/cred")"
 same "the attempt runs as this user, with no capability and no new privileges" "$(id -u):$(id -g) [ALL] [no-new-privileges]" \
   "$("${E[@]}" container inspect --format '{{.Config.User}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$c")"
-same "the attempt: tini as init, no restart, 1024 pids, 2 CPUs, 4 GiB" "true no 1024 2000000000 4294967296" \
-  "$("${E[@]}" container inspect --format '{{.HostConfig.Init}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' "$c")"
+same "the attempt: tini as init, no restart, 256 pids, 2 CPUs, 4 GiB, no swap" "true no 256 2000000000 4294967296 4294967296" \
+  "$("${E[@]}" container inspect --format '{{.HostConfig.Init}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$c")"
+lim="$T/launcher/runs/$r/limits.jsonl"
+same "launch recorded the attempt's effective limits, by run and container, with its workspace's file system" \
+  "launch $r $c outer 2 4294967296 0 256 $w true" \
+  "$(jq -r '"\(.event) \(.run) \(.container) \(.engine) \(.effective | "\(.cpus | floor) \(.memory) \(.swap) \(.pids)") \(.disk.path) \(.disk.size <= 8589934592)"' "$lim")"
+same "the record is the container's own cgroup" 1 "$(jq -r .cgroup "$lim" | grep -c "$c")"
 same "the attempt mounts only its workspace, its result directory and its credential (read-only)" \
   "$T/launcher/runs/$r/cred:/prifly/cred:false $T/launcher/runs/$r/result:/prifly/result:true $w:$w:true" \
   "$("${E[@]}" container inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}}{{"\n"}}{{end}}' "$c" | sort | xargs)"
@@ -244,6 +296,9 @@ check "probe: unknown target" 1 "$(run bash "$L" probe "$r" network /)" "launche
 check "result prints the attempt's typed result" 0 "$(run bash "$L" result "$r")" "" "$T/out"
 same "result's run, schema and status" "$r prifly/qualification/early-result/v1 fixed" "$(jq -r '"\(.run) \(.schema) \(.status)"' "$T/out")"
 check "writers" 0 "$(run bash "$L" writers "$r")" "writers started for run $r" "$T/out"
+same "writers recorded the docker writer's effective limits, then the loop and detached writers in the attempt's cgroup" \
+  "writers worker 2 4294967296 0 true|writers outer 2 4294967296 0 true true" \
+  "$(jq -r 'select(.event == "writers") | "\(.event) \(.engine) \(.effective | "\(.cpus | floor) \(.memory) \(.swap)") " + (if .named then "\(.named.loop | any(.inside)) \(.named.detached | any(.inside))" else "\(.container != "'"$c"'")" end)' "$lim" | paste -sd'|')"
 sleep 1
 same "inventory before stop: attempt, Worker Docker writer, HerdR workspace" 3 "$(bash "$L" inventory "$r")"
 same "all three writers write the sentinel" "detached docker loop" "$(awk '{print $1}' "$w/sentinel" | sort -u | xargs)"
@@ -258,13 +313,36 @@ same "the pane is output only: a line typed into it does not reach the attempt" 
 rm -f "$T/launcher/runs/$r/cid" "$T/launcher/runs/$r/pane"
 "${E[@]}" run -d --label "prifly.run=$r" --entrypoint sleep "$A:codex-cli" 600 >/dev/null
 check "stop finds the run by label with launch's state gone, a second container included" 0 "$(run bash "$L" stop "$r")" "stopped run $r" "$T/out"
+same "stop recorded the peaks and the event counts of all three containers before it removed them" "outer true|outer true|worker true" \
+  "$(jq -r 'select(.event == "stop") | "\(.engine) \(.usage | .["pids.peak"] > 0 and .["memory.peak"] > 0 and .["memory.events"].oom_kill == 0 and .["pids.events"].max == 0)"' "$lim" | paste -sd'|')"
 n="$(wc -l <"$w/sentinel")"; sleep 1
 same "no writer writes after stop" "$n" "$(wc -l <"$w/sentinel")"
 same "inventory after stop" 0 "$(bash "$L" inventory "$r")"
 same "after stop, no container labelled with the run on either engine" "0 0" \
   "$("${E[@]}" ps -aq --filter "label=prifly.run=$r" | wc -l) $("${W[@]}" ps -aq --filter "label=prifly.run=$r" | wc -l)"
 same "stop removed the credential copy" 0 "$(find "$T/launcher/runs/$r" -name cred | wc -l)"
-same "no canary in any output of the whole run" 0 "$(cat "$T/whole.out" "$T/ws/h/trace.jsonl" "$T/launcher/herdr-server.out" | grep -c QZX)"
+same "no canary in any output of the whole run" 0 "$(cat "$T/whole.out" "$T/ws/h/trace.jsonl" "$T/launcher/herdr-server.out" "$T"/launcher/runs/*/limits.jsonl | grep -c QZX)"
+
+# Limits that cannot be read, or are not P9a's, on copies of the launcher (#441). A stop that cannot read still stops.
+LY() {  # name, want line, reading, sed script for env.sh, verb...
+  sed "$4" "$LD/env.sh" >"$T/lying/env.sh"
+  check "$1" 1 "$(run env READING="$3" bash "$T/lying/launcher.sh" "${@:5}")" "$2" "$T/out"
+}
+r="$(new)"
+LY "launch fails when the limits cannot be read" "launcher: launch: the attempt's effective limits could not be read" 'error("no")' "" launch codex-cli 0.177.4 "$r" "$(ws "ly-$r")"
+LY "stop fails when a container's cgroup cannot be read" "launcher: stop: run $r is stopped, but a container's cgroup could not be read before that" 'error("no")' "" stop "$r"
+same "and it has stopped the run" 0 "$(bash "$L" inventory "$r")"
+r="$(new)"
+LY "launch fails when the attempt has 1024 pids" "launcher: launch: the attempt's effective limits are not $ATTEMPT_EFFECTIVE" . 's/--pids-limit 256/--pids-limit 1024/' launch codex-cli 0.177.4 "$r" "$(ws "ly-$r")"
+bash "$L" stop "$r" >/dev/null 2>&1
+r="$(new)"; bash "$L" launch codex-cli 0.177.4 "$r" "$(ws "ly-$r")" >/dev/null 2>&1
+LY "writers fails when the docker writer has swap" "launcher: writers: the docker writer's effective limits are not $WRITER_EFFECTIVE" . 's/^\(WRITER_LIMITS=.*\) --memory-swap 4g/\1 --memory-swap 5g/' writers "$r"
+"${W[@]}" rm -f "prifly-q12-$r-docker" >/dev/null 2>&1
+LY "writers fails when the docker writer's cgroup cannot be read" "launcher: writers: the docker writer's effective limits could not be read" 'error("no")' "" writers "$r"
+"${W[@]}" rm -f "prifly-q12-$r-docker" >/dev/null 2>&1
+LY "writers fails when a writer is outside the attempt's cgroup" "launcher: writers: the loop and detached writers are not both in the attempt's cgroup" \
+  'if .named then .named.detached[].inside = false else . end' "" writers "$r"
+bash "$L" stop "$r" >/dev/null 2>&1
 
 # result waits for a late submission.
 r="$(new)"
