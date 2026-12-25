@@ -188,10 +188,12 @@ real_run() {  # harness, version, model, the credential the harness must send
   "${E[@]}" run -d --name "$PROVIDER" --label prifly.q12=provider --network none --dns 127.0.0.1 -v "$T/tls.key:/p/key:ro" -v "$T/tls.crt:/p/crt:ro" \
     -v "$HERE/provider/provider.js:/p/provider.js:ro" "$WRITER_IMAGE" node /p/provider.js /p/key /p/crt "$4" "sh /prifly/submit.sh" >/dev/null
   # A lookup from the provider's own container: refused, and logged. So the log below would show any other.
+  local refused=
   for _ in $(seq 50); do
-    "${E[@]}" exec "$PROVIDER" node -e 'require("dns").lookup("canary.example", (e) => process.exit(e?.code === "ENOTFOUND" ? 0 : 1))' && [[ "$(events 'select(.dns == "canary.example") | .dns' | head -n1)" ]] && break
+    "${E[@]}" exec "$PROVIDER" node -e 'require("dns").lookup("canary.example", (e) => process.exit(e?.code === "ENOTFOUND" ? 0 : 1))' && [[ "$(events 'select(.dns == "canary.example") | .dns' | head -n1)" ]] && refused=1 && break
     sleep 0.2
   done
+  [[ "$refused" ]] || bad "a name looked up in the provider's network is refused, and logged"
   r="$(new)"
   check "real $1, stand-in provider: launch" 0 "$(run env PATH="$T/net-shim:$PATH" bash "$L" launch "$1" "$2" "$r" "$(ws "real-$1")")" "" "$T/out"
   p="$(cat "$T/launcher/runs/$r/pane" 2>/dev/null)"
