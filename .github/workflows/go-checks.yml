@@ -78,7 +78,7 @@
 #   takes each real harness to a submission against a stand-in provider with made-up credentials,
 #   in containers with no network but loopback (#445), then runs harness.sh and each verb with
 #   stand-in images, so no provider is contacted. It uses the network for HerdR's release
-#   asset (checked against env.sh's SHA-256), npm and Docker Hub, and took about 2.5 minutes
+#   asset (checked against env.sh's SHA-256), npm and Docker Hub, and took about 5 minutes
 #   locally with the images cached.
 # - The migration immutability check (ADR-0020 §5 and §12) runs after go build. It fetches
 #   main's tip from origin (depth 1, no tags, no credentials: the repository is public and
