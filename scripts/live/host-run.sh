@@ -39,7 +39,7 @@ PROBE="$2" OUT="$4"
 Q13_MEMORY=$((16 * 1024 ** 3))
 Q13_SCOPE=(-p CPUQuota=800% -p "MemoryMax=$Q13_MEMORY" -p MemorySwapMax=0 -p OOMPolicy=continue)
 scoped() {  # NAME COMMAND...: runs COMMAND as this user in a new systemd scope NAME with Q13_SCOPE's limits
-  # Without --expand-environment=no, systemd versions after the host's 255 expand dollar signs in COMMAND.
+  # Without --expand-environment=no, systemd 258 and later expand dollar signs in COMMAND (the host has 255).
   sudo -n systemd-run --scope --quiet --collect --expand-environment=no --unit="$1" "${Q13_SCOPE[@]}" -- \
     setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups env HOME="$HOME" PATH="$PATH" PRIFLY_SCOPE="$1" "${@:2}"
 }
@@ -109,7 +109,18 @@ for k in instance-id instance-type ami-id placement/region; do
   echo "$k: $(curl -fsS -H "X-aws-ec2-metadata-token: $tok" "http://169.254.169.254/latest/meta-data/$k" || echo unknown)"
 done >"$OUT/tuple/instance.txt"
 { uname -a; cat /etc/os-release; echo "cgroup: $(stat -fc %T /sys/fs/cgroup)"; nproc; free -b; df -B1 /; findmnt -no FSTYPE,OPTIONS /; id; } >"$OUT/tuple/host.txt" 2>&1
-sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y jq docker.io python3 acl >/dev/null
+# The image's own apt job may hold a lock (#444). DPkg::Lock::Timeout makes apt-get wait for the dpkg locks only, not for
+# the package-list lock update takes or the archive lock install takes, so a call that fails is also tried again.
+apt_get() {  # COMMAND...: at most 30 tries, 10 s apart, each waiting at most 10 s for a dpkg lock
+  local n
+  for ((n = 1; ; n++)); do
+    sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=10 "$@" >/dev/null && return
+    ((n < 30)) || refuse "apt-get $1 failed 30 times"
+    sleep 10
+  done
+}
+apt_get update
+apt_get install -y jq docker.io python3 acl
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
 { dpkg-query -W jq docker.io python3; sudo docker version --format '{{json .}}'; ps -o args= -C dockerd; } >"$OUT/tuple/engine.txt" 2>&1
 PATH="$(bash "$HERE/go-toolchain.sh" --into "$HOME/prifly/go"):$PATH"
