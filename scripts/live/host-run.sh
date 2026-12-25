@@ -44,6 +44,7 @@ scoped() {  # NAME COMMAND...: runs COMMAND as this user in a new systemd scope 
 }
 if [[ "$PROBE" == q13 && "${PRIFLY_SCOPE:-}" != prifly-q13 ]]; then
   rc=0; scoped prifly-q13 bash "$HERE/host-run.sh" "$@" || rc=$?
+  [[ -e "$OUT/host-run.out" ]] || { echo "REFUSED: host-run: the scope did not start"; rc=20; }
   exit "$rc"
 fi
 mkdir -p "$OUT/tuple"

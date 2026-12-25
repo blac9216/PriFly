@@ -767,6 +767,9 @@ WORKS='for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestre
 same "host-run q13: and each run's logs are copied, never a database" \
   "run1/litestream.log:1 litestream.log|run1/litestream.yml:1 litestream.yml|run1/serve.log:1 serve.log|run3/litestream.yml:3 litestream.yml|run3/serve.log:3 serve.log" \
   "$(cd "$work/hr/out/logs" && grep -r . | LC_ALL=C sort | paste -sd'|')"
+mv "$work/hr/bin/sudo" "$work/hr/sudo"; printf '#!/bin/sh\nexit 1\n' >"$work/hr/bin/sudo"; chmod +x "$work/hr/bin/sudo"; rm "$work/hr/out/host-run.out"
+set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >"$work/out" 2>&1; rc=$?; set -e; mv "$work/hr/sudo" "$work/hr/bin/sudo"
+check "host-run q13: a scope that does not start refuses, not the runner's exit 1" 20 "$rc" "REFUSED: host-run: the scope did not start" "$work/out"
 HR "a failed probe build refuses" 20 "REFUSED: host-run: probe build exit 4" 0 4
 HS; set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
 check "host-run q13: refuses on a host whose setup did not finish" 20 "$rc" "REFUSED: host-run: q13-setup did not finish on this host" "$work/hr/out/host-run.out"
