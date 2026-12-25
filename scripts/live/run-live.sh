@@ -8,7 +8,7 @@
 # run minted and installed through user-data (ssh-pin.sh); send the tree and references; for q12, send the credentials,
 # pre-charge the ledger and run host-run.sh; copy its results back; settle the ledger. Teardown is a separate job
 # in the probe-reaper environment.
-# For q13 (#437) the whole P12a envelope is charged as late as it can be. Before any host exists, the run charges
+# For q13 (#437) the whole P12a envelope is charged after the host's setup. Before any host exists, the run charges
 # the ledger's requests so far and one more, then sends that one: a list under the run's own prefix, signed with
 # the host's key set, so a key R2 refuses ends the run there. host-run.sh then does the host's setup, through the
 # probe build, on a host that has been sent no credential, so a setup failure leaves the envelope uncharged. Only

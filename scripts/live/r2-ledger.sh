@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Moves one ledger document between R2 (prifly-ledger/NAME) and a local store directory, with the job's R2
-# keys only, or sends one list request with the host's keys (#437), and counts each R2 request it sends in STORE/.requests so the run can charge the ledger's own
-# requests to P12a (ledger.sh settle-p12a or add-requests). It never touches the AWS role variables, and
+# keys only, or sends one list request with the host's keys (#437), and counts each R2 request it sends in
+# STORE/.requests so the run can charge them to P12a (ledger.sh settle-p12a or add-requests). It never touches the AWS role variables, and
 # prints nothing the R2 calls return. AWS_MAX_ATTEMPTS=1 turns the CLI's retries off, so one call is one
 # request.
 # Usage: r2-ledger.sh get|put NAME --store DIR --keys FILE   (FILE from r2-mint.sh --scope job)
