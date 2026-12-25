@@ -126,8 +126,12 @@ type gateway struct {
 	writes         chan struct{} // one entry per PUT in flight, capacity maxWrites
 }
 
+// newGateway sends through a copy of client that follows no redirect: a 3xx is the store's answer to one charged
+// request, and following it would send another, uncharged, with the session token to whatever host it names.
 func newGateway(m *meter, up upstream, bucket, prefix string, client *http.Client, logf func(string, ...any)) *gateway {
-	return &gateway{meter: m, up: up, bucket: bucket, prefix: prefix, client: client, logf: logf, writes: make(chan struct{}, maxWrites)}
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &gateway{meter: m, up: up, bucket: bucket, prefix: prefix, client: &c, logf: logf, writes: make(chan struct{}, maxWrites)}
 }
 
 type connKey struct{}
@@ -320,6 +324,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h != "Connection" && h != "Transfer-Encoding" && h != "Keep-Alive" {
 			w.Header()[h] = v
 		}
+	}
+	if resp.StatusCode/100 == 3 {
+		w.Header().Del("Location") // a client that followed it would go past the gateway, unmetered
 	}
 	w.WriteHeader(resp.StatusCode)
 	var first []byte // the start of an error's body, for its code

@@ -373,11 +373,17 @@ func TestGatewaySignsTheSessionTokenAndRefusesTheClients(t *testing.T) {
 }
 
 // Every answered request leaves one log line with what the store answered: its status, S3 error code, identifiers
-// and byte counts. No line holds the key, the signature, the session token or the rest of an error's body.
+// and byte counts. No line holds the key, the signature, the session token or the rest of an error's body. A
+// redirect is such an answer: neither the gateway nor, without its Location, the client follows it.
 func TestGatewayRecordsEveryAnswer(t *testing.T) {
 	const errorBody = `<?xml version="1.0"?><Error><Code>SlowDown</Code><StringToSign>SIGNED-STRING</StringToSign></Error>`
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header()["Date"] = nil
+		w.Header().Set("Date", "D1")
+		w.Header().Set("Server", "S1")
+		w.Header().Set("Location", other.URL)
 		w.Header().Set("ETag", `"e1"`)
 		w.Header().Set("Cf-Ray", "ray-SJC")
 		w.Header().Set("X-Amz-Request-Id", "rid\tx")
@@ -389,6 +395,8 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 		case "/b/p/big": // an error body longer than the part searched for a code
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, strings.Repeat("x", 5000)+errorBody)
+		case "/b/p/moved":
+			w.WriteHeader(http.StatusTemporaryRedirect)
 		case "/b/p/cut": // a body shorter than its Content-Length
 			w.Header().Set("Content-Length", "10")
 			fmt.Fprint(w, "four")
@@ -408,11 +416,21 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 		func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
 	_ = g.meter.begin(100, 10, 10)
 	ms := regexp.MustCompile(` ms=([0-9]+) `)
-	const ids = ` etag="\"e1\"" x-amz-request-id="rid\tx" cf-ray="ray-SJC"`
+	const ids = ` etag="\"e1\"" date="D1" server="S1" x-amz-request-id="rid\tx" cf-ray="ray-SJC"`
+	noSecret := func(line string) {
+		t.Helper()
+		for _, secret := range []string{"KEY-ID", "SECRET", "TOKEN", "Signature", "SIGNED-STRING", "UNLISTED"} {
+			if strings.Contains(line, secret) {
+				t.Errorf("the log line holds %s: %s", secret, line)
+			}
+		}
+	}
 	for _, c := range []struct{ method, target, body, want, answer string }{
 		{"PUT", "/b/p/a?x-id=PutObject", "hello", "sent=5 status=200 received=20 MS proto=HTTP/1.1" + ids, "<Code>Content</Code>"},
 		{"GET", "/b/p/slow", "", fmt.Sprintf("sent=0 status=503 received=%d MS proto=HTTP/1.1 code=SlowDown", len(errorBody)) + ids, errorBody},
 		{"GET", "/b/p/big", "", fmt.Sprintf("sent=0 status=500 received=%d MS proto=HTTP/1.1", 5000+len(errorBody)) + ids, strings.Repeat("x", 5000) + errorBody},
+		{"GET", "/b/p/moved", "", "sent=0 status=307 received=0 MS proto=HTTP/1.1" + ids, ""},
+		{"PUT", "/b/p/moved", "hello", "sent=5 status=307 received=0 MS proto=HTTP/1.1" + ids, ""},
 		{"GET", "/b/p/cut", "", "sent=0 status=200 received=4 MS proto=HTTP/1.1" + ids + ` body-error="unexpected EOF"`, "four"},
 		{"GET", "/b/p/later", "", "sent=0 status=200 received=4 MS proto=HTTP/1.1" + ids, "late"},
 	} {
@@ -421,6 +439,13 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 		g.ServeHTTP(w, httptest.NewRequest(c.method, c.target, strings.NewReader(c.body)))
 		if w.Body.String() != c.answer {
 			t.Errorf("%s: the client read %d bytes, want the store's %d unchanged", c.target, w.Body.Len(), len(c.answer))
+		}
+		want := other.URL
+		if c.target == "/b/p/moved" {
+			want = ""
+		}
+		if got := w.Header().Get("Location"); got != want || elsewhere.Load() != 0 {
+			t.Errorf("%s %s: the client got Location %q, want %q; %d requests followed it, want none", c.method, c.target, got, want, elsewhere.Load())
 		}
 		if len(logs) != 1 {
 			t.Fatalf("%s: %d log lines %q, want one", c.target, len(logs), logs)
@@ -431,11 +456,7 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 		if m := ms.FindStringSubmatch(logs[0]); c.target == "/b/p/later" && (m == nil || len(m[1]) < 3 || m[1] < "290" && len(m[1]) == 3) {
 			t.Errorf("%s: want at least the 300 ms its body took", logs[0])
 		}
-		for _, secret := range []string{"KEY-ID", "SECRET", "TOKEN", "Signature", "SIGNED-STRING", "UNLISTED"} {
-			if strings.Contains(logs[0], secret) {
-				t.Errorf("the log line holds %s: %s", secret, logs[0])
-			}
-		}
+		noSecret(logs[0])
 	}
 	up.Close()
 	logs = nil
@@ -443,6 +464,20 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 	if len(logs) != 1 || !regexp.MustCompile(`^upstream PUT /b/p/a sent=5 ms=[0-9]+: .+`).MatchString(logs[0]) {
 		t.Errorf("a store that did not answer logged %q, want one upstream line", logs)
 	}
+	noSecret(strings.Join(logs, "\n"))
+	logs = nil
+	g.client.Transport = http2Answer{}
+	g.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/b/p/a", nil))
+	if len(logs) != 1 || !strings.HasSuffix(logs[0], " proto=HTTP/2.0") {
+		t.Errorf("an HTTP/2 answer logged %q, want one line ending proto=HTTP/2.0", logs)
+	}
+}
+
+// http2Answer answers every request with an empty HTTP/2 200.
+type http2Answer struct{}
+
+func (http2Answer) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Proto: "HTTP/2.0", Header: http.Header{}, Body: http.NoBody}, nil
 }
 
 // slowUpstream answers a GET at once and holds each PUT until the test releases one.
