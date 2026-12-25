@@ -78,7 +78,7 @@ if ((lp == 0)); then
     --ledger "$p/ledger.json" --work "$p/work" >"$OUT/publication.out" 2>"$OUT/publication.err"
   pr=$?
   step "publication.sh (fake probe, virtual clock)" "$pr"
-  if ((pr == 0 || pr == 1)); then  # a verdict: publication.sh exited normally, so its final ledger settles
+  if ((pr == 0 || pr == 1 || pr == 3)); then  # a verdict, as in run-live.sh, so publication.sh's final ledger settles
     bash "$HERE/ledger.sh" settle-p12a --store "$store" --final "$p/ledger.json" --requests 0 >>"$OUT/ledger.out" 2>&1
     step "p12a ledger settle" $?
   fi

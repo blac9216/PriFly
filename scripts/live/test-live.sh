@@ -4,7 +4,7 @@
 # pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
-# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437, #439); the host setup's apt-get calls, through a shim (#444); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
+# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437, #439); the host setup's apt-get calls, through a shim (#444, #448); the ledger after each exit of a stub publication.sh in rehearse.sh (#448); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
 # R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
@@ -561,9 +561,14 @@ same "run-live whole: the bundle has both host calls' results" "from q13-setup f
 same "run-live whole: the credentials file on the host is mode 600" 600 "$(stat -c %a "$FAKE/host/prifly/secrets.env")"
 WL "a q13 run whose verdict is a rejection" 1 "ended at step: run on the host (exit 1)" q13 7 0 0 1
 WLOG "exit 1 is settled too" "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
-for x in 20 21 255; do
+WL "a q13 run that misses a limit" 3 "ended at step: run on the host (exit 3)" q13 7 0 0 3
+WLOG "exit 3 is a verdict, so it is settled too (#448)" "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
+bash "$LIVE/ledger.sh" check-p12a --store "$FAKE/r2/prifly-ledger" --procedure "$PROC" >"$work/out" 2>&1 && rc=0 || rc=$?
+check "run-live whole: the next q13 run is admitted after a missed limit" 0 "$rc" "" "$work/out"
+for x in 2 20 21 255; do
   WL "a q13 runner that exits $x" "$x" "ended at step: run on the host (exit $x)" q13 7 0 0 "$x"
   WLOG "after the pre-charge, exit $x gives nothing back" "$ran"
+  same "run-live whole: and the ledger step says so after exit $x" 1 "$(grep -c '^no verdict of publication.sh .*: the full envelope charge stands' "$work/rlo/run-live.out")"
 done
 for x in 20 1 255; do
   WL "a q13 host setup that exits $x" "$x" "ended at step: set up the host (exit $x)" q13 7 0 "$x" 0
@@ -678,7 +683,9 @@ T="$work/hr/tree"; mkdir -p "$T/scripts/live" "$T/scripts/qualification/early" "
 cp "$LIVE/host-run.sh" "$LIVE/q13-probe-env.sh" "$T/scripts/live/"
 # sudo drops the caller's environment, as the real one does; systemd-run's options are kept in ~/scopes. tail never
 # fills memory here, and a 10 s sleep (the sampler's, or between apt-get tries) is 0.1 s. timedatectl, lsblk and vmstat
-# need a real host. ~/apt keeps each apt-get call and 10 s sleep in order; ~/apt-busy, "COMMAND N", fails that command's first N calls.
+# need a real host. ~/apt keeps each apt-get call and 10 s sleep in order, and ~/apt-parent the command line of each call's parent
+# (timeout, whose limit is the time left). Each line of ~/apt-busy, "COMMAND FROM TO", fails that command's calls FROM to TO; a
+# fourth word, hang, makes them ignore TERM and never end, as a mirror that never answers does for longer than the deadline.
 for c in sudo apt-get sysctl docker dpkg-query ps curl findmnt free df nproc lsblk vmstat timedatectl setpriv tail sleep; do
   case "$c" in sudo) body='[[ "$1" != -n ]] || shift
 if [[ "$1" == systemd-run ]]; then o="$*"; echo "$o" >>"$HOME/scope-commands"; echo "${o%% -- *}" >>"$HOME/scopes"; while [[ "$1" != -- ]]; do shift; done; shift; exec env -i PATH="$PATH" "$@"; fi
@@ -687,8 +694,13 @@ exec env "$@"' ;;
     tail) body='[[ "$*" == /dev/zero ]] && exit 137; exec '"$(command -v tail)"' "$@"' ;;
     findmnt|free|df|lsblk|vmstat|ps|timedatectl) body='echo "${0##*/} $*"' ;;
     sleep) body='[[ "$1" != 10 ]] || { echo "sleep 10" >>"$HOME/apt"; set -- 0.1; }; exec '"$(command -v sleep)"' "$@"' ;; curl) body='exit 7' ;;
-    apt-get) body='echo "$DEBIAN_FRONTEND apt-get $*" >>"$HOME/apt"; read -r c n <"$HOME/apt-busy"
-[[ " $* " != *" $c "* ]] || (($(grep -c " $c" "$HOME/apt") > n)) || exit 100' ;;
+    apt-get) body='echo "$DEBIAN_FRONTEND apt-get $*" >>"$HOME/apt"; tr "\\0" " " <"/proc/$PPID/cmdline" >>"$HOME/apt-parent"; echo >>"$HOME/apt-parent"
+while read -r c from to hang; do
+  [[ " $* " == *" $c "* ]] || continue
+  i="$(grep -c " $c" "$HOME/apt")"; ((i >= from && i <= to)) || continue
+  [[ -n "$hang" ]] || exit 100
+  trap "" TERM; exec sleep 600
+done <"$HOME/apt-busy"' ;;
     *) body='exit 0' ;; esac  # curl: no IMDS here
   printf '#!/usr/bin/env bash\n%s\n' "$body" >"$work/hr/bin/$c"
 done
@@ -719,7 +731,7 @@ HS() { printf 'R2_ENDPOINT=https://acct.r2.cloudflarestorage.com\nR2_BUCKET=prif
 HR() {  # name, want exit, want line, litestream-install exit, build exit [, runner exit]; with a runner exit, q13 after q13-setup
   local h="$work/hr/home"; rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo "${CG:-.}" >"$h/cg"
   echo "${WORKS:-for i in \$(seq 50); do ((\$(wc -l <$work/hr/out/enforcement.jsonl) < 3)) || break; sleep 0.1; done}" >"$h/runner-work"
-  echo "${BUSY:-none 0}" >"$h/apt-busy"; echo "${MF:-0}" >"$h/mf-rc"
+  echo "${BUSY:-none 0 0}" >"$h/apt-busy"; echo "${MF:-0}" >"$h/mf-rc"
   echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo "${6:-0}" >"$h/runner-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
   printf 'LIVE_PROBE=scripts/qualification/early/probe.sh\nMF_WORKSPACE_ROOT=%q\nMF_BUCKET_REF=r2-bucket:prifly\nMF_PREFIX=prifly-400-7/\n' "$h/ws" >"$h/prifly/refs.env"
   set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13-setup --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
@@ -744,19 +756,35 @@ WORKS='echo traced >"$HOME/ws/trace.jsonl"' HR "a runner that wrote a trace and 
 same "host-run q13: and the runner's trace is copied" traced "$(cat "$work/hr/out/publication-trace.jsonl" 2>/dev/null)"
 # apt-get against a held lock (#444): the exact calls and waits. Here the fake fails, as the real one does at once on a held
 # package-list or archive lock; for the dpkg locks the real one waits as DPkg::Lock::Timeout says.
-apt="noninteractive apt-get -qq -o DPkg::Lock::Timeout=10" pk="install -y jq docker.io python3 acl"
+apt="noninteractive apt-get -qq -o DPkg::Lock::Timeout=10 -o Acquire::Retries=3 -o Acquire::http::Timeout=10" pk="install -y jq docker.io python3 acl"
 APT() { same "host-run q13-setup: $1" "$2" "$(uniq -c "$h/apt" | sed 's/^ *//' | paste -sd'|')"; }  # name, want calls and waits, each with its count
-tries() { local i; for ((i = 1; i < $1; i++)); do printf '1 %s %s|1 sleep 10|' "$apt" "$2"; done; printf '1 %s %s' "$apt" "$2"; }
+tries() { local i; for ((i = 1; i < $1; i++)); do printf '1 %s %s|1 sleep 10|%s' "$apt" "$2" "${3:-}"; done; printf '1 %s %s' "$apt" "$2"; }  # tries, command [, the call before each repeat]
+again="1 $apt update|"
 HR "free locks" 0 "setup finished" 0 0
 APT "one update, then one install" "1 $apt update|1 $apt $pk"
-BUSY="update 2" HR "a package-list lock held for two tries is waited out" 0 "setup finished" 0 0
+BUSY="update 1 2" HR "a package-list lock held for two tries is waited out" 0 "setup finished" 0 0
 APT "the update is tried again after 10 s each time, then the install runs" "$(tries 3 update)|1 $apt $pk"
-BUSY="install 2" HR "an archive lock held for two tries is waited out" 0 "setup finished" 0 0
-APT "the install is tried again after 10 s each time" "1 $apt update|$(tries 3 "$pk")"
-BUSY="update 99" HR "a package-list lock that stays held refuses" 20 "REFUSED: host-run: apt-get update failed 30 times" 0 0
+BUSY="install 1 2" HR "an archive lock held for two tries is waited out" 0 "setup finished" 0 0
+APT "the install is tried again after 10 s and a new update each time (#448)" "1 $apt update|$(tries 3 "$pk" "$again")"
+BUSY=$'install 1 2\nupdate 2 2' HR "a repeated update that fails does not refuse, and the install decides" 0 "setup finished" 0 0
+APT "and is not itself tried again" "1 $apt update|$(tries 3 "$pk" "$again")"
+BUSY="update 1 99" HR "a package-list lock that stays held refuses" 20 "REFUSED: host-run: apt-get update failed 30 times" 0 0
 APT "after 30 updates, with no install" "$(tries 30 update)"
-BUSY="install 99" HR "an install that keeps failing refuses" 20 "REFUSED: host-run: apt-get install failed 30 times" 0 0
-APT "after 30 installs" "1 $apt update|$(tries 30 "$pk")"
+BUSY="install 1 99" HR "an install that keeps failing refuses" 20 "REFUSED: host-run: apt-get install failed 30 times" 0 0
+APT "after 30 installs" "1 $apt update|$(tries 30 "$pk" "$again")"
+# The deadline both calls share (#448): as written on the first call, then met in a scratch copy where it is 3 s.
+same "host-run q13-setup: every apt-get call runs under timeout, KILL 10 s after TERM, with at most 1500 s left" "60" \
+  "$(grep -cE '^timeout -k 10 (1500|14[0-9][0-9]) apt-get ' "$h/apt-parent")"
+same "host-run.sh: the limit is set once, to 1500 s" "APT_LIMIT_S=1500" "$(grep -E 'APT_LIMIT_S\+?=' "$LIVE/host-run.sh")"
+sed 's/^APT_LIMIT_S=1500$/APT_LIMIT_S=3/; s/timeout -k 10 /timeout -k 1 /' "$LIVE/host-run.sh" >"$T/scripts/live/host-run.sh"
+late="had not succeeded when apt-get's 3 s ran out"
+BUSY="update 1 99 hang" HR "an update that never ends is killed, and refuses" 20 "REFUSED: host-run: apt-get update $late" 0 0
+APT "after one update" "1 $apt update"
+BUSY="install 1 99 hang" HR "an install that never ends is killed, and refuses" 20 "REFUSED: host-run: apt-get install $late" 0 0
+APT "after one install" "1 $apt update|1 $apt $pk"
+BUSY=$'install 1 1\nupdate 2 2 hang' HR "a repeated update that never ends refuses" 20 "REFUSED: host-run: apt-get install $late" 0 0
+APT "and no install starts after the deadline" "1 $apt update|1 $apt $pk|1 sleep 10|1 $apt update"
+cp "$LIVE/host-run.sh" "$T/scripts/live/"
 HR "the runner's exit 1 is host-run's exit" 1 "runner exit: 1" 0 0 1
 HR "the runner's exit 2 is host-run's exit" 2 "runner exit: 2" 0 0 2
 HR "a failed Litestream install refuses" 20 "REFUSED: host-run: litestream install exit 3" 3 0
@@ -817,7 +845,7 @@ printf '#!/usr/bin/env bash\n%s\necho traced >"$HOME/ws/trace.jsonl"\nfor r in a
 printf '#!/usr/bin/env bash\n' >"$T/scripts/qualification/early/launcher/launcher.sh"; chmod +x "$T"/scripts/qualification/early/launcher/*.sh
 HQ() {  # name, want exit, want line, probe [, host.sh exit, runner exit: a fresh host]
   if [[ $# -gt 4 ]]; then
-    rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo none 0 >"$h/apt-busy"; echo 0 >"$h/mf-rc"; echo "$5" >"$h/up-rc"; echo "$6" >"$h/runner-rc"
+    rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"; echo none 0 0 >"$h/apt-busy"; echo 0 >"$h/mf-rc"; echo "$5" >"$h/up-rc"; echo "$6" >"$h/runner-rc"
     printf 'LIVE_LAUNCHER=scripts/qualification/early/launcher/launcher.sh\nMF_WORKSPACE_ROOT=%q\nHERDR_SOCKET=/s\nOBSERVE_MS=5\nSTEP_DEADLINE_MS=1000\n' "$h/ws" >"$h/prifly/refs.env"
   fi
   [[ "$4" == *-setup ]] || HS
@@ -1184,6 +1212,18 @@ T "--reap --dry-run removes nothing" 0 "dry run: nothing removed" "" "i-a1=runni
 same "teardown: --reap --dry-run lists reap.sh's selection" "instances: 3 (i-a1 i-a3 i-a4)|ingress rules: 2 (sgr-a1 sgr-a3)" "$(grep -E '^(instances|ingress rules):' "$work/out" | paste -sd'|')"
 T "--reap removes reap.sh's selection" 0 "ingress rules: 2 (sgr-a1 sgr-a3)" \
   "ec2 terminate-instances i-a1 i-a3 i-a4|ec2 revoke-security-group-ingress sg-probe sgr-a1 sgr-a3" "i-a2=running i-a5=shutting-down i-a6=running" --reap
+
+# --- rehearse.sh: which exits of publication.sh settle the ledger (#448), with stub runners in a copied tree ---
+rs="$work/rs"; mkdir -p "$rs/tree/scripts" "$rs/tree/tests"
+cp -r "$HERE/../qualification" "$rs/tree/scripts/"; cp -r "$LIVE" "$rs/tree/scripts/live"; cp -r "$HERE/../../tests/qualification" "$rs/tree/tests/"; cp -r "$HERE/../../schemas" "$rs/tree/"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$rs/tree/scripts/qualification/early/harness.sh"
+printf '#!/usr/bin/env bash\necho %s >"$6"; exit "$STUB"\n' "'{\"bytes\":40,\"requests\":60}'" >"$rs/tree/scripts/qualification/early/publication.sh"
+for x in 0 1 3 2 20 21; do
+  case "$x" in 0|1|3) want='{"bytes":40,"requests":60}' ;; *) want="$E" ;; esac
+  set +e; STUB="$x" bash "$rs/tree/scripts/live/rehearse.sh" --work "$rs/w$x" --out "$rs/o$x" >"$work/out" 2>&1; rc=$?; set -e
+  check "rehearsal: a publication.sh that exits $x" "$((x > 0))" "$rc" "publication.sh (fake probe, virtual clock): exit $x" "$work/out"
+  same "rehearsal: the p12a ledger after publication.sh exits $x" "$want" "$(cat "$rs/o$x/p12a-after.json")"
+done
 
 # --- rehearse.sh: the whole free path ---
 set +e; PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e
