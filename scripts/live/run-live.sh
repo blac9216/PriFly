@@ -10,7 +10,9 @@
 # back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
 # The host's setup runs with no credential on the host and before the charge (#437, #439), so a setup failure leaves
 # q13's P12a envelope and q12's harness time uncharged. What a pre-charge gives back is decided by the settle alone:
-# q13's only if publication.sh exits 0 or 1 (P12b: no early credit), q12's only if harness.sh's exit was seen.
+# q13's only if publication.sh exits with a verdict (P12b: no early credit), q12's only if harness.sh's exit was seen.
+# The verdicts are 0 (every run meets the limits), 1 (the trace is rejected, or a limits record does not hold) and 3 (a
+# limit is missed, #448); 2 is not one, since the evaluator could not read the trace or crashed.
 # Before any q13 host exists, the run also charges the ledger's requests so far and one more, then sends that one: a
 # list under the run's own prefix, signed with the host's key set, so a key R2 refuses ends the run there.
 # Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
@@ -178,11 +180,11 @@ if [[ "$PROBE" == q12 ]]; then
     echo "harness.sh's exit was not seen: the 3600 s plus ${A}s pre-charge stands"
   fi
   charge_q12_requests
-elif [[ ($rc -eq 0 || $rc -eq 1) && -s "$OUT/host/ledger-final.json" ]]; then
+elif [[ ($rc -eq 0 || $rc -eq 1 || $rc -eq 3) && -s "$OUT/host/ledger-final.json" ]]; then
   bash "$HERE/ledger.sh" settle-p12a --store "$store" --final "$OUT/host/ledger-final.json" --requests $(($(cat "$store/.requests") + 1))
   bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
 else
-  echo "publication.sh did not exit normally: the full envelope charge stands until an owner-approved inventory (P12b)"
+  echo "no verdict of publication.sh with its final ledger was seen: the full envelope charge stands until an owner-approved inventory (P12b)"
 fi
 cp "$store"/*.json "$OUT/" 2>/dev/null || true
 STEP="run on the host"  # the exit is host-run.sh's, not the ledger step's

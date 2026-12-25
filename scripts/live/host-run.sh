@@ -111,10 +111,22 @@ done >"$OUT/tuple/instance.txt"
 { uname -a; cat /etc/os-release; echo "cgroup: $(stat -fc %T /sys/fs/cgroup)"; nproc; free -b; df -B1 /; findmnt -no FSTYPE,OPTIONS /; id; } >"$OUT/tuple/host.txt" 2>&1
 # The image's own apt job may hold a lock (#444). DPkg::Lock::Timeout makes apt-get wait for the dpkg locks only, not for
 # the package-list lock update takes or the archive lock install takes, so a call that fails is also tried again.
-apt_get() {  # COMMAND...: at most 30 tries, 10 s apart, each waiting at most 10 s for a dpkg lock
+# An update whose mirror cannot be reached exits 0 without its lists (#448), so they are fetched again before each repeated
+# install; that fetch may fail too, and only the install decides. A mirror that accepts a connection and never answers
+# holds one update for many times Acquire::http::Timeout (24 with its default 3 retries and Ubuntu's four suites on two hosts), so all the calls share one deadline, and a call still running then is ended.
+APT_LIMIT_S=1500
+APT_END=$((SECONDS + APT_LIMIT_S))
+apt_try() {  # COMMAND...: one call, waiting at most 10 s for a dpkg lock; TERM at the deadline and KILL 10 s later
+  local left=$((APT_END - SECONDS))
+  ((left > 0)) || return 1  # timeout reads 0 as no limit
+  sudo DEBIAN_FRONTEND=noninteractive timeout -k 10 "$left" apt-get -qq -o DPkg::Lock::Timeout=10 -o Acquire::Retries=3 -o Acquire::http::Timeout=10 "$@" >/dev/null
+}
+apt_get() {  # COMMAND...: at most 30 tries, 10 s apart
   local n
   for ((n = 1; ; n++)); do
-    sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=10 "$@" >/dev/null && return
+    [[ $n -eq 1 || "$1" != install ]] || apt_try update || true
+    apt_try "$@" && return
+    ((SECONDS < APT_END)) || refuse "apt-get $1 had not succeeded when apt-get's $APT_LIMIT_S s ran out"
     ((n < 30)) || refuse "apt-get $1 failed 30 times"
     sleep 10
   done

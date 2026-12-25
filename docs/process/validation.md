@@ -106,8 +106,10 @@ token expires sooner than the run's hours plus 30 minutes, or whose expiry it ca
 one signed list request with the host's R2 key, from the runner, and refuses before any host
 exists if R2 does not answer it with success. That request and the ledger's own requests up to
 it are charged to P12a before it is sent. Its host setup ends with the probe build. Once the
-envelope is charged, only `publication.sh`'s exit 0 or 1 settles it; after any other exit it
-stands until an owner-approved inventory.
+envelope is charged, only a verdict of `publication.sh` settles it: exit 0 (every run meets the
+limits), 1 (the trace is rejected, or a resource-limit record does not hold) or 3 (a limit is
+missed) ([#448](https://github.com/blac9216/PriFly/issues/448)). After any other exit it stands
+until an owner-approved inventory.
 
 The bundle holds the "measured resource enforcement" P1a asks for
 ([#441](https://github.com/blac9216/PriFly/issues/441)), read from the host's cgroup v2 files by
