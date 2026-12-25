@@ -105,6 +105,15 @@ if group accept; then
   arrived="$(awk '{r++} $1 == "PUT" {w++; b += $4} END {printf "{\"b\":%d,\"w\":%d,\"r\":%d}", b, w, r}' "$log")"
   ok "trace use equals what the stand-in received: requests, PUTs, uploaded bytes" jq -se --argjson a "$arrived" "$sum == \$a" "$t"
   ok "plan calls report no remote use" jq -se 'all(.[] | select(.ev == "plan"); .bytes == 0 and .requests == 0)' "$t"
+  # The run daemons' logs: a line for each request that arrived, with its body bytes and the status the stand-in
+  # gave it, and each database's settings as read back. The stand-in logs a listing by its prefix, so the two are
+  # compared by method, status and body bytes; an "upstream" line (no answer) would leave them unequal.
+  answered() { cat "$d"/work/run[123]/serve.log | awk '$3 == "forwarded" {split($6, s, "="); split($7, c, "="); print $4, c[2], s[2]}' | sort | uniq -c; }
+  ok "the run daemons logged every request that arrived, with its status and body bytes" \
+    test "$(answered)" = "$(awk '{print $1, $3, $4}' "$log" | sort | uniq -c)"
+  settings="sqlite=3.54.1 journal_mode=wal synchronous=2 foreign_keys=1"
+  ok "each run daemon logged its database's settings, read back" test "$(grep -hc " database $settings\$" "$d"/work/run[123]/serve.log | tr -d '\n')" = 111
+  no "no run daemon logged the key, its secret or a signature" grep -qE 'probe-key|probe-secret|Signature=' "$d"/work/run[123]/serve.log
   no "the stand-in refused no signature" grep -q ' 403 ' "$log"
   no "no DELETE or POST reached the stand-in" grep -qE '^(DELETE|POST) ' "$log"
   ok "every key and listing that reached the stand-in is under a run's prefix" awk -v p="$(jq -r '.r2.prefix' "$HERE/manifest.json")" \

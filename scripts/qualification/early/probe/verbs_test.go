@@ -286,6 +286,43 @@ func fakeLitestream(t *testing.T, dir string, txid, replicated uint64) {
 	t.Cleanup(func() { srv.Close() })
 }
 
+// settings reads the connection's own values, and refuses each one that is not P4's.
+func TestSettingsAreReadBackAndOnlyP4sPass(t *testing.T) {
+	dir := t.TempDir()
+	miniDB(t, dir)
+	db, err := openDB(filepath.Join(dir, "q13.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got, err := settings(db); err != nil || got != "sqlite=3.54.1 journal_mode=wal synchronous=2 foreign_keys=1" {
+		t.Fatalf("settings %q, %v", got, err)
+	}
+	for _, c := range []struct{ change, want, back string }{
+		{"PRAGMA foreign_keys=0", "foreign_keys=0", "PRAGMA foreign_keys=1"},
+		{"PRAGMA synchronous=NORMAL", "synchronous=1", "PRAGMA synchronous=FULL"},
+		{"PRAGMA synchronous=EXTRA", "synchronous=3", "PRAGMA synchronous=FULL"},
+		{"PRAGMA journal_mode=DELETE", "journal_mode=delete", "PRAGMA journal_mode=WAL"},
+	} {
+		if _, err := db.Exec(c.change); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := settings(db); err == nil || got != "" || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: settings %q, %v; want a refusal naming %s", c.change, got, err, c.want)
+		}
+		if _, err := db.Exec(c.back); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := settings(db); err != nil {
+		t.Errorf("P4's settings restored: %v", err)
+	}
+	// SQLite cannot give an in-memory database a WAL, and says so only when asked what is in force.
+	if mem, err := openDB(":memory:"); err == nil || mem != nil || !strings.Contains(err.Error(), "journal_mode=memory") {
+		t.Errorf("openDB of a database that cannot hold a WAL: %v, %v; want a refusal", mem, err)
+	}
+}
+
 // miniDB is a database with Item L's layout, the provenance table and one command at application sequence 1,
 // for the steps that read the sequence but not the fixture.
 func miniDB(t *testing.T, dir string) {
