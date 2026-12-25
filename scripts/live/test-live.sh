@@ -684,8 +684,9 @@ cp "$LIVE/host-run.sh" "$LIVE/q13-probe-env.sh" "$T/scripts/live/"
 # sudo drops the caller's environment, as the real one does; systemd-run's options are kept in ~/scopes. tail never
 # fills memory here, and a 10 s sleep (the sampler's, or between apt-get tries) is 0.1 s. timedatectl, lsblk and vmstat
 # need a real host. ~/apt keeps each apt-get call and 10 s sleep in order, and ~/apt-parent the command line of each call's parent
-# (timeout, whose limit is the time left). Each line of ~/apt-busy, "COMMAND FROM TO", fails that command's calls FROM to TO; a
-# fourth word, hang, makes them ignore TERM and never end, as a mirror that never answers does for longer than the deadline.
+# (timeout, whose limit is the time left). Each line of ~/apt-busy, "COMMAND FROM TO", fails that command's calls FROM to TO. A
+# fourth word changes what they do: slow, take 2 s and succeed; stall, take 30 s, longer than the deadline met below, as with a
+# mirror that never answers; hang, the same and ignore TERM.
 for c in sudo apt-get sysctl docker dpkg-query ps curl findmnt free df nproc lsblk vmstat timedatectl setpriv tail sleep; do
   case "$c" in sudo) body='[[ "$1" != -n ]] || shift
 if [[ "$1" == systemd-run ]]; then o="$*"; echo "$o" >>"$HOME/scope-commands"; echo "${o%% -- *}" >>"$HOME/scopes"; while [[ "$1" != -- ]]; do shift; done; shift; exec env -i PATH="$PATH" "$@"; fi
@@ -695,11 +696,10 @@ exec env "$@"' ;;
     findmnt|free|df|lsblk|vmstat|ps|timedatectl) body='echo "${0##*/} $*"' ;;
     sleep) body='[[ "$1" != 10 ]] || { echo "sleep 10" >>"$HOME/apt"; set -- 0.1; }; exec '"$(command -v sleep)"' "$@"' ;; curl) body='exit 7' ;;
     apt-get) body='echo "$DEBIAN_FRONTEND apt-get $*" >>"$HOME/apt"; tr "\\0" " " <"/proc/$PPID/cmdline" >>"$HOME/apt-parent"; echo >>"$HOME/apt-parent"
-while read -r c from to hang; do
+while read -r c from to how; do
   [[ " $* " == *" $c "* ]] || continue
   i="$(grep -c " $c" "$HOME/apt")"; ((i >= from && i <= to)) || continue
-  [[ -n "$hang" ]] || exit 100
-  trap "" TERM; exec sleep 600
+  case "$how" in slow) exec sleep 2 ;; stall) exec sleep 30 ;; hang) trap "" TERM; exec sleep 30 ;; *) exit 100 ;; esac
 done <"$HOME/apt-busy"' ;;
     *) body='exit 0' ;; esac  # curl: no IMDS here
   printf '#!/usr/bin/env bash\n%s\n' "$body" >"$work/hr/bin/$c"
@@ -775,6 +775,9 @@ APT "after 30 installs" "1 $apt update|$(tries 30 "$pk" "$again")"
 # The deadline both calls share (#448): as written on the first call, then met in a scratch copy where it is 3 s.
 same "host-run q13-setup: every apt-get call runs under timeout, KILL 10 s after TERM, with at most 1500 s left" "60" \
   "$(grep -cE '^timeout -k 10 (1500|14[0-9][0-9]) apt-get ' "$h/apt-parent")"
+BUSY="update 1 1 slow" HR "an update that takes 2 s" 0 "setup finished" 0 0
+same "host-run q13-setup: the install has only the time the update left" "1498 or less" \
+  "$(sed -nE '2s/^timeout -k 10 ([0-9]+) apt-get .*/\1/p' "$h/apt-parent" | jq -r 'if . <= 1498 then "1498 or less" else . end')"
 same "host-run.sh: the limit is set once, to 1500 s" "APT_LIMIT_S=1500" "$(grep -E 'APT_LIMIT_S\+?=' "$LIVE/host-run.sh")"
 sed 's/^APT_LIMIT_S=1500$/APT_LIMIT_S=3/; s/timeout -k 10 /timeout -k 1 /' "$LIVE/host-run.sh" >"$T/scripts/live/host-run.sh"
 late="had not succeeded when apt-get's 3 s ran out"
@@ -782,7 +785,7 @@ BUSY="update 1 99 hang" HR "an update that never ends is killed, and refuses" 20
 APT "after one update" "1 $apt update"
 BUSY="install 1 99 hang" HR "an install that never ends is killed, and refuses" 20 "REFUSED: host-run: apt-get install $late" 0 0
 APT "after one install" "1 $apt update|1 $apt $pk"
-BUSY=$'install 1 1\nupdate 2 2 hang' HR "a repeated update that never ends refuses" 20 "REFUSED: host-run: apt-get install $late" 0 0
+BUSY=$'install 1 1\nupdate 2 2 stall' HR "a repeated update that never ends refuses" 20 "REFUSED: host-run: apt-get install $late" 0 0
 APT "and no install starts after the deadline" "1 $apt update|1 $apt $pk|1 sleep 10|1 $apt update"
 cp "$LIVE/host-run.sh" "$T/scripts/live/"
 HR "the runner's exit 1 is host-run's exit" 1 "runner exit: 1" 0 0 1
