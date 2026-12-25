@@ -4,7 +4,7 @@
 # pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
-# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
+# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
 # R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
@@ -487,6 +487,96 @@ for a in "" "--hours 0" "--hours 10" "--hour 2" "--hours 2 x"; do
   check "codex-signin: usage refuses '$a'" 2 "$rc" "usage: codex-signin.sh --hours H" "$work/out"
 done
 
+# --- run-live.sh whole, on shims for aws, ssh, curl and git: what is charged when (#437) ---
+# The aws shim keeps R2's ledger documents in $FAKE/r2 and logs each R2 request with the prefix its session token is
+# scoped to (read from the token r2-mint.sh signed), and "host created" for a launch that is not a dry run. The ssh
+# shim runs the command here with HOME=$FAKE/host. The git shim sends a tree that holds one file, a stand-in
+# host-run.sh, which logs its --probe value, the ledger R2 holds at that moment and whether the host has credentials,
+# and exits as told; the ssh shim logs the sending of the credentials beside the ledger too. So the log is the order of every R2 request and host step, and the ledger beside each.
+mkdir -p "$work/rlbin" "$work/rltree/scripts/live"
+cat >"$work/rlbin/aws" <<'A'
+#!/usr/bin/env bash
+set -euo pipefail
+log() { echo "$*" >>"$FAKE/log"; }
+case "$1 $2" in
+  "s3api --endpoint-url")
+    op="$4" key="" body="" prefix="" file=""; shift 4
+    while (($#)); do case "$1" in --key) key="$2"; shift ;; --body) body="$2"; shift ;; --prefix) prefix="$2"; shift ;; --bucket | --max-keys) shift ;;
+      --no-paginate) ;; *) file="$1" ;; esac; shift; done
+    scope="$(base64 -d <<<"$AWS_SESSION_TOKEN" | python3 -I -c 'import base64, json, sys
+p = sys.stdin.read().split(".")[1]; print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["paths"]["prefixPaths"][0])')"
+    case "$op" in
+      get-object) log "get $key as $scope"; cp "$FAKE/r2/$key" "$file" ;;
+      put-object) log "put $key as $scope $(cat "$body")"; cp "$body" "$FAKE/r2/$key" ;;
+      list-objects-v2) log "list $prefix as $scope"; exit "$FAKE_LIST" ;;
+    esac ;;
+  "sts "*) echo arn:aws:sts::0:assumed-role/x ;;
+  "ssm "*) echo ami-0a1 ;;
+  "ec2 describe-images") echo /dev/sda1 ;;
+  "ec2 describe-instances") echo 192.0.2.7 ;;
+  "ec2 run-instances") case " $* " in *" --dry-run "*) echo "DryRunOperation" >&2; exit 254 ;; *) log "host created"; echo i-0a1 ;; esac ;;
+esac
+A
+cat >"$work/rlbin/ssh" <<'A'
+#!/usr/bin/env bash
+[[ "$1 $3" == "-F ubuntu@192.0.2.7" && $# -eq 4 ]] || exit 9
+[[ "$4" != *secrets.env* ]] || echo "credentials sent, ledger $(cat "$FAKE/r2/prifly-ledger/p12a.json")" >>"$FAKE/log"
+HOME="$FAKE/host" exec bash -c "$4"
+A
+printf '#!/usr/bin/env bash\n[[ "$*" == *checkip* ]] && echo 192.0.2.9 || echo %s\n' "'{\"value\":\"oidc-test-token\"}'" >"$work/rlbin/curl"
+printf '#!/usr/bin/env bash\nexec tar -C %q -cf - scripts\n' "$work/rltree" >"$work/rlbin/git"
+chmod +x "$work"/rlbin/*
+cat >"$work/rltree/scripts/live/host-run.sh" <<'A'
+probe="$2" out="$4"; mkdir -p "$out"
+creds=none; [[ ! -e ~/prifly/secrets.env ]] || creds="$(sed -n 's/^R2_PREFIX=//p' ~/prifly/secrets.env)"
+echo "host-run $probe, ledger $(cat "$FAKE/r2/prifly-ledger/p12a.json"), credentials $creds" >>"$FAKE/log"
+echo "from $probe" >"$out/$probe.txt"
+[[ "$probe" != q13 ]] || jq -c '{bytes: (.bytes + 40), requests: (.requests + 50)}' ~/prifly/ledger.json >"$out/ledger-final.json"
+[[ "$probe" != q12 ]] || echo '{"seconds":9}' >"$out/harness-time.json"
+[[ "$probe" == *-setup ]] && exit "$FAKE_SETUP"; exit "$FAKE_RUN"
+A
+WL() {  # name, want exit, want job-log line, probe, prior requests, list exit, setup exit, run exit
+  export FAKE="$work/rlf"; rm -rf "$FAKE" "$work/rlw" "$work/rlo"; mkdir -p "$FAKE/r2/prifly-ledger" "$FAKE/host"; : >"$FAKE/log"
+  echo "{\"bytes\":5,\"requests\":$5}" >"$FAKE/r2/prifly-ledger/p12a.json"; echo '{"seconds":100}' >"$FAKE/r2/prifly-ledger/harness.json"
+  set +e; env -i PATH="$work/rlbin:$PATH" HOME="$work" FAKE="$FAKE" FAKE_LIST="$6" FAKE_SETUP="$7" FAKE_RUN="$8" GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 \
+    BUDGET_ATTEMPT=1 LIVE_LAUNCHER=scripts/live/budget.sh LIVE_PROBE=scripts/live/budget.sh AWS_REGION=r AWS_ROLE_ARN=a PROBE_AMI_PARAMETER=p \
+    PROBE_SECURITY_GROUP=g INSTANCE_TYPE=t STEP_DEADLINE_MS=10000 R2_ACCOUNT_ID=acct R2_BUCKET=b R2_PARENT_TOKEN=tok R2_PARENT_ACCESS_KEY_ID=kid \
+    CODEX_AUTH_JSON="$(auth "$(jwt "{\"exp\":$(($(date +%s) + 864000))}")")" ACTIONS_ID_TOKEN_REQUEST_URL='http://x?y' ACTIONS_ID_TOKEN_REQUEST_TOKEN=t \
+    bash "$LIVE/run-live.sh" --probe "$4" --hours 3 --issue 229 --work "$work/rlw" --out "$work/rlo" >"$work/out" 2>&1; rc=$?; set -e
+  check "run-live whole: $1" "$2" "$rc" "$3" "$work/out"
+}
+E='{"bytes":8589934592,"requests":100000}' p=prifly-ledger/p12a.json k='as prifly-ledger/'  # the envelope; the ledger and its key
+checked="get $p $k|put $p $k {\"bytes\":5,\"requests\":10}|list prifly-229-7/ as prifly-229-7/"
+ready="$checked|host created|host-run q13-setup, ledger {\"bytes\":5,\"requests\":10}, credentials none"
+ran="$ready|put $p $k $E|credentials sent, ledger $E|host-run q13, ledger $E, credentials prifly-229-7/"
+WLOG() { same "run-live whole: $1" "$2" "$(paste -sd'|' "$FAKE/log")"; }  # name, want log
+WL "a q13 run that passes" 0 "host-run exit: 0" q13 7 0 0 0
+WLOG "q13 charges its list before sending it, sets the host up with no credential, charges the envelope, then sends the credentials; each of its 5 requests is counted once" \
+  "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
+same "run-live whole: the bundle has both host calls' results" "from q13-setup from q13" "$(cat "$work/rlo/host/q13-setup.txt" "$work/rlo/host/q13.txt" | paste -sd' ')"
+WL "a q13 run whose verdict is a rejection" 1 "ended at step: run on the host (exit 1)" q13 7 0 0 1
+WLOG "exit 1 is settled too" "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
+for x in 20 21 255; do
+  WL "a q13 runner that exits $x" "$x" "ended at step: run on the host (exit $x)" q13 7 0 0 "$x"
+  WLOG "after the pre-charge, exit $x gives nothing back" "$ran"
+done
+for x in 20 1 255; do
+  WL "a q13 host setup that exits $x" "$x" "ended at step: set up the host (exit $x)" q13 7 0 "$x" 0
+  WLOG "a setup that exits $x leaves the envelope uncharged, and the runner is not called" "$ready"
+  same "run-live whole: a setup that exits $x, and its results are in the bundle with the ledger" 'from q13-setup {"bytes":5,"requests":10}' \
+    "$(cat "$work/rlo/host/q13-setup.txt" "$work/rlo/p12a.json" | paste -sd' ')"
+done
+bash "$LIVE/ledger.sh" check-p12a --store "$FAKE/r2/prifly-ledger" --procedure "$PROC" >"$work/out" 2>&1 && rc=0 || rc=$?
+check "run-live whole: the next q13 run is admitted after a failed setup" 0 "$rc" "" "$work/out"
+WL "a host key R2 refuses" 20 "REFUSED: R2 did not answer the host key's list" q13 7 1 0 0
+WLOG "the refused list is counted, and no host is created" "$checked"
+WL "a ledger the check would bring to the envelope" 20 "REFUSED: P12a ledger" q13 99997 0 0 0
+WLOG "nothing is written or listed, and no host is created" "get $p $k"
+WL "a ledger one request short of that" 0 "host-run exit: 0" q13 99996 0 0 0
+WL "a q12 run" 0 "host-run exit: 0" q12 7 0 0 0
+WLOG "q12 sends the credentials, charges its harness time and runs in one call, with no list" \
+  "get prifly-ledger/harness.json $k|host created|credentials sent, ledger {\"bytes\":5,\"requests\":7}|put prifly-ledger/harness.json $k {\"seconds\":3742}|host-run q12, ledger {\"bytes\":5,\"requests\":7}, credentials prifly-229-7/|put prifly-ledger/harness.json $k {\"seconds\":109}|get $p $k|put $p $k {\"bytes\":5,\"requests\":12}"
+
 # --- the q13 arm on the host (#400): the Litestream pin, the probe's environment, and host-run.sh's calls ---
 # litestream-install.sh through a curl shim that serves a stand-in archive: the pinned digest refuses it with
 # nothing extracted, and a scratch copy pinning the stand-in's digest extracts it. The pin is the source register's.
@@ -576,27 +666,37 @@ printf '#!/usr/bin/env bash\nrc="$(cat "$HOME/li-rc")"; ((rc == 0)) || exit "$rc
 # PWD, SHLVL and _ to its own): each Q13_* name with its value, and every other name alone.
 rec='{ echo "CALL $(basename "$0") $*"; tr "\0" "\n" </proc/$$/environ | sed -nE "s/^(Q13_[A-Z0-9_]*=.*)/  \1/p; s/^([A-Za-z_][A-Za-z0-9_]*)=.*/  name \1/p" | LC_ALL=C sort; } >>"$HOME/calls"'
 printf '#!/usr/bin/env bash\n%s\nexit "$(cat "$HOME/build-rc")"\n' "$rec" >"$T/scripts/qualification/early/probe.sh"
-printf '#!/usr/bin/env bash\n%s\necho "{\\"bytes\\":1,\\"requests\\":1}" >"$6"\nexit "$(cat "$HOME/runner-rc")"\n' "$rec" >"$T/scripts/qualification/early/publication.sh"
+printf '#!/usr/bin/env bash\n%s\necho "{\\"bytes\\":1,\\"requests\\":1}" >"$6"\ncommand -v go >"$HOME/runner-go"\nexit "$(cat "$HOME/runner-rc")"\n' "$rec" >"$T/scripts/qualification/early/publication.sh"
 chmod +x "$work"/hr/bin/* "$work/hr/go/go" "$T"/scripts/live/*.sh "$T"/scripts/qualification/early/*.sh
-HR() {  # name, want exit, want line, litestream-install exit, build exit [, runner exit]
+# secrets.env is absent during q13-setup, as run-live.sh leaves it, and written before q13 (HS)
+HS() { printf 'R2_ENDPOINT=https://acct.r2.cloudflarestorage.com\nR2_BUCKET=prifly-probe\nR2_PREFIX=prifly-400-7/\nR2_ACCESS_KEY_ID=kid-4e1\nR2_SECRET_ACCESS_KEY=secret-4e1\nR2_SESSION_TOKEN=token-4e1\nCLAUDE_CODE_OAUTH_TOKEN=claude-4e1\n' >"$h/prifly/secrets.env"; }
+HR() {  # name, want exit, want line, litestream-install exit, build exit [, runner exit]; with a runner exit, q13 after q13-setup
   local h="$work/hr/home"; rm -rf "$h" "$work/hr/out"; mkdir -p "$h/prifly"
   echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo "${6:-0}" >"$h/runner-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
   printf 'LIVE_PROBE=scripts/qualification/early/probe.sh\nMF_WORKSPACE_ROOT=%q\nMF_BUCKET_REF=r2-bucket:prifly\nMF_PREFIX=prifly-400-7/\n' "$h/ws" >"$h/prifly/refs.env"
-  printf 'R2_ENDPOINT=https://acct.r2.cloudflarestorage.com\nR2_BUCKET=prifly-probe\nR2_PREFIX=prifly-400-7/\nR2_ACCESS_KEY_ID=kid-4e1\nR2_SECRET_ACCESS_KEY=secret-4e1\nR2_SESSION_TOKEN=token-4e1\nCLAUDE_CODE_OAUTH_TOKEN=claude-4e1\n' >"$h/prifly/secrets.env"
+  set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13-setup --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
+  if [[ $# -lt 6 ]]; then check "host-run q13-setup: $1" "$2" "$rc" "$3" "$work/hr/out/host-setup.out"; return; fi
+  check "host-run q13-setup: before $1" 0 "$rc" "setup finished" "$work/hr/out/host-setup.out"
+  cp "$h/calls" "$h/setup-calls"; HS
   set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
   check "host-run q13: $1" "$2" "$rc" "$3" "$work/hr/out/host-run.out"
 }
-HR "install and build pass, so the runner runs and its exit is host-run's" 0 "runner exit: 0" 0 0
+HR "install and build pass, so the runner runs and its exit is host-run's" 0 "runner exit: 0" 0 0 0
 h="$work/hr/home"
 same "host-run q13: the probe is built, with PATH and HOME alone, then the runner runs with the probe's environment" \
   "CALL probe.sh build|  name HOME|  name PATH|CALL publication.sh --manifest $work/hr/out/manifest.json --probe $T/scripts/qualification/early/probe.sh --ledger $h/prifly/ledger.json --work $h/ws|  Q13_BUCKET_REF=r2-bucket:prifly|  Q13_LITESTREAM=$h/prifly/litestream/litestream|  Q13_PROBE_STATE=$h/ws/q13-probe-state|  Q13_S3_BUCKET=prifly-probe|  Q13_S3_ENDPOINT=https://acct.r2.cloudflarestorage.com|  Q13_S3_KEY_ID=kid-4e1|  Q13_S3_SECRET=secret-4e1|  Q13_S3_SESSION_TOKEN=token-4e1|  name HOME|  name PATH" \
   "$(paste -sd'|' "$h/calls")"
+same "host-run q13: q13-setup calls the probe's build and not the runner" "CALL probe.sh build" "$(grep '^CALL' "$h/setup-calls" | paste -sd'|')"
+same "host-run q13: the runner has the pinned Go that q13-setup installed" "$work/hr/go/go" "$(cat "$h/runner-go")"
+same "host-run q13: the final ledger is copied out" '{"bytes":1,"requests":1}' "$(cat "$work/hr/out/ledger-final.json")"
 HR "the runner's exit 1 is host-run's exit" 1 "runner exit: 1" 0 0 1
 HR "the runner's exit 2 is host-run's exit" 2 "runner exit: 2" 0 0 2
 HR "a failed Litestream install refuses" 20 "REFUSED: host-run: litestream install exit 3" 3 0
 same "host-run q13: and neither the probe nor the runner is called" absent "$([[ -e "$h/calls" ]] && echo present || echo absent)"
 HR "a failed probe build refuses" 20 "REFUSED: host-run: probe build exit 4" 0 4
 same "host-run q13: and the runner is not called" "CALL probe.sh build" "$(grep '^CALL' "$h/calls" | paste -sd'|')"
+HS; set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
+check "host-run q13: refuses on a host whose setup did not finish" 20 "$rc" "REFUSED: host-run: q13-setup did not finish on this host" "$work/hr/out/host-run.out"
 same "live-probe.yml: LIVE_PROBE is the probe, executable in this tree" "scripts/qualification/early/probe.sh x" \
   "$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF") $([[ -x "$HERE/../../$(sed -nE 's/^  LIVE_PROBE: ([^ ]+).*/\1/p' "$WF")" ]] && echo x)"
 

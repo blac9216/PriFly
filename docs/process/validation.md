@@ -91,13 +91,20 @@ hold references only, and `preflight.sh` must exit 0 on it before the runner sta
 reference the environment does not define is left out, so `preflight.sh` holds the run
 rather than a value being guessed. The environments, the AWS roles and budget, and the
 secrets come from the owner's setup session. The #221 launcher
-(`scripts/qualification/early/launcher/`) is pinned in the workflow; until the #229 probe is
-too, a `q13` dispatch refuses before any key or host exists. A `q12` run's host first runs
+(`scripts/qualification/early/launcher/`) and the #229 probe are pinned in the workflow; a paid
+run refuses before any key or host exists if the one it needs is not. A `q12` run's host first runs
 `launcher/host.sh up` (the private HerdR server, Worker Docker and both attempt images), and its
 first launch of each harness is where a signed-in start is first checked. Before any key or host
 exists, a `q12` run refuses a `CODEX_AUTH_JSON` whose access token expires sooner than the run's
 hours plus 30 minutes, or whose expiry it cannot read (`scripts/live/codex-signin.sh`); a revoked
-sign-in is not seen there. The free paths are `rehearsal` (the fake launcher and fake probe
+sign-in is not seen there. A `q13` run first sends one signed list request with the host's R2 key,
+from the runner, and refuses before any host exists if R2 does not answer it with success. That
+request and the ledger's own are charged to P12a before it is sent. The host's setup, through the
+probe build, then finishes with no credential on the host and before the rest of the P12a envelope
+is charged, so a setup failure does not hold the next `q13` run
+([#437](https://github.com/blac9216/PriFly/issues/437)). Once the envelope is charged, only
+`publication.sh`'s exit 0 or 1 settles it; after any other exit it stands until an owner-approved
+inventory. The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
 `q12-derive`. The rehearse and run jobs' own scripts print step names, exit codes, refusal reasons and the
