@@ -21,10 +21,12 @@
 //	Q13_PROBE_STATE     a directory where fixture records each run's directory for the later verbs
 //
 // Verbs other than declare and plan account their use at the run daemon's gateway: the step opens its
-// allowance there, and every remote request of the run, Litestream's included, is charged against it before
-// it is sent, or refused. So a step never exceeds its argv allowance, and the use it reports is what the
-// gateway forwarded during it, whichever process sent it. The daemon's log, DIR/serve.log, holds the database
-// settings read back and one line for each of those requests with the store's answer (gateway.record). The
+// allowance there, and every remote request of the run, Litestream's included, is charged against the step it
+// names before it is sent, or refused. So a step never exceeds its argv allowance, and the use it reports is what the
+// gateway forwarded in its name, whichever process sent it. An artifact is an upload, which may overlap other uploads
+// and one step of any other verb, the lane; Litestream's replication is charged to the lane alone. The daemon's log,
+// DIR/serve.log, holds the database settings read back, one line for each of those requests with the store's answer
+// (gateway.record), and each step's use when it ended. The
 // extra verbs "build" (probe.sh), "serve DIR" (the run daemon) and "stop" (end every run daemon under
 // Q13_PROBE_STATE) are outside the runner contract. So are the group path's verbs (group.go), which save 1 to 16
 // commands together, until the runner calls them: after each command's artifact, "group RUN FIRST N[,N...]", "sync
@@ -61,10 +63,13 @@ const (
 	litestreamSHA256 = "0ca229bea9eded73f715375a2785041e4a5d588860a12c44dd5a0901bcfe5e8c"
 	// Plan bounds. Bytes: the payload, plus a whole-database LTX file (a snapshot or compaction Litestream may
 	// write inside any entry) at the 64 MiB database ceiling, plus 1 MiB for LTX framing and the frontier
-	// coordination record. The fixture uploads the whole database itself, so its bound has a second such file. Writes
+	// coordination record. The fixture uploads the whole database itself, so its bound has a second such file. A
+	// group or a renewal may meet both a snapshot and a compaction, and a full group's own changes are about 2 MiB, so
+	// its bound is two such files and 4 MiB. Writes
 	// and requests are caps, not measurements: the gateway enforces them, and an entry that needs more fails at the
 	// gateway rather than exceeding them. All are within the P12b ticket maxima.
 	planSlackBytes = dbMaxBytes + 1<<20
+	planGroupBytes = 2*dbMaxBytes + 4<<20
 	planWrites     = 64
 	planRequests   = 2048
 )
@@ -150,8 +155,8 @@ func plan(args []string) (map[string]any, error) {
 		if size != 0 {
 			return nil, fmt.Errorf("%s carries no payload", what)
 		}
-		if what == "fixture" {
-			slack += dbMaxBytes
+		if slack = planGroupBytes; what == "fixture" {
+			slack = planSlackBytes + dbMaxBytes
 		}
 	case !contains(validKinds, what):
 		return nil, fmt.Errorf("unknown entry %q", what)
@@ -182,6 +187,7 @@ type runState struct {
 	Published, Proven *position `json:",omitempty"`
 	Members           []member  `json:",omitempty"`
 	Stopped           string    `json:",omitempty"` // why no later step of the run may start
+	step              string    // the name of this process's open step, never saved
 }
 
 // pending is the artifact a command's commit records.
@@ -251,17 +257,20 @@ func upstreamFromEnv() (upstream, error) {
 
 // stepConn is a step's open allowance on the run daemon's control socket.
 type stepConn struct {
-	c net.Conn
-	r *bufio.Reader
+	c    net.Conn
+	r    *bufio.Reader
+	name string
 }
 
-func openStep(dir string, a []int64) (*stepConn, error) {
+func openStep(dir, kind string, a []int64) (*stepConn, error) {
 	c, err := net.Dial("unix", filepath.Join(dir, "m.sock"))
 	if err != nil {
 		return nil, fmt.Errorf("run daemon: %w", err)
 	}
 	s := &stepConn{c: c, r: bufio.NewReader(c)}
-	if line, err := s.say(fmt.Sprintf("open %d %d %d", a[0], a[1], a[2])); err != nil || line != "ok" {
+	line, err := s.say(fmt.Sprintf("open %s %d %d %d", kind, a[0], a[1], a[2]))
+	var ok bool
+	if s.name, ok = strings.CutPrefix(line, "ok "); err != nil || !ok {
 		c.Close()
 		return nil, fmt.Errorf("run daemon refused the step: %q %v", line, err)
 	}
@@ -314,10 +323,15 @@ func metered(verb string, args []string) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	step, err := openStep(st.Dir, allow)
+	kind := lane
+	if verb == "artifact" {
+		kind = upload
+	}
+	step, err := openStep(st.Dir, kind, allow)
 	if err != nil {
 		return nil, err
 	}
+	st.step = step.name
 	out, err := map[string]func(*runState, []string) (map[string]any, error){
 		"fixture": fixtureRemote, "artifact": artifact, "commit": commit, "sync": syncStep, "restore": restore, "cas": cas,
 		"group": group, "verify": verify, "publish": publish,
@@ -465,21 +479,27 @@ func stopAll() error {
 	return nil
 }
 
-// objects is the probe's own client for the run's objects, through the gateway (which signs).
-type objects struct{ base string }
+// objects is the probe's own client for the run's objects, through the gateway (which signs), in the name of step.
+type objects struct{ base, step string }
 
 func (st *runState) objects() (objects, error) {
 	p, err := os.ReadFile(filepath.Join(st.Dir, "port"))
 	if err != nil {
 		return objects{}, errors.New("run daemon is not running")
 	}
-	return objects{base: "http://127.0.0.1:" + string(p) + "/" + st.Bucket + "/" + st.Prefix}, nil
+	return objects{base: "http://127.0.0.1:" + string(p) + "/" + st.Bucket + "/" + st.Prefix, step: st.step}, nil
 }
 
 var gatewayClient = &http.Client{Transport: &http.Transport{Proxy: nil, DisableCompression: true}, Timeout: 60 * time.Second}
 
+func (o objects) request(method, key string, body []byte) *http.Request {
+	req, _ := http.NewRequest(method, o.base+key, bytes.NewReader(body))
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+o.step+"/")
+	return req
+}
+
 func (o objects) put(key string, body []byte, hdr map[string]string) (int, error) {
-	req, _ := http.NewRequest(http.MethodPut, o.base+key, bytes.NewReader(body))
+	req := o.request(http.MethodPut, key, body)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -493,7 +513,7 @@ func (o objects) put(key string, body []byte, hdr map[string]string) (int, error
 }
 
 func (o objects) get(key string) (body []byte, etag string, err error) {
-	resp, err := gatewayClient.Get(o.base + key)
+	resp, err := gatewayClient.Do(o.request(http.MethodGet, key, nil))
 	if err != nil {
 		return nil, "", err
 	}

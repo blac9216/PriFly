@@ -448,10 +448,10 @@ func payloadAt(db *sql.DB, seq int64) (string, error) {
 }
 
 // stockRestore has Litestream restore exactly txid from the remote into the new file out, and returns the TXID it
-// says it restored.
+// says it restored. Its requests name the step that st holds.
 func stockRestore(st *runState, txid, out string) (string, error) {
 	cmd := exec.Command(st.Litestream, "restore", "-config", filepath.Join(st.Dir, "litestream.yml"), "-txid", txid, "-o", out, "-json", filepath.Join(st.Dir, "q13.db"))
-	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + st.Dir}, st.Dir
+	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + st.Dir, "PROBE_STEP=" + st.step}, st.Dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
