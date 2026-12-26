@@ -42,8 +42,8 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 		}
 		b, w, r := out["planBytes"].(int64), out["planWrites"].(int), out["planRequests"].(int)
 		want := c.bytes + 65<<20
-		if c.what == "fixture" {
-			want = 129 << 20
+		if w, ok := map[string]int64{"fixture": 129, "group": 132, "renewal": 132}[c.what]; ok {
+			want = w << 20
 		}
 		if b != want || b > 256<<20 || w < 1 || w > 1024 || r < 1 || r > 8192 {
 			t.Errorf("plan %s: bound %d %d %d, want %d bytes within the 256 MiB/1,024/8,192 ticket", c.what, b, w, r, want)
@@ -55,9 +55,9 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 	// The fixture's own first file, a compaction of it inside the step, and the record after both: all fit, at the ceiling.
 	out, _ := plan([]string{"1", "fixture", "0", "0", "0", "0"})
 	m := &meter{}
-	_ = m.begin(out["planBytes"].(int64), int64(out["planWrites"].(int)), int64(out["planRequests"].(int)))
+	s, _ := m.begin(lane, out["planBytes"].(int64), int64(out["planWrites"].(int)), int64(out["planRequests"].(int)))
 	for _, body := range []int64{dbMaxBytes, dbMaxBytes, 1 << 20} {
-		if err := m.admit(true, body); err != nil {
+		if err := m.admit(s, true, body); err != nil {
 			t.Errorf("a fixture with a compaction inside it: %d bytes: %v", body, err)
 		}
 	}
@@ -472,14 +472,14 @@ func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
 }
 
 // fakeRestore makes the run's Litestream a stand-in whose "restore" copies the database in from to -o and prints the
-// TXID it was asked for.
+// TXID it was asked for, if it is given the step's name.
 func fakeRestore(t *testing.T, st *runState, from string) {
 	t.Helper()
 	db, _ := openDB(filepath.Join(from, "q13.db"))
 	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	db.Close()
-	st.Litestream = filepath.Join(st.Dir, "litestream")
-	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(from, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
+	st.Litestream, st.step = filepath.Join(st.Dir, "litestream"), "lane-7"
+	script := "#!/bin/sh\n[ \"$PROBE_STEP\" = lane-7 ] || exit 1\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(from, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
 	if err := os.WriteFile(st.Litestream, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +581,7 @@ func TestFixtureRefusesABucketReferenceNotTheOperators(t *testing.T) {
 func TestLitestreamConfig(t *testing.T) {
 	c := litestreamConfig("/d", 4242, "bkt", "p/run1/")
 	for _, want := range []string{"retention:\n  enabled: false", "endpoint: http://127.0.0.1:4242", "bucket: bkt", "path: p/run1\n",
-		"part-size: 256MiB", "sign-payload: true", "concurrency: 2", "path: /d/q13.db", "path: /d/l.sock", "access-key-id: probe-gateway"} {
+		"part-size: 256MiB", "sign-payload: true", "concurrency: 2", "path: /d/q13.db", "path: /d/l.sock", "access-key-id: ${PROBE_STEP:-probe-gateway}"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("config lacks %q:\n%s", want, c)
 		}

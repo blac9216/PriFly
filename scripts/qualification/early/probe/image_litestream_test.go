@@ -71,7 +71,8 @@ func newReplica(t *testing.T, before ...func(*replica)) *replica {
 		f(r)
 	}
 	m := &meter{}
-	_ = m.begin(math.MaxInt64, math.MaxInt64, math.MaxInt64)
+	s, _ := m.begin(lane, math.MaxInt64, math.MaxInt64, math.MaxInt64)
+	r.st.step = s.name
 	srv := serveGateway(newGateway(m, up, r.st.Bucket, r.st.Prefix, http.DefaultClient, func(string, ...any) {}))
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
@@ -165,13 +166,14 @@ func openImmutable(t *testing.T, path string) *sql.DB {
 func (r *replica) ends(level string) (txids []uint64) {
 	r.t.Helper()
 	port, _ := os.ReadFile(filepath.Join(r.st.Dir, "port"))
-	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s/%s?list-type=2&prefix=%s", port, r.st.Bucket, url.QueryEscape(r.st.Prefix+level+"/")))
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%s/%s?list-type=2&prefix=%s", port, r.st.Bucket, url.QueryEscape(r.st.Prefix+level+"/")), nil)
+	resp, err := http.DefaultClient.Do(inLane(req))
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	if err != nil || bytes.Contains(body, []byte("<IsTruncated>true")) {
+	if err != nil || resp.StatusCode != http.StatusOK || bytes.Contains(body, []byte("<IsTruncated>true")) {
 		r.t.Fatalf("level %s listing: %v %.200s", level, err, body)
 	}
 	for _, m := range regexp.MustCompile(level+`/[0-9a-f]{16}-([0-9a-f]{16})\.ltx`).FindAllSubmatch(body, -1) {

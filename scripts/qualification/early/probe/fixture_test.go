@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,6 +335,90 @@ func TestGroupStartsEachAttemptOnItsOwnWorkItem(t *testing.T) {
 			t.Errorf("commands 1 and %d: %v %v, on %d Work Items", n, out, err, got)
 		}
 		db.Close()
+	}
+}
+
+// Two uploads and a lane step that finish together, each through its own verb: every upload's result and the lane's saved
+// state are kept, and the two commands then commit in one group, each with its own artifact. In odd rounds the uploads
+// finish just after the lane has saved, having read the state from before it.
+func TestUploadsBesideALaneStep(t *testing.T) {
+	st, root := fixtureRun(t), t.TempDir()
+	st.Bucket, st.Published = "b", &position{}
+	t.Setenv("Q13_PROBE_STATE", root)
+	var waiting atomic.Int32 // uploads held at their read-back until gate closes
+	var gate chan struct{}
+	var objects sync.Map
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			objects.Store(r.URL.Path, b)
+			return
+		}
+		waiting.Add(1)
+		<-gate
+		b, _ := objects.Load(r.URL.Path)
+		_, _ = w.Write(b.([]byte))
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	g := newGateway(&meter{}, upstream{endpoint: u, region: "auto", keyID: "KID", secret: "SECRET"}, "b", "p/", up.Client(), t.Logf)
+	srv := serveGateway(g)
+	defer srv.Close()
+	serveControl(t, g, st.Dir, t.Logf)
+	if err := errors.Join(st.save(), os.WriteFile(filepath.Join(root, "run1"), []byte(st.Dir), 0o600),
+		os.WriteFile(filepath.Join(st.Dir, "port"), []byte(srv.URL[strings.LastIndex(srv.URL, ":")+1:]), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	step := func(verb, args string) map[string]any {
+		out, err := metered(verb, strings.Fields("1 "+args+" 1000000 9 9"))
+		if err != nil {
+			t.Errorf("%s %s: %v", verb, args, err)
+		}
+		return out
+	}
+	settle := func(members int) { // the lane's saved state holds its members; publish them, as the later verbs do
+		got, err := loadState(st.Dir)
+		if err != nil || len(got.Members) != members {
+			t.Fatalf("saved state %+v (%v), want %d members", got, err, members)
+		}
+		got.Published, got.Members = &position{Seq: got.Published.Seq + int64(members)}, nil
+		_ = got.save()
+	}
+	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+	defer db.Close()
+	defer func() { commitTx = (*sql.Tx).Commit }()
+	for i := range int64(8) {
+		waiting.Store(0)
+		gate = make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		seq, n := 3*i+1, 2*i+1
+		var wg sync.WaitGroup
+		var outs [2]map[string]any
+		wg.Go(func() { outs[0] = step("artifact", fmt.Sprint(n, " package-revision 65536")) })
+		wg.Go(func() { outs[1] = step("artifact", fmt.Sprint(n+1, " finding-review 16384")) })
+		if !within(func() bool { return waiting.Load() == 2 }) {
+			t.Error("the uploads did not reach their read-back")
+		}
+		commitTx = func(tx *sql.Tx) error {
+			if i%2 == 0 {
+				release()
+			}
+			return tx.Commit()
+		}
+		lane := step("group", fmt.Sprint(seq, " 0"))
+		release()
+		wg.Wait()
+		settle(1)
+		step("group", fmt.Sprintf("%d %d,%d", seq+1, n, n+1))
+		settle(2)
+		for k, o := range outs {
+			if o["bytes"] != []int64{65536, 16384}[k] || o["requests"] != int64(2) || lane["requests"] != int64(0) {
+				t.Errorf("round %d: upload %d reports %v beside a lane step's %v", i, k, o, lane)
+			}
+			if got, err := payloadAt(db, 6831+seq+int64(k)); err != nil || got != o["payloadSha256"] {
+				t.Errorf("round %d: command %d recorded artifact %s (%v), want its own %v", i, n+int64(k), got, err, o["payloadSha256"])
+			}
+		}
 	}
 }
 
