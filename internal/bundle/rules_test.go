@@ -33,9 +33,8 @@ func TestRules(t *testing.T) {
 		{"positive value", positive, `0`, []string{"invalid-count $: want integer >= 1, got 0"}},
 		{"digest", digest, `"` + sha + `"`, nil},
 		{"digest value", digest, `"\u00e9"`, []string{`invalid-digest $: want 64 lowercase hex SHA-256, got "\u00e9"`}},
-		{"commit 40", commit, `"` + sha[:40] + `"`, nil},
-		{"commit 64", commit, `"` + sha + `"`, nil},
-		{"commit value", commit, `"` + sha[:41] + `"`, []string{`invalid-commit $: want 40 or 64 lowercase hex, got "` + sha[:41] + `"`}},
+		{"commits", list(2, commit), `["` + sha[:40] + `", "` + sha + `"]`, nil},
+		{"commit values", list(1, commit), `["` + sha[:41] + `", "A` + sha[:39] + `"]`, []string{`invalid-commit $[0]: want 40 or 64 lowercase hex, got "` + sha[:41] + `"`, `invalid-commit $[1]: want 40 or 64 lowercase hex, got "A` + sha[:39] + `"`}},
 		{"timestamp", timestamp, `"2026-01-02T03:04:05.1Z"`, nil},
 		{"timestamp value", timestamp, `"2026-13-02T03:04:05Z"`, []string{`invalid-timestamp $: want a UTC time such as 2026-01-02T03:04:05Z, got "2026-13-02T03:04:05Z"`}},
 		{"typed ID", typedID("est"), `"est_` + hex32 + `"`, nil},
@@ -67,22 +66,26 @@ func TestRules(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
+	var k checker
+	if k.values([]any{"02026-01-02T03:04:05Z", "2026-01-02T03:04:05Zx", "2026-01-02T03:04:05", "2026-01-02T03:04:05+00:00", "2026-01-32T03:04:05Z", "2026-01-02T24:04:05Z", "2026-01-02T03:60:05Z", "2026-01-02T03:04:60Z", "2026-01-02T03:04:05.1234567890Z"}, "$", "S", list(9, timestamp)); len(k) != 9 {
+		t.Errorf("times: got %v, want all nine refused", k)
+	}
 }
 
 // TestEstimateRead reads an Estimate at MaxValues, whose reference to a Work Item
-// is held for closure to resolve and no other is, and the same one value past
+// is held for closure to resolve, after one held earlier, and the same one value past
 // it, which is refused before it is decoded.
 func TestEstimateRead(t *testing.T) {
 	content := []byte(`{"work_items": [` + wiRef + `, {"id": "est_` + hex32 + `"}], "predecessor": {"id": "est_` + hex32 + `"}}`)
 	for past := range 2 {
 		var c checker
-		w := workItems{digest: map[string]int{}, values: MaxValues - countValues(content) + past}
+		w := workItems{digest: map[string]int{}, refs: make([]identity, 1), values: MaxValues - countValues(content) + past}
 		w.read(&c, "$", "Estimate/v1", "", content)
-		if past == 0 && (len(w.refs) != 1 || w.refs[0].path != "$.content.work_items[0]") {
-			t.Errorf("at the cap: references held %v, want the Work Item one alone", w.refs)
+		if past == 0 && (len(w.refs) != 2 || w.refs[1].path != "$.content.work_items[0]") {
+			t.Errorf("at the cap: references held %v, want the earlier one and the Work Item one", w.refs)
 		}
-		if past == 1 && (len(c) != 1 || c[0].Code != "too-many-values" || w.refs != nil) {
-			t.Errorf("past the cap: got %v and references %v, want too-many-values alone", c, w.refs)
+		if past == 1 && (len(c) != 1 || c[0].Code != "too-many-values" || len(w.refs) != 1) {
+			t.Errorf("past the cap: got %v and references %v, want too-many-values and the earlier reference alone", c, w.refs)
 		}
 	}
 }

@@ -13,9 +13,10 @@ import (
 // checkShape edits the all-schemas artifact file, one member at a time, and
 // asserts that each edit is reported at the path of what it changed. The file is
 // the statement of the shape, so a field dropped from the table is unknown here
-// and a check loosened is silent here: free names the members that may be
-// absent, and empty the lists that may hold nothing. Every member of the shape
-// must be in the file, and every list must hold an item.
+// and a check removed is silent here: free names the members that may be absent,
+// and empty the lists that may hold nothing. Every member of the shape must be in
+// the file, and every list must hold an item. A looser check can pass, such as text
+// for a digest, exact for ref or an added enum value: exact-output cases must pin those.
 func checkShape(t *testing.T, schema, file string, free, empty []string) {
 	raw, err := os.ReadFile("../../tests/fixtures/bundles/all-schemas/artifacts/" + file)
 	doc, ok := DecodeJSON(raw)

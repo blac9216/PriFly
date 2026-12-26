@@ -74,7 +74,7 @@ type workItems struct {
 	left      int
 	values    int        // the JSON values counted so far, past MaxValues once a content is refused
 	trusted   Profile    // the external producer/reviewer pairs trusted
-	refs      []identity // evaluation subjects and evidence, which closure resolves
+	refs      []identity // the references contents hold that closure resolves
 }
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
