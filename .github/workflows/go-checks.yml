@@ -96,6 +96,41 @@ permissions:
   contents: read
 jobs:
   go:
+    if: ${{ always() }}
+    needs: [go-suite, q13-probe]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every other job succeeded (failed, cancelled or skipped is red)
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = "success success"
+  q13-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Check out the PR head commit (not the synthetic merge ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: File-mode enforcement probe (a run that bypasses modes fails here)
+        run: bash scripts/ci/check-mode-enforcement.sh
+      - name: Install pinned Go toolchain (go-suite's pin, read by the script)
+        run: bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"
+      - name: Restore Go module cache (keyed by go.sum)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      - name: go mod verify (cached modules match go.sum)
+        run: go mod verify
+      - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)
+        run: bash tests/qualification/early_publication/test-probe.sh
+  go-suite:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -162,7 +197,5 @@ jobs:
         run: bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"
       - name: Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)
         run: bash scripts/live/test-live.sh
-      - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)
-        run: bash tests/qualification/early_publication/test-probe.sh
       - name: Q12 launcher local proof (real Docker and HerdR, stand-in harness)
         run: bash tests/qualification/early_harness/test-launcher.sh
