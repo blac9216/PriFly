@@ -72,18 +72,28 @@ type workItems struct {
 	envelopes []identity
 	unknown   bool
 	left      int
+	values    int        // the JSON values counted so far, past MaxValues once a content is refused
 	trusted   Profile    // the external producer/reviewer pairs trusted
 	refs      []identity // evaluation subjects and evidence, which closure resolves
 }
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
 // only the first time that schema and those bytes are seen. It returns the
-// index of a Work Item's body, else -1.
+// index of a Work Item's body, else -1, as it does for a content past MaxValues,
+// which it does not decode.
 func (w *workItems) read(c *checker, p, schema, digest string, content []byte) int {
 	if b, seen := w.digest[schema+" "+digest]; seen {
 		return b
 	}
 	b := -1
+	if w.values <= MaxValues { // no content past MaxValues is decoded
+		if w.values += countValues(content); w.values > MaxValues {
+			c.add(p+".content", "too-many-values", "content takes the bundle past %d JSON values", MaxValues)
+		}
+	}
+	if w.values > MaxValues {
+		return b
+	}
 	switch schema {
 	case "WorkItem/v1":
 		b, w.bodies = len(w.bodies), append(w.bodies, c.body(p, content))
