@@ -3,7 +3,8 @@
 # S3-compatible stand-in that checks SigV4: no R2, no credential, and never a Q13 PASS. Group "accept" runs
 # publication.sh over the fixed procedure with the real probe, the pinned Litestream daemon and the runner's
 # date and sleep on the virtual clock of test-publication.sh, and compares the trace with what the stand-in
-# received. Group "refusals" calls the probe and its gateway directly. Group "fixture" runs the probe package's Go
+# received. Group "refusals" calls the probe and its gateway directly. Group "group" saves groups of commands
+# through the probe's group verbs. Group "fixture" runs the probe package's Go
 # tests without the race detector, the only place the fixture tests run: they generate the 50 MiB P13 fixture
 # several times, which takes minutes under -race, so "go test -race ./..." leaves them out. Group "image" runs the
 # package's tests of the verifier image on files that Litestream writes to the stand-in. Litestream: LITESTREAM names the 0.5.20
@@ -226,6 +227,44 @@ EOF
   ok "probe.sh refuses an edited record schema (exit 3)" test "$(declared internal/store/schemas/work_item.1.json ' ')" -eq 3
   ok "probe.sh refuses an edited internal/store source (exit 3)" test "$(declared internal/store/migrate.go '// changed')" -eq 3
   ok "probe.sh refuses an edited coordination record schema (exit 3)" test "$(declared scripts/qualification/early/probe/coordination/coordination_record.1.json ' ')" -eq 3
+fi
+
+if group group; then
+  # Groups through the probe's own verbs, against the stand-in. From a fresh fixture the rule of at most two unfinished
+  # attempts lets one group take two attempt results, never a third, so the third below must fail alone, and the
+  # mix of the sizes that follow is capped at two. The schedule's own order has three in 11 commands and four in 16.
+  A="300000000 64 2048" next=1 seq=0
+  "$P" fixture 5 bucket:example q13-group/run5/ 9216 "$work/run5" $A >"$work/f5"
+  tx=$(jq -r .txid "$work/f5") rec="$work/s3/objects/$(printf 'q13-group/run5/coordination.json' | od -An -tx1 | tr -d ' \n')"
+  save() {  # MEMBERS KIND...: publish a group of these commands, of which MEMBERS commit; its outputs are $work/g.VERB
+    local want=$1 ns="" sums="" base=$next k v; shift
+    for k in "$@"; do
+      [[ $k != renewal ]] || { ns=0 sums=none base=0; break; }
+      "$P" artifact 5 "$next" "$k" 65536 $A >"$work/g.artifact" || return 1
+      ns+=",$next" sums+="$(jq -r .payloadSha256 "$work/g.artifact") " next=$((next + 1))
+    done
+    before=$(wc -l <"$log") from=$tx
+    "$P" group 5 $((seq + 1)) "${ns#,}" $A >"$work/g.group" || return 1
+    seq=$((seq + want))
+    "$P" sync 5 "$seq" $A >"$work/g.sync" && tx=$(jq -r .txid "$work/g.sync") || return 1
+    for v in verify publish; do "$P" "$v" 5 "$seq" "$tx" $A >"$work/g.$v" || return 1; done
+    jq -se --argjson w "$want" --argjson s "$seq" --arg t "$tx" --arg sums "$sums" --argjson n "$base" '.[0].commands as $c | .[1] as $v | .[2] as $p | .[3] as $r
+      | ($c | map(select(.seq)) | map(.seq) == [range($s - $w + 1; $s + 1)]) and $v.payloads == ($sums | split(" ") as $x | $c | map(select(.seq) | $x[.n - $n]))
+      and $p.casSeq == $s and $p.casTxid == $t and $p.casImage == $v.image and $r.receipt.image_sha256 == $v.image and ($r.receipt.members | length) == $w
+      and $r.receipt.last_sequence == $r.published_application_sequence' "$work"/g.{group,verify,publish} "$rec" >/dev/null || return 1
+    # Once each: one update of the record, and one read of each new level-0 file.
+    tail -n +"$((before + 1))" "$log" >"$work/g.log"
+    [[ $(grep -c '^PUT .*/coordination.json ' "$work/g.log") -eq 1 && $(grep -c '^GET .*/0000/[^ ]*[.]ltx ' "$work/g.log") -eq $((16#$tx - 16#$from)) ]]
+  }
+  mix() { local i; for ((i = 0; i < $1; i++)); do case $i in 0 | 7) echo attempt-result ;; *) printf '%s\n' package-revision finding-review target-reconciliation | sed -n "$((i % 3 + 1))p" ;; esac; done; }
+  ok "a third attempt result from a fresh fixture fails alone: the other three are published together" save 3 attempt-result attempt-result attempt-result package-revision
+  ok "its entry says why, with no sequence, and the command after it takes the next one" jq -e '.commands | map(.seq) == [1, 2, null, 3] and (.[2].error | test("no record left"))' "$work/g.group"
+  for size in 1 2 11 16; do ok "a group of $size: one sync, verification and update, every result present" save $size $(mix $size); done
+  no "a command that has committed can't be in another group" "$P" group 5 $((seq + 1)) $((next - 1)) $A
+  no "a group whose predecessor is not the published frontier is refused" "$P" group 5 "$seq" 0 $A
+  ok "a renewal is a group of its own" save 1 renewal
+  no "nothing but the image beside the image" sh -c "ls '$work/run5' | grep '^image.db.'"
+  "$P" stop
 fi
 
 if group fixture; then

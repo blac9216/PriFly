@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -284,6 +285,54 @@ func stagePayload(st *runState, n int64, kind string, size int64) string {
 	sum := sha256.Sum256(payload(st.Seed, int(n), kind, int(size)))
 	_ = st.stage(&pending{N: n, Kind: kind, PayloadSha256: hex.EncodeToString(sum[:]), PayloadBytes: size})
 	return hex.EncodeToString(sum[:])
+}
+
+// P13's attempt results in schedule order, 20 published one by one and then the burst's three in every grouping: none
+// fails, no more than two attempts are ever unfinished, and no attempt moves twice in one group.
+func TestGroupKeepsTwoUnfinishedAttemptsAndNeverStartsAPendingOne(t *testing.T) {
+	for _, burst := range [][]int{{3}, {1, 2}, {2, 1}, {1, 1, 1}} {
+		st := fixtureRun(t)
+		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+		st.Published = &position{}
+		n := int64(2)
+		for _, size := range append(slices.Repeat([]int{1}, 20), burst...) {
+			var ns []string
+			for range size {
+				stagePayload(st, n, "attempt-result", 1<<20)
+				ns, n = append(ns, fmt.Sprint(n)), n+4
+			}
+			first := st.Published.Seq + 1
+			if out, err := group(st, []string{fmt.Sprint(first), strings.Join(ns, ",")}); err != nil || len(st.Members) != size {
+				t.Fatalf("burst %v, commands %v: %v %v", burst, ns, out, err)
+			}
+			if got := query(t, db, "SELECT count(*) FROM worker_attempt WHERE state <> 'TERMINATED'"); got > 2 {
+				t.Fatalf("burst %v, commands %v: %d unfinished attempts", burst, ns, got)
+			}
+			if got := query(t, db, `SELECT count(*) - count(DISTINCT record_id) FROM record_revision WHERE kind = 'worker_attempt'
+				AND application_sequence >= ?`, 6830+first); got != 0 {
+				t.Fatalf("burst %v, commands %v: %d attempts moved twice", burst, ns, got)
+			}
+			st.Published, st.Members = &position{Seq: first + int64(size) - 1}, nil
+		}
+		db.Close()
+	}
+}
+
+// A second attempt starts on a Work Item of its own: command 50 would pick command 1's again if that were still a
+// candidate, and command 49 needs the last candidate that is left.
+func TestGroupStartsEachAttemptOnItsOwnWorkItem(t *testing.T) {
+	for _, n := range []int64{50, 49} {
+		st := fixtureRun(t)
+		st.Published = &position{}
+		stagePayload(st, 1, "attempt-result", 1<<20)
+		stagePayload(st, n, "attempt-result", 1<<20)
+		out, err := group(st, []string{"1", fmt.Sprintf("1,%d", n)})
+		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+		if got := query(t, db, "SELECT count(DISTINCT work_item_id) FROM worker_attempt WHERE state <> 'TERMINATED'"); err != nil || len(st.Members) != 2 || got != 2 {
+			t.Errorf("commands 1 and %d: %v %v, on %d Work Items", n, out, err, got)
+		}
+		db.Close()
+	}
 }
 
 func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
