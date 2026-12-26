@@ -54,8 +54,9 @@ Toolchain: CI and the local recipe install the same go.dev archive and check it 
 the same digest. Both values are pinned once, as `GO_ARCHIVE` and `GO_ARCHIVE_SHA256` on
 the `go-suite` job's install step in `go-checks.yml`. The `q13-probe` job installs from the
 same two values through `scripts/live/go-toolchain.sh`. Either install fails unless the runner is
-Linux x86-64, the archive name matches `go.mod`'s `go` directive, and `sha256sum -c`
-accepts the download. Only then does it extract the archive and put its `go/bin` first
+Linux x86-64 and `sha256sum -c` accepts the download. `go-suite`'s step also fails unless the
+archive name matches `go.mod`'s `go` directive; the script does not compare them, so a mismatch
+turns `go` red through `go-suite`. Only then does it extract the archive and put its `go/bin` first
 on `PATH`. CI does not use `actions/setup-go`. Locally, on Linux x86-64, from the
 repository root:
 
