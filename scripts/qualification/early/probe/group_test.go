@@ -71,29 +71,40 @@ func TestPublishMovesTheRecordOnceWithTheReceipt(t *testing.T) {
 	}
 }
 
-// verify proves exactly the group's members, once. A member that the image does not hold is never acknowledged.
-func TestVerifyProvesOnlyTheMembersTheImageHolds(t *testing.T) {
-	c := newChain(t)
-	at, to := 3, 7
+// stored is the chain's files under the run's prefix.
+func (c *chain) stored() map[string][]byte {
 	files := map[string][]byte{}
 	for k, b := range c.files {
 		files["b/p/"+k] = b
 	}
-	_, fixtureSeq, _, _ := localState(filepath.Join(c.dir, "q13.db"))
-	setup := func() *runState {
-		st, _ := groupSetup(t)
-		im := c.seeded(t, at, c.db[at-1])
-		if err := os.Rename(im.path, st.imagePath()); err != nil {
-			t.Fatal(err)
-		}
-		u, _ := url.Parse(serveFiles(t, files).base)
-		_ = os.WriteFile(filepath.Join(st.Dir, "port"), []byte(u.Port()), 0o600)
-		st.FixtureSeq, st.Published, st.Proven, st.Members = fixtureSeq, &position{c.seq[at-1], uint64(at), im.sha256}, nil, nil
-		for _, r := range c.results[c.seq[at-1]:c.seq[to-1]] {
-			st.Members = append(st.Members, member{Result: r})
-		}
-		return st
+	return files
+}
+
+// waiting is a run with files and once as its store (serveFiles), published at position at, where a group to position to waits for
+// verification.
+func (c *chain) waiting(t *testing.T, files, once map[string][]byte, at, to int) *runState {
+	t.Helper()
+	st, _ := groupSetup(t)
+	im := c.seeded(t, at, c.db[at-1])
+	if err := os.Rename(im.path, st.imagePath()); err != nil {
+		t.Fatal(err)
 	}
+	u, _ := url.Parse(serveFiles(t, files, once).base)
+	_ = os.WriteFile(filepath.Join(st.Dir, "port"), []byte(u.Port()), 0o600)
+	_, st.FixtureSeq, _, _ = localState(filepath.Join(c.dir, "q13.db"))
+	st.Published, st.Proven, st.Members = &position{c.seq[at-1], uint64(at), im.sha256}, nil, nil
+	for _, r := range c.results[c.seq[at-1]:c.seq[to-1]] {
+		st.Members = append(st.Members, member{Result: r})
+	}
+	return st
+}
+
+// verify proves exactly the group's members, once. A member that the image does not hold is never acknowledged.
+func TestVerifyProvesOnlyTheMembersTheImageHolds(t *testing.T) {
+	c := newChain(t)
+	at, to := 3, 7
+	files := c.stored()
+	setup := func() *runState { return c.waiting(t, files, nil, at, to) }
 	st, last := setup(), c.seq[to-1]
 	args := []string{fmt.Sprint(last), "0000000000000007"}
 	out, err := verify(st, args)
@@ -146,7 +157,7 @@ func refusesLaterSteps(t *testing.T, st *runState, why error) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("Q13_PROBE_STATE"), "run1"), []byte(st.Dir), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for verb, args := range map[string][]string{"group": {"1", "0"}, "sync": {"1"}, "verify": {"1", "0000000000000007"}, "publish": {"1", "0000000000000007"}} {
+	for verb, args := range map[string][]string{"group": {"1", "0"}, "sync": {"1"}, "verify": {"1", "0000000000000007"}, "publish": {"1", "0000000000000007"}, "audit": {"1", "0000000000000007", "x"}} {
 		if out, err := metered(verb, slices.Concat([]string{"1"}, args, []string{"1", "1", "1"})); err == nil || !strings.Contains(err.Error(), why.Error()) {
 			t.Errorf("%s in a stopped run: %v %v", verb, out, err)
 		}

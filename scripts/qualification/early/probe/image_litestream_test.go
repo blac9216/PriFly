@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -158,8 +159,8 @@ func openImmutable(t *testing.T, path string) *sql.DB {
 	return db
 }
 
-// ends lists the last position of every file that Litestream wrote at a level.
-func (r *replica) ends(level string) (txids []uint64) {
+// ends is the last position of every file that Litestream wrote at a level, by the file's key.
+func (r *replica) ends(level string) map[string]uint64 {
 	r.t.Helper()
 	port, _ := os.ReadFile(filepath.Join(r.st.Dir, "port"))
 	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%s/%s?list-type=2&prefix=%s", port, r.st.Bucket, url.QueryEscape(r.st.Prefix+level+"/")), nil)
@@ -172,9 +173,9 @@ func (r *replica) ends(level string) (txids []uint64) {
 	if err != nil || resp.StatusCode != http.StatusOK || bytes.Contains(body, []byte("<IsTruncated>true")) {
 		r.t.Fatalf("level %s listing: %v %.200s", level, err, body)
 	}
+	txids := map[string]uint64{}
 	for _, m := range regexp.MustCompile(level+`/[0-9a-f]{16}-([0-9a-f]{16})\.ltx`).FindAllSubmatch(body, -1) {
-		txid, _ := strconv.ParseUint(string(m[1]), 16, 64)
-		txids = append(txids, txid)
+		txids[string(m[0])], _ = strconv.ParseUint(string(m[1]), 16, 64)
 	}
 	return txids
 }
@@ -278,7 +279,7 @@ func TestImageEqualsAStockRestoreAtEachLitestreamPosition(t *testing.T) {
 	t.Logf("%d positions equal, %d to %d; %d commands; shrank %d times; %d tables equal the writer's", im.at-start, start+1, im.at, seq, shrank, len(got))
 }
 
-// V03c and V03g on files that Litestream wrote: every case of refusesDamage, with Litestream's own local copy of
+// V03c, V03e and V03g on files that Litestream wrote: every case of refusesDamage and of reseeds, with Litestream's own local copy of
 // each file intact.
 func TestImageRefusesDamageToLitestreamFiles(t *testing.T) {
 	r := newReplica(t)
@@ -297,6 +298,57 @@ func TestImageRefusesDamageToLitestreamFiles(t *testing.T) {
 		}
 	}
 	refusesDamage(t, c)
+	reseeds(t, c)
+}
+
+// The reseed and the audit with the pinned Litestream. The audit passes at a position that is no longer the last, and
+// fails once each compacted file is damaged, which is what a stock restore of that position reads.
+func TestImageReseedAndAuditWithLitestream(t *testing.T) {
+	r := newReplica(t)
+	st := r.st
+	st.Factory, st.BucketRef = "fac_"+randomID("x")[2:], "bucket:example"
+	for i := 0; len(r.ends("0002")) == 0; i += 5 {
+		r.write(i % 45)
+	}
+	at := r.write(0)
+	body, _ := r.stock(at, 0)
+	chosen := &position{r.seq, at, fmt.Sprintf("%x", sha256.Sum256(body))}
+	st.Published = chosen
+	_, _ = r.o.put(coordinationKey, recordOf(t, st, *chosen), nil)
+	audit := func(p *position, sum, reason string) {
+		t.Helper()
+		out, err := auditStep(st, []string{fmt.Sprint(p.Seq), fmt.Sprintf("%016x", p.TXID), sum})
+		if (err == nil) != (reason == "") || err != nil && !strings.Contains(err.Error(), reason) || err == nil && out["restoredImage"] != p.SHA256 {
+			t.Errorf("audit of %+v: %v %v, want a failure naming %q", p, out, err, reason)
+		}
+	}
+	audit(chosen, chosen.SHA256, "")
+	if _, err := group(st, []string{fmt.Sprint(r.seq + 1), "0"}); err != nil { // and no image: verify must reseed
+		t.Fatal(err)
+	}
+	to, _, err := litestreamSync(st)
+	args := []string{fmt.Sprint(r.seq + 1), fmt.Sprintf("%016x", to)}
+	out, verr := verify(st, args)
+	_, perr := publish(st, args)
+	body, _ = r.stock(to, 0)
+	if want := fmt.Sprintf("%x", sha256.Sum256(body)); errors.Join(err, verr, perr) != nil || out["image"] != want || out["reseeded"] == "" {
+		t.Fatalf("a save without an image: %v %v, want %s", out, errors.Join(err, verr, perr), want)
+	}
+	audit(chosen, chosen.SHA256, "")
+	sound := map[string][]byte{}
+	for _, level := range []string{"0001", "0002", "0003", "0009"} {
+		for key := range r.ends(level) {
+			sound[key], _, _ = r.o.get(key)
+			_, _ = r.o.put(key, sound[key][:len(sound[key])/2], nil)
+		}
+	}
+	audit(chosen, chosen.SHA256, "failed: litestream restore: exit status 1")
+	for key, b := range sound {
+		_, _ = r.o.put(key, b, nil)
+	}
+	audit(chosen, strings.Repeat("0", 64), "restores as "+chosen.SHA256)
+	_, _ = r.o.put(coordinationKey, recordOf(t, st, position{st.Published.Seq, st.Published.TXID, chosen.SHA256}), nil)
+	audit(st.Published, st.Published.SHA256, "digest of sequence")
 }
 
 // A VACUUM makes Litestream write every page into one level-0 file, and the image refuses it.

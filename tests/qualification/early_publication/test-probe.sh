@@ -217,23 +217,18 @@ EOF
   ok "the gateway refuses a PUT with a query it does not name" gw PUT "/q13-bucket/q13-refusals/run7/x?partNumber=1"
   ok "the gateway refuses a listing outside the run prefix" gw GET "/q13-bucket?list-type=2&prefix=q13-refusals/"
   no "none of the refused requests reached the store" grep -qE '(run6|other-bucket|run7/x|^DELETE|^POST)' <(tail -n +"$((before + 1))" "$log")
-  # A stock restore in an audit's name, beside a lane step that has no room: only the name tells the two apart.
-  audit() { python3 - "$work/run7" "$LITESTREAM" "$tx" "$1" <<'EOF'
-import os, socket, subprocess, sys
-d, litestream, txid, named = sys.argv[1:]
-def opened(kind, allow):
-    s = socket.socket(socket.AF_UNIX); s.connect(d + "/m.sock"); f = s.makefile("rw")
-    f.write("open %s %s\n" % (kind, allow)); f.flush(); return s, f, f.readline().split()[1]
-lane, audit = opened("lane", "0 0 0"), opened("audit", "0 0 2048")
-rc = subprocess.run([litestream, "restore", "-config", d + "/litestream.yml", "-txid", txid, "-o", d + "/audit.db", d + "/q13.db"],
-    env={"PATH": "/usr/bin:/bin", "PROBE_STEP": audit[2] if named == "named" else ""}).returncode
-used = []
-for s, f, _ in (lane, audit): f.write("close\n"); f.flush(); used.append(int(f.readline().split()[3]))
-sys.exit(rc or used[0] or used[1] < 2)
+  # An audit of the fixture's position, beside a lane step that has no room for a request.
+  audit() { python3 - "$work/run7/m.sock" "$P" audit 7 0 "$(jq -r .txid "$work/f7")" "$1" 0 0 2048 <<'EOF' >"$work/audit7"
+import socket, subprocess, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
+f.write("open lane 0 0 0\n"); f.flush(); assert f.readline().startswith("ok lane-")
+rc = subprocess.run(sys.argv[2:]).returncode
+f.write("close\n"); f.flush(); sys.exit(rc or f.readline().strip() != "used 0 0 0")
 EOF
   }
-  no "a stock restore that names no step is the lane's, and refused with it" audit unnamed
-  ok "a stock restore in an audit's name runs beside a lane step and is charged to the audit alone" audit named
+  ok "an audit beside a lane step restores the published image" audit "$(jq -r .image "$work/f7")"
+  ok "and it alone is charged" jq -e '.restoredImage == .expectedImage and .requests >= 2 and .writes == 0' "$work/audit7"
+  no "an audit that is given another digest fails" audit "$(printf '%064d' 0)"
   "$P" stop
   ok "stop ends the run daemon and its Litestream" test ! -e "$work/run7/port"
   # A scratch tree holding exactly what probe.sh binds: a copy runs (control), and an edit to any part refuses.

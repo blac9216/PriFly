@@ -342,9 +342,8 @@ func TestGroupStartsEachAttemptOnItsOwnWorkItem(t *testing.T) {
 // state are kept, and the two commands then commit in one group, each with its own artifact. In odd rounds the uploads
 // finish just after the lane has saved, having read the state from before it.
 func TestUploadsBesideALaneStep(t *testing.T) {
-	st, root := fixtureRun(t), t.TempDir()
+	st := fixtureRun(t)
 	st.Bucket, st.Published = "b", &position{}
-	t.Setenv("Q13_PROBE_STATE", root)
 	var waiting atomic.Int32 // uploads held at their read-back until gate closes
 	var gate chan struct{}
 	var objects sync.Map
@@ -361,14 +360,7 @@ func TestUploadsBesideALaneStep(t *testing.T) {
 	}))
 	defer up.Close()
 	u, _ := url.Parse(up.URL)
-	g := newGateway(&meter{}, upstream{endpoint: u, region: "auto", keyID: "KID", secret: "SECRET"}, "b", "p/", up.Client(), t.Logf)
-	srv := serveGateway(g)
-	defer srv.Close()
-	serveControl(t, g, st.Dir, t.Logf)
-	if err := errors.Join(st.save(), os.WriteFile(filepath.Join(root, "run1"), []byte(st.Dir), 0o600),
-		os.WriteFile(filepath.Join(st.Dir, "port"), []byte(srv.URL[strings.LastIndex(srv.URL, ":")+1:]), 0o600)); err != nil {
-		t.Fatal(err)
-	}
+	serveRun(t, st, u)
 	step := func(verb, args string) map[string]any {
 		out, err := metered(verb, strings.Fields("1 "+args+" 1000000 9 9"))
 		if err != nil {

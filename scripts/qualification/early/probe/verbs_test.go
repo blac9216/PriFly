@@ -29,7 +29,7 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 		ok    bool
 	}{
 		{"fixture", 0, true}, {"renewal", 0, true}, {"group", 0, true}, {"attempt-result", 1 << 20, true}, {"target-reconciliation", maxObject, true},
-		{"fixture", 1, false}, {"renewal", 5, false}, {"attempt-result", 0, false}, {"attempt-result", maxObject + 1, false}, {"other", 5, false},
+		{"fixture", 1, false}, {"renewal", 5, false}, {"audit", 5, false}, {"attempt-result", 0, false}, {"attempt-result", maxObject + 1, false}, {"other", 5, false},
 	} {
 		out, err := plan([]string{"1", c.what, fmt.Sprint(c.bytes), "0", "0", "0"})
 		if (err == nil) != c.ok {
@@ -59,6 +59,9 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 		if err := m.admit(s, true, body); err != nil {
 			t.Errorf("a fixture with a compaction inside it: %d bytes: %v", body, err)
 		}
+	}
+	if out, err := plan([]string{"1", "audit", "0", "0", "0", "0"}); err != nil || out["planBytes"] != int64(0) || out["planWrites"] != 0 || out["planRequests"] != planRequests {
+		t.Errorf("plan audit %v %v, want requests and no upload", out, err)
 	}
 	if out, err := declare(nil); err != nil || out["bytes"] != int64(0) || out["writes"] != int64(0) || out["requests"] != int64(0) {
 		t.Errorf("declare %v %v, want no use", out, err)
