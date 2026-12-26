@@ -1,8 +1,8 @@
 // Execution Envelope and Quality Evaluation content checks: finite envelope
 // bounds, and results that are present and neither blocking FAIL/UNKNOWN nor
 // NOT_APPLICABLE without an applicability path (C1 "finite envelopes, and
-// absence of blocking FAIL/UNKNOWN"; ADR-0021 item 5). Only these fields are
-// read; the rest of each artifact is not validated structurally here.
+// absence of blocking FAIL/UNKNOWN"; ADR-0021 item 5). shape_checks.go lists
+// every field of both; what its rules report is not reported again here.
 
 package bundle
 
@@ -38,14 +38,12 @@ func (c *checker) text(m map[string]any, path, key, code, detail string) {
 	}
 }
 
-// envelope rejects an ExecutionEnvelope/v1 content m at p whose bounds object
-// is absent, lacks a bound, has an unknown bound or a bound not an integer >= 1.
+// envelope rejects an ExecutionEnvelope/v1 content m at p whose bounds are not an
+// object, lack a bound, have an unknown bound or a bound not an integer >= 1.
 func (c *checker) envelope(p string, m map[string]any) {
 	bp := p + ".content.bounds"
-	if _, present := m["bounds"]; m != nil && !present {
-		c.add(bp, "missing-field", "required field is absent")
-	} else if m != nil {
-		bounds := c.object(m["bounds"], bp, "ExecutionEnvelope/v1", boundNames...)
+	if v, present := m["bounds"]; present {
+		bounds := c.object(v, bp, "ExecutionEnvelope/v1", boundNames...)
 		for _, k := range boundNames {
 			if v, present := bounds[k]; present && !revisionRE.MatchString(numberText(v)) {
 				c.add(bp+"."+k, "invalid-bound", "want integer >= 1, got %s", Quote(v))
@@ -64,32 +62,28 @@ func numberText(v any) string {
 // content m at p: no reviewed descriptor mapping makes an imported criterion
 // non-blocking yet (P14; ADR-0021 item 5; B02 split ruling, conflict 2). An
 // empty results array and a NOT_APPLICABLE result without a non-empty
-// applicability string are unresolved and rejected too. The content and each
-// result are closed objects, and provenance checks who produced and reviewed
-// it, against trusted, and what it names; it returns the references that
-// closure resolves.
+// applicability string are unresolved and rejected too. provenance checks who
+// produced and reviewed it, against trusted, and what it names; it returns the
+// references that closure resolves.
 func (c *checker) evaluation(p string, m map[string]any, trusted Profile) []identity {
 	cp := p + ".content"
 	if m == nil {
 		return nil
 	}
-	c.object(m, cp, "QualityEvaluation/v1", "subject", "producer", "reviewer", "results")
 	refs := c.provenance(m, cp, trusted)
-	results := c.list(m, cp, "results")
-	if results != nil && len(results) == 0 {
+	results, isList := m["results"].([]any)
+	if isList && len(results) == 0 {
 		c.add(cp+".results", "empty-evaluation", "evaluation reports no result; absence of evidence rejects admission")
 	}
 	for k, r := range results {
 		rp := fmt.Sprintf("%s.results[%d]", cp, k)
 		o, isObject := r.(map[string]any)
-		if isObject {
-			refs = append(refs, c.evidence(o, rp)...)
+		if !isObject {
+			continue
 		}
+		refs = append(refs, c.evidence(o, rp)...)
 		switch v, present := o["result"]; {
-		case !isObject:
-			c.add(rp, "invalid-type", "want object")
 		case !present:
-			c.add(rp+".result", "missing-field", "required field is absent")
 		case v == "FAIL" || v == "UNKNOWN":
 			c.add(rp+".result", "blocking-result", "imported %s result rejects admission", Quote(v))
 		case v == "NOT_APPLICABLE":

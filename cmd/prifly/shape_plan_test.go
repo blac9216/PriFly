@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,7 +13,11 @@ import (
 func inspectContent(t *testing.T, prefix, schema, content string, want ...string) {
 	t.Helper()
 	dir := bundleCopy(t, "valid")
-	if err := addArtifacts(dir, prefix, schema, content); err != nil {
+	err := addArtifacts(dir, prefix, schema, content)
+	if prefix == "xen" { // named by a Work Item, as an envelope must be
+		err = errors.Join(err, addItems(dir, naming(fmt.Sprintf("xen_%032x", 0), slice())))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	expected := ""

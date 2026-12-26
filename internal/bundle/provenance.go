@@ -54,14 +54,12 @@ func (c *checker) party(m map[string]any, cp, key string) string {
 	return s
 }
 
-// evidence checks the result o at rp, a closed object, for a non-empty
-// criterion and an evidence reference, which it returns for closure.
+// evidence checks the result o at rp for a non-empty criterion, and its evidence
+// reference, which it returns for closure.
 func (c *checker) evidence(o map[string]any, rp string) []identity {
-	c.closed(o, rp, "QualityEvaluation/v1", "criterion", "result", "applicability", "evidence")
 	c.text(o, rp, "criterion", "missing-criterion", "result names no criterion")
-	if _, present := o["evidence"]; !present {
-		c.add(rp+".evidence", "missing-field", "required field is absent")
-		return nil
+	if v, present := o["evidence"]; present {
+		return c.ref(v, rp+".evidence", "QualityEvaluation/v1", "")
 	}
-	return c.ref(o["evidence"], rp+".evidence", "QualityEvaluation/v1", "")
+	return nil
 }
