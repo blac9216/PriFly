@@ -545,11 +545,10 @@ func TestFaultsMemory(t *testing.T) {
 
 // TestGraphMemory bounds the bytes allocated per Work Item by reading bodies and
 // running graph at the larger size to twice those at the smaller: for a ring of
-// 500 and of 8,000 Work Items (the longest cycle MaxValues leaves room for at 16
-// times the smaller; a cycle name or walk copied
-// per step is quadratic), and for 200 and 800 entries naming one content that
-// lists 2n IDs, n unresolved (bytes parsed, edges held or diagnostics reported
-// per entry sharing it are quadratic).
+// 500 and of 8,000 Work Items (one cycle through them all, inside MaxValues; a
+// cycle name or walk copied per step is quadratic), and for 200 and 800 entries
+// naming one content that lists 2n IDs, n unresolved (bytes parsed, edges held or
+// diagnostics reported per entry sharing it are quadratic).
 func TestGraphMemory(t *testing.T) {
 	item, err := os.ReadFile("../../tests/fixtures/bundles/valid/artifacts/work-item.json")
 	if err != nil {
