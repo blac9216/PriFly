@@ -2,6 +2,12 @@
 # identical to docs/process/testing.md's Go suite.
 #
 # Dispositions:
+# - Three jobs (#494). go-suite runs the Go suite and every qualification local proof but one;
+#   q13-probe runs that one, the Q13 probe proof, at the same time, because it is about half
+#   of the work; go, the required check, waits for both and passes only if each succeeded.
+#   GitHub reports a skipped job as a success, and a job whose needs: failed is skipped, so
+#   go carries if: always(): without it a failed proof would leave the required check green.
+#   A new job goes in go's needs: list and in check-ci-agreement.sh, which fails until it does.
 # - The Go toolchain is the go.dev archive named by GO_ARCHIVE, verified against
 #   the SHA-256 pinned in GO_ARCHIVE_SHA256 before it is extracted. These two
 #   values are the pin and the source of truth: the local recipe in
@@ -19,26 +25,28 @@
 #   exact go.sum digest, with no restore-keys fallback. `go mod verify` then
 #   checks every cached module against go.sum before anything is built. Tests
 #   stay uncached (-count=1). Inventory: docs/reference/source-register.md.
-# - runs-on: ubuntu-latest is a mutable GitHub-hosted runner image. This job
+# - runs-on: ubuntu-latest is a mutable GitHub-hosted runner image. This workflow
 #   is CI infrastructure, not the product runtime profile; no product
 #   deployment parameter pins a CI runner image, so no pin is applied here.
 #   Revisit only if a documented deployment parameter targets CI runners.
-# - Qualification local proofs run after go build, in this job, because they
-#   build their //go:build ignore evaluators with the pinned Go above; a second
-#   job would repeat GO_ARCHIVE_SHA256, which check-go-digest.sh refuses. Add a
-#   later proof as one more step at the end, with its testing.md row. The early
-#   harness proof needs unprivileged user+mount namespaces (unshare -rm).
+# - Qualification local proofs run with the pinned Go, which builds their
+#   //go:build ignore evaluators: in go-suite after go build, and in q13-probe.
+#   GO_ARCHIVE and GO_ARCHIVE_SHA256 are written once, in go-suite; q13-probe
+#   installs from them through scripts/live/go-toolchain.sh, because
+#   check-go-digest.sh refuses a second copy. Add a later proof as one more step
+#   at the end of go-suite, with its testing.md row. The early harness proof
+#   needs unprivileged user+mount namespaces (unshare -rm).
 #   ubuntu-latest denies them through AppArmor (unshare: write failed
 #   /proc/self/uid_map: Operation not permitted), so one step sets
-#   kernel.apparmor_restrict_unprivileged_userns=0 on this disposable VM. The
+#   kernel.apparmor_restrict_unprivileged_userns=0 on go-suite's disposable VM. The
 #   job already has passwordless sudo, so this grants PR code nothing new; token
 #   permissions are unchanged. The step fails if the sysctl is gone, and the
 #   probe step then fails the job if namespaces are still denied; nothing is
 #   skipped. TMPDIR stays unset (/tmp): the harness proof exits 1 on an
 #   upper-case TMPDIR.
-# - Both jobs run scripts/ci/check-mode-enforcement.sh as their first step after
-#   checkout (#341). Seven verification cases across five sites self-disable when the
-#   running process can bypass file modes, and every one of them leaves its job green;
+# - go-suite, q13-probe and docs-checks.yml's job run scripts/ci/check-mode-enforcement.sh
+#   as their first step after checkout (#341). Seven verification cases across five
+#   sites self-disable when the running process can bypass file modes, and every one of them leaves its job green;
 #   two of them are dropped by a bare continue that records no skip at all. The probe
 #   makes that precondition mechanical the way the namespace probe above already does
 #   for namespaces: it builds mode-restricted fixtures and fails the job if this process
@@ -49,29 +57,26 @@
 # - The three early publication proofs (#228) need no namespaces, no locale and
 #   no network: they build fixture.go with the pinned Go and drive publication.sh
 #   against the fake probe and placeholder manifest in the same test directory,
-#   most groups on a virtual clock (PATH shims for date and sleep). They are the
-#   slowest steps here: the runner proof dominates and the other two add well
-#   under a minute between them. The job's earlier steps ran in about 1.5 minutes
-#   before this change, so timeout-minutes is 25 rather than 10 to leave room on
-#   a slow runner; the bound is a backstop against a hang, not a budget.
+#   most groups on a virtual clock (PATH shims for date and sleep). The runner proof takes
+#   about 5 minutes and the other two well under a minute between them.
 # - The live-probe proof (#387) runs after them: scripts/live/test-live.sh checks the live-probe
 #   workflow's scripts on local files and runs one whole rehearsal (rehearse.sh) through
 #   harness.sh with the fake launcher and publication.sh with the fake probe, so it needs the
 #   pinned Go and the namespace setting above. The step before it installs age, pinned by
 #   digest in scripts/live/age-install.sh, for the bundle cases. It adds about 75 s, measured
 #   locally; no network, provider or credential is used by the proof itself.
-# - The Q13 probe proof (#229) runs after it: test-probe.sh drives publication.sh over the
+# - The Q13 probe proof (#229) runs in q13-probe: test-probe.sh drives publication.sh over the
 #   fixed three-run procedure with the real probe (scripts/qualification/early/probe.sh), the
 #   Litestream 0.5.20 daemon and a local S3 stand-in that checks SigV4, on the virtual clock,
-#   and calls the probe and its gateway directly for the refusal cases. It is the one proof
-#   here that uses the network: scripts/live/litestream-install.sh downloads the Litestream
-#   release archive from GitHub and checks it against the SHA-256 pinned there before
-#   extracting it. Each command
+#   and calls the probe and its gateway directly for the refusal cases. It uses the network:
+#   scripts/live/litestream-install.sh downloads the Litestream release archive from GitHub
+#   and checks it against the SHA-256 pinned there before extracting it. Each command
 #   restores the 50 MiB fixture database and checks it, and since #415 the proof also builds
 #   that fixture through the record schemas and runs the probe's fixture tests, so it takes
-#   about 21 minutes, measured locally beside a concurrent mutation sweep (no unloaded
-#   measurement was taken); timeout-minutes is 45 rather than 25 for it.
-# - The Q12 launcher proof (#221) runs last: test-launcher.sh runs the real launcher
+#   about 20 minutes. It needs neither the namespace setting nor age.
+# - timeout-minutes is 45 on both long jobs: each takes about 20 minutes, and runs of nearly
+#   the same tree have differed by a third. The bound is a backstop against a hang, not a budget.
+# - The Q12 launcher proof (#221) runs last in go-suite: test-launcher.sh runs the real launcher
 #   (scripts/qualification/early/launcher/) on this runner's Docker, a second dockerd it starts
 #   through sudo as Worker Docker, and a HerdR 0.9.5 server, after host.sh builds both real
 #   attempt images from the pinned lockfiles. It checks the real images' versions,

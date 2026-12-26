@@ -8,7 +8,13 @@
 # What it pairs. Every step of each job, in file order, against the rows of the Commands
 # tables in docs/process/testing.md, in document order:
 #   docs-checks.yml, job design-docs  <->  the documentation suite table
-#   go-checks.yml,   job go           <->  the Go suite table, then the qualification table
+#   go-checks.yml,   job go-suite     <->  the Go suite table, then the qualification table
+#   go-checks.yml,   job q13-probe    <->  the Q13 probe job table
+# Those two were one job, go, until #494; what is recorded below as measured on job go was
+# measured on that job. The job go is now the last job of go-checks.yml: it waits for the
+# other two and runs no documented command, so it is not paired but compared whole with
+# the text declared in the last job section below. A job of either file that is neither
+# paired nor that one is a failure.
 # Both sides are order-bearing, so reordering two adjacent rows is a failure, and the
 # boundary between two tables paired against one job is order-bearing too: see the table
 # boundary list below.
@@ -304,11 +310,12 @@
 #   Entries that name a key this tree carries, and so give exit 3 on their own -- every
 #   entry of the job permitted list (runs-on, timeout-minutes, steps), of the workflow
 #   permitted list (name, on, permissions, jobs) and of the exempt declared list (uses,
-#   with, run, env), and env in the job load-bearing list. Twelve of the twenty-five,
+#   with, run, env), and env in the job load-bearing list. Twelve of the twenty-six,
 #   re-measured entry by entry for #358 and again when env moved into the declared list.
 #   Entries that name a class of possible edit rather than a live key, and so cost nothing
 #   to delete until a tree carries the key -- all three step load-bearing attributes, all
 #   three permitted step attributes, if and continue-on-error at job and exempt-step scope,
+#   needs at job scope,
 #   env at workflow scope, and name and timeout-minutes in the exempt permitted list.
 #   These rot only on a tree that carries the key. The self-test proves that shape at the
 #   entry #353 F4 named: it adds timeout-minutes to a paired step, deletes the entry from
@@ -373,8 +380,8 @@
 #   2. Scopes outside the three above are not read. A reusable workflow (jobs.<id>.uses) and
 #      a composite action run steps this checker never sees; neither file uses one today,
 #      and a job it pairs that did would exit 3 on the unrecognised uses: key rather than
-#      pass. A job of these files that no pairing names is not read at all: it cannot switch
-#      off a documented step, but nothing here audits it.
+#      pass. No other workflow file is read, nor the ruleset that makes go the required
+#      check: a job named go in another workflow would report under that name too.
 #   3. What the declared exempt content list (#358) does and does not prove. Where this
 #      limit used to say that an exempt step's run: was a route to the job environment
 #      that the checker did not close, and that whether it should was filed rather than
@@ -543,7 +550,8 @@ JOB_LOAD_BEARING = ["if", "needs", "continue-on-error", "env"]
 JOB_PERMITTED = ["runs-on", "timeout-minutes", "steps"]
 WORKFLOW_LOAD_BEARING = ["env"]
 WORKFLOW_PERMITTED = ["name", "on", "permissions", "jobs"]
-# The environment a job may set: workflow job, then the exact variables and values. Load-bearing in both directions like the exemption list, so a live block cannot
+# The environment a job may set: workflow job, then the exact variables and values.
+# Load-bearing in both directions like the exemption list, so a live block cannot
 # become a way to wave a job through: an entry naming a job with no env: block, or without
 # that variable, or setting another value, is an error, and a variable no entry names is an
 # error too. The two below are what both long jobs of go-checks.yml set today, and testing.md's local Go
@@ -673,7 +681,7 @@ DECLARED_EXEMPT_CONTENT: dict[str, dict[str, dict[str, object]]] = {
 # one, exempt steps included. The exempt-step paragraph in the header gives the ground:
 # both clauses of it are claims about order, and the pairing reads order across paired
 # steps only. Load-bearing in both directions, like the lists above: an entry naming a
-# step that is not on the exemption list is an error, an entry naming no step of that file
+# step that is not on the exemption list is an error, an entry naming no step of that job
 # is an error, and an exempt step no entry covers is an error, so the list cannot decay
 # into a wildcard and an exempt step cannot be moved without this list moving.
 DECLARED_EXEMPT_POSITION: dict[str, dict[str, int]] = {
@@ -1425,7 +1433,6 @@ for path, job, table_names in PAIRINGS:
         workflows_read.append(path)
         check_scope("%s workflow scope" % path, workflow_keys, workflow_env,
                     WORKFLOW_PERMITTED, WORKFLOW_LOAD_BEARING, None)
-        check_job_census(path)
     check_scope("%s job %r" % (path, job), job_keys, job_env,
                 JOB_PERMITTED, JOB_LOAD_BEARING, DECLARED_JOB_ENV.get(relative, {}))
     steps = steps_of(path, job)
@@ -1520,6 +1527,8 @@ for path, job, table_names in PAIRINGS:
         else:
             paired_total += 1
 
+for path in workflows_read:
+    check_job_census(path)
 check_last_job()
 
 for table_name, declared_rows in PLACEHOLDER_ROWS.items():
