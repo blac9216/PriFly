@@ -282,8 +282,8 @@ func fixtureRun(t *testing.T) *runState {
 
 func stagePayload(st *runState, n int64, kind string, size int64) string {
 	sum := sha256.Sum256(payload(st.Seed, int(n), kind, int(size)))
-	st.Pending = &pending{N: n, Kind: kind, PayloadSha256: hex.EncodeToString(sum[:]), PayloadBytes: size}
-	return st.Pending.PayloadSha256
+	_ = st.stage(&pending{N: n, Kind: kind, PayloadSha256: hex.EncodeToString(sum[:]), PayloadBytes: size})
+	return hex.EncodeToString(sum[:])
 }
 
 func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
@@ -307,14 +307,17 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 	}
 	var results []map[string]any
 	sums := map[int64]string{}
-	for seq, c := range []struct {
+	commands := []struct {
 		n    int64
 		kind string
 		size int64
-	}{{1, "package-revision", 262144}, {0, "", 0}, {2, "attempt-result", 1 << 20}, {3, "finding-review", 65536}, {4, "target-reconciliation", 16384}, {5, "attempt-result", 1 << 20}} {
+	}{{1, "package-revision", 262144}, {0, "", 0}, {2, "attempt-result", 1 << 20}, {3, "finding-review", 65536}, {4, "target-reconciliation", 16384}, {5, "attempt-result", 1 << 20}}
+	for seq, c := range commands { // every artifact is staged before the first commit; each command records its own
 		if c.n > 0 {
 			sums[int64(seq+1)] = stagePayload(st, c.n, c.kind, c.size)
 		}
+	}
+	for seq, c := range commands {
 		out, err := commit(st, []string{fmt.Sprint(seq + 1), fmt.Sprint(c.n)})
 		if err != nil {
 			t.Fatalf("sequence %d: %v", seq+1, err)
@@ -470,16 +473,7 @@ func TestRestoreReadsTheRestoredDatabase(t *testing.T) {
 	if _, err := commit(st, []string{"2", "0"}); err != nil {
 		t.Fatal(err)
 	}
-	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	db.Close()
-	// A stand-in for "litestream restore": copies the database to -o and prints the TXID it was asked for.
-	fake := filepath.Join(st.Dir, "litestream")
-	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(st.Dir, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	st.Litestream = fake
+	fakeRestore(t, st, st.Dir)
 	good, _ := store.Canonical(coordinationRecord(st, 6831, "000000000000000b"))
 	coordinationServer(t, st, good)
 	out, err := restore(st, []string{"2", "000000000000000b"})
@@ -488,16 +482,12 @@ func TestRestoreReadsTheRestoredDatabase(t *testing.T) {
 	}
 	// The restored database at sequence 1: its command's artifact digest.
 	other := fixtureRun(t)
-	other.Factory, other.Litestream = st.Factory, fake
+	other.Factory = st.Factory
 	stagePayload(other, 1, "attempt-result", 1<<20)
 	if _, err := commit(other, []string{"1", "1"}); err != nil {
 		t.Fatal(err)
 	}
-	db, _ = openDB(filepath.Join(other.Dir, "q13.db"))
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	db.Close()
-	script = strings.Replace(script, filepath.Join(st.Dir, "q13.db"), filepath.Join(other.Dir, "q13.db"), 1)
-	_ = os.WriteFile(fake, []byte(script), 0o700)
+	fakeRestore(t, st, other.Dir)
 	if out, err := restore(st, []string{"1", "000000000000000b"}); err != nil || out["restoredSeq"] != int64(1) || out["restoredPayloadSha256"] != sum || out["integrity"] != "ok" {
 		t.Fatalf("restore of command 1 %v %v", out, err)
 	}

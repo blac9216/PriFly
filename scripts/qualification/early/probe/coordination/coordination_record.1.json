@@ -53,6 +53,46 @@
         }
       ]
     },
+    "receipt": {
+      "description": "The verification receipt of the restore position (ADR-0033). FULL is a stock restore at the start of a lineage, with no members. INCREMENTAL proves a group, whose members are in sequence order. It is optional only for the Q13 probe's one-command path.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "lineage", "txid", "first_sequence", "last_sequence", "members", "image_sha256", "tools"],
+      "properties": {
+        "kind": {"enum": ["FULL", "INCREMENTAL"]},
+        "lineage": {"$ref": "#/properties/replica/properties/lineage"},
+        "txid": {"$ref": "#/properties/restore_position/properties/txid"},
+        "first_sequence": {"type": "integer", "minimum": 1},
+        "last_sequence": {"type": "integer", "minimum": 1},
+        "members": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command_id", "result_sha256"],
+            "properties": {
+              "command_id": {"type": "string", "pattern": "^cmd_[0-9a-f]{32}$"},
+              "result_sha256": {"$ref": "#/properties/receipt/properties/image_sha256"}
+            }
+          }
+        },
+        "image_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "tools": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["litestream_sha256", "reader", "configuration_sha256"],
+          "properties": {
+            "litestream_sha256": {"$ref": "#/properties/receipt/properties/image_sha256"},
+            "reader": {"type": "string", "pattern": "^\\S+ v\\S+$"},
+            "configuration_sha256": {"$ref": "#/properties/receipt/properties/image_sha256"}
+          }
+        }
+      },
+      "if": {"properties": {"kind": {"const": "FULL"}}},
+      "then": {"properties": {"members": {"maxItems": 0}}},
+      "else": {"properties": {"members": {"minItems": 1}}}
+    },
     "unknown": {
       "type": "object",
       "additionalProperties": false,
