@@ -47,6 +47,7 @@ in the skill and are not restated here.
 - docs/reference/attack-profiles.md
 - docs/reference/acceptance-contract.md
 - docs/reference/provider-operation-profiles.md
+- docs/reference/bundle-inspection.md
 - docs/reference/product-acceptance.md
 - docs/reference/conformance.md
 - docs/reference/deployment-parameters.md
