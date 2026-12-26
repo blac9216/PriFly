@@ -120,7 +120,7 @@ flip() { tr '0-9a-f' '1-9a-f0' <<<"$1"; }   # another value of the same shape
 bump() { sed -E 's/[0-9]+$/9&/' <<<"$1"; }    # another version of the same shape
 Z40="$(printf '1%.0s' {1..40})"
 
-check_case 'unmodified copies agree' 0 'check-register-pins: 35 restated pins match'
+check_case 'unmodified copies agree' 0 'check-register-pins: 37 restated pins match'
 check_case 'unmodified copies name the rows that state no h1:' 0 'not checked, the row states no h1: github.com/google/pprof'
 check_case 'unmodified copies check every Action' 0 '`actions/download-artifact` row commit matches 1 uses: line(s)'
 
@@ -352,7 +352,7 @@ check_case 'a trailing # inside quotes does not hide a reset' 1 "$m scripts/live
 reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
 echo \"\$VERSION \${SHA256}\" '\$VERSION'
 NOTE=plain   # reads VERSION and SHA256 only"
-check_case 'reads, and a plain assignment comment naming a pin, are not refused' 0 'check-register-pins: 35 restated pins match'
+check_case 'reads, and a plain assignment comment naming a pin, are not refused' 0 'check-register-pins: 37 restated pins match'
 reset_fixture; sub "$probe" "$F1L" "$F1L
 	var litestreamSHA256 string = \"$(flip "$LS_X")\""
 check_case 'litestreamSHA256 shadowed by var fails' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256 string"
@@ -364,7 +364,7 @@ check_case 'litestreamSHA256 shadowed by a parameter fails' 1 "declares or assig
 reset_fixture; printf '%s\n' 'package main' '' 'func init() { _ = 0 }' 'var litestreamSHA256x = 0' 'func shadow() { var litestreamSHA256 = "x"; _ = litestreamSHA256 }' >"$(dirname "$probe")/zz_shadow.go"
 check_case 'a shadow in another file of the package fails' 1 "scripts/qualification/early/probe/zz_shadow.go:5: declares or assigns litestreamSHA256"
 reset_fixture; printf '%s\n' 'package main' 'func shadow() { var litestreamSHA256 = "x"; _ = litestreamSHA256 }' >"$(dirname "$probe")/zz_shadow_test.go"
-check_case 'a test file of the package is not read' 0 'check-register-pins: 35 restated pins match'
+check_case 'a test file of the package is not read' 0 'check-register-pins: 37 restated pins match'
 reset_fixture; sub "$probe" 'litestreamVersion = "'"$LS_V"'"' 'litestreamVersion = "'"$(bump "$LS_V")"'"'
 check_case 'litestreamVersion moved' 1 "$m Litestream row archive version $LS_V != scripts/qualification/early/probe/main.go litestreamVersion $(bump "$LS_V")"
 
@@ -433,7 +433,7 @@ reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
 echo \$\"VERSION\""
 check_case "a \$\"...\" string in a pin file fails" 1 "$m scripts/live/age-install.sh:13: a \$' or \$\" string is not read in a pin file"
 reset_fixture; sub "$probe" "got != litestreamSHA256 {" "func(litestreamSHA256, _ string) bool { return got != litestreamSHA256 }(\"$(flip "$LS_X")\", \"\") {"
-check_case 'a parameter list naming litestreamSHA256 before a type fails (G4)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'if got := hex.EncodeToString(h.Sum(nil)); func(litestreamSHA256, _ string)"
+check_case 'a parameter list naming litestreamSHA256 before a type fails (G4)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'if func(litestreamSHA256, _ string)"
 reset_fixture; sub "$probe" "$F1L" "$F1L
 	var litestreamSHA256, _ string"
 check_case 'a var list naming litestreamSHA256 before a type fails (G6)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256, _ string'"
