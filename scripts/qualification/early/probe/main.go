@@ -26,7 +26,9 @@
 // gateway forwarded during it, whichever process sent it. The daemon's log, DIR/serve.log, holds the database
 // settings read back and one line for each of those requests with the store's answer (gateway.record). The
 // extra verbs "build" (probe.sh), "serve DIR" (the run daemon) and "stop" (end every run daemon under
-// Q13_PROBE_STATE) are outside the runner contract.
+// Q13_PROBE_STATE) are outside the runner contract. So are the group path's verbs (group.go), which save 1 to 16
+// commands together, until the runner calls them: after each command's artifact, "group RUN FIRST N[,N...]", "sync
+// RUN SEQ", "verify RUN SEQ TXID" and "publish RUN SEQ TXID", where SEQ is the group's last sequence.
 package main
 
 import (
@@ -59,8 +61,9 @@ const (
 	litestreamSHA256 = "0ca229bea9eded73f715375a2785041e4a5d588860a12c44dd5a0901bcfe5e8c"
 	// Plan bounds. Bytes: the payload, plus a whole-database LTX file (a snapshot or compaction Litestream may
 	// write inside any entry) at the 64 MiB database ceiling, plus 1 MiB for LTX framing and the frontier
-	// coordination record. Writes and requests are caps, not measurements: the gateway enforces them, and an entry that
-	// needs more fails at the gateway rather than exceeding them. All are within the P12b ticket maxima.
+	// coordination record. The fixture uploads the whole database itself, so its bound has a second such file. Writes
+	// and requests are caps, not measurements: the gateway enforces them, and an entry that needs more fails at the
+	// gateway rather than exceeding them. All are within the P12b ticket maxima.
 	planSlackBytes = dbMaxBytes + 1<<20
 	planWrites     = 64
 	planRequests   = 2048
@@ -68,7 +71,7 @@ const (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: probe declare|plan|fixture|artifact|commit|sync|restore|cas ARGS... BYTES WRITES REQUESTS"))
+		fail(errors.New("usage: probe declare|plan|fixture|artifact|commit|sync|restore|cas|group|verify|publish ARGS... BYTES WRITES REQUESTS"))
 	}
 	verb, args := os.Args[1], os.Args[2:]
 	var out map[string]any
@@ -78,7 +81,7 @@ func main() {
 		out, err = declare(args)
 	case "plan":
 		out, err = plan(args)
-	case "fixture", "artifact", "commit", "sync", "restore", "cas":
+	case "fixture", "artifact", "commit", "sync", "restore", "cas", "group", "verify", "publish":
 		out, err = metered(verb, args)
 	case "build":
 		return
@@ -132,27 +135,30 @@ func declare(args []string) (map[string]any, error) {
 	return use(map[string]any{}, 0, 0, 0), nil
 }
 
-// plan RUN fixture|renewal|KIND PAYLOAD_BYTES B W R: the entry's finite bound, with no remote request.
+// plan RUN fixture|renewal|group|KIND PAYLOAD_BYTES B W R: the entry's finite bound, with no remote request.
 func plan(args []string) (map[string]any, error) {
 	if len(args) != 6 {
-		return nil, errors.New("usage: plan RUN fixture|renewal|KIND PAYLOAD_BYTES BYTES WRITES REQUESTS")
+		return nil, errors.New("usage: plan RUN fixture|renewal|group|KIND PAYLOAD_BYTES BYTES WRITES REQUESTS")
 	}
 	v, err := counts([]string{args[0], args[2], args[3], args[4], args[5]})
 	if err != nil {
 		return nil, err
 	}
-	what, size := args[1], v[1]
+	what, size, slack := args[1], v[1], int64(planSlackBytes)
 	switch {
-	case what == "fixture" || what == "renewal":
+	case what == "fixture" || what == "renewal" || what == "group": // a group's artifacts are uploaded before its ticket
 		if size != 0 {
 			return nil, fmt.Errorf("%s carries no payload", what)
+		}
+		if what == "fixture" {
+			slack += dbMaxBytes
 		}
 	case !contains(validKinds, what):
 		return nil, fmt.Errorf("unknown entry %q", what)
 	case size < 1 || size > maxObject:
 		return nil, fmt.Errorf("payload of %d bytes is outside 1..%d", size, maxObject)
 	}
-	return use(map[string]any{"planBytes": size + planSlackBytes, "planWrites": planWrites, "planRequests": planRequests}, 0, 0, 0), nil
+	return use(map[string]any{"planBytes": size + slack, "planWrites": planWrites, "planRequests": planRequests}, 0, 0, 0), nil
 }
 
 func contains(s []string, x string) bool {
@@ -171,7 +177,11 @@ type runState struct {
 	Seed                                                                    int64
 	// FixtureSeq is the application sequence the fixture ends at; the runner's SEQ n is FixtureSeq + n.
 	FixtureSeq int64
-	Pending    *pending `json:",omitempty"`
+	// The group path's state: the published frontier with the image's digest there, the committed members that wait
+	// to be published, and the frontier verify has proved for them.
+	Published, Proven *position `json:",omitempty"`
+	Members           []member  `json:",omitempty"`
+	Stopped           string    `json:",omitempty"` // why no later step of the run may start
 }
 
 // pending is the artifact a command's commit records.
@@ -187,7 +197,10 @@ func loadState(dir string) (*runState, error) {
 		return nil, err
 	}
 	var st runState
-	return &st, json.Unmarshal(b, &st)
+	if err := json.Unmarshal(b, &st); err != nil || st.Stopped != "" {
+		return nil, fmt.Errorf("run state (%v) %s", err, st.Stopped)
+	}
+	return &st, nil
 }
 
 func (st *runState) save() error {
@@ -274,7 +287,7 @@ func (s *stepConn) close() (b, w, r int64, err error) {
 
 // metered runs one remote step within the allowance on its last three arguments.
 func metered(verb string, args []string) (map[string]any, error) {
-	want := map[string]int{"fixture": 5, "artifact": 4, "commit": 3, "sync": 2, "restore": 3, "cas": 3}[verb]
+	want := map[string]int{"fixture": 5, "artifact": 4, "commit": 3, "sync": 2, "restore": 3, "cas": 3, "group": 3, "verify": 3, "publish": 3}[verb]
 	if len(args) != want+3 {
 		return nil, fmt.Errorf("want %d arguments and the allowance BYTES WRITES REQUESTS", want)
 	}
@@ -307,6 +320,7 @@ func metered(verb string, args []string) (map[string]any, error) {
 	}
 	out, err := map[string]func(*runState, []string) (map[string]any, error){
 		"fixture": fixtureRemote, "artifact": artifact, "commit": commit, "sync": syncStep, "restore": restore, "cas": cas,
+		"group": group, "verify": verify, "publish": publish,
 	}[verb](st, args[1:])
 	b, w, r, cerr := step.close()
 	if err == nil {

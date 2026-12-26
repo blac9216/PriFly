@@ -148,8 +148,9 @@ func TestImageEqualsTheDatabaseAtEachPosition(t *testing.T) {
 
 // V03c and V03g: each fault is refused and the image discarded with no page written, while the local copy of every
 // file stays intact; the last cases fail a check of the image the files made.
-func TestImageRefusesDamage(t *testing.T) {
-	c := newChain(t)
+func TestImageRefusesDamage(t *testing.T) { refusesDamage(t, newChain(t)) }
+
+func refusesDamage(t *testing.T, c *chain) {
 	const at, to = 3, 7
 	seed, first, results := c.db[at-1], c.seq[at-1]+1, c.results[c.seq[at-1]:c.seq[to-1]]
 	flip := func(b []byte, i int) []byte { b = bytes.Clone(b); b[i] ^= 1; return b }

@@ -23,7 +23,8 @@
 # flow value and a quote inside a plain word -- one on a constructed tail exempt step, a
 # pair at two and three spaces, a case per cost that issue asks to be stated, a case per
 # closed value the new flow rules must still read, and a case per character a loader
-# breaks a line at that the reader does not.
+# breaks a line at that the reader does not. The last job and the job census (#494) have a
+# case per edit that issue names, and the last job's own command is run on every result.
 # All cases run; the script exits 1 if any failed.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -156,12 +157,14 @@ set_declared_env() {
 }
 
 # move_step_to_end FILE NAME: rewrite FILE with the step named NAME, and every line under
-# it, moved to the end of the file. Each fixture holds one job whose steps: block runs to
-# the end of the file, so the end of the file is the end of that job's step list. The move
+# it, moved to the end of the file. design-docs and go-suite are each the last job of their
+# file, so the end of the file is the end of that job's step list; q13-probe, which sits
+# above go-suite and has steps of the same names, is left alone. The move
 # copies the step's lines without touching them, which sorted_case below asserts.
 move_step_to_end() {
   awk -v target="      - name: $2" '
-    $0 == target { held = $0; holding = 1; next }
+    /^  (go-suite|design-docs):$/ { injob = 1 }
+    injob && $0 == target { held = $0; holding = 1; next }
     holding && !/^        / { holding = 0 }
     holding { held = held "\n" $0; next }
     { print }
@@ -170,10 +173,11 @@ move_step_to_end() {
 }
 
 # swap_steps FILE FIRST SECOND: rewrite FILE with the two adjacent steps named FIRST and
-# SECOND in the other order, FIRST immediately preceding SECOND on entry.
+# SECOND, in job go-suite, in the other order, FIRST immediately preceding SECOND on entry.
 swap_steps() {
   awk -v first="      - name: $2" -v second="      - name: $3" '
-    $0 == first { held = $0; holding = 1; next }
+    /^  go-suite:$/ { injob = 1 }
+    injob && $0 == first { held = $0; holding = 1; next }
     holding && $0 == second { holding = 2; print; next }
     holding == 1 { held = held "\n" $0; next }
     holding == 2 && /^        / { print; next }
@@ -238,10 +242,10 @@ uses = "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0"
 edits = [
     ('        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n',
      '        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n        "%s",\n' % name),
-    ('        "Restore Go module cache (keyed by go.sum)": 4,\n',
-     '        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 25,\n' % name),
-    ('    GO: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
-     '    GO: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
+    ('then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n',
+     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 24,\n' % name),
+    ('    SUITE_JOB: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
+     '    SUITE_JOB: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
      '        "Check out the PR head commit (not the synthetic merge ref)": {\n' % (name, uses)),
 ]
 for old, new in edits:
@@ -254,10 +258,10 @@ PY
 
 reset_fixture
 check_case 'unmodified copies agree' 0 'workflow steps agree with their documented commands'
-also_expect 'unmodified copies account for every key of both scopes' '2 job scopes and 2 workflow scopes carry no unaccounted-for key'
-also_expect 'unmodified copies use the live job environment declaration' '2 job environment variables are declared and in use'
+also_expect 'unmodified copies account for every key of both scopes' '3 job scopes and 2 workflow scopes carry no unaccounted-for key'
+also_expect 'unmodified copies use the live job environment declaration' '4 job environment variables are declared and in use'
 also_expect 'unmodified copies use every exemption' 'exemptions are all in use'
-also_expect 'unmodified copies hold every declared exempt position' '4 exempt step positions are declared and hold'
+also_expect 'unmodified copies hold every declared exempt position' '7 exempt step positions are declared and hold'
 also_expect 'unmodified copies match the manifest CI list' "CI list of fourteen matches"
 
 check_case 'empty root is a usage error' 2 '--root must name a directory' --root ''
@@ -302,7 +306,7 @@ reset_fixture
 printf '%s\n' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
 check_case 'a new step with no row and no exemption fails' 1 "step 'Undocumented new step'"
 also_expect 'the unpaired step says the list is not a wildcard' 'no exemption entry'
-also_expect 'the unpaired step names the job it was appended to' '.github/workflows/go-checks.yml job go step'
+also_expect 'the unpaired step names the job it was appended to' '.github/workflows/go-checks.yml job go-suite step'
 
 # The same append, with a blank line before it (#361). Until this change the case above was
 # the only append to a workflow fixture in this suite, so a bare trailing blank line in
@@ -322,10 +326,10 @@ check_case 'a new row with no step fails' 1 "row 'Undocumented proof'"
 # Each exemption entry, deleted on its own, turns its now-unmatched step or row red.
 reset_fixture
 drop_exemption 1
-check_case 'dropping the docs-checks checkout exemption fails' 3 'docs-checks.yml step '"'"'Check out the PR head commit (not the synthetic merge ref)'"'"' has no run: line'
+check_case 'dropping the docs-checks checkout exemption fails' 3 'docs-checks.yml job design-docs step '"'"'Check out the PR head commit (not the synthetic merge ref)'"'"' has no run: line'
 reset_fixture
 drop_exemption 2
-check_case 'dropping the go-checks checkout exemption fails' 3 'go-checks.yml step '"'"'Check out the PR head commit (not the synthetic merge ref)'"'"' has no run: line'
+check_case 'dropping the go-checks checkout exemption fails' 3 'go-checks.yml job go-suite step '"'"'Check out the PR head commit (not the synthetic merge ref)'"'"' has no run: line'
 reset_fixture
 drop_exemption 3
 check_case 'dropping the toolchain-install exemption fails' 3 "step 'Install pinned Go toolchain (verify SHA-256, then extract)' uses a block scalar run:"
@@ -334,9 +338,18 @@ drop_exemption 4
 check_case 'dropping the module-cache exemption fails' 3 "step 'Restore Go module cache (keyed by go.sum)' has no run: line"
 reset_fixture
 drop_exemption 5
-check_case 'dropping the sanitize-scan exemption fails' 1 "row 'Sanitize scan'"
+check_case 'dropping the q13-probe checkout exemption fails' 3 "go-checks.yml job q13-probe step 'Check out the PR head commit (not the synthetic merge ref)' has no run: line"
 reset_fixture
 drop_exemption 6
+check_case 'dropping the q13-probe toolchain exemption fails' 3 "names .github/workflows/go-checks.yml job q13-probe step \"Install pinned Go toolchain (go-suite's pin, read by the script)\", which is not on the exemption list"
+reset_fixture
+drop_exemption 7
+check_case 'dropping the q13-probe module-cache exemption fails' 3 "go-checks.yml job q13-probe step 'Restore Go module cache (keyed by go.sum)' has no run: line"
+reset_fixture
+drop_exemption 8
+check_case 'dropping the sanitize-scan exemption fails' 1 "row 'Sanitize scan'"
+reset_fixture
+drop_exemption 9
 check_case 'dropping the integration exemption fails' 3 "row 'Integration' in the documentation suite table: the Command cell holds no backtick-quoted command"
 
 # Files it cannot read, and structure it cannot normalise.
@@ -351,7 +364,7 @@ printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' >>"$testing
 check_case 'a Commands table with no rows fails' 3 'Commands table with no rows'
 reset_fixture
 printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' '| Extra | `true` | Scratch. |' >>"$testing"
-check_case 'a fourth Commands table fails' 3 'tables, not the 3 this checker pairs'
+check_case 'a fifth Commands table fails' 3 'tables, not the 4 this checker pairs'
 reset_fixture
 sed -i 's@^| Vet | .*@| Vet | run go vet over the tree | Same. |@' "$testing"
 check_case 'a Command cell with no command fails' 3 'the Command cell holds no backtick-quoted command'
@@ -441,13 +454,13 @@ check_case 'renaming the step a boundary names fails' 1 "table boundary list nam
 reset_fixture
 sed -i 's@^        run: bash scripts/ci/check-mode-enforcement.sh$@        if: ${{ github.event_name == null }}\n        run: bash scripts/ci/check-mode-enforcement.sh@' "$wf_go"
 check_case 'a never-firing if on a paired go-checks step fails' 1 'carries if: ${{ github.event_name == null }}'
-also_expect 'the condition names the step it switches off' "go-checks.yml step 'File-mode enforcement probe (a run that bypasses modes fails here)'"
+also_expect 'the condition names the step it switches off' "go-checks.yml job go-suite step 'File-mode enforcement probe (a run that bypasses modes fails here)'"
 also_expect 'the condition says no entry covers it' "no entry in the checker's conditional-step list covers it"
 
 reset_fixture
 sed -i 's@^        run: bash scripts/ci/check-mode-enforcement.sh$@        continue-on-error: true\n        run: bash scripts/ci/check-mode-enforcement.sh@' "$wf_docs"
 check_case 'continue-on-error on a paired docs-checks step fails' 1 'carries continue-on-error: true'
-also_expect 'the non-blocking step is named' "docs-checks.yml step 'File-mode enforcement probe (a run that bypasses modes fails here)'"
+also_expect 'the non-blocking step is named' "docs-checks.yml job design-docs step 'File-mode enforcement probe (a run that bypasses modes fails here)'"
 
 reset_fixture
 sed -i 's@^        run: go vet ./...$@        env:\n          GOFLAGS: -tags=skip\n        run: go vet ./...@' "$wf_go"
@@ -468,23 +481,23 @@ check_case 'timeout-minutes on a paired step still passes' 0 'workflow steps agr
 
 # The conditional-step list is load-bearing in both directions, like the exemption list.
 reset_fixture
-sed -i 's@^        run: bash scripts/ci/check-mode-enforcement.sh$@        if: ${{ github.event_name == null }}\n        run: bash scripts/ci/check-mode-enforcement.sh@' "$wf_go"
-set_conditional '{".github/workflows/go-checks.yml": {"File-mode enforcement probe (a run that bypasses modes fails here)": ["if"]}}'
+sed -i '/^  go-suite:$/,$ s@^        run: bash scripts/ci/check-mode-enforcement.sh$@        if: ${{ github.event_name == null }}\n        run: bash scripts/ci/check-mode-enforcement.sh@' "$wf_go"
+set_conditional '{".github/workflows/go-checks.yml job go-suite": {"File-mode enforcement probe (a run that bypasses modes fails here)": ["if"]}}'
 check_case 'a declared conditional step passes and is counted' 0 '1 conditional step'
 reset_fixture
-set_conditional '{".github/workflows/go-checks.yml": {"File-mode enforcement probe (a run that bypasses modes fails here)": ["if"]}}'
-check_case 'a conditional entry for an attribute the step lacks fails' 1 'declares if:, which .github/workflows/go-checks.yml step '"'"'File-mode enforcement probe (a run that bypasses modes fails here)'"'"' does not carry'
+set_conditional '{".github/workflows/go-checks.yml job go-suite": {"File-mode enforcement probe (a run that bypasses modes fails here)": ["if"]}}'
+check_case 'a conditional entry for an attribute the step lacks fails' 1 'declares if:, which .github/workflows/go-checks.yml job go-suite step '"'"'File-mode enforcement probe (a run that bypasses modes fails here)'"'"' does not carry'
 reset_fixture
-set_conditional '{".github/workflows/go-checks.yml": {"No such step": ["if"]}}'
+set_conditional '{".github/workflows/go-checks.yml job go-suite": {"No such step": ["if"]}}'
 check_case 'a conditional entry naming no step fails' 1 "entry 'No such step' names 0 paired steps"
 reset_fixture
-set_conditional '{".github/workflows/go-checks.yml": {"Check out the PR head commit (not the synthetic merge ref)": ["if"]}}'
+set_conditional '{".github/workflows/go-checks.yml job go-suite": {"Check out the PR head commit (not the synthetic merge ref)": ["if"]}}'
 check_case 'a conditional entry naming an exempt step fails' 1 "entry 'Check out the PR head commit (not the synthetic merge ref)' names 0 paired steps"
 
 # --- #353 M1: a documented step switched off from the job mapping ---------------------
 reset_fixture
-sed -i 's@^  go:$@  go:\n    if: ${{ github.event_name == null }}@' "$wf_go"
-check_case 'a never-firing if on the go job fails' 1 "go-checks.yml job 'go' carries if: \${{ github.event_name == null }}"
+sed -i 's@^  go-suite:$@  go-suite:\n    if: ${{ github.event_name == null }}@' "$wf_go"
+check_case 'a never-firing if on the go job fails' 1 "go-checks.yml job 'go-suite' carries if: \${{ github.event_name == null }}"
 also_expect 'the job condition says what it decides' 'which decides whether the steps beneath it run or whether their failure blocks'
 also_expect 'the job condition names the documents it disagrees with' 'while docs/process/testing.md documents them as steps that run'
 
@@ -496,12 +509,12 @@ check_case 'continue-on-error on the design-docs job fails' 1 "docs-checks.yml j
 # declaration pins the value, and widening it is red.
 reset_fixture
 sed -i 's@^      GOFLAGS: -mod=readonly$@      GOFLAGS: -mod=readonly -tags=skip@' "$wf_go"
-check_case 'a widened job environment value fails' 1 "declared job environment entry 'GOFLAGS' of .github/workflows/go-checks.yml job 'go' declares '-mod=readonly'"
+check_case 'a widened job environment value fails' 1 "declared job environment entry 'GOFLAGS' of .github/workflows/go-checks.yml job 'go-suite' declares '-mod=readonly'"
 also_expect 'the widened value says what the job now sets' "but the job sets '-mod=readonly -tags=skip'"
 
 reset_fixture
 sed -i 's@^      GOTOOLCHAIN: local$@      GOTOOLCHAIN: local\n      GOPROXY: off@' "$wf_go"
-check_case 'an undeclared job environment variable fails' 1 "job 'go' sets env GOPROXY: off"
+check_case 'an undeclared job environment variable fails' 1 "job 'go-suite' sets env GOPROXY: off"
 also_expect 'the undeclared variable says the list did not cover it' "no entry in the checker's declared job environment list covers it"
 
 # A variable line the reader cannot read is an error, not an absent variable: absent is
@@ -510,7 +523,7 @@ also_expect 'the undeclared variable says the list did not cover it' "no entry i
 # all three green, the quoted name overriding the very GOFLAGS value the list pins.
 reset_fixture
 sed -i 's@^      GOFLAGS: -mod=readonly$@      GOFLAGS: -mod=readonly\n      "GOFLAGS": -mod=mod@' "$wf_go"
-check_case 'a quoted variable name in the declared job env fails' 3 "go-checks.yml job 'go' holds a line under env: that this checker cannot read as a variable"
+check_case 'a quoted variable name in the declared job env fails' 3 "go-checks.yml job 'go-suite' holds a line under env: that this checker cannot read as a variable"
 also_expect 'the unreadable variable says why it is not skipped' 'so it cannot compare it with the list that says which variables the scope may set'
 also_expect 'the unreadable variable quotes the line' '"GOFLAGS": -mod=mod'
 
@@ -535,9 +548,9 @@ check_case 'a workflow-level env in docs-checks fails' 1 '.github/workflows/docs
 # --- #353 M2: every key of the two mappings is accounted for, not just three ----------
 reset_fixture
 sed -i 's@^    timeout-minutes: 45$@    timeout-minutes: 45\n    defaults:\n      run:\n        working-directory: .@' "$wf_go"
-check_case 'an unrecognised job key fails' 3 "job 'go' carries defaults:, which this checker does not recognise at that scope"
+check_case 'an unrecognised job key fails' 3 "job 'go-suite' carries defaults:, which this checker does not recognise at that scope"
 also_expect 'the unrecognised job key says it was not skipped' 'so it is not skipped'
-also_expect 'the unrecognised job key names both lists' 'neither permitted (runs-on, timeout-minutes, steps) nor load-bearing (if, continue-on-error, env)'
+also_expect 'the unrecognised job key names both lists' 'neither permitted (runs-on, timeout-minutes, steps) nor load-bearing (if, needs, continue-on-error, env)'
 
 reset_fixture
 sed -i 's@^    timeout-minutes: 10$@    timeout-minutes: 10\n    uses: ./.github/workflows/elsewhere.yml@' "$wf_docs"
@@ -583,14 +596,14 @@ check_case 'timeout-minutes on an exempt step still passes' 0 'workflow steps ag
 # downloaded, still checksummed and still extracted, and two appended lines then replace
 # the binary the checksum covered.
 reset_fixture
-sed -i 's@GITHUB_PATH"$@GITHUB_PATH"\n          echo "#!/bin/sh" > "$RUNNER_TEMP/go/bin/go"\n          echo "exit 0" >> "$RUNNER_TEMP/go/bin/go"@' "$wf_go"
+sed -i 's@go/bin" >> "$GITHUB_PATH"$@&\n          echo "#!/bin/sh" > "$RUNNER_TEMP/go/bin/go"\n          echo "exit 0" >> "$RUNNER_TEMP/go/bin/go"@' "$wf_go"
 check_case 'a shim written over the extracted toolchain fails' 1 "exempt step 'Install pinned Go toolchain (verify SHA-256, then extract)' writes line 9 of run:"
 also_expect 'the shim finding names the line that replaces the extracted binary' 'go/bin/go"'
 also_expect 'the shim finding names the second appended line too' 'writes line 10 of run:'
 
 # A, the route the header recorded before this change and left undecided.
 reset_fixture
-sed -i 's@GITHUB_PATH"$@GITHUB_PATH"\n          echo "GOFLAGS=-mod=mod" >> "$GITHUB_ENV"@' "$wf_go"
+sed -i 's@go/bin" >> "$GITHUB_PATH"$@&\n          echo "GOFLAGS=-mod=mod" >> "$GITHUB_ENV"@' "$wf_go"
 check_case 'a GITHUB_ENV write appended to the exempt install step fails' 1 "exempt step 'Install pinned Go toolchain (verify SHA-256, then extract)' writes line 9 of run:"
 also_expect 'the GITHUB_ENV finding names the appended write' 'GOFLAGS=-mod=mod'
 
@@ -607,19 +620,19 @@ while lines[end].startswith("          "):
     end += 1
 path.write_text("\n".join(lines[:start] + ["        run: true"] + lines[end:]))
 PY
-check_case 'replacing the exempt install run: with a no-op fails' 1 "declared exempt content entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml declares line 1 of run:"
+check_case 'replacing the exempt install run: with a no-op fails' 1 "declared exempt content entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares line 1 of run:"
 also_expect 'the no-op finding names a line the step no longer writes' 'which the step does not write'
 
 # B, in both files. docs-checks.yml is the file #146's second criterion governs, and its
 # step name asserts what this mutation defeats.
 reset_fixture
 sed -i 's@^          ref: .*$@          ref: main@' "$wf_docs"
-check_case 'a changed checkout ref in docs-checks.yml fails' 1 "declared exempt content entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/docs-checks.yml declares with ref:"
+check_case 'a changed checkout ref in docs-checks.yml fails' 1 "declared exempt content entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/docs-checks.yml job design-docs declares with ref:"
 also_expect 'the changed ref finding names what the step sets instead' "but the step sets 'main'"
 
 reset_fixture
 sed -i 's@^          ref: .*$@          ref: main@' "$wf_go"
-check_case 'a changed checkout ref in go-checks.yml fails' 1 "declared exempt content entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml declares with ref:"
+check_case 'a changed checkout ref in go-checks.yml fails' 1 "declared exempt content entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares with ref:"
 
 # The rest of what a declared key covers: the action a step runs, the version comment
 # pinned beside it, a with: key added, and a with: key removed.
@@ -679,16 +692,16 @@ check_case 'an unreadable name under an exempt env: is an error' 3 "step 'Instal
 
 # The entry side of the declared exempt content list, which no workflow file can express.
 reset_fixture
-set_declared_content '{".github/workflows/docs-checks.yml": {"Check out the PR head commit (not the synthetic merge ref)": {"run": "true"}}}'
+set_declared_content '{".github/workflows/docs-checks.yml job design-docs": {"Check out the PR head commit (not the synthetic merge ref)": {"run": "true"}}}'
 check_case 'an entry declaring a key the step does not carry fails' 1 "declares run:, which the step does not carry"
 reset_fixture
-set_declared_content '{".github/workflows/docs-checks.yml": {"Check out the PR head commit (not the synthetic merge ref)": {"shell": "bash"}}}'
-check_case 'an entry declaring a key outside the exempt declared list fails' 3 'the declared exempt content list declares shell: on .github/workflows/docs-checks.yml exempt step'
+set_declared_content '{".github/workflows/docs-checks.yml job design-docs": {"Check out the PR head commit (not the synthetic merge ref)": {"shell": "bash"}}}'
+check_case 'an entry declaring a key outside the exempt declared list fails' 3 'the declared exempt content list declares shell: on .github/workflows/docs-checks.yml job design-docs exempt step'
 reset_fixture
-set_declared_content '{".github/workflows/docs-checks.yml": {"Rationale-index pointers resolve": {"run": "true"}}}'
-check_case 'an entry naming a step that is not exempt fails' 3 "the declared exempt content list names .github/workflows/docs-checks.yml step 'Rationale-index pointers resolve', which is not on the exemption list"
+set_declared_content '{".github/workflows/docs-checks.yml job design-docs": {"Rationale-index pointers resolve": {"run": "true"}}}'
+check_case 'an entry naming a step that is not exempt fails' 3 "the declared exempt content list names .github/workflows/docs-checks.yml job design-docs step 'Rationale-index pointers resolve', which is not on the exemption list"
 reset_fixture
-set_declared_content '{".github/workflows/go-checks.yml": {"Restore Go module cache (keyed by go.sum)": {"env": ["GO_ARCHIVE"]}}}'
+set_declared_content '{".github/workflows/go-checks.yml job go-suite": {"Restore Go module cache (keyed by go.sum)": {"env": ["GO_ARCHIVE"]}}}'
 check_case 'an entry naming env variables on a step with no env: block fails' 1 "declares env:, which the step does not carry"
 reset_fixture
 set_declared_content '{".github/workflows/absent.yml": {}}'
@@ -704,17 +717,17 @@ set_list EXEMPT_DECLARED '["uses", "run", "env"]'
 check_case 'dropping with from the exempt declared list fails' 3 "exempt step 'Check out the PR head commit (not the synthetic merge ref)' carries with:"
 reset_fixture
 set_list EXEMPT_DECLARED '["uses", "with", "env"]'
-check_case 'dropping run from the exempt declared list fails' 3 'the declared exempt content list declares run: on .github/workflows/go-checks.yml exempt step'
+check_case 'dropping run from the exempt declared list fails' 3 'the declared exempt content list declares run: on .github/workflows/go-checks.yml job go-suite exempt step'
 
 # --- #353: the declared job environment list is load-bearing in both directions -------
 reset_fixture
 sed -i '/^      GOTOOLCHAIN: local$/d' "$wf_go"
-check_case 'a declared variable the job no longer sets fails' 1 "declared job environment entry 'GOTOOLCHAIN' names a variable .github/workflows/go-checks.yml job 'go' does not set"
+check_case 'a declared variable the job no longer sets fails' 1 "declared job environment entry 'GOTOOLCHAIN' names a variable .github/workflows/go-checks.yml job 'go-suite' does not set"
 reset_fixture
 sed -i '/^    env:$/,+2d' "$wf_go"
-check_case 'a declared job that drops its env block fails' 1 "declared job environment entry 'GOFLAGS' names .github/workflows/go-checks.yml job 'go', which sets no env: block"
+check_case 'a declared job that drops its env block fails' 1 "declared job environment entry 'GOFLAGS' names .github/workflows/go-checks.yml job 'go-suite', which sets no env: block"
 reset_fixture
-set_declared_env '{".github/workflows/go-checks.yml": {"absent": {"GOTOOLCHAIN": "local"}}}'
+set_declared_env '{".github/workflows/go-checks.yml job absent": {"GOTOOLCHAIN": "local"}}'
 check_case 'a declared environment entry naming an unpaired job fails' 3 'the declared job environment list names .github/workflows/go-checks.yml job absent, which this checker does not pair'
 
 # --- #353 F4: the scope key lists name live keys, so they rot in both directions ------
@@ -725,8 +738,8 @@ reset_fixture
 set_list JOB_PERMITTED '["timeout-minutes", "steps"]'
 check_case 'dropping runs-on from the job permitted list fails' 3 "job 'design-docs' carries runs-on:, which this checker does not recognise at that scope"
 reset_fixture
-set_list JOB_LOAD_BEARING '["if", "continue-on-error"]'
-check_case 'dropping env from the job load-bearing list fails' 3 "job 'go' carries env:, which this checker does not recognise at that scope"
+set_list JOB_LOAD_BEARING '["if", "needs", "continue-on-error"]'
+check_case 'dropping env from the job load-bearing list fails' 3 "job 'go-suite' carries env:, which this checker does not recognise at that scope"
 reset_fixture
 set_list WORKFLOW_PERMITTED '["name", "on", "permissions"]'
 check_case 'dropping jobs from the workflow permitted list fails' 3 'workflow scope carries jobs:, which this checker does not recognise at that scope'
@@ -932,7 +945,7 @@ check_case 'a brace inside a flow scalar does not close the mapping' 3 'has a ti
 # The same shape in the other job and the other file, because the reader is the same one.
 reset_fixture
 printf '%s\n' '        timeout-minutes: "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go step 'Q12 launcher local proof (real Docker and HerdR, stand-in harness)'"
+check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Q12 launcher local proof (real Docker and HerdR, stand-in harness)'"
 
 # The cost of refusing rather than reading the value through, pinned rather than left to
 # prose: a continued value with no step written after it hides nothing, and this checker
@@ -1009,7 +1022,7 @@ check_case 'a tagged integer folded to 10 by a trailing backslash is refused' 3 
 
 reset_fixture
 printf '%s\n' '        timeout-minutes: !!str "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go step 'Q12 launcher local proof (real Docker and HerdR, stand-in harness)'"
+check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Q12 launcher local proof (real Docker and HerdR, stand-in harness)'"
 
 # Two shapes the flow-depth bookkeeping is the only thing that catches. Without the depth
 # on a closer, a nested flow collection is called closed at its inner ]; without the depth
@@ -1125,25 +1138,25 @@ check_case 'a value that is only a tag closes, with nothing behind it' 0 'workfl
 # to show that the construction is agreed with before a value is continued on it.
 reset_fixture
 sed -i 's@^        run: go vet ./...$@&\n        "if": false@' "$wf_go"
-check_case 'a quoted if: on a paired step is refused, not skipped' 3 "job go step 'go vet' holds a line this reader does not read"
+check_case 'a quoted if: on a paired step is refused, not skipped' 3 "job go-suite step 'go vet' holds a line this reader does not read"
 also_expect 'the refusal quotes the line it could not read' "'        \"if\": false'"
 
 reset_fixture
 sed -i 's@^        run: go vet ./...$@&\n        ? if\n        : false@' "$wf_go"
-check_case 'a complex key on a paired step is refused, not skipped' 3 "job go step 'go vet' holds a line this reader does not read"
+check_case 'a complex key on a paired step is refused, not skipped' 3 "job go-suite step 'go vet' holds a line this reader does not read"
 
 # A plain run: continued on a deeper line folds into the command, so a loader runs
 # go test ./... -run XNONE, a test run that matches nothing, beside a documented row that
 # still reads go test ./....
 reset_fixture
 sed -i 's@^        run: go test -count=1 -race -v ./...$@&\n          -run XNONE@' "$wf_go"
-check_case 'a plain run: continued on a deeper line is refused' 3 "job go step 'go test (race, uncached)' holds a line this reader does not read, so it cannot say what a YAML loader makes of it: '          -run XNONE'"
+check_case 'a plain run: continued on a deeper line is refused' 3 "job go-suite step 'go test (race, uncached)' holds a line this reader does not read, so it cannot say what a YAML loader makes of it: '          -run XNONE'"
 
 # Two shapes the reader used to meet with a KeyError traceback, exit 1, because the run:
 # branch never makes a sub-map for a sub-key line to land in. Each names the step now.
 reset_fixture
 sed -i 's@^        run: go test -count=1 -race -v ./...$@&\n          -run: XNONE@' "$wf_go"
-check_case 'a run: continuation spelled like a key is refused by name' 3 "job go step 'go test (race, uncached)' holds a line this reader does not read, so it cannot say what a YAML loader makes of it: '          -run: XNONE'"
+check_case 'a run: continuation spelled like a key is refused by name' 3 "job go-suite step 'go test (race, uncached)' holds a line this reader does not read, so it cannot say what a YAML loader makes of it: '          -run: XNONE'"
 reset_fixture
 printf '%s\n' '      - name: Undocumented new step' '        run:' '          a: b' >>"$wf_docs"
 check_case 'an empty run: with a sub-map under it is refused by name' 3 "job design-docs step 'Undocumented new step' holds a line this reader does not read, so it cannot say what a YAML loader makes of it: '          a: b'"
@@ -1322,62 +1335,158 @@ reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)'
 sorted_case 'moving the toolchain install changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml declares position 3, but the step runs at position 24"
+check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 23"
 also_expect 'the move says what an exempt step loses by moving' 'changes which documented steps it runs before'
 
 reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the go checkout changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml declares position 1, but the step runs at position 24"
+check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 23"
 
 reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
 move_step_to_end "$wf_docs" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the docs checkout changes no line of the file' "$fixture_dir/docs-before.yml" "$wf_docs"
-check_case 'moving the docs checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/docs-checks.yml declares position 1, but the step runs at position 15"
+check_case 'moving the docs checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/docs-checks.yml job design-docs declares position 1, but the step runs at position 15"
 
 # Two exempt steps swapped with each other: the paired steps do not move at all, so this
 # is red only because the list pins the order of the exempt steps among themselves too.
 reset_fixture
 swap_steps "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)' 'Restore Go module cache (keyed by go.sum)'
-check_case 'swapping the toolchain install and the module cache fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml declares position 3, but the step runs at position 4"
-also_expect 'the swap names the step that moved the other way' "declared exempt position entry 'Restore Go module cache (keyed by go.sum)' of .github/workflows/go-checks.yml declares position 4, but the step runs at position 3"
+check_case 'swapping the toolchain install and the module cache fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 4"
+also_expect 'the swap names the step that moved the other way' "declared exempt position entry 'Restore Go module cache (keyed by go.sum)' of .github/workflows/go-checks.yml job go-suite declares position 4, but the step runs at position 3"
 
 # A paired step swapped with the exempt step beside it. The paired steps' own order is
 # unchanged, so the pairing sees nothing; what moved is the install, which now runs after
 # the probe rather than before it.
 reset_fixture
 swap_steps "$wf_go" 'File-mode enforcement probe (a run that bypasses modes fails here)' 'Install pinned Go toolchain (verify SHA-256, then extract)'
-check_case 'swapping a paired step with the exempt step beside it fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml declares position 3, but the step runs at position 2"
+check_case 'swapping a paired step with the exempt step beside it fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 2"
 also_reject 'that swap leaves the paired steps in the order the tables document' 'but the row it pairs with'
 
-# The list rots in both directions. Each of its four entries names a live exempt step, so
+# The list rots in both directions. Each of its seven entries names a live exempt step, so
 # deleting any one of them is red with nothing else changed.
 reset_fixture
 drop_position 1
-check_case 'dropping the docs checkout position entry fails' 1 ".github/workflows/docs-checks.yml exempt step 'Check out the PR head commit (not the synthetic merge ref)' runs at position 1 of its job, and no entry in the checker's declared exempt position list covers it"
+check_case 'dropping the docs checkout position entry fails' 1 ".github/workflows/docs-checks.yml job design-docs exempt step 'Check out the PR head commit (not the synthetic merge ref)' runs at position 1 of its job, and no entry in the checker's declared exempt position list covers it"
 reset_fixture
 drop_position 2
-check_case 'dropping the go checkout position entry fails' 1 ".github/workflows/go-checks.yml exempt step 'Check out the PR head commit (not the synthetic merge ref)' runs at position 1 of its job, and no entry in the checker's declared exempt position list covers it"
+check_case 'dropping the go checkout position entry fails' 1 ".github/workflows/go-checks.yml job go-suite exempt step 'Check out the PR head commit (not the synthetic merge ref)' runs at position 1 of its job, and no entry in the checker's declared exempt position list covers it"
 reset_fixture
 drop_position 3
-check_case 'dropping the toolchain install position entry fails' 1 ".github/workflows/go-checks.yml exempt step 'Install pinned Go toolchain (verify SHA-256, then extract)' runs at position 3 of its job, and no entry in the checker's declared exempt position list covers it"
+check_case 'dropping the toolchain install position entry fails' 1 ".github/workflows/go-checks.yml job go-suite exempt step 'Install pinned Go toolchain (verify SHA-256, then extract)' runs at position 3 of its job, and no entry in the checker's declared exempt position list covers it"
 reset_fixture
 drop_position 4
-check_case 'dropping the module cache position entry fails' 1 ".github/workflows/go-checks.yml exempt step 'Restore Go module cache (keyed by go.sum)' runs at position 4 of its job, and no entry in the checker's declared exempt position list covers it"
+check_case 'dropping the module cache position entry fails' 1 ".github/workflows/go-checks.yml job go-suite exempt step 'Restore Go module cache (keyed by go.sum)' runs at position 4 of its job, and no entry in the checker's declared exempt position list covers it"
 
-# The entry side: an entry that names no exempt step of its file, one that names a step
+for entry in 5:'Check out the PR' 6:'Install pinned Go' 7:'Restore Go module'; do
+  reset_fixture
+  drop_position "${entry%%:*}"
+  check_case "dropping q13-probe position entry $entry fails" 1 "job q13-probe exempt step"
+  also_expect "that finding names the step $entry" "${entry#*:}"
+done
+
+# The entry side: an entry that names no exempt step of its job, one that names a step
 # which is not exempt, and one that names a file this checker does not pair.
 reset_fixture
 sed -i '/^      - name: Restore Go module cache (keyed by go.sum)$/,+4d' "$wf_go"
 check_case 'a position entry naming a deleted step fails' 1 "declared exempt position entry 'Restore Go module cache (keyed by go.sum)' names no exempt step of .github/workflows/go-checks.yml"
 reset_fixture
-set_declared_position '{".github/workflows/docs-checks.yml": {"Check out the PR head commit (not the synthetic merge ref)": 1}, ".github/workflows/go-checks.yml": {"Check out the PR head commit (not the synthetic merge ref)": 1, "Install pinned Go toolchain (verify SHA-256, then extract)": 3, "Restore Go module cache (keyed by go.sum)": 4, "go build": 10}}'
-check_case 'a position entry naming a step that is not exempt fails' 3 "the declared exempt position list names .github/workflows/go-checks.yml step 'go build', which is not on the exemption list"
+set_declared_position '{".github/workflows/docs-checks.yml job design-docs": {"Check out the PR head commit (not the synthetic merge ref)": 1}, ".github/workflows/go-checks.yml job go-suite": {"Check out the PR head commit (not the synthetic merge ref)": 1, "Install pinned Go toolchain (verify SHA-256, then extract)": 3, "Restore Go module cache (keyed by go.sum)": 4, "go build": 10}}'
+check_case 'a position entry naming a step that is not exempt fails' 3 "the declared exempt position list names .github/workflows/go-checks.yml job go-suite step 'go build', which is not on the exemption list"
 reset_fixture
 set_declared_position '{".github/workflows/absent.yml": {}}'
 check_case 'a position entry naming a file this checker does not pair fails' 3 'the declared exempt position list names .github/workflows/absent.yml, which this checker does not pair'
+
+# --- #494: every job is accounted for, and the last job is compared whole -------------
+# in_job JOB SED-SCRIPT: apply SED-SCRIPT to the lines of go-checks.yml's job JOB only.
+in_job() { sed -i "/^  $1:\$/,/^  [a-z]/ { $2
+}" "$wf_go"; }
+
+for file in go-checks docs-checks; do
+  reset_fixture
+  printf '%s\n' '  extra:' '    runs-on: ubuntu-latest' '    steps:' '      - run: true' >>"$fixture_dir/.github/workflows/$file.yml"
+  check_case "a job of $file.yml that nothing pairs fails" 1 ".github/workflows/$file.yml job extra is neither paired with a table of docs/process/testing.md nor the last job"
+done
+# The name of a job that go-checks.yml may hold is not a pass for docs-checks.yml: a second
+# job named go would report under the required check's name.
+for job in go q13-probe; do
+  reset_fixture
+  printf '%s\n' "  $job:" '    runs-on: ubuntu-latest' >>"$wf_docs"
+  check_case "a job named $job in docs-checks.yml fails" 1 "docs-checks.yml job $job is neither paired"
+done
+reset_fixture
+printf '%s\n' '  "extra":' '    runs-on: ubuntu-latest' >>"$wf_docs"
+check_case 'a job name the reader cannot read is an error' 3 "docs-checks.yml jobs holds a line this checker cannot read as a key of that mapping: '  \"extra\":'"
+reset_fixture
+sed -i 's@^jobs:$@jobs: # all of them@' "$wf_docs"
+check_case 'a jobs: line with text after it is an error' 3 'docs-checks.yml has no jobs: block written on a line of its own'
+reset_fixture
+sed -i '/^  go:$/,/^  q13-probe:$/ { /^  q13-probe:$/! d }' "$wf_go"
+check_case 'a deleted last job fails' 3 'go-checks.yml has no job named go'
+
+# last_case NAME LINE SED-SCRIPT: edit the job go, and require a finding that names line LINE of it.
+last_case() {
+  reset_fixture
+  in_job go "$3"
+  check_case "$1" 1 ".github/workflows/go-checks.yml job go line $2 is "
+}
+last_case 'the last job without its if: fails' 1 '/^    if:/d'
+last_case 'the last job with another if: fails' 1 's/always()/!cancelled()/'
+last_case 'the last job needing one job fewer fails' 2 's/, q13-probe\]/]/'
+last_case 'continue-on-error on the last job fails' 3 's/^    runs-on:.*/    continue-on-error: true\n&/'
+last_case 'continue-on-error on the step of the last job fails' 9 's/^        run:.*/        continue-on-error: true\n&/'
+last_case 'a last job that reads fixed text instead of the results fails' 8 's/RESULTS: .*/RESULTS: success success/'
+last_case 'a last job with another command fails' 9 's/^        run:.*/        run: test -n "$RESULTS"/'
+last_case 'a second step in the last job fails' 10 's/^        run:.*/&\n      - name: More\n        run: true/'
+last_case 'a last job that stops at its env: fails' 9 '/^        run:/d'
+# Every line of it is compared, so a change to any one is red, whatever the change is.
+for line in 1 2 3 4 5 6 7 8 9; do
+  last_case "text added to line $line of the last job fails" "$line" "$((line + $(grep -n '^  go:$' "$REPO/.github/workflows/go-checks.yml" | cut -d: -f1)))s/\$/ # x/"
+done
+reset_fixture
+in_job go 's/^    steps:$/# a comment\n\n&/'
+check_case 'a comment and a blank line in the last job change nothing' 0 'job go waits for the other 2 and is the one declared'
+
+for job in go-suite q13-probe; do
+  for key in 'if: ${{ success() }}' 'needs: go' 'continue-on-error: true'; do
+    reset_fixture
+    in_job "$job" "s/^    timeout-minutes: 45\$/&\\n    $key/"
+    check_case "${key%%:*}: on $job fails" 1 "go-checks.yml job '$job' carries $key, which decides whether the steps beneath it run"
+  done
+done
+reset_fixture
+sed -i '/^  design-docs:$/a \    needs: other' "$wf_docs"
+check_case 'needs: on design-docs fails' 1 "docs-checks.yml job 'design-docs' carries needs: other"
+reset_fixture
+in_job q13-probe 's/GOFLAGS: .*/GOFLAGS: -mod=mod/'
+check_case "a changed variable of q13-probe's environment fails" 1 "go-checks.yml job 'q13-probe' declares '-mod=readonly', but the job sets '-mod=mod'"
+reset_fixture
+in_job q13-probe 's@--into "$RUNNER_TEMP/gotc"@--into /tmp/gotc@'
+check_case "q13-probe's toolchain install changed fails" 1 "of .github/workflows/go-checks.yml job q13-probe declares run:"
+
+probe='      - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)'
+reset_fixture
+sed -i "/^$probe\$/,+1d" "$wf_go"
+check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 3) has no step in .github/workflows/go-checks.yml job q13-probe"
+printf '%s\n' "$probe" '        run: bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
+check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 21) has no row"
+also_expect 'the move names the row it left behind' "row 'Q13 probe proof' in the Q13 probe job table"
+
+# The last job's command, taken from the workflow and run on each pair of results GitHub
+# can report: it exits 0 only when both are success.
+reset_fixture
+gate="$(sed -n '/^  go:$/,/^  q13-probe:$/ s/^        run: //p' "$wf_go")"
+green=''
+for a in success failure cancelled skipped; do
+  for b in success failure cancelled skipped; do
+    if RESULTS="$a $b" bash -e -c "$gate"; then green+="[$a $b]"; fi
+  done
+done
+echo "green: $green" >"$fixture_dir/output"
+also_expect 'the last job is green only when every other job succeeded' 'green: [success success]'
+also_reject 'and on no other of the 16 pairs of results' ']['
 
 reset_fixture
 echo "test-check-ci-agreement: $passed cases passed, $failed failed"
