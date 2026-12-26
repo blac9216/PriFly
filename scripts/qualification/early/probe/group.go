@@ -14,6 +14,24 @@ import (
 
 const maxGroup = 16
 
+// predecessors records what the group path assumes about earlier commands, for each P13 kind, so that the product can
+// be compared with it (ADR-0033, "What pending members may do"). Published says whether the record that a command
+// moves must be published at its current revision. If not, an earlier member of the same group may have written that
+// revision, and it counts for ordering, revisions and conflicts only. Limits:
+//   - No kind here reads a gate, permit, certificate or owner release. The product must have those published.
+//   - The probe never has more than two unfinished Worker Attempts.
+//   - A pending termination frees its slot at once, so in the burst one group may admit an attempt on a slot that the
+//     same group freed. If PriFly waits for that termination to be published, the product may group less.
+var predecessors = map[string]struct {
+	Published bool
+	Rule      string
+}{
+	"package-revision":      {false, "revises its annotation's current revision, which may be pending"},
+	"attempt-result":        {true, "advances only a published attempt state; the count of unfinished attempts includes pending ones"},
+	"finding-review":        {false, "holds the first untriaged Finding, passing over any that a pending member has held"},
+	"target-reconciliation": {false, "revises the first validated target, passing over any that a pending member has revised"},
+}
+
 // group RUN FIRST N[,N...]: commit commands N in that order (0, alone: a renewal), each in its own transaction,
 // from the runner's sequence FIRST. A command that does not commit takes no sequence and is no member: its
 // entry says why, and the rest still commit. If none commits, the step fails. An unclear commit stops the run.
@@ -34,8 +52,7 @@ func group(st *runState, a []string) (map[string]any, error) {
 	for _, n := range ns {
 		out, m, err := apply(st, seq, n, st.FixtureSeq+st.Published.Seq)
 		if errors.Is(err, errUnclear) {
-			st.Stopped = err.Error()
-			return nil, errors.Join(err, st.save())
+			return nil, st.stop(err)
 		} else if err != nil {
 			commands = append(commands, map[string]any{"n": n, "error": err.Error()})
 			continue
@@ -75,7 +92,9 @@ func verify(st *runState, a []string) (map[string]any, error) {
 	for i, m := range st.Members {
 		results[i] = m.Result
 	}
-	if err := im.verify(o, st, txid, first, results); err != nil {
+	if err := im.verify(o, st, txid, first, results); errors.Is(err, errWholeDatabase) {
+		return nil, st.stop(err)
+	} else if err != nil {
 		return nil, err
 	}
 	db, err := openImage(im.path)
@@ -115,4 +134,10 @@ func publish(st *runState, a []string) (map[string]any, error) {
 	}
 	st.Published, st.Proven, st.Members = st.Proven, nil, nil
 	return map[string]any{"casSeq": got.Sequence - st.FixtureSeq, "casTxid": got.Position.TXID, "casImage": got.Receipt.Image}, st.save()
+}
+
+// stop records why no later step of the run may start (loadState refuses them), and returns err.
+func (st *runState) stop(err error) error {
+	st.Stopped = err.Error()
+	return errors.Join(err, st.save())
 }

@@ -11,6 +11,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -332,6 +334,98 @@ func TestGroupStartsEachAttemptOnItsOwnWorkItem(t *testing.T) {
 			t.Errorf("commands 1 and %d: %v %v, on %d Work Items", n, out, err, got)
 		}
 		db.Close()
+	}
+}
+
+// The members, their sequences and the receipt follow the order given. A later commit whose result is unclear fails
+// the step and stops the run, though the members before it have committed.
+func TestGroupFollowsTheGivenOrderAndStopsAfterEarlierMembers(t *testing.T) {
+	defer func() { commitTx = (*sql.Tx).Commit }()
+	for _, unclear := range []bool{false, true} {
+		st := fixtureRun(t)
+		st.Published = &position{}
+		_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
+		sums := map[int64]string{}
+		for n, kind := range map[int64]string{1: "package-revision", 2: "finding-review", 3: "target-reconciliation"} {
+			sums[n] = stagePayload(st, n, kind, 16384)
+		}
+		commits := 0
+		commitTx = func(tx *sql.Tx) error {
+			if commits++; unclear && commits == 3 {
+				return errors.Join(errors.New("I/O"), tx.Commit())
+			}
+			return tx.Commit()
+		}
+		out, err := group(st, []string{"1", "3,1,2"})
+		if unclear {
+			if !errors.Is(err, errUnclear) || out != nil || len(st.Members) != 2 {
+				t.Errorf("an unclear third commit: %v %v, %d members", out, err, len(st.Members))
+			}
+			refusesLaterSteps(t, st, errUnclear)
+			continue
+		}
+		if err != nil || len(st.Members) != 3 {
+			t.Fatalf("group: %v %v, %d members", out, err, len(st.Members))
+		}
+		r, err := receipt(st, &position{Seq: 3}, st.Members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+		defer db.Close()
+		for i, n := range []int64{3, 1, 2} {
+			seq := st.FixtureSeq + int64(i) + 1
+			sum, _ := payloadAt(db, seq)
+			result, _ := resultAt(db, seq)
+			c, m := out["commands"].([]any)[i].(map[string]any), r["members"].([]any)[i].(map[string]any)
+			if sum != sums[n] || c["n"] != n || c["seq"] != int64(i+1) || result == "" || m["result_sha256"] != result {
+				t.Errorf("place %d: %v, receipt %v, want command %d with result %s", i+1, c, m, n, result)
+			}
+		}
+	}
+}
+
+// Each kind in publication.json has one recorded rule, and the group path follows it. Here no record counts as
+// published, and two Worker Attempts are unfinished: a kind that needs a published record must find none to move, and
+// any other must commit twice, the second time on what the first left.
+func TestPredecessorRulesAreWhatTheGroupPathDoes(t *testing.T) {
+	var proc struct{ Mix []struct{ Kind string } }
+	b, err := os.ReadFile("../publication.json")
+	if err := errors.Join(err, json.Unmarshal(b, &proc)); err != nil {
+		t.Fatal(err)
+	}
+	if len(proc.Mix) != 4 || len(predecessors) != 4 {
+		t.Fatalf("%d kinds, %d rules", len(proc.Mix), len(predecessors))
+	}
+	st, seq := fixtureRun(t), int64(1)
+	do := func(kind string, n int64) error {
+		stagePayload(st, n, kind, 16384)
+		_, _, err := apply(st, seq, n, 0)
+		if err == nil {
+			seq++
+		}
+		return err
+	}
+	if err := errors.Join(do("attempt-result", 1), do("attempt-result", 2)); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range proc.Mix {
+		rule, ok := predecessors[m.Kind]
+		if !ok || rule.Rule == "" {
+			t.Errorf("%s has no rule", m.Kind)
+		}
+		for _, n := range []int64{3, 3 + annotations} { // package-revision: the same annotation both times
+			if err := do(m.Kind, n); rule.Published != errors.Is(err, errNoCandidate) || !rule.Published && err != nil {
+				t.Errorf("%s, command %d: %v; its rule: %+v", m.Kind, n, err, rule)
+			}
+		}
+	}
+	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+	defer db.Close()
+	for kind, want := range map[string]int64{"package_annotation": 1, "finding": 2, "validation_target": 2} {
+		if got := query(t, db, "SELECT count(DISTINCT record_id) FROM record_revision WHERE kind = ? AND application_sequence > ?", kind, st.FixtureSeq); got != want {
+			t.Errorf("%d records of %s moved, want %d", got, kind, want)
+		}
 	}
 }
 
