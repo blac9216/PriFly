@@ -63,6 +63,14 @@ func TestASuccessorsLineageAloneMayDiffer(t *testing.T) {
 		reason       string
 	}{
 		{"sound", own, func(*source) {}, ""},
+		{"a source that Litestream restored", own, func(s *source) {
+			db, _ := openDB(s.path)
+			_, err := db.Exec("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER); CREATE TABLE _litestream_lock (id INTEGER); INSERT INTO _litestream_seq VALUES (1, 1)")
+			if cerr := db.Close(); err != nil || cerr != nil {
+				t.Fatal(err, cerr)
+			}
+			s.sha256, _ = fileSHA256(s.path)
+		}, ""},
 		{"a rotted writer's file", own + "; UPDATE record_content SET bytes = CAST(bytes || ' ' AS BLOB)", func(*source) {}, `["table record_content"]`},
 		{"another recorded digest", own, func(s *source) { s.sha256 = strings.Repeat("0", 64) }, "not the recorded"},
 		{"another lineage in the row", own + " || 's'", func(*source) {}, "replica lineage"},

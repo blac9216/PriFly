@@ -49,8 +49,9 @@ func openLineage(o objects, st *runState, txid uint64, src source) error {
 	return st.save()
 }
 
-// sameContent requires the image to hold the source copy's objects and rows and nothing else but the two tables that
-// Litestream makes. Each file must hold its own lineage in its provenance row, the one value that may differ.
+// sameContent requires the image to hold the source copy's objects and rows and nothing else. The two tables that
+// Litestream makes don't count, in the image or in a restored copy. Each file must hold its own lineage in its
+// provenance row, the one value that may differ.
 func sameContent(path, lineage string, src source) error {
 	var held [2]map[string]string
 	for i, f := range []source{{path: path, lineage: lineage}, src} {
@@ -66,6 +67,7 @@ func sameContent(path, lineage string, src source) error {
 	got, want := held[0], held[1]
 	for _, own := range []string{"table _litestream_seq", "table _litestream_lock"} {
 		delete(got, own)
+		delete(want, own)
 	}
 	var differ []string
 	for object, digest := range want {
