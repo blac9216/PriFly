@@ -46,6 +46,7 @@ var shapes = map[string][]field{
 	// shape_planning.go
 
 	// shape_work.go
+	"WorkItem/v1": workItemFields,
 }
 
 var (
