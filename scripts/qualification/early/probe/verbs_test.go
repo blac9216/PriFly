@@ -28,7 +28,7 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 		bytes int64
 		ok    bool
 	}{
-		{"fixture", 0, true}, {"renewal", 0, true}, {"attempt-result", 1 << 20, true}, {"target-reconciliation", maxObject, true},
+		{"fixture", 0, true}, {"renewal", 0, true}, {"group", 0, true}, {"attempt-result", 1 << 20, true}, {"target-reconciliation", maxObject, true},
 		{"fixture", 1, false}, {"renewal", 5, false}, {"attempt-result", 0, false}, {"attempt-result", maxObject + 1, false}, {"other", 5, false},
 	} {
 		out, err := plan([]string{"1", c.what, fmt.Sprint(c.bytes), "0", "0", "0"})

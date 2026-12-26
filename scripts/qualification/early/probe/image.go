@@ -166,7 +166,7 @@ func checkImage(path, lineage string, first int64, results []string) error {
 }
 
 // resultAt is the content digest of the command result at an application sequence.
-func resultAt(db *sql.DB, seq int64) (digest string, err error) {
+func resultAt(db interface{ QueryRow(string, ...any) *sql.Row }, seq int64) (digest string, err error) {
 	err = db.QueryRow(`SELECT r.content FROM application_transaction t JOIN command_result c ON c.id = t.command_id
 		JOIN record_revision r ON r.record_id = c.id AND r.revision = c.revision WHERE t.sequence = ?`, seq).Scan(&digest)
 	return digest, err

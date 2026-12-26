@@ -53,6 +53,7 @@ type coordination struct {
 	Position struct{ TXID string } `json:"restore_position"`
 	Replica  struct{ Lineage string }
 	Receipt  *struct {
+		Image         string `json:"image_sha256"`
 		Lineage, TXID string
 		First         int64 `json:"first_sequence"`
 		Last          int64 `json:"last_sequence"`
