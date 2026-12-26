@@ -184,6 +184,7 @@ func refusesDamage(t *testing.T, c *chain) {
 		{"from an older position", remote{k: encode(t, to-1, to, c.db[to-2], c.db[to-1])}, seed, to, testLineage, results, "holds positions", ""},
 		{"to a newer position", remote{k: encode(t, to, to+1, c.db[to-2], c.db[to-1])}, seed, to, testLineage, results, "holds positions", ""},
 		{"every page, after a VACUUM", remote{k: encode(t, to, to, nil, c.changed(t, to, "VACUUM"))}, seed, to, testLineage, results, errWholeDatabase.Error(), ""},
+		{"every page, resent before other files", remote{level0Key(at + 2): encode(t, at+2, at+2, nil, c.db[at+1])}, seed, to, testLineage, results, errWholeDatabase.Error(), ""},
 		{"image byte no other check sees", nil, unseen, to, testLineage, results, "not the recorded", ""},
 		{"image cut short", nil, seed[:len(seed)-4096], to, testLineage, results, "not the recorded", ""},
 		{"no new position", nil, seed, at, testLineage, nil, "is not after", ""},

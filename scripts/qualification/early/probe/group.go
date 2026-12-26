@@ -14,10 +14,10 @@ import (
 
 const maxGroup = 16
 
-// predecessors records what the group path assumes about earlier commands, for each P13 kind, so that the product can
-// be compared with it (ADR-0033, "What pending members may do"). Published says whether the record that a command
-// moves must be published at its current revision. If not, an earlier member of the same group may have written that
-// revision, and it counts for ordering, revisions and conflicts only. Limits:
+// predecessors records what the group path assumes about earlier commands, for each P13 kind, so that the product
+// can be compared with it (ADR-0033; persistence-and-durability.md, "Group publication"). Published says whether the
+// record that a command moves must be published at its current revision. If not, an earlier member of the same group
+// may have written that revision, and it counts for ordering, revisions and conflicts only. Limits:
 //   - No kind here reads a gate, permit, certificate or owner release. The product must have those published.
 //   - The probe never has more than two unfinished Worker Attempts.
 //   - A pending termination frees its slot at once, so in the burst one group may admit an attempt on a slot that the

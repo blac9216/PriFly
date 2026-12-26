@@ -58,9 +58,10 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(s[:]), err
 }
 
-// errWholeDatabase refuses a file that holds every page of the database (ADR-0033, "Whole-database files"). Litestream
-// writes one from the local database when it can't prove continuity, so it may carry local damage that every other
-// check here agrees with. Only a comparison of rows with the previous image could accept it, and the probe has none.
+// errWholeDatabase refuses a file that holds every page of the database (ADR-0033; persistence-and-durability.md,
+// "Incremental remote verification"). Litestream writes one from the local database when it can't prove continuity,
+// so it may carry local damage that every other check here agrees with. Only a comparison of rows with the previous
+// image could accept it, and the probe has none.
 var errWholeDatabase = errors.New("a later file holds every page of the database")
 
 func level0Key(txid uint64) string { return fmt.Sprintf("0000/%016x-%016x.ltx", txid, txid) }
