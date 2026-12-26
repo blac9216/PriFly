@@ -287,6 +287,7 @@ if group image; then
   ok "the image tests on Litestream's files pass" test "$rc" -eq 0
   ok "the image equalled a stock restore at each position" grep -q -- '^--- PASS: TestImageEqualsAStockRestoreAtEachLitestreamPosition ' "$work/imagetest"
   ok "each fault in a file that Litestream wrote was refused" grep -q -- '^--- PASS: TestImageRefusesDamageToLitestreamFiles ' "$work/imagetest"
+  ok "the whole-database file that Litestream writes after a VACUUM was refused" grep -q -- '^--- PASS: TestImageRefusesLitestreamsWholeDatabaseFile ' "$work/imagetest"
   grep -E 'files end inside the run|positions equal' "$work/imagetest" || :
   ((rc == 0)) || tail -n 40 "$work/imagetest"
 fi

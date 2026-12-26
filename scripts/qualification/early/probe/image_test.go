@@ -46,8 +46,8 @@ func encode(t *testing.T, lo, hi uint64, prev, next []byte) []byte {
 	return b.Bytes()
 }
 
-// newChain writes a small database on the real layout: commands, growth, pages freed inside it, and a VACUUM that
-// shrinks it.
+// newChain writes a small database on the real layout: commands, growth, pages freed inside it, and an incremental
+// vacuum that shrinks it without rewriting every page.
 func newChain(t *testing.T) *chain {
 	t.Helper()
 	c := &chain{dir: t.TempDir(), files: map[string][]byte{}}
@@ -65,8 +65,8 @@ func newChain(t *testing.T) *chain {
 		t.Fatal(err)
 	}
 	var prev []byte
-	for i, change := range []string{"CREATE TABLE churn (b)", "", "INSERT INTO churn SELECT randomblob(3000) FROM sqlite_schema LIMIT 40", "", "",
-		"DELETE FROM churn WHERE rowid % 3 = 1", "VACUUM", ""} {
+	for i, change := range []string{"PRAGMA auto_vacuum = INCREMENTAL; VACUUM; CREATE TABLE churn (b)", "", "INSERT INTO churn SELECT randomblob(3000) FROM sqlite_schema LIMIT 40", "", "",
+		"DELETE FROM churn WHERE rowid % 3 = 1", "PRAGMA incremental_vacuum", ""} {
 		if change != "" {
 			_, err = db.Exec(change)
 		} else if _, err = commit(st, []string{fmt.Sprint(len(c.results) + 1), "0"}); err == nil {
@@ -99,6 +99,11 @@ func (c *chain) seeded(t *testing.T, at int, body []byte) *image {
 // broken is the file of a position whose pages leave the database that change makes of the one before it.
 func (c *chain) broken(t *testing.T, txid uint64, change string) []byte {
 	t.Helper()
+	return encode(t, txid, txid, c.db[txid-2], c.changed(t, txid, change))
+}
+
+func (c *chain) changed(t *testing.T, txid uint64, change string) []byte {
+	t.Helper()
 	path := c.seeded(t, int(txid-1), c.db[txid-2]).path
 	db, err := openDB(path)
 	if err != nil {
@@ -109,7 +114,7 @@ func (c *chain) broken(t *testing.T, txid uint64, change string) []byte {
 	if err := errors.Join(err, rerr, db.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return encode(t, txid, txid, c.db[txid-2], next)
+	return next
 }
 
 // serveFiles is a store holding files, where nil is a missing one.
@@ -178,6 +183,8 @@ func refusesDamage(t *testing.T, c *chain) {
 		{"reordered", remote{k: c.files[before], before: last}, seed, to, testLineage, results, "holds positions", ""},
 		{"from an older position", remote{k: encode(t, to-1, to, c.db[to-2], c.db[to-1])}, seed, to, testLineage, results, "holds positions", ""},
 		{"to a newer position", remote{k: encode(t, to, to+1, c.db[to-2], c.db[to-1])}, seed, to, testLineage, results, "holds positions", ""},
+		{"every page, after a VACUUM", remote{k: encode(t, to, to, nil, c.changed(t, to, "VACUUM"))}, seed, to, testLineage, results, errWholeDatabase.Error(), ""},
+		{"every page, resent before other files", remote{level0Key(at + 2): encode(t, at+2, at+2, nil, c.db[at+1])}, seed, to, testLineage, results, errWholeDatabase.Error(), ""},
 		{"image byte no other check sees", nil, unseen, to, testLineage, results, "not the recorded", ""},
 		{"image cut short", nil, seed[:len(seed)-4096], to, testLineage, results, "not the recorded", ""},
 		{"no new position", nil, seed, at, testLineage, nil, "is not after", ""},
@@ -213,6 +220,38 @@ func refusesDamage(t *testing.T, c *chain) {
 				t.Error("a page was written before the refusal")
 			}
 		})
+	}
+}
+
+// A file with every page but one is an ordinary file, though its pages are the same as the refused one's.
+func TestImageAcceptsEveryPageButOne(t *testing.T) {
+	c := newChain(t)
+	const to = 8
+	last, next := c.db[to-2], c.db[to-1]
+	kept := -1
+	other := bytes.Clone(next)
+	for i := range other {
+		other[i] ^= 1
+	}
+	for i := 4096; kept < 0; i += 4096 { // a page that this position leaves as it was
+		if bytes.Equal(last[i:i+4096], next[i:i+4096]) {
+			kept = i
+			copy(other[i:], next[i:i+4096])
+		}
+	}
+	for _, x := range []struct {
+		prev []byte
+		want error
+	}{{other, nil}, {nil, errWholeDatabase}} {
+		im := c.seeded(t, to-1, last)
+		c.files[level0Key(to)] = encode(t, to, to, x.prev, next)
+		err := im.verify(serveFiles(t, c.files), &runState{Dir: c.dir, Lineage: testLineage}, to, c.seq[to-2]+1, c.results[c.seq[to-2]:])
+		if !errors.Is(err, x.want) {
+			t.Fatalf("without page %d: %v, want %v", kept/4096+1, err, x.want)
+		}
+		if got, _ := os.ReadFile(im.path); x.want == nil && !bytes.Equal(got, next) {
+			t.Fatal("the image differs from the database")
+		}
 	}
 }
 

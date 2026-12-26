@@ -63,7 +63,7 @@ func newReplica(t *testing.T) *replica {
 	}
 	t.Cleanup(func() { r.db.Close() })
 	_, r.st.FixtureSeq, _, err = readState(r.db)
-	if _, cerr := r.db.Exec("CREATE TABLE churn (b)"); err != nil || cerr != nil {
+	if _, cerr := r.db.Exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM; CREATE TABLE churn (b)"); err != nil || cerr != nil {
 		t.Fatal(err, cerr)
 	}
 	m := &meter{}
@@ -106,7 +106,7 @@ func (r *replica) write(i int) uint64 {
 	r.t.Helper()
 	q := map[int]string{1: "INSERT INTO churn SELECT randomblob(3000) FROM sqlite_schema LIMIT 30", 3: "DELETE FROM churn WHERE rowid % 3 = 1"}[i%5]
 	if i%50 == 49 {
-		q = "VACUUM"
+		q = "PRAGMA incremental_vacuum"
 	}
 	var err error
 	if q == "" {
@@ -295,4 +295,25 @@ func TestImageRefusesDamageToLitestreamFiles(t *testing.T) {
 		}
 	}
 	refusesDamage(t, c)
+}
+
+// A VACUUM makes Litestream write every page into one level-0 file, and the image refuses it.
+func TestImageRefusesLitestreamsWholeDatabaseFile(t *testing.T) {
+	r := newReplica(t)
+	start := r.write(0)
+	body, _ := r.stock(start, 0)
+	im := &image{path: filepath.Join(t.TempDir(), "image.db"), at: start, sha256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	if err := os.WriteFile(im.path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec("VACUUM"); err != nil {
+		t.Fatal(err)
+	}
+	to, _, err := litestreamSync(r.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := im.verify(r.o, r.st, to, r.seq+1, nil); !errors.Is(err, errWholeDatabase) {
+		t.Fatalf("a VACUUM's file at position %d: %v", to, err)
+	}
 }
