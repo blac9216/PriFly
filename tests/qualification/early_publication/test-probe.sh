@@ -166,9 +166,9 @@ if group refusals; then
   ok "and sends nothing: a refused upload never reaches the store" test "$(grep -c '^PUT ' <(tail -n +"$((before + 1))" "$log"))" -eq 0
   no "an artifact past its request allowance fails" "$P" artifact 7 2 attempt-result 1048576 2000000 64 1
   no "an artifact past its write allowance fails" "$P" artifact 7 3 attempt-result 1048576 2000000 0 2048
-  # Litestream's own background requests (listings, compaction) share whichever step is open, so a step's
-  # use is at least, not exactly, its own.
-  ok "an artifact inside its allowance succeeds and reports its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes >= 1048576 and .writes >= 1 and .requests >= 2'"
+  # Litestream's own background requests (listings, compaction) are charged to the lane, so an upload's use is exactly
+  # its own and a lane step's is at least its own.
+  ok "an artifact inside its allowance succeeds and reports exactly its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes == 1048576 and .writes == 1 and .requests == 2'"
   no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
   no "a commit out of sequence is refused" "$P" commit 7 2 1 $A
   no "a commit for a command with no uploaded artifact is refused" "$P" commit 7 1 2 $A
@@ -191,13 +191,13 @@ if group refusals; then
   ok "Litestream runs with no operator variable in its environment" sh -c "test -n '$lpid' && ! tr '\\0' '\\n' </proc/$lpid/environ | grep -q '^Q13_'"
   ok "the probe binary is built with CGO_ENABLED=0" sh -c "go version -m '$TMPDIR/prifly-q13-probe-$(sed -n 's/^SOURCES=//p' "$P")' | grep -q 'CGO_ENABLED=0'"
   # The gateway itself, with a step open on its control socket and a request a probe step would never send.
-  # Litestream's background requests may share the step, so what is pinned here is the refusal and that the
+  # Litestream's background requests share the lane step, so what is pinned here is the refusal and that the
   # refused key never arrived; the charging rule is pinned in probe/gateway_test.go.
   port=$(cat "$work/run7/port")
   gw() { python3 - "$work/run7/m.sock" "$port" "$@" <<'EOF'
 import socket, sys, urllib.request
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
-f.write("open 1000000 10 10\n"); f.flush(); assert f.readline().strip() == "ok"
+f.write("open lane 1000000 10 10\n"); f.flush(); assert f.readline().startswith("ok lane-")
 req = urllib.request.Request("http://127.0.0.1:%s%s" % (sys.argv[2], sys.argv[4]), method=sys.argv[3], data=(b"x" if sys.argv[3] in ("PUT", "POST") else None))
 try: code = urllib.request.urlopen(req).status
 except urllib.error.HTTPError as e: code = e.code
@@ -214,6 +214,23 @@ EOF
   ok "the gateway refuses a PUT with a query it does not name" gw PUT "/q13-bucket/q13-refusals/run7/x?partNumber=1"
   ok "the gateway refuses a listing outside the run prefix" gw GET "/q13-bucket?list-type=2&prefix=q13-refusals/"
   no "none of the refused requests reached the store" grep -qE '(run6|other-bucket|run7/x|^DELETE|^POST)' <(tail -n +"$((before + 1))" "$log")
+  # A stock restore in an audit's name, beside a lane step that has no room: only the name tells the two apart.
+  audit() { python3 - "$work/run7" "$LITESTREAM" "$tx" "$1" <<'EOF'
+import os, socket, subprocess, sys
+d, litestream, txid, named = sys.argv[1:]
+def opened(kind, allow):
+    s = socket.socket(socket.AF_UNIX); s.connect(d + "/m.sock"); f = s.makefile("rw")
+    f.write("open %s %s\n" % (kind, allow)); f.flush(); return s, f, f.readline().split()[1]
+lane, audit = opened("lane", "0 0 0"), opened("audit", "0 0 2048")
+rc = subprocess.run([litestream, "restore", "-config", d + "/litestream.yml", "-txid", txid, "-o", d + "/audit.db", d + "/q13.db"],
+    env={"PATH": "/usr/bin:/bin", "PROBE_STEP": audit[2] if named == "named" else ""}).returncode
+used = []
+for s, f, _ in (lane, audit): f.write("close\n"); f.flush(); used.append(int(f.readline().split()[3]))
+sys.exit(rc or used[0] or used[1] < 2)
+EOF
+  }
+  no "a stock restore that names no step is the lane's, and refused with it" audit unnamed
+  ok "a stock restore in an audit's name runs beside a lane step and is charged to the audit alone" audit named
   "$P" stop
   ok "stop ends the run daemon and its Litestream" test ! -e "$work/run7/port"
   # A scratch tree holding exactly what probe.sh binds: a copy runs (control), and an edit to any part refuses.
