@@ -1,0 +1,1 @@
+{"bounds": {"attempts": 3, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 360}, "scope": "second fixture scope", "exhaustion": "fixture exhaustion", "extension_authority": "fixture owner", "reserves": {"attempts": 1, "worker_minutes": 90}, "usage": "UNKNOWN: fixture reason", "storage": "fixture storage limit"}
