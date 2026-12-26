@@ -163,7 +163,10 @@ if group refusals; then
     "$work/f7" "$work/s3/objects/$(printf 'q13-refusals/run7/coordination.json' | od -An -tx1 | tr -d ' \n')"
   before=$(wc -l <"$log")
   no "an artifact past its byte allowance fails" "$P" artifact 7 1 attempt-result 1048576 1048575 64 2048
-  ok "and sends nothing: a refused upload never reaches the store" test "$(grep -c '^PUT ' <(tail -n +"$((before + 1))" "$log"))" -eq 0
+  # Litestream's own upload from the fixture step may still be arriving, so only a PUT of an artifact counts.
+  sent="$(tail -n +"$((before + 1))" "$log" | grep '^PUT ' || :)"
+  no "and sends nothing: a refused upload never reaches the store" grep -q '^PUT q13-refusals/run7/artifacts/' <<<"$sent"
+  [[ $sent != *"PUT q13-refusals/run7/artifacts/"* ]] || printf 'PUTs logged since the refused upload began:\n%s\n' "$sent"
   no "an artifact past its request allowance fails" "$P" artifact 7 2 attempt-result 1048576 2000000 64 1
   no "an artifact past its write allowance fails" "$P" artifact 7 3 attempt-result 1048576 2000000 0 2048
   # Litestream's own background requests (listings, compaction) are charged to the lane, so an upload's use is exactly
@@ -301,6 +304,7 @@ if group image; then
   ok "the image tests on Litestream's files pass" test "$rc" -eq 0
   ok "the image equalled a stock restore at each position" grep -q -- '^--- PASS: TestImageEqualsAStockRestoreAtEachLitestreamPosition ' "$work/imagetest"
   ok "each fault in a file that Litestream wrote was refused" grep -q -- '^--- PASS: TestImageRefusesDamageToLitestreamFiles ' "$work/imagetest"
+  ok "the whole-database file that Litestream writes after a VACUUM was refused" grep -q -- '^--- PASS: TestImageRefusesLitestreamsWholeDatabaseFile ' "$work/imagetest"
   grep -E 'files end inside the run|positions equal' "$work/imagetest" || :
   ((rc == 0)) || tail -n 40 "$work/imagetest"
 fi
