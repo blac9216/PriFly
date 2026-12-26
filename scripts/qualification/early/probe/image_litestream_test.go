@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ type replica struct {
 	seq int64
 }
 
-func newReplica(t *testing.T) *replica {
+func newReplica(t *testing.T, before ...func(*replica)) *replica {
 	t.Helper()
 	ls := os.Getenv("Q13_LITESTREAM")
 	if ls == "" {
@@ -65,6 +66,9 @@ func newReplica(t *testing.T) *replica {
 	_, r.st.FixtureSeq, _, err = readState(r.db)
 	if _, cerr := r.db.Exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM; CREATE TABLE churn (b)"); err != nil || cerr != nil {
 		t.Fatal(err, cerr)
+	}
+	for _, f := range before { // on the writer's file, before Litestream first reads it
+		f(r)
 	}
 	m := &meter{}
 	_ = m.begin(math.MaxInt64, math.MaxInt64, math.MaxInt64)
@@ -177,40 +181,6 @@ func (r *replica) ends(level string) (txids []uint64) {
 	return txids
 }
 
-// rows digests every row of every table, the schema among them, as SQLite returns it.
-func rows(t *testing.T, db *sql.DB) map[string]string {
-	t.Helper()
-	tables := []string{"sqlite_schema"}
-	digests := map[string]string{}
-	for i := 0; i < len(tables); i++ {
-		rs, err := db.Query(`SELECT * FROM "` + tables[i] + `"`)
-		if err != nil {
-			t.Fatal(tables[i], err)
-		}
-		cols, _ := rs.Columns()
-		row, to, h, n := make([]any, len(cols)), make([]any, len(cols)), sha256.New(), 0
-		for j := range row {
-			to[j] = &row[j]
-		}
-		for ; rs.Next(); n++ {
-			if err := rs.Scan(to...); err != nil {
-				t.Fatal(tables[i], err)
-			}
-			for _, v := range row {
-				fmt.Fprintf(h, "%T %x|", v, v)
-			}
-			if i == 0 && row[0] == "table" {
-				tables = append(tables, row[1].(string))
-			}
-		}
-		if err := rs.Err(); err != nil {
-			t.Fatal(tables[i], err)
-		}
-		digests[tables[i]] = fmt.Sprintf("%d rows, %x", n, h.Sum(nil))
-	}
-	return digests
-}
-
 // V03d: the image equals a stock restore at every one of at least 500 positions, across compactions at each level
 // and snapshots. At the last one its rows equal the writer's, a comparison that does not pass through the ltx library.
 func TestImageEqualsAStockRestoreAtEachLitestreamPosition(t *testing.T) {
@@ -266,14 +236,16 @@ func TestImageEqualsAStockRestoreAtEachLitestreamPosition(t *testing.T) {
 	}
 	db := openImmutable(t, im.path)
 	defer db.Close()
-	got, want := rows(t, db), rows(t, r.db)
-	if !maps.Equal(got, want) {
-		t.Errorf("the image's rows differ from the writer's:\n%v\n%v", got, want)
+	got, err := content(db, "")
+	want, werr := content(r.db, "")
+	if err != nil || werr != nil || !maps.Equal(got, want) {
+		t.Errorf("the image's rows differ from the writer's (%v, %v):\n%v\n%v", err, werr, got, want)
 	}
-	if _, err := r.db.Exec("UPDATE churn SET b = 'x' WHERE rowid = (SELECT max(rowid) FROM churn)"); err != nil || maps.Equal(got, rows(t, r.db)) {
-		t.Errorf("a changed row goes unseen: %v", err)
+	_, err = r.db.Exec("UPDATE churn SET b = 'x' WHERE rowid = (SELECT max(rowid) FROM churn)")
+	if want, werr = content(r.db, ""); err != nil || werr != nil || maps.Equal(got, want) {
+		t.Errorf("a changed row goes unseen: %v %v", err, werr)
 	}
-	t.Logf("%d positions equal, %d to %d; %d commands; shrank %d times; %d tables equal the writer's", im.at-start, start+1, im.at, seq, shrank, len(got))
+	t.Logf("%d positions equal, %d to %d; %d commands; shrank %d times; %d objects equal the writer's", im.at-start, start+1, im.at, seq, shrank, len(got))
 }
 
 // V03c and V03g on files that Litestream wrote: every case of refusesDamage, with Litestream's own local copy of
@@ -315,5 +287,29 @@ func TestImageRefusesLitestreamsWholeDatabaseFile(t *testing.T) {
 	}
 	if err := im.verify(r.o, r.st, to, r.seq+1, nil); !errors.Is(err, errWholeDatabase) {
 		t.Fatalf("a VACUUM's file at position %d: %v", to, err)
+	}
+}
+
+// V10e on files that Litestream wrote: a sound writer's file opens with a FULL receipt, and one that rotted before
+// Litestream first read it is refused with no record.
+func TestImageOpensALitestreamLineageOnlyOnTheSourceCopysRows(t *testing.T) {
+	for _, rot := range []string{"", "UPDATE record_content SET bytes = CAST(bytes || ' ' AS BLOB) WHERE rowid = 1"} {
+		r := newReplica(t, func(r *replica) {
+			r.st.Factory, r.st.BucketRef = "fac_"+testLineage, "bucket:example"
+			_, err := r.db.Exec("VACUUM INTO ?", r.st.sourcePath())
+			_, rerr := r.db.Exec(rot)
+			var serr error
+			if r.st.SourceSHA256, serr = fileSHA256(r.st.sourcePath()); err != nil || rerr != nil || serr != nil {
+				t.Fatal(err, rerr, serr)
+			}
+		})
+		out, err := fixtureRemote(r.st, nil)
+		body, _, gerr := r.o.get(coordinationKey)
+		if rot == "" && (err != nil || gerr != nil || out["verification"] != "FULL" || !bytes.Contains(body, []byte(`"kind":"FULL"`))) {
+			t.Errorf("a sound file: %v %v, record %s %v", out, err, body, gerr)
+		}
+		if rot != "" && (err == nil || !strings.Contains(err.Error(), `["table record_content"]`) || gerr == nil) {
+			t.Errorf("a rotted file: %v %v, record %s", out, err, body)
+		}
 	}
 }

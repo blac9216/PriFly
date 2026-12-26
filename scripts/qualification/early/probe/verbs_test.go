@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -484,27 +485,42 @@ func fakeRestore(t *testing.T, st *runState, from string) {
 	}
 }
 
-func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
-	setup := func(txid, replicated uint64) (*runState, *objStore) {
-		st, o := objSetup(t)
-		miniDB(t, st.Dir)
-		// The writer's file moves on after the copy that the restore makes, so their digests differ.
-		copied := filepath.Join(st.Dir, "copied")
-		_ = os.Mkdir(copied, 0o700)
-		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
-		_, err := db.Exec("VACUUM INTO ?", filepath.Join(copied, "q13.db"))
-		if _, err2 := db.Exec("PRAGMA user_version = 1"); err != nil || err2 != nil {
-			t.Fatal(err, err2)
-		}
-		db.Close()
-		fakeRestore(t, st, copied)
-		_, seq, _, _ := localState(filepath.Join(st.Dir, "q13.db"))
-		st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq, st.Generator = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", seq, "g"
-		_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
-		fakeLitestream(t, st.Dir, txid, replicated)
-		return st, o
+// lineageSetup is a run whose source copy is finished, and whose writer's file then takes damage before the stand-in
+// for Litestream replicates it as the lineage's first file.
+func lineageSetup(t *testing.T, txid, replicated uint64, damage string) (*runState, *objStore) {
+	t.Helper()
+	st, o := objSetup(t)
+	miniDB(t, st.Dir)
+	// The writer's file moves on after the copy that the restore makes, so their digests differ.
+	copied := filepath.Join(st.Dir, "copied")
+	_ = os.Mkdir(copied, 0o700)
+	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+	db.SetMaxOpenConns(1)
+	_, err := db.Exec("VACUUM INTO ?", st.sourcePath())
+	_, err2 := db.Exec("PRAGMA foreign_keys = OFF;" + damage)
+	_, err3 := db.Exec("VACUUM INTO ?", filepath.Join(copied, "q13.db"))
+	_, err4 := db.Exec("PRAGMA user_version = 1")
+	if err := errors.Join(err, err2, err3, err4, db.Close()); err != nil {
+		t.Fatal(damage, err)
 	}
-	st, o := setup(1, 1)
+	st.SourceSHA256, _ = fileSHA256(st.sourcePath())
+	fakeRestore(t, st, copied)
+	serveCopied(t, st, o)
+	_, seq, _, _ := localState(filepath.Join(st.Dir, "q13.db"))
+	st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq, st.Generator = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", seq, "g"
+	_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
+	fakeLitestream(t, st.Dir, txid, replicated)
+	return st, o
+}
+
+// serveCopied stores the lineage's first file, which holds every page of the database that the restore copies.
+func serveCopied(t *testing.T, st *runState, o *objStore) {
+	b, _ := os.ReadFile(filepath.Join(st.Dir, "copied", "q13.db"))
+	o.objects["/b/p/"+level0Key(1)] = encode(t, 1, 1, nil, b)
+}
+
+func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
+	st, o := lineageSetup(t, 1, 1, "")
 	out, err := fixtureRemote(st, nil)
 	if err != nil || out["lineage"] != testLineage || out["litestream"] != litestreamVersion || out["seed"] != int64(9216) || out["generator"] != "g" {
 		t.Fatalf("fixture %v %v", out, err)
@@ -541,10 +557,11 @@ func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
 			if _, err := commit(&other, []string{"1", "0"}); err != nil {
 				t.Fatal(err)
 			}
+			serveCopied(t, st, o)
 		}, "ends at sequence 1, not 0"},
 		"a restore of another lineage": {1, 1, func(st *runState) { st.Lineage = strings.Repeat("f", 32) }, "replica lineage"},
 	} {
-		st, o = setup(c.txid, c.replicated)
+		st, o = lineageSetup(t, c.txid, c.replicated, "")
 		c.change(st)
 		if _, err := fixtureRemote(st, nil); err == nil || !strings.Contains(err.Error(), c.reason) || len(o.puts) != 0 {
 			t.Errorf("a fixture with %s: %v, %d PUTs", name, err, len(o.puts))
@@ -588,7 +605,7 @@ func TestGeneratorRefusesADatabaseThatIsNotNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if _, _, err := generate(path, 9216, testLineage); err == nil || !strings.Contains(err.Error(), "must be new") {
+	if _, _, err := generate(path, 9216, testLineage, time.Now()); err == nil || !strings.Contains(err.Error(), "must be new") {
 		t.Fatalf("generating over a migrated database: %v", err)
 	}
 }

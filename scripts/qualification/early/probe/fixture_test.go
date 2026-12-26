@@ -60,7 +60,7 @@ func fixtureCopy(t *testing.T) string {
 			return
 		}
 		shared.started = time.Now().UTC()
-		shared.generator, shared.size, shared.err = generate(filepath.Join(shared.dir, "q13.db"), 9216, testLineage)
+		shared.generator, shared.size, shared.err = generate(filepath.Join(shared.dir, "q13.db"), 9216, testLineage, time.Now())
 		shared.finish = time.Now().UTC()
 	})
 	if shared.err != nil {
@@ -111,11 +111,11 @@ func TestFixtureIsTheP13WorkloadAndReproducible(t *testing.T) {
 	if shared.size < dbMinBytes || shared.size > dbMaxInitial {
 		t.Fatalf("%d bytes, outside 48-52 MiB", shared.size)
 	}
-	g2, s2, err := generate(filepath.Join(t.TempDir(), "q13.db"), 9216, strings.Repeat("e", 32))
+	g2, s2, err := generate(filepath.Join(t.TempDir(), "q13.db"), 9216, strings.Repeat("e", 32), time.Now())
 	if err != nil || g2 != shared.generator || s2 != shared.size {
 		t.Fatalf("same seed, another lineage and another application time: %s %d %v", g2, s2, err)
 	}
-	if _, _, err := generate(filepath.Join(dir, "q13.db"), 9216, testLineage); err == nil {
+	if _, _, err := generate(filepath.Join(dir, "q13.db"), 9216, testLineage, time.Now()); err == nil {
 		t.Fatal("generating over an existing database succeeded")
 	}
 	for q, want := range map[string]int64{
@@ -271,7 +271,7 @@ func TestGeneratorRefusesASizeOutsideTheFixture(t *testing.T) {
 	defer func(n int) { paddingCount = n }(paddingCount)
 	for _, n := range []int{0, paddingRecords + 40} { // 44 MiB and 53 MiB: neither inside 48-52 MiB
 		paddingCount = n
-		if _, size, err := generate(filepath.Join(t.TempDir(), "q13.db"), 9216, testLineage); err == nil {
+		if _, size, err := generate(filepath.Join(t.TempDir(), "q13.db"), 9216, testLineage, time.Now()); err == nil {
 			t.Fatalf("a %d-byte database was accepted", size)
 		}
 	}

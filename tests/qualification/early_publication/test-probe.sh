@@ -152,10 +152,22 @@ fi
 
 if group refusals; then
   A="300000000 64 2048"
-  # A fixture of its own, so the cases below run against a live run daemon without a runner. Its allowance is the
-  # plan's bound, as the runner's is. It writes its first file and the record; Litestream compacts on every 30 s of
-  # the clock, and when that falls inside the step its upload is a third write.
-  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" $("$P" plan 7 fixture 0 0 0 0 | jq -r '"\(.planBytes) \(.planWrites) \(.planRequests)"') >"$work/f7" 2>&1
+  # A fixture of its own, so the cases below run against a live run daemon without a runner. About a second after its
+  # first upload, Litestream compacts that file and takes a snapshot, usually inside the step. The allowance here holds
+  # one whole-database file and the record, so those two are refused.
+  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" 40000000 64 2048 >"$work/f7" 2>&1
+  late=$(sed -n '/ PUT .*coordination.json/q; s/.* unadmitted PUT \([^?]*\)?.*/\1/p' "$work/run7/serve.log" | head -n1)
+  ok "a background upload that no longer fits the fixture step is refused before the record is written" test -n "$late"
+  ok "and Litestream sends it in a later lane step" python3 - "$work/run7" "$late" <<'EOF'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1] + "/m.sock"); f = s.makefile("rw")
+f.write("open 300000000 64 2048\n"); f.flush(); assert f.readline().strip() == "ok"
+sent = lambda: any(" forwarded PUT " + sys.argv[2] + "?" in l and " status=200 " in l for l in open(sys.argv[1] + "/serve.log"))
+end = time.time() + 90
+while not sent() and time.time() < end: time.sleep(0.2)
+f.write("close\n"); f.flush(); f.readline()
+sys.exit(not sent())
+EOF
   ok "a direct fixture step reports its identity and use" jq -e '.lineage != "" and .writes >= 2 and .dbBytes >= 50331648' "$work/f7"
   ok "its record has the FULL receipt of the image restored from the store, at the fixture's sequence and TXID" jq -se --arg d "$(sha256sum "$work/run7/image.db" | cut -c1-64)" \
     '.[0] as $f | .[1] | .receipt as $r | $r.kind == "FULL" and $r.members == [] and $r.first_sequence == 6830 and $r.last_sequence == 6830 and .published_application_sequence == 6830
@@ -288,6 +300,7 @@ if group image; then
   ok "the image equalled a stock restore at each position" grep -q -- '^--- PASS: TestImageEqualsAStockRestoreAtEachLitestreamPosition ' "$work/imagetest"
   ok "each fault in a file that Litestream wrote was refused" grep -q -- '^--- PASS: TestImageRefusesDamageToLitestreamFiles ' "$work/imagetest"
   ok "the whole-database file that Litestream writes after a VACUUM was refused" grep -q -- '^--- PASS: TestImageRefusesLitestreamsWholeDatabaseFile ' "$work/imagetest"
+  ok "a lineage that Litestream replicates opens only on the source copy's rows" grep -q -- '^--- PASS: TestImageOpensALitestreamLineageOnlyOnTheSourceCopysRows ' "$work/imagetest"
   grep -E 'files end inside the run|positions equal' "$work/imagetest" || :
   ((rc == 0)) || tail -n 40 "$work/imagetest"
 fi

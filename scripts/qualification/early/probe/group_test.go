@@ -146,7 +146,7 @@ func refusesLaterSteps(t *testing.T, st *runState, why error) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("Q13_PROBE_STATE"), "run1"), []byte(st.Dir), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for verb, args := range map[string][]string{"group": {"1", "0"}, "sync": {"1"}, "verify": {"1", "0000000000000007"}, "publish": {"1", "0000000000000007"}} {
+	for verb, args := range map[string][]string{"commit": {"1", "0"}, "group": {"1", "0"}, "sync": {"1"}, "verify": {"1", "0000000000000007"}, "publish": {"1", "0000000000000007"}} {
 		if out, err := metered(verb, slices.Concat([]string{"1"}, args, []string{"1", "1", "1"})); err == nil || !strings.Contains(err.Error(), why.Error()) {
 			t.Errorf("%s in a stopped run: %v %v", verb, out, err)
 		}

@@ -18,8 +18,9 @@ import (
 	"time"
 )
 
-// fixtureRemote replicates the new database (Litestream's first sync), seeds the verifier image from it and creates
-// the coordination record at the fixture's application sequence, with the image's receipt, only if none exists.
+// fixtureRemote replicates the new database (Litestream's first sync), opens its lineage and creates the coordination
+// record at the fixture's application sequence, with the image's receipt, only if none exists. A lineage that fails
+// its check stops the run, with no record.
 func fixtureRemote(st *runState, _ []string) (map[string]any, error) {
 	txid, replicated, err := litestreamSync(st)
 	if err != nil {
@@ -32,8 +33,8 @@ func fixtureRemote(st *runState, _ []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := seed(st, txid); err != nil {
-		return nil, err
+	if err := openLineage(o, st, txid, source{st.sourcePath(), st.SourceSHA256, st.Lineage}); err != nil {
+		return nil, st.stop(err)
 	}
 	rec := coordinationRecord(st, st.FixtureSeq, fmt.Sprintf("%016x", txid))
 	if rec["receipt"], err = receipt(st, st.Published, nil); err != nil {
