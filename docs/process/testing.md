@@ -10,8 +10,12 @@
 
 `design-docs` is the always-reporting job in `.github/workflows/docs-checks.yml`. That
 workflow has no pull-request path filter, so the check is safe to require on every pull
-request, including a documentation-only one. `go` is the job in
-`.github/workflows/go-checks.yml` described below; it is now required the same way.
+request, including a documentation-only one. `go` is the last job in
+`.github/workflows/go-checks.yml`, required the same way. It runs no suite of its own: it
+waits for that workflow's other two jobs, `go-suite` and `q13-probe`, which run at the same
+time and are described below, and passes only if each of them succeeded. It always runs
+(`if: ${{ always() }}`), because GitHub reports a skipped job as a success and would skip
+`go` when a job it waits for fails. A failed, cancelled or skipped job therefore makes `go` red.
 
 ## Commands
 
@@ -32,7 +36,7 @@ the repository root, plus the Go suite that follows it:
 | Register pin checker regression tests | `bash scripts/docs/test-check-register-pins.sh` | Repository checkout; Bash, Python 3; mutates only scratch copies of the files the checker reads. |
 | Readiness-checker regression tests | `bash scripts/process/test-check-readiness.sh` | Repository checkout; Bash, Python 3. |
 | Early-probe preflight self-test | `bash scripts/qualification/early/test-preflight.sh` | Repository checkout; Bash, Python 3; no network. Cases plus a mutant pass over scratch copies of `preflight.sh` and its schema under `${TMPDIR:-/tmp}`. |
-| Workflow/documentation agreement | `bash scripts/docs/check-ci-agreement.sh --root .` | Repository checkout; Bash, Python 3. Fails unless every step of `docs-checks.yml` and `go-checks.yml` pairs, in order, with its Commands-table row here or appears on the checker's own written exemption list, unless no paired step carries an `if:`, `continue-on-error:` or `env:` key of its own, unless the job and workflow mappings above those steps carry only keys the checker accounts for and the `go` job's `env:` block is the one it declares, unless no exempt step carries an `if:` or `continue-on-error:`, unless every exempt step's `uses:`, `with:` and `run:` are the ones the checker declares for that step and its `env:` block sets only the variable names that step is declared to set, unless every exempt step sits at the position in its job's step list the checker declares for it, and unless `doc-manifest.md`'s `## CI` list and its spelled-out count match this job's steps. |
+| Workflow/documentation agreement | `bash scripts/docs/check-ci-agreement.sh --root .` | Repository checkout; Bash, Python 3. Fails unless every step of `docs-checks.yml` and of `go-checks.yml`'s `go-suite` and `q13-probe` jobs pairs, in order, with its Commands-table row here or appears on the checker's own written exemption list, unless no paired step carries an `if:`, `continue-on-error:` or `env:` key of its own, unless the job and workflow mappings above those steps carry only keys the checker accounts for and the `env:` block of `go-suite` and of `q13-probe` is the one it declares, unless neither workflow holds a job the checker does not pair or declare, unless the `go` job is the one it declares, line for line (its `if:`, the jobs in its `needs:`, and its one step's `env:` and command), and no other job carries `needs:`, unless no exempt step carries an `if:` or `continue-on-error:`, unless every exempt step's `uses:`, `with:` and `run:` are the ones the checker declares for that step and its `env:` block sets only the variable names that step is declared to set, unless every exempt step sits at the position in its job's step list the checker declares for it, and unless `doc-manifest.md`'s `## CI` list and its spelled-out count match this job's steps. |
 | Agreement checker regression tests | `bash scripts/docs/test-check-ci-agreement.sh` | Repository checkout; Bash, Python 3; mutates only scratch copies of the four files it reads and of the checker itself. |
 | Sanitize scan | `gitleaks detect --source . --no-banner` | Repository checkout; `gitleaks` binary on `PATH`. Run before every push — this repository is **public**. |
 | Integration | No command exists until a runnable integration surface lands. | Not configured. |
@@ -42,15 +46,17 @@ the sanitize scan and the integration placeholder, which have no step and are th
 exempt rows the agreement checker lists by name; a manifest's **Command** field lists
 these (and the Go suite below, if Go changed) in the order the log actually ran them.
 
-Go suite (`cmd/`, `internal/`): exactly the steps of the always-reporting, required
-`go` job in `.github/workflows/go-checks.yml`, same order and flags, followed in that job by
-the qualification local proofs below.
+Go suite (`cmd/`, `internal/`): exactly the first steps of the `go-suite` job in
+`.github/workflows/go-checks.yml`, same order and flags, followed in that job by the
+qualification local proofs below, all but the Q13 probe proof, which has a job of its own.
 
 Toolchain: CI and the local recipe install the same go.dev archive and check it against
 the same digest. Both values are pinned once, as `GO_ARCHIVE` and `GO_ARCHIVE_SHA256` on
-the `go` job's install step in `go-checks.yml`. That step fails unless the runner is
-Linux x86-64, the archive name matches `go.mod`'s `go` directive, and `sha256sum -c`
-accepts the download. Only then does it extract the archive and put its `go/bin` first
+the `go-suite` job's install step in `go-checks.yml`. The `q13-probe` job installs from the
+same two values through `scripts/live/go-toolchain.sh`. Either install fails unless the runner is
+Linux x86-64 and `sha256sum -c` accepts the download. `go-suite`'s step also fails unless the
+archive name matches `go.mod`'s `go` directive; the script does not compare them, so a mismatch
+turns `go` red through `go-suite`. Only then does it extract the archive and put its `go/bin` first
 on `PATH`. CI does not use `actions/setup-go`. Locally, on Linux x86-64, from the
 repository root:
 
@@ -86,10 +92,11 @@ one change, taking the new digest from `https://go.dev/dl/?mode=json&include=all
 | Migration immutability | `bash scripts/ci/check-migrations-immutable.sh` | Checkout with an `origin` remote serving `main`; Bash, `git`, and the network for one `git fetch` of main's tip (`--base REF` compares against a local ref instead). Fails if a migration under `internal/store/migrations/` in main's tip is edited, removed or renamed in `HEAD` ([ADR-0020](../adr/0020-use-timestamped-forward-only-migrations.md) §5, §12). It reads the commit, not the working tree, so commit before running it. A new migration, including one whose ID is below main's latest, is not its concern. |
 | Migration immutability checker regression tests | `bash scripts/ci/test-check-migrations-immutable.sh` | Bash, `git`; no network. Builds scratch repositories under `${TMPDIR:-/tmp}`. Prints one `ok` line per case and `passed: N, failed: 0`. |
 
-Qualification local proofs, the last steps of the same `go` job, in this order. They use
+Qualification local proofs, the last steps of the same `go-suite` job, in this order, and
+the Q13 probe proof, in the table after this one. They use
 fakes, local stand-ins and crafted traces only: no signed-in harness, provider or credential,
 and none is a live PASS. Only the Q12 launcher proof uses an engine: the runner's Docker and a
-Worker Docker it starts. Three steps use the network: the Age install and the Q13 probe proof,
+Worker Docker it starts. Three of these steps use the network: the Age install and the Q13 probe proof,
 each to fetch a release archive pinned by SHA-256, and the Q12 launcher proof, for HerdR's
 release asset pinned by SHA-256, npm packages pinned by their lockfiles' integrity, and the
 attempt image's base pinned by digest.
@@ -103,27 +110,35 @@ attempt image's base pinned by digest.
 | Harness proof | `bash tests/qualification/early_harness/test-harness.sh` | Same; `python3` (its `pty` module drives the Ctrl-C cases, so pseudo-terminals must be available), `setsid`, `ps`, `timeout` from GNU coreutils or uutils coreutils (the runner kills an expired or interrupted call's process group itself, so the proof passes with either first on `PATH`), the `en_US.UTF-8` locale, and the namespaces above; `TMPDIR` with no upper case (#240). Start it from a foreground shell: a background job of a non-interactive shell inherits SIGINT ignored, which bash cannot trap, and the first check then fails naming that cause. Prints one `ok` line per check and `failures: 0`. |
 | Publication input proof | `bash tests/qualification/early_publication/test-input.sh` | Pinned `go` first on `PATH`; `jq`. Builds `fixture.go` under `${TMPDIR:-/tmp}`; no namespaces, locale or network. Prints one `ok` line per case and `0 failed`. |
 | Publication evaluator proof | `bash tests/qualification/early_publication/test-fixture.sh` | Same; also `sha256sum` and `timeout`. Prints one `ok` line per case and `0 failed`. |
-| Publication runner proof | `bash tests/qualification/early_publication/test-publication.sh` | Same, plus `setsid`: the runner gives each probe call its own process group and bounds it itself, rather than through `timeout`. Runs `scripts/qualification/early/publication.sh` against the fake probe and placeholder manifest in `tests/qualification/early_publication/`, most groups on a virtual clock (`PATH` shims for `date` and `sleep`) and one on the real clock over a procedure scaled to four commands, that one with a `PATH` `timeout` adding the 100 ms poll of uutils coreutils 0.8.0, which the runner must never call; no Litestream, R2, credential, network or real run. It was the slowest step of the job until the Q13 probe proof below. Prints one `ok` line per case and `0 failed`. |
+| Publication runner proof | `bash tests/qualification/early_publication/test-publication.sh` | Same, plus `setsid`: the runner gives each probe call its own process group and bounds it itself, rather than through `timeout`. Runs `scripts/qualification/early/publication.sh` against the fake probe and placeholder manifest in `tests/qualification/early_publication/`, most groups on a virtual clock (`PATH` shims for `date` and `sleep`) and one on the real clock over a procedure scaled to four commands, that one with a `PATH` `timeout` adding the 100 ms poll of uutils coreutils 0.8.0, which the runner must never call; no Litestream, R2, credential, network or real run. Prints one `ok` line per case and `0 failed`. |
 | Age install | `bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"` | CI only, for the proof below; locally any `age` and `age-keygen` on `PATH` will do. Fetches the age v1.3.2 release archive pinned in the script, checks its SHA-256 before extracting it, and extracts only `age` and `age-keygen`. The proof below runs it through a `curl` shim. |
 | Live-probe scripts proof | `bash scripts/live/test-live.sh` | Pinned `go` first on `PATH`; `jq`, `age`, `age-keygen`, `ssh`, `ssh-keygen`, `python3`, `setsid`, `timeout`, and the namespaces above. Checks `scripts/live/` (#387, #395, #401, #410, #429, #431, #433, #437, #439, #441, #444, #448) on local files: the budget check, the budget runs list through a `gh` shim, both ledgers, the harness-time bound, the reaper's selection, the encrypted bundle, which each of its two recipients' keys opens alone and a third does not, and that both `live-probe.yml` jobs encrypt to both recipients (#431) and upload the encrypted file and nothing else (#444), the step `run-live.sh`'s last job-log line names on a non-zero exit (#431), the manifest builder, the SSH host-key pin, the R2 key sets `r2-mint.sh` signs against what Cloudflare's published example gives for the same inputs (#429), the Codex sign-in's expiry, through `run-live.sh` with made-up tokens on a fixed clock (#433), `run-live.sh` whole on shims for `aws`, `ssh`, `curl` and `git`, for the order of every R2 request, host call and ledger charge in a q13 run, a q12 run and each setup, ledger-write and runner failure (#437, #439), with the exits that settle `q13`'s envelope (#448), and the Q13 probe's host wiring (the Litestream install through a `curl` shim, the probe's environment, `host-run.sh`'s q13 calls, with the systemd scope they run in, the records of its limits and what those are held to, on a stand-in record, and the logs copied after the runner (#441)) and `host-run.sh`'s q12 calls (#439), and its `apt-get` calls through a shim that fails as a held lock does, with the wait between tries and the refusal after 30 (#444), the new `update` before each repeated `install` and the deadline both share (#448); the age install through a `curl` shim (a stand-in archive refused with nothing extracted, a copy pinning the stand-in's digest extracting only `age` and `age-keygen`, the release URL, and the pin against the source register's S76) (#410); the three probe-host deletion lines as `live-probe.yml`'s teardown job, `probe-reaper.yml` and `run-live.sh`'s launch write them, with the deletion steps' `env:` entries as written, and that exactly one line of the `run` job names `run-live` (a `run:` block's lines included) and it is in step 4, and that step's `AWS_REGION` and `PROBE_SECURITY_GROUP` entries against the teardown step's; a step key, `env:` key or entry that the reader cannot read, or a second `env:` key in a step, prints an unread line, and no such line may appear in the `run` job (#410), and `teardown.sh` through an `aws` shim; then the rehearsal's ledger after each exit of a stub `publication.sh` (#448), and one whole rehearsal with the fake launcher and fake probe. No AWS, Cloudflare, R2, GitHub API, harness or credential. On a host whose PID 1 does not reap orphaned processes (some containers), run it under a subreaper, or the fake launcher's writers stay as zombies and the rehearsal's harness verdict is a rejection. Prints one `ok` line per case and `failures: 0`. |
-| Q13 probe proof | `bash tests/qualification/early_publication/test-probe.sh` | Pinned `go` first on `PATH`; `jq`, `curl`, `tar`, `python3`, `setsid`, `pgrep`, `timeout`, `sha256sum`; the network for one download, the Litestream 0.5.20 release archive from GitHub, which `scripts/live/litestream-install.sh` checks against the SHA-256 pinned there before it is extracted (set `LITESTREAM` to a checked 0.5.20 executable to skip it). Builds `scripts/qualification/early/probe.sh`'s probe with `CGO_ENABLED=0` and the S3 stand-in `s3-standin.go`, then runs `publication.sh` over the fixed three-run procedure with the real probe, the Litestream daemon and the stand-in, on the virtual clock, and compares the trace's use with the requests the stand-in received; then calls the probe and its gateway directly for the refusal cases, and runs the probe package's Go tests without `-race`, the fixture tests among them (P13 counts and states, the golden generator identity and size, the schema digest of #414's migration plus the one fixture-provenance table, the migration ledger row, every record against its JSON Schema, commit and restore). Its image group runs the verifier image's tests on files that Litestream itself writes to the stand-in (#480), about 2 minutes more: the image is byte-equal to a stock restore at each of at least 500 positions, across compactions at each level and snapshots; at the last one every row of every table equals the writer's database, read through SQLite; and each V03c and V03g fault in a file that Litestream wrote is refused. Those tests skip in any other `go test` run. Its accept group also checks that every command left the database at or under 64 MiB and prints the largest size measured, and reads each run's coordination record from the stand-in: the PRD §23.4 field set, the generation and lifecycle state recorded `UNKNOWN` with their reasons, and the run's last published frontier. It also reads each run daemon's `serve.log`: one line for each request the stand-in received, with the status it gave and the body bytes sent, the P4 database settings as read back, and no key, secret or signature. `probe.sh`'s source binding is checked on a scratch tree holding the probe, `go.mod`, `go.sum` and `internal/store`: an unedited copy runs, and an edit to a probe source, a migration, a record schema, an `internal/store` source or the coordination record schema exits 3. No R2, credential or real run; a run against the stand-in is never a Q13 PASS. The slowest step of the job, about 21 minutes measured locally beside a concurrent mutation sweep (no unloaded measurement was taken), because each command restores the 50 MiB fixture database and checks it and the fixture tests build that fixture again; the job's `timeout-minutes` is 45 for it. Prints one `ok` line per case and `0 failed`. When an accept case fails it also prints a bounded failure report, since the work directory it keeps dies with a CI runner: `publication.sh`'s exit and output tails, the trace's `cmd` count and last line, every entry that did not publish, each probe error with its step, and the run daemons' and Litestream's log lines from that step's wall-clock window. |
 | Q12 launcher proof | `bash tests/qualification/early_harness/test-launcher.sh` | Pinned `go` first on `PATH`; `docker` reaching a Docker engine at `/var/run/docker.sock` (`ENGINE` names another), `dockerd`, `unshare` and `sudo -n` or root (it starts a second dockerd as Worker Docker and mounts a loop device), a cgroup v2 host with at least 3 CPUs and 5 GiB of free memory, `curl`, `jq`, `openssl`, `python3`, `setsid`, `timeout`; the network for HerdR 0.9.5's release asset (checked against the SHA-256 in `scripts/qualification/early/launcher/env.sh`; set `HERDR` to a checked binary to skip the download), npm and Docker Hub; `TMPDIR` with no upper case (#240). Runs `launcher/host.sh up`, which builds both real attempt images from the pinned lockfiles, mounts the 8 GiB workspace file system and measures the four P9a limits (#441), then checks that a limit set too low or a reading that shows it not holding fails, checks the images' versions and their CA certificates, takes the real Codex and the real Claude Code through `launcher.sh`, a model call and the submit command to a typed result, against a stand-in provider the proof runs (`tests/qualification/early_harness/provider/`; Codex over TLS that it trusts only through its image's CA bundle), then runs `harness.sh` and each launcher verb on stand-in images (`tests/qualification/early_harness/standin/`) that submit through the real `submit.sh`, with the limits each verb reads back and records. Beyond those downloads it contacts nothing: every container that runs a real harness has no network but loopback, so the made-up credentials reach only the stand-in provider, and the names each harness looks up are logged and printed. It shows nothing about a real sign-in, a provider's real answers or its first-run screens, and is never a Q12 PASS. On a host whose PID 1 does not reap orphaned processes, run it under a subreaper. Behind a TLS-intercepting proxy, set `PRIFLY_ATTEMPT_BASE` to a base image that trusts its CA. The step took 5 min 31 s in CI with the images built from nothing, before three more measurement cases and the two real-harness runs were added. Prints one `ok` line per check and `failures: 0`. |
+
+The `q13-probe` job, exactly these steps in this order. It runs at the same time as `go-suite`
+because the Q13 probe proof takes about as long as everything else together.
+
+| Suite | Command | Environment |
+|---|---|---|
+| File-mode enforcement probe | `bash scripts/ci/check-mode-enforcement.sh` | As in the Go suite: before the toolchain install. |
+| Modules | `go mod verify` | Checkout; pinned `go` first on `PATH`. |
+| Q13 probe proof | `bash tests/qualification/early_publication/test-probe.sh` | Pinned `go` first on `PATH`; `jq`, `curl`, `tar`, `python3`, `setsid`, `pgrep`, `timeout`, `sha256sum`; the network for one download, the Litestream 0.5.20 release archive from GitHub, which `scripts/live/litestream-install.sh` checks against the SHA-256 pinned there before it is extracted (set `LITESTREAM` to a checked 0.5.20 executable to skip it). Builds `scripts/qualification/early/probe.sh`'s probe with `CGO_ENABLED=0` and the S3 stand-in `s3-standin.go`, then runs `publication.sh` over the fixed three-run procedure with the real probe, the Litestream daemon and the stand-in, on the virtual clock, and compares the trace's use with the requests the stand-in received; then calls the probe and its gateway directly for the refusal cases and for the fixture record's `FULL` receipt, and runs the probe package's Go tests without `-race`, the fixture tests among them (P13 counts and states, the golden generator identity and size, the schema digest of #414's migration plus the one fixture-provenance table, the migration ledger row, every record against its JSON Schema, commit and restore). Its image group runs the verifier image's tests on files that Litestream itself writes to the stand-in (#480), about 2 minutes more: the image is byte-equal to a stock restore at each of at least 500 positions, across compactions at each level and snapshots; at the last one every row of every table equals the writer's database, read through SQLite; and each V03c and V03g fault in a file that Litestream wrote is refused. Those tests skip in any other `go test` run. Its accept group also checks that every command left the database at or under 64 MiB and prints the largest size measured, and reads each run's coordination record from the stand-in: the PRD §23.4 field set, the generation and lifecycle state recorded `UNKNOWN` with their reasons, and the run's last published frontier. It also reads each run daemon's `serve.log`: one line for each request the stand-in received, with the status it gave and the body bytes sent, the P4 database settings as read back, and no key, secret or signature. `probe.sh`'s source binding is checked on a scratch tree holding the probe, `go.mod`, `go.sum` and `internal/store`: an unedited copy runs, and an edit to a probe source, a migration, a record schema, an `internal/store` source or the coordination record schema exits 3. No R2, credential or real run; a run against the stand-in is never a Q13 PASS. The slowest step of the job, about 21 minutes measured locally beside a concurrent mutation sweep (no unloaded measurement was taken), because each command restores the 50 MiB fixture database and checks it and the fixture tests build that fixture again; the job's `timeout-minutes` is 45 for it. Prints one `ok` line per case and `0 failed`. When an accept case fails it also prints a bounded failure report, since the work directory it keeps dies with a CI runner: `publication.sh`'s exit and output tails, the trace's `cmd` count and last line, every entry that did not publish, each probe error with its step, and the run daemons' and Litestream's log lines from that step's wall-clock window. |
 
 ## Unprivileged-run precondition
 
-Both required jobs' suites must run as a process that does not bypass file permission
-bits. Seven verification cases depend on that, and without it they stop testing anything
+The suites of `design-docs`, `go-suite` and `q13-probe` must run as a process that does not
+bypass file permission bits. Seven verification cases depend on that, and without it they stop testing anything
 while their job still reports success. Two of them are dropped by a bare `continue` in a
 table loop whose entries are not subtests, so Go records no skip at all and the log reads
 the same whether they ran or not.
 
-| Case | Site | Required job |
+| Case | Site | Job |
 |---|---|---|
-| `TestReadRegular/unreadable` | `internal/bundle/input_test.go` | `go` |
-| `TestReadRegular/unreadable-directory` | `internal/bundle/input_test.go` | `go` |
-| `TestClaimWorkDir/unremovable leftover` | `internal/bootstrap/decrypt_test.go` | `go` |
-| `TestCheckFetched`, `unreadable directory` | `internal/bootstrap/fetch_test.go` | `go` |
-| `TestCheckFetched`, `listable but not searchable directory` | `internal/bootstrap/fetch_test.go` | `go` |
+| `TestReadRegular/unreadable` | `internal/bundle/input_test.go` | `go-suite` |
+| `TestReadRegular/unreadable-directory` | `internal/bundle/input_test.go` | `go-suite` |
+| `TestClaimWorkDir/unremovable leftover` | `internal/bootstrap/decrypt_test.go` | `go-suite` |
+| `TestCheckFetched`, `unreadable directory` | `internal/bootstrap/fetch_test.go` | `go-suite` |
+| `TestCheckFetched`, `listable but not searchable directory` | `internal/bootstrap/fetch_test.go` | `go-suite` |
 | `unreadable directory fails rather than silently skipping documents` | `scripts/docs/test-check-links.sh` | `design-docs` |
 | `unreadable docs/process/labels.md fails loudly` | `scripts/process/test-check-readiness.sh` | `design-docs` |
 
@@ -173,22 +188,24 @@ Add exact Go integration and coverage commands in the same change that makes eac
 keep these tables, `docs-checks.yml`, `go-checks.yml` and the `## CI` step list in
 [doc-manifest.md](../doc-manifest.md) in agreement. That agreement is mechanical:
 `scripts/docs/check-ci-agreement.sh`, a step of the required `design-docs` job, pairs
-each workflow step with its row in the Commands tables above, in order, and fails on any
+each step of `design-docs`, `go-suite` and `q13-probe` with its row in the Commands tables above, in order, and fails on any
 step or row that is neither paired nor on its written exemption list. Neither a blank line
 nor a comment line inside a job's `steps:` block ends its step list, so a step written after
 either is read like any other; the checker's header records, with its measurements, what
 still ends that list.
-The boundary between the two tables the `go` job
+The boundary between the two tables the `go-suite` job
 pairs against is order-bearing too, so a row moved
 from the Go suite table into the qualification table fails even though the two tables
 read in sequence are unchanged. A paired step is more than its `run:` line: a step that
 carries an `if:`, a `continue-on-error:` or an `env:` key of its own fails, because these
 tables assert that every paired step runs and blocks, and nothing else in the repository
 reads those keys. The scopes above the step decide the same thing, so the checker reads
-them too: the same three keys on the job, and an `env:` block at workflow level, fail in
+them too: the same three keys on the job, a `needs:` on any job but `go`, and an `env:` block at workflow level, fail in
 the same way, and a key it recognises at neither scope is an error naming the key rather
-than something skipped. The one such key that is live and legitimate, the `go` job's
-`env:` block, is declared in the checker with its exact values, so widening it fails. An
+than something skipped. The one such key that is live and legitimate on a paired job, the
+`env:` block of `go-suite` and of `q13-probe`, is declared in the checker with its exact
+values, so widening it fails. The `go` job is declared whole, and a job of either workflow
+that the checker neither pairs nor declares fails. An
 exempt step has no documented command, but the paired steps run only because it did, and
 they run on what it left behind, so its `if:` and `continue-on-error:` are read as well,
 and its `uses:`, `with:`, `run:` and `env:` are compared against the content the checker
@@ -203,7 +220,7 @@ and not by their values, which are pinned by `check-go-digest.sh`
 and by the declared `run:` text; the checker's header records what that leaves open.
 The checker's header records the exemption list, the rows allowed to document a
 `<placeholder>`, the steps whose condition the documents cover, the first step of each
-table, the keys each scope may carry, the environment the `go` job may set, the content
+table, the keys each scope may carry, the environment each job may set, the text of the `go` job, the content
 each exempt step may carry, the position each exempt step sits at, and the three
 classes of normalisation it applies between a table cell and a `run:` line; each of those
 lists is load-bearing in both directions to the extent that its entries name something

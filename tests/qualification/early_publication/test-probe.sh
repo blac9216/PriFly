@@ -151,9 +151,15 @@ fi
 
 if group refusals; then
   A="300000000 64 2048"
-  # A fixture of its own, so the cases below run against a live run daemon without a runner.
-  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" 100000000 16 256 >"$work/f7" 2>&1
-  ok "a direct fixture step reports its identity and use" jq -e '.lineage != "" and .writes == 2 and .dbBytes >= 50331648' "$work/f7"
+  # A fixture of its own, so the cases below run against a live run daemon without a runner. Its allowance is the
+  # plan's bound, as the runner's is. It writes its first file and the record; Litestream compacts on every 30 s of
+  # the clock, and when that falls inside the step its upload is a third write.
+  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" $("$P" plan 7 fixture 0 0 0 0 | jq -r '"\(.planBytes) \(.planWrites) \(.planRequests)"') >"$work/f7" 2>&1
+  ok "a direct fixture step reports its identity and use" jq -e '.lineage != "" and .writes >= 2 and .dbBytes >= 50331648' "$work/f7"
+  ok "its record has the FULL receipt of the image restored from the store, at the fixture's sequence and TXID" jq -se --arg d "$(sha256sum "$work/run7/image.db" | cut -c1-64)" \
+    '.[0] as $f | .[1] | .receipt as $r | $r.kind == "FULL" and $r.members == [] and $r.first_sequence == 6830 and $r.last_sequence == 6830 and .published_application_sequence == 6830
+    and $r.txid == $f.txid and .restore_position.txid == $f.txid and $r.lineage == $f.lineage and $r.image_sha256 == $d and $f.image == $d' \
+    "$work/f7" "$work/s3/objects/$(printf 'q13-refusals/run7/coordination.json' | od -An -tx1 | tr -d ' \n')"
   before=$(wc -l <"$log")
   no "an artifact past its byte allowance fails" "$P" artifact 7 1 attempt-result 1048576 1048575 64 2048
   ok "and sends nothing: a refused upload never reaches the store" test "$(grep -c '^PUT ' <(tail -n +"$((before + 1))" "$log"))" -eq 0
@@ -161,15 +167,18 @@ if group refusals; then
   no "an artifact past its write allowance fails" "$P" artifact 7 3 attempt-result 1048576 2000000 0 2048
   # Litestream's own background requests (listings, compaction) share whichever step is open, so a step's
   # use is at least, not exactly, its own.
-  ok "an artifact inside its allowance succeeds and reports its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | jq -e '.bytes >= 1048576 and .writes >= 1 and .requests >= 2'"
+  ok "an artifact inside its allowance succeeds and reports its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes >= 1048576 and .writes >= 1 and .requests >= 2'"
   no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
   no "a commit out of sequence is refused" "$P" commit 7 2 1 $A
   no "a commit for a command with no uploaded artifact is refused" "$P" commit 7 1 2 $A
+  ok "command 2's artifact is uploaded before command 1 commits" sh -c "'$P' artifact 7 2 finding-review 65536 $A >'$work/a2'"
   ok "commit 1 then sync" sh -c "'$P' commit 7 1 1 $A >/dev/null && '$P' sync 7 1 $A >'$work/s7'"
   tx=$(jq -r .txid "$work/s7")
   no "a CAS skipping a sequence is refused" "$P" cas 7 2 "$tx" $A
   no "a restore of a TXID that is not 16 hex digits is refused" "$P" restore 7 1 "${tx:1}" $A
-  ok "a restore of the synced TXID reads sequence 1 and its payload" sh -c "'$P' restore 7 1 $tx $A | jq -e '.restoredSeq == 1 and .integrity == \"ok\" and .restoreTxid == \"$tx\"'"
+  ok "a restore of the synced TXID reads sequence 1 and its payload" sh -c "'$P' restore 7 1 $tx $A | jq -e '.restoredSeq == 1 and .integrity == \"ok\" and .restoreTxid == \"$tx\" and .restoredPayloadSha256 == \"$(jq -r .payloadSha256 "$work/a1")\"'"
+  ok "then command 2 commits with its own artifact, not command 1's" sh -c "'$P' commit 7 2 2 $A >/dev/null && '$P' sync 7 2 $A >'$work/s7' &&
+    '$P' restore 7 2 \$(jq -r .txid '$work/s7') $A | jq -se '.[0].restoredPayloadSha256 == .[1].payloadSha256 and .[0].restoredSeq == 2' - '$work/a2'"
   no "a plan for a payload over 128 MiB is refused" "$P" plan 7 attempt-result 134217729 0 0 0
   no "a plan for an unknown kind is refused" "$P" plan 7 bogus 1 0 0 0
   no "a fixture whose bucket reference is not the operator's is refused" "$P" fixture 8 bucket:other q13-refusals/run8/ 9216 "$work/run8" $A

@@ -8,7 +8,13 @@
 # What it pairs. Every step of each job, in file order, against the rows of the Commands
 # tables in docs/process/testing.md, in document order:
 #   docs-checks.yml, job design-docs  <->  the documentation suite table
-#   go-checks.yml,   job go           <->  the Go suite table, then the qualification table
+#   go-checks.yml,   job go-suite     <->  the Go suite table, then the qualification table
+#   go-checks.yml,   job q13-probe    <->  the Q13 probe job table
+# Those two were one job, go, until #494; what is recorded below as measured on job go was
+# measured on that job. The job go is now the last job of go-checks.yml: it waits for the
+# other two and runs no documented command, so it is not paired but compared whole with
+# the text declared in the last job section below. A job of either file that is neither
+# paired nor that one is a failure.
 # Both sides are order-bearing, so reordering two adjacent rows is a failure, and the
 # boundary between two tables paired against one job is order-bearing too: see the table
 # boundary list below.
@@ -304,11 +310,12 @@
 #   Entries that name a key this tree carries, and so give exit 3 on their own -- every
 #   entry of the job permitted list (runs-on, timeout-minutes, steps), of the workflow
 #   permitted list (name, on, permissions, jobs) and of the exempt declared list (uses,
-#   with, run, env), and env in the job load-bearing list. Twelve of the twenty-five,
+#   with, run, env), and env in the job load-bearing list. Twelve of the twenty-six,
 #   re-measured entry by entry for #358 and again when env moved into the declared list.
 #   Entries that name a class of possible edit rather than a live key, and so cost nothing
 #   to delete until a tree carries the key -- all three step load-bearing attributes, all
 #   three permitted step attributes, if and continue-on-error at job and exempt-step scope,
+#   needs at job scope,
 #   env at workflow scope, and name and timeout-minutes in the exempt permitted list.
 #   These rot only on a tree that carries the key. The self-test proves that shape at the
 #   entry #353 F4 named: it adds timeout-minutes to a paired step, deletes the entry from
@@ -373,8 +380,8 @@
 #   2. Scopes outside the three above are not read. A reusable workflow (jobs.<id>.uses) and
 #      a composite action run steps this checker never sees; neither file uses one today,
 #      and a job it pairs that did would exit 3 on the unrecognised uses: key rather than
-#      pass. A job of these files that no pairing names is not read at all: it cannot switch
-#      off a documented step, but nothing here audits it.
+#      pass. No other workflow file is read, nor the ruleset that makes go the required
+#      check: a job named go in another workflow would report under that name too.
 #   3. What the declared exempt content list (#358) does and does not prove. Where this
 #      limit used to say that an exempt step's run: was a route to the job environment
 #      that the checker did not close, and that whether it should was filed rather than
@@ -438,19 +445,29 @@ GO = ".github/workflows/go-checks.yml"
 DOCS = ".github/workflows/docs-checks.yml"
 TESTING = "docs/process/testing.md"
 MANIFEST = "docs/doc-manifest.md"
+# The jobs whose steps pair with documentation rows. The written lists below are keyed by
+# these, not by file, because go-checks.yml holds two of them (#494).
+DOCS_JOB = DOCS + " job design-docs"
+SUITE_JOB = GO + " job go-suite"
+PROBE_JOB = GO + " job q13-probe"
 
 # --- the exemption list -------------------------------------------------------------
 # Every entry is a step or row that is deliberately unpaired, with the reason it is.
 # Deleting an entry makes its step or row unpaired and turns this checker red; an entry
 # that matches nothing turns it red too.
 EXEMPT_STEPS = {
-    DOCS: [
+    DOCS_JOB: [
         "Check out the PR head commit (not the synthetic merge ref)",  # setup, no local command
     ],
-    GO: [
+    SUITE_JOB: [
         "Check out the PR head commit (not the synthetic merge ref)",  # setup, no local command
         "Install pinned Go toolchain (verify SHA-256, then extract)",  # setup, testing.md Toolchain prose carries the local equivalent
         "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command
+    ],
+    PROBE_JOB: [
+        "Check out the PR head commit (not the synthetic merge ref)",  # as above
+        "Install pinned Go toolchain (go-suite's pin, read by the script)",  # setup, as above
+        "Restore Go module cache (keyed by go.sum)",  # as above
     ],
 }
 EXEMPT_ROWS = {
@@ -479,7 +496,7 @@ EXEMPT_ROWS = {
 # being skipped, in keeping with the rule above.
 LOAD_BEARING_ATTRIBUTES = ["if", "continue-on-error", "env"]
 PERMITTED_ATTRIBUTES = ["name", "run", "timeout-minutes"]
-# A paired step whose documentation covers its condition goes here: workflow file, then
+# A paired step whose documentation covers its condition goes here: workflow job, then
 # step name, then the exact load-bearing attributes the documents cover. Load-bearing in
 # both directions like the exemption list, so it cannot become a way to wave a step
 # through: an entry naming a step that is absent or unpaired is an error, and so is one
@@ -499,6 +516,8 @@ CONDITIONAL_STEPS: dict[str, dict[str, list[str]]] = {}
 #                      file-mode enforcement probe (#341) among them, which is one level
 #                      above where #348 closed the same door.
 #   continue-on-error  the job still runs, and its failure stops blocking.
+#   needs              a job that waits for another is skipped when that one fails, and
+#                      only the last job, declared further down, may wait (#494).
 #   env                reaches every run: line in the job, so it can change what a
 #                      documented command does while the command stays byte-identical. It
 #                      is the one load-bearing key that is live and legitimate here, so it
@@ -527,29 +546,28 @@ CONDITIONAL_STEPS: dict[str, dict[str, list[str]]] = {}
 # checker: no run here has exercised them. What it proves about a permitted key is only
 # that the key is one the lists account for; the key's value is not read, so a changed
 # runs-on: or a narrowed on: is exit 0 here and is left to the reasons above.
-JOB_LOAD_BEARING = ["if", "continue-on-error", "env"]
+JOB_LOAD_BEARING = ["if", "needs", "continue-on-error", "env"]
 JOB_PERMITTED = ["runs-on", "timeout-minutes", "steps"]
 WORKFLOW_LOAD_BEARING = ["env"]
 WORKFLOW_PERMITTED = ["name", "on", "permissions", "jobs"]
-# The environment a job may set: workflow file, then job, then the exact variables and
-# values. Load-bearing in both directions like the exemption list, so a live block cannot
+# The environment a job may set: workflow job, then the exact variables and values.
+# Load-bearing in both directions like the exemption list, so a live block cannot
 # become a way to wave a job through: an entry naming a job with no env: block, or without
 # that variable, or setting another value, is an error, and a variable no entry names is an
-# error too. The two below are what go-checks.yml sets today, and testing.md's local Go
+# error too. The two below are what both long jobs of go-checks.yml set today, and testing.md's local Go
 # recipe exports exactly them, so the documented commands and the CI commands run under the
 # same environment.
 DECLARED_JOB_ENV = {
-    GO: {
-        "go": {
-            # No toolchain is fetched on demand: the archive pinned on the install step is
-            # the only Go, and a go.mod directive it does not satisfy is an error rather
-            # than a silent download.
-            "GOTOOLCHAIN": "local",
-            # go.mod and go.sum are inputs, never outputs, so no documented command can
-            # quietly rewrite them.
-            "GOFLAGS": "-mod=readonly",
-        },
+    SUITE_JOB: {
+        # No toolchain is fetched on demand: the archive pinned on the install step is
+        # the only Go, and a go.mod directive it does not satisfy is an error rather
+        # than a silent download.
+        "GOTOOLCHAIN": "local",
+        # go.mod and go.sum are inputs, never outputs, so no documented command can
+        # quietly rewrite them.
+        "GOFLAGS": "-mod=readonly",
     },
+    PROBE_JOB: {"GOTOOLCHAIN": "local", "GOFLAGS": "-mod=readonly"},
 }
 # --- end of the scope key lists ------------------------------------------------------
 
@@ -563,7 +581,7 @@ DECLARED_JOB_ENV = {
 EXEMPT_LOAD_BEARING = ["if", "continue-on-error"]
 EXEMPT_PERMITTED = ["name", "timeout-minutes"]
 EXEMPT_DECLARED = ["uses", "with", "run", "env"]
-# The content of an exempt step: workflow file, then step name, then what each
+# The content of an exempt step: workflow job, then step name, then what each
 # EXEMPT_DECLARED key it carries may be. Three shapes, one per kind of key:
 #   a string  the key's exact text. run: is the scalar on the key line and the lines of its
 #             block beneath it, joined by newlines and written here exactly as the file
@@ -579,7 +597,7 @@ EXEMPT_DECLARED = ["uses", "with", "run", "env"]
 # those keys on an exempt step that no entry declares is an error. So the list cannot
 # decay into a wildcard, and an exempt step cannot gain a run: without this list moving.
 DECLARED_EXEMPT_CONTENT: dict[str, dict[str, dict[str, object]]] = {
-    DOCS: {
+    DOCS_JOB: {
         "Check out the PR head commit (not the synthetic merge ref)": {
             "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
             # #146's second criterion: the tested ref is chosen explicitly rather than
@@ -592,7 +610,7 @@ DECLARED_EXEMPT_CONTENT: dict[str, dict[str, dict[str, object]]] = {
             },
         },
     },
-    GO: {
+    SUITE_JOB: {
         "Check out the PR head commit (not the synthetic merge ref)": {
             "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
             "with": {
@@ -635,6 +653,26 @@ DECLARED_EXEMPT_CONTENT: dict[str, dict[str, dict[str, object]]] = {
             },
         },
     },
+    PROBE_JOB: {
+        "Check out the PR head commit (not the synthetic merge ref)": {
+            "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+            "with": {
+                "ref": "${{ github.event.pull_request.head.sha || github.sha }}",
+                "persist-credentials": "false",
+            },
+        },
+        # The script reads go-suite's two values, so the pin stays in one place.
+        "Install pinned Go toolchain (go-suite's pin, read by the script)": {
+            "run": 'bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"',
+        },
+        "Restore Go module cache (keyed by go.sum)": {
+            "uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
+            "with": {
+                "path": "~/go/pkg/mod",
+                "key": "go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}",
+            },
+        },
+    },
 }
 # --- end of the exempt step key list --------------------------------------------------
 
@@ -643,16 +681,21 @@ DECLARED_EXEMPT_CONTENT: dict[str, dict[str, dict[str, object]]] = {
 # one, exempt steps included. The exempt-step paragraph in the header gives the ground:
 # both clauses of it are claims about order, and the pairing reads order across paired
 # steps only. Load-bearing in both directions, like the lists above: an entry naming a
-# step that is not on the exemption list is an error, an entry naming no step of that file
+# step that is not on the exemption list is an error, an entry naming no step of that job
 # is an error, and an exempt step no entry covers is an error, so the list cannot decay
 # into a wildcard and an exempt step cannot be moved without this list moving.
 DECLARED_EXEMPT_POSITION: dict[str, dict[str, int]] = {
-    DOCS: {
+    DOCS_JOB: {
         "Check out the PR head commit (not the synthetic merge ref)": 1,
     },
-    GO: {
+    SUITE_JOB: {
         "Check out the PR head commit (not the synthetic merge ref)": 1,
         "Install pinned Go toolchain (verify SHA-256, then extract)": 3,
+        "Restore Go module cache (keyed by go.sum)": 4,
+    },
+    PROBE_JOB: {
+        "Check out the PR head commit (not the synthetic merge ref)": 1,
+        "Install pinned Go toolchain (go-suite's pin, read by the script)": 3,
         "Restore Go module cache (keyed by go.sum)": 4,
     },
 }
@@ -684,21 +727,48 @@ PLACEHOLDER_ROWS = {
 # Load-bearing in both directions: an entry naming a step that is absent or unpaired is
 # an error, and a table whose first step is not the one named is an error.
 TABLE_FIRST_STEP = {
-    DOCS: {
+    DOCS_JOB: {
         "documentation suite": "File-mode enforcement probe (a run that bypasses modes fails here)",
     },
-    GO: {
+    SUITE_JOB: {
         "Go suite": "File-mode enforcement probe (a run that bypasses modes fails here)",
         "qualification local proofs": "Allow unprivileged user namespaces (hosted runner AppArmor)",
+    },
+    PROBE_JOB: {
+        "Q13 probe job": "File-mode enforcement probe (a run that bypasses modes fails here)",
     },
 }
 # --- end of the table boundary list --------------------------------------------------
 
-TABLES = ["documentation suite", "Go suite", "qualification local proofs"]
+TABLES = ["documentation suite", "Go suite", "qualification local proofs", "Q13 probe job"]
 PAIRINGS = [
     (DOCS, "design-docs", ["documentation suite"]),
-    (GO, "go", ["Go suite", "qualification local proofs"]),
+    (GO, "go-suite", ["Go suite", "qualification local proofs"]),
+    (GO, "q13-probe", ["Q13 probe job"]),
 ]
+
+# --- the last job (#494) ------------------------------------------------------------
+# Branch protection requires the check `go`, which is a job that runs no documented
+# command: it waits for every other job of go-checks.yml and is green only if each
+# succeeded. GitHub reports a skipped job as a success, and a job whose needs: failed is
+# skipped, so without its if: a failed proof would leave the required check green. The
+# job is therefore compared whole, line for line, blank and comment lines aside: its
+# condition, the jobs it needs, the values its one step reads and the command that judges
+# them. The jobs come from PAIRINGS, so a job added there and not waited for is red.
+LAST_JOB = (GO, "go")
+LAST_JOB_NEEDS = [job for path, job, _ in PAIRINGS if path == GO]
+LAST_JOB_LINES = [
+    "    if: ${{ always() }}",
+    "    needs: [%s]" % ", ".join(LAST_JOB_NEEDS),
+    "    runs-on: ubuntu-latest",
+    "    timeout-minutes: 5",
+    "    steps:",
+    "      - name: Every other job succeeded (failed, cancelled or skipped is red)",
+    "        env:",
+    "          RESULTS: ${{ join(needs.*.result, ' ') }}",
+    '        run: test "$RESULTS" = "%s"' % " ".join("success" for _ in LAST_JOB_NEEDS),
+]
+# --- end of the last job ------------------------------------------------------------
 
 NUMBER_WORDS = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -1036,6 +1106,42 @@ def scopes_of(relative: str, job: str) -> tuple[dict[str, str], dict[str, str], 
     return workflow_keys, workflow_blocks.get("env", {}), job_keys, job_blocks.get("env", {})
 
 
+def check_job_census(relative: str) -> None:
+    """Every job of a workflow is one this checker pairs, or the last job (#494)."""
+    lines = workflow_lines(relative)
+    if "jobs:" not in lines:
+        unparsable("%s has no jobs: block written on a line of its own" % relative)
+    jobs, _ = mapping_at(lines, lines.index("jobs:") + 1, 2, "%s jobs" % relative)
+    known = [job for path, job, _ in PAIRINGS if path == relative]
+    for job in jobs:
+        if job not in known and (relative, job) != LAST_JOB:
+            disagree("%s job %s is neither paired with a table of %s nor the last job, so nothing reads what it runs or "
+                     "whether its failure blocks" % (relative, job, TESTING))
+
+
+def check_last_job() -> None:
+    """The last job is compared whole with LAST_JOB_LINES, blank and comment lines aside."""
+    relative, job = LAST_JOB
+    lines = workflow_lines(relative)
+    if "  %s:" % job not in lines:
+        unparsable("%s has no job named %s" % (relative, job))
+    carried: list[str] = []
+    for line in lines[lines.index("  %s:" % job) + 1:]:
+        if line.strip() == "" or line.lstrip(" ").startswith("#"):
+            continue
+        if not line.startswith("   "):
+            break
+        carried.append(line)
+    for position in range(max(len(carried), len(LAST_JOB_LINES))):
+        got = carried[position] if position < len(carried) else None
+        want = LAST_JOB_LINES[position] if position < len(LAST_JOB_LINES) else None
+        if got != want:
+            disagree("%s job %s line %d is %r, but the checker declares %r; this job is the required check, and it must run "
+                     "always, wait for every other job and pass only if each succeeded"
+                     % (relative, job, position + 1, got, want))
+            return
+
+
 def check_scope(where: str, keys: dict[str, str], env: dict[str, str],
                 permitted: list[str], load_bearing: list[str],
                 declared: dict[str, str] | None) -> None:
@@ -1318,13 +1424,18 @@ step_counts: dict[str, int] = {}
 kept_steps: dict[str, list[tuple[str, str]]] = {}
 placeholder_rows_seen: set[tuple[str, str]] = set()
 
-for relative, job, table_names in PAIRINGS:
-    workflow_keys, workflow_env, job_keys, job_env = scopes_of(relative, job)
-    check_scope("%s workflow scope" % relative, workflow_keys, workflow_env,
-                WORKFLOW_PERMITTED, WORKFLOW_LOAD_BEARING, None)
-    check_scope("%s job %r" % (relative, job), job_keys, job_env,
-                JOB_PERMITTED, JOB_LOAD_BEARING, DECLARED_JOB_ENV.get(relative, {}).get(job, {}))
-    steps = steps_of(relative, job)
+PAIRED_JOBS = ["%s job %s" % (path, job) for path, job, _ in PAIRINGS]
+workflows_read: list[str] = []
+for path, job, table_names in PAIRINGS:
+    relative = "%s job %s" % (path, job)  # how the written lists and the findings name the job
+    workflow_keys, workflow_env, job_keys, job_env = scopes_of(path, job)
+    if path not in workflows_read:
+        workflows_read.append(path)
+        check_scope("%s workflow scope" % path, workflow_keys, workflow_env,
+                    WORKFLOW_PERMITTED, WORKFLOW_LOAD_BEARING, None)
+    check_scope("%s job %r" % (path, job), job_keys, job_env,
+                JOB_PERMITTED, JOB_LOAD_BEARING, DECLARED_JOB_ENV.get(relative, {}))
+    steps = steps_of(path, job)
     exempt = EXEMPT_STEPS[relative]
     names = [step.name for step in steps]
     for entry in exempt:
@@ -1402,11 +1513,11 @@ for relative, job, table_names in PAIRINGS:
     for position in range(max(len(live), len(rows))):
         if position >= len(rows):
             name, run = live[position]
-            disagree("%s job %s step %r (position %d) has no row in %s and no exemption entry" % (relative, job, name, position + 1, TESTING))
+            disagree("%s step %r (position %d) has no row in %s and no exemption entry" % (relative, name, position + 1, TESTING))
             continue
         if position >= len(live):
             table_name, suite, documented = rows[position]
-            disagree("%s row %r in the %s table (position %d) has no step in %s job %s and no exemption entry" % (TESTING, suite, table_name, position + 1, relative, job))
+            disagree("%s row %r in the %s table (position %d) has no step in %s and no exemption entry" % (TESTING, suite, table_name, position + 1, relative))
             continue
         name, run = live[position]
         table_name, suite, documented = rows[position]
@@ -1415,6 +1526,10 @@ for relative, job, table_names in PAIRINGS:
                      % (relative, name, run, suite, table_name, position + 1, documented))
         else:
             paired_total += 1
+
+for path in workflows_read:
+    check_job_census(path)
+check_last_job()
 
 for table_name, declared_rows in PLACEHOLDER_ROWS.items():
     for suite in declared_rows:
@@ -1425,7 +1540,7 @@ for table_name, declared_rows in PLACEHOLDER_ROWS.items():
 # reports the unpaired step it left behind, which is that entry's own case, before this
 # list reports the same edit from its side.
 for relative, declared_steps in DECLARED_EXEMPT_CONTENT.items():
-    if relative not in [path for path, _, _ in PAIRINGS]:
+    if relative not in PAIRED_JOBS:
         unparsable("the declared exempt content list names %s, which this checker does not pair" % relative)
     for entry in declared_steps:
         if entry not in EXEMPT_STEPS[relative]:
@@ -1433,7 +1548,7 @@ for relative, declared_steps in DECLARED_EXEMPT_CONTENT.items():
                        % (relative, entry))
 
 for relative, declared_steps in DECLARED_EXEMPT_POSITION.items():
-    if relative not in [path for path, _, _ in PAIRINGS]:
+    if relative not in PAIRED_JOBS:
         unparsable("the declared exempt position list names %s, which this checker does not pair" % relative)
     for entry in declared_steps:
         if entry not in EXEMPT_STEPS[relative]:
@@ -1442,15 +1557,12 @@ for relative, declared_steps in DECLARED_EXEMPT_POSITION.items():
         if (relative, entry) not in exempt_positions_seen:
             disagree("declared exempt position entry %r names no exempt step of %s" % (entry, relative))
 
-for relative, declared_jobs in DECLARED_JOB_ENV.items():
-    paired_jobs = [job for path, job, _ in PAIRINGS if path == relative]
-    for job in declared_jobs:
-        if job not in paired_jobs:
-            unparsable("the declared job environment list names %s job %s, which this checker does not pair" % (relative, job))
+for relative in DECLARED_JOB_ENV:
+    if relative not in PAIRED_JOBS:
+        unparsable("the declared job environment list names %s, which this checker does not pair" % relative)
 
 for relative, declared_steps in TABLE_FIRST_STEP.items():
-    paired_tables = [names for path, _, names in PAIRINGS if path == relative]
-    known = paired_tables[0] if paired_tables else []
+    known = [name for path, job, names in PAIRINGS if "%s job %s" % (path, job) == relative for name in names]
     for table_name in declared_steps:
         if table_name not in known:
             unparsable("table boundary entry names the %s table, which %s is not paired against" % (table_name, relative))
@@ -1500,8 +1612,8 @@ entries = [match for match in (ENTRY_RE.match(line) for line in section) if matc
 if not entries:
     unparsable("%s '## CI' holds no numbered step entries" % MANIFEST)
 
-docs_steps = kept_steps[DOCS]
-expected = step_counts[DOCS]
+docs_steps = kept_steps[DOCS_JOB]
+expected = step_counts[DOCS_JOB]
 for position, match in enumerate(entries):
     if int(match.group(1)) != position + 1:
         disagree("%s '## CI' entry at position %d is numbered %s" % (MANIFEST, position + 1, match.group(1)))
@@ -1524,13 +1636,14 @@ if findings:
         print("CI_AGREEMENT_MISMATCH: " + finding, file=sys.stderr)
     raise SystemExit(1)
 
-print("check-ci-agreement: %d workflow steps agree with their documented commands (%s %d, %s %d), "
+print("check-ci-agreement: %d workflow steps agree with their documented commands (%s), "
       "%d exemptions are all in use, %s on %s agree with what those steps carry, "
       "%s are declared and hold, "
       "%s and %s are declared and in use, "
       "%s hold, %s and %s carry no unaccounted-for key and %s are declared and in use, "
+      "%s job %s waits for the other %d and is the one declared, "
       "and %s's CI list of %s matches"
-      % (paired_total, DOCS, step_counts[DOCS], GO, step_counts[GO],
+      % (paired_total, ", ".join("%s %d" % (name, step_counts[name]) for name in PAIRED_JOBS),
          sum(len(v) for v in EXEMPT_STEPS.values()) + sum(len(v) for v in EXEMPT_ROWS.values()),
          plural(sum(len(keys) for entries in DECLARED_EXEMPT_CONTENT.values() for keys in entries.values()),
                 "declared key", "declared keys"),
@@ -1541,8 +1654,9 @@ print("check-ci-agreement: %d workflow steps agree with their documented command
          plural(sum(len(v) for v in CONDITIONAL_STEPS.values()), "conditional step", "conditional steps"),
          plural(sum(len(v) for v in TABLE_FIRST_STEP.values()), "table boundary", "table boundaries"),
          plural(len(PAIRINGS), "job scope", "job scopes"),
-         plural(len(PAIRINGS), "workflow scope", "workflow scopes"),
-         plural(sum(len(variables) for jobs in DECLARED_JOB_ENV.values() for variables in jobs.values()),
+         plural(len(workflows_read), "workflow scope", "workflow scopes"),
+         plural(sum(len(variables) for variables in DECLARED_JOB_ENV.values()),
                 "job environment variable", "job environment variables"),
+         LAST_JOB[0], LAST_JOB[1], len(LAST_JOB_NEEDS),
          MANIFEST, count_word))
 PY

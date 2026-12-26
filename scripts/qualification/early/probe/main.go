@@ -59,8 +59,9 @@ const (
 	litestreamSHA256 = "0ca229bea9eded73f715375a2785041e4a5d588860a12c44dd5a0901bcfe5e8c"
 	// Plan bounds. Bytes: the payload, plus a whole-database LTX file (a snapshot or compaction Litestream may
 	// write inside any entry) at the 64 MiB database ceiling, plus 1 MiB for LTX framing and the frontier
-	// coordination record. Writes and requests are caps, not measurements: the gateway enforces them, and an entry that
-	// needs more fails at the gateway rather than exceeding them. All are within the P12b ticket maxima.
+	// coordination record. The fixture uploads the whole database itself, so its bound has a second such file. Writes
+	// and requests are caps, not measurements: the gateway enforces them, and an entry that needs more fails at the
+	// gateway rather than exceeding them. All are within the P12b ticket maxima.
 	planSlackBytes = dbMaxBytes + 1<<20
 	planWrites     = 64
 	planRequests   = 2048
@@ -141,18 +142,21 @@ func plan(args []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	what, size := args[1], v[1]
+	what, size, slack := args[1], v[1], int64(planSlackBytes)
 	switch {
 	case what == "fixture" || what == "renewal":
 		if size != 0 {
 			return nil, fmt.Errorf("%s carries no payload", what)
+		}
+		if what == "fixture" {
+			slack += dbMaxBytes
 		}
 	case !contains(validKinds, what):
 		return nil, fmt.Errorf("unknown entry %q", what)
 	case size < 1 || size > maxObject:
 		return nil, fmt.Errorf("payload of %d bytes is outside 1..%d", size, maxObject)
 	}
-	return use(map[string]any{"planBytes": size + planSlackBytes, "planWrites": planWrites, "planRequests": planRequests}, 0, 0, 0), nil
+	return use(map[string]any{"planBytes": size + slack, "planWrites": planWrites, "planRequests": planRequests}, 0, 0, 0), nil
 }
 
 func contains(s []string, x string) bool {
@@ -171,7 +175,8 @@ type runState struct {
 	Seed                                                                    int64
 	// FixtureSeq is the application sequence the fixture ends at; the runner's SEQ n is FixtureSeq + n.
 	FixtureSeq int64
-	Pending    *pending `json:",omitempty"`
+	// Published is the published frontier, with the verifier image's digest there.
+	Published *position `json:",omitempty"`
 }
 
 // pending is the artifact a command's commit records.
