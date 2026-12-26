@@ -390,7 +390,8 @@ func replaceIn(dir, old, new string) error {
 
 // TestBundleInspectFixtures asserts each fixture's exact output and exit code
 // on all of 20 runs (sorted diagnostics, never map order), finishing within
-// 30s, with the writable bundle tree left unchanged.
+// 30s, with the writable bundle tree left unchanged, and that one --json run says
+// the same.
 func TestBundleInspectFixtures(t *testing.T) {
 	const (
 		notPartOf  = ": field is not part of ExternalPlanningBundle/v1"
@@ -720,8 +721,82 @@ func TestBundleInspectFixtures(t *testing.T) {
 			case <-time.After(30 * time.Second):
 				t.Fatal("inspect did not finish within 30s")
 			}
+			// The JSON form of the same inspection says what the text form says.
+			var stdout, stderr bytes.Buffer
+			jsonCode := run([]string{"bundle", "inspect", "--json", dir}, &stdout, &stderr)
+			if got := textOf(t, stdout.Bytes()); jsonCode != code || stderr.Len() != 0 || !slices.Equal(got, want) {
+				t.Errorf("--json: exit=%d stderr=%q, as text:\n%s\nwant exit %d and\n%s", jsonCode, stderr.String(), strings.Join(got, "\n"), code, strings.Join(want, "\n"))
+			}
+			printableASCII(t, "inspect --json output", stdout.String())
 			if snapshot(filepath.Dir(dir)) != before {
 				t.Error("bundle tree changed during inspect")
+			}
+		})
+	}
+}
+
+// textOf returns the lines the text form prints for the one inspection object b
+// holds, built from the object's own fields. It refuses a field it does not
+// know and a second value.
+func textOf(t *testing.T, b []byte) (lines []string) {
+	var got struct {
+		Schema, Result, Effect string
+		ManifestSHA256         string `json:"manifest_sha256"`
+		Complete               *bool
+		Diagnostics            []struct{ Path, Code, Detail string }
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&got); err != nil || got.Complete == nil || got.Diagnostics == nil {
+		t.Fatalf("--json output is not an inspection object with complete and diagnostics (%v):\n%s", err, b)
+	}
+	if rest := b[d.InputOffset():]; string(rest) != "\n" || got.Schema != "BundleInspection/v1" || got.Effect != "none" {
+		t.Errorf("--json output: schema %q, effect %q, %q after the object; want BundleInspection/v1, none and one newline", got.Schema, got.Effect, rest)
+	}
+	for _, d := range got.Diagnostics {
+		lines = append(lines, d.Code+" "+d.Path+": "+d.Detail)
+	}
+	result := "result: " + got.Result
+	switch {
+	case got.Result == "ok":
+		result += " manifest_sha256=" + got.ManifestSHA256 + " ("
+	case !*got.Complete:
+		result += fmt.Sprintf(" diagnostics-listed=%d (list incomplete; ", len(lines))
+	default:
+		result += fmt.Sprintf(" diagnostics=%d (", len(lines))
+	}
+	if got.Result != "ok" && got.ManifestSHA256 != "" {
+		t.Errorf("--json output: manifest_sha256 %q with result %q", got.ManifestSHA256, got.Result)
+	}
+	return append(lines, result+"nothing staged or started)")
+}
+
+// TestBundleInspectJSON pins the exact bytes of the JSON form for a valid bundle
+// and for an invalid one whose detail carries a quote, a backslash and angle
+// brackets. TestBundleInspectFixtures holds every other fixture's JSON form to
+// its text form.
+func TestBundleInspectJSON(t *testing.T) {
+	const invalid = `{"schema":"BundleInspection/v1","result":"invalid","effect":"none","complete":`
+	for _, c := range []struct {
+		name  string
+		setup func(dir string) error
+		code  int
+		want  string
+	}{
+		{"valid", func(string) error { return nil }, 0,
+			`{"schema":"BundleInspection/v1","result":"ok","effect":"none","manifest_sha256":"c5efab12f090dbd316f2e3f200316bb4f5f8d43d05c41ec31f08d0647177f563","complete":true,"diagnostics":[]}`},
+		{"invalid", func(dir string) error { return replaceIn(dir, "bnd_", `<\u00e9>`) }, 1,
+			invalid + `true,"diagnostics":[{"path":"$.bundle_id","code":"invalid-id","detail":"want bnd_<32 lowercase hex>, got \"<\\u00e9>` + strings.TrimPrefix(bundleID, "bnd_") + `\""}]}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := bundleCopy(t, "valid")
+			if err := c.setup(dir); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"bundle", "inspect", "--json", dir}, &stdout, &stderr)
+			if code != c.code || stderr.Len() != 0 || stdout.String() != c.want+"\n" {
+				t.Errorf("exit=%d stderr=%q stdout:\n%s\nwant exit %d and\n%s", code, stderr.String(), stdout.String(), c.code, c.want)
 			}
 		})
 	}
@@ -825,9 +900,10 @@ func TestTamperedArtifactIsWhitespaceOnly(t *testing.T) {
 }
 
 func TestBundleUsageErrors(t *testing.T) {
-	for _, args := range [][]string{{"bundle"}, {"bundle", "inspect"}, {"bundle", "import", "x"}, {"bundle", "inspect", "a", "b"}} {
+	for _, args := range [][]string{{"bundle"}, {"bundle", "inspect"}, {"bundle", "import", "x"}, {"bundle", "inspect", "a", "b"},
+		{"bundle", "inspect", "--json"}, {"bundle", "inspect", "--json", "a", "b"}, {"bundle", "inspect", "a", "--json"}, {"bundle", "import", "--json", "x"}} {
 		var stdout, stderr bytes.Buffer
-		if code := run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "Usage:") {
+		if code := run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "\n  bundle inspect [--json] <bundle-dir>  ") {
 			t.Errorf("%q: exit=%d stdout=%q stderr=%q, want 2, empty stdout, usage", args, code, stdout.String(), stderr.String())
 		}
 	}
