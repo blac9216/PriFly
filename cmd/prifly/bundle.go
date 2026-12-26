@@ -26,7 +26,10 @@ const inspectionSchema = "BundleInspection/v1"
 //     bytes. It is present only when result is "ok".
 //   - complete is false when the inspection stopped at a bound, so that there may
 //     be findings it does not list. The last diagnostic then has the code
-//     incomplete-diagnostics and says so.
+//     incomplete-diagnostics and says so. True means only that no bound was
+//     reached. A finding can still end or skip later checks (an unsupported
+//     manifest schema ends the inspection), so correcting the listed findings
+//     may bring out others.
 //   - diagnostics is always an array, empty when result is "ok". Its entries are
 //     the text form's diagnostic lines, in the same order.
 type inspection struct {
