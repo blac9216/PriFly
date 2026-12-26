@@ -45,21 +45,28 @@
 // P12a envelope (the header's prior cumulative usage, plan calls, fixture steps, commands, renewals) and the
 // per-grant maxima cannot wrap.
 // Trace v2 (D4: grouped publication) keeps every rule above, with these changes; only a v2 trace can count toward
-// V12a, and a v1 trace says so. The lane entry is a group line: its sequences first..last, its member commands,
-// and one lane, ticket, plan call and receipt for all of them. A command line carries its own upload, made before
-// its group's ticket and charged, with its own reservation, to the grant live at uploadStart (it needs no plan
-// call: the payload size bounds it); the group's first sequence, its own sequence, and its own release clock ack,
-// from which its delay runs. upload is none, verified or failed (a failed one keeps its whole charge). The fixture
-// step's receipt says FULL and every later one INCREMENTAL; the frontier CAS reads back the image digest. At most
-// maxWritesInFlight writes overlap, an upload, a sync and a CAS counting as one each while they run. An audit line
-// is a full restore outside the lane of the published sequence seq, t to end, charged without a plan call to the
-// grant live at t; it passes only at that position's T and image digest, and covers every publication up to it. An
-// audit is due dueMs after the last covered position (the fixture step at t0 at first) or at the duePublications-th
-// publication after it, whichever is first. AUDIT-FAILED: any audit that did not pass, retried or not.
-// AUDIT-OVERDUE: a publication stayed uncovered for over overdueMs, up to the audit that covered it or, after one
-// that failed, up to the run's last lane clock. AUDIT-MISSING: an audit fell due before that clock and none is
-// recorded after the last that covered anything. The first two are a miss of V12a; the third is neither a pass nor
-// shown to be a miss. The fixed schedule is never idle, so D4's idle audits are not judged, nor is a late start.
+// V12a, and a v1 trace says so. The lane entry is a group line: its sequences first..last, its member commands, and
+// one lane, ticket, plan call and receipt for all of them. A command line carries its own upload, made before its
+// group's ticket and charged, with its own reservation, to the grant live at uploadStart (it needs no plan call: the
+// payload size bounds it); the group's first sequence, its own sequence, and its own release clock ack, from which
+// its delay runs. Here n only names a command: sequences and the state chain follow commit order, groups in ticket
+// order, members in arrival order inside a group, a renewal taking the next one. A small upload may be ready first,
+// so a later command may publish before an earlier one. A group that fails before commitEnd committed nothing: its
+// members' seq is 0, first is the next free sequence and last the one before it. One that fails after it keeps its
+// sequences and blocks the lane: no entry after it publishes. A member's ack is never before its group's CAS result,
+// published or not. upload is none, verified or failed (a failed one keeps its whole charge). The fixture step's
+// receipt says FULL and every later one INCREMENTAL; the frontier CAS reads back the image digest. At most
+// maxWritesInFlight writes overlap, an upload, a sync and a CAS counting as one each while they run. An audit line is
+// a full restore outside the lane of the published sequence seq, t to end, charged without a plan call to the grant
+// live at t; it passes only at that position's T and image digest, and covers every publication up to it. An audit is
+// due dueMs after the last covered position (the fixture step at t0 at first) or at the duePublications-th
+// publication after it, whichever is first. AUDIT-FAILED: any audit that did not pass, retried or not. AUDIT-OVERDUE:
+// a publication stayed uncovered for over overdueMs, up to the audit that covered it or, after one that failed, up to
+// the run's last lane clock. AUDIT-MISSING: an audit fell due before that clock and none is recorded after the last
+// that covered anything; or, in mid-run, a second due point (2 x dueMs, or the 2 x duePublications-th publication)
+// passed with no audit started or still running; an audit that covers nothing new does not count. The first two are a
+// miss of V12a; the third is neither a pass nor shown to be a miss. The fixed schedule is never idle, so D4's idle
+// audits are not judged, nor is a start later than its first due point.
 package main
 
 import (
@@ -380,7 +387,7 @@ func main() {
 		grantAt := func(t int64) int { // the last grant live at clock t, or -1
 			gi := -1
 			for k, g := range grants[r] {
-				if t > 0 && g.T <= t && t <= g.Deadline {
+				if g.T <= t && t <= g.Deadline {
 					gi = k
 				}
 			}
@@ -442,9 +449,10 @@ func main() {
 				check(c.Group != g.First, "MEMBER", r, n, "group lists a command that is missing or names another group")
 				check(c.Upload != "verified" || c.UploadEnd > g.Ticket, "UPLOAD", r, n, "artifact not read-verified before its group's ticket")
 				check(c.Outcome != g.Outcome || c.Ack > g.Ack, "PARTIAL-RELEASE", r, n, "member not released, or not failed, together with its group")
-				check(c.Outcome == "published" && c.Ack < g.CasEnd, "EARLY-ACK", r, n, "acknowledged before the frontier CAS result")
+				check((c.Outcome == "published" || c.Ack != 0) && (c.Ack < g.CasEnd || c.Ack != 0 && g.CasEnd == 0), "EARLY-ACK", r, n, "acknowledged before the frontier CAS result")
 			}
 		}
+		const noOp = "no state change, replayed or resized payload, or broken state chain"
 		lat, burst, failures, failed := []int64{}, int64(0), int64(0), 0
 		payloads, prev := map[string]bool{}, event{}
 		for i, a := range arrivals {
@@ -468,19 +476,20 @@ func main() {
 				"SCHEDULE", r, n, "kind, arrival or submission clock is not the fixed schedule")
 			usedBytes, usedRequests = add(usedBytes, c.Bytes), add(usedRequests, c.Requests)
 			gi := grantAt(send)
-			if gi >= 0 && v2 {
+			live := gi >= 0 && send != 0
+			if live && v2 {
 				charge(gi, c)
-			} else if gi >= 0 {
+			} else if live {
 				c.Members = []int64{n}
 				lane = append(lane, laneEntry{event: c, grant: gi})
 			}
-			check(gi < 0 && (c.clocks != clocks{} || send != 0 || c.UploadEnd != 0 || c.Outcome == "published" || c.Bytes != 0 || c.Writes != 0 || c.Requests != 0 ||
+			check(!live && (c.clocks != clocks{} || send != 0 || c.UploadEnd != 0 || c.Outcome == "published" || c.Bytes != 0 || c.Writes != 0 || c.Requests != 0 ||
 				c.ReservedBytes != 0 || c.ReservedWrites != 0 || c.ReservedRequests != 0),
 				"EXPIRED-PERMIT", r, n, fmt.Sprintf("remote use or publication without a ticket inside a live grant of at most %dms", p.Grant.Ms))
 			l := int64(math.MaxInt64)
 			if c.Outcome == "published" {
 				check(c.After == c.Before || !hex.MatchString(c.PayloadSha256) || c.PayloadBytes != m.PayloadBytes || payloads[c.PayloadSha256] ||
-					(prev.After != "" && prev.After != c.Before), "NO-OP", r, n, "no state change, replayed or resized payload, or broken state chain")
+					(!v2 && prev.After != "" && prev.After != c.Before), "NO-OP", r, n, noOp)
 				check(c.DbBytes < 1 || c.DbBytes > p.DbMaxBytes, "IDENTITY", r, n, fmt.Sprintf("database size missing or over %d bytes", p.DbMaxBytes))
 				payloads[c.PayloadSha256], prev = true, c
 				check(c.RestoreTxid != c.Txid || c.CasTxid != c.Txid || c.Lineage != ru.Lineage,
@@ -502,24 +511,39 @@ func main() {
 		}
 		sort.SliceStable(lane, func(i, j int) bool { return lane[i].Ticket < lane[j].Ticket })
 		free, lastCas, lastN, renewals := int64(0), int64(math.MinInt64/2), int64(0), int64(0)
-		pubs := []event{{T: ru.T0, Txid: ru.Txid, Image: ru.Image}} // the published positions: Seq, T its CAS result, Txid, Image
-		blocked := false
+		pubs := []event{{T: ru.T0, Txid: ru.Txid, Image: ru.Image}}   // the published positions: Seq, T its CAS result, Txid, Image
+		blocked, unresolved, seq, state := false, false, int64(0), "" // v2: a committed group failed; the last sequence and state in commit order
 		for i, e := range lane {
 			lane[i].from = free
 			published, reached, last := e.Outcome == "published", true, e.Ticket
 			check(blocked && published, "RENEWAL", r, e.N, "entry published after a failed renewal blocked the lane")
+			check(unresolved && published, "LANE", r, e.N, "entry published after a failed committed group blocked the lane")
 			blocked = blocked || e.renewal && !published
+			unresolved = unresolved || v2 && !e.renewal && !published && e.CommitEnd != 0
+			before := seq
+			if v2 {
+				lastN = 0 // arrival order holds inside a group, not between groups
+			}
 			for _, n := range e.Members {
 				check(n <= lastN, "OLD-FRONTIER", r, n, fmt.Sprintf("command entered the lane after command %d; the frontier moved backwards", lastN))
 				lastN = n
-				check(v2 && cmds[[2]int64{r, n}].Seq != n+renewals, "SEQUENCE", r, n, "member's sequence is not its number plus the renewals before it")
+				c := cmds[[2]int64{r, n}]
+				if e.CommitEnd != 0 {
+					seq++
+				}
+				check(v2 && (e.CommitEnd != 0 && c.Seq != seq || e.CommitEnd == 0 && c.Seq != 0), "SEQUENCE", r, n, "member's sequence is not the next in commit order, or not 0 though it never committed")
+				if v2 && published {
+					check(state != "" && state != c.Before, "NO-OP", r, n, noOp)
+					state = c.After
+				}
 			}
 			if e.renewal {
-				renewals++
+				renewals, seq = renewals+1, seq+1
 			}
 			want := lastN + renewals
-			check(v2 && !e.renewal && (e.First != e.N+renewals || e.Last != want), "SEQUENCE", r, e.N, "group's first and last sequence are not those of its first and last member")
+			check(v2 && !e.renewal && (e.First != before+1 || e.Last != seq), "SEQUENCE", r, e.N, "group's first and last sequence are not those its members took")
 			if v2 {
+				want = seq
 				writes = append(writes, [3]int64{e.SyncStart, e.SyncEnd, e.N}, [3]int64{e.CasStart, e.CasEnd, e.N})
 			}
 			if v2 && published {
@@ -549,7 +573,16 @@ func main() {
 		}
 		sort.SliceStable(audits[r], func(i, j int) bool { return audits[r][i].T < audits[r][j].T })
 		covered, tried, busy := 0, false, int64(0) // the last covered position, whether an audit after it failed, the last audit's end
+		dueAt := func(k int64) int64 {             // when the k-th audit after the last covered position falls due
+			at := pubs[covered].T + k*p.Audit.DueMs
+			if i := covered + int(k*p.Audit.DuePublications); i < len(pubs) {
+				at = min(at, pubs[i].T)
+			}
+			return at
+		}
 		for _, e := range audits[r] {
+			second := dueAt(2)
+			check(!tried && second < min(e.T, free) && second >= busy, "AUDIT-MISSING", r, 0, fmt.Sprintf("no audit started after sequence %d before a second was due at %d", pubs[covered].Seq, second))
 			usedBytes, usedRequests = add(usedBytes, e.Bytes), add(usedRequests, e.Requests)
 			check(e.End < e.T || e.T < busy, "AUDIT-OVERLAP", r, 0, fmt.Sprintf("audit at %d ends before it starts, or starts before the one before it ended", e.T))
 			busy = max(busy, e.End)
@@ -569,12 +602,8 @@ func main() {
 			}
 		}
 		if rest := pubs[covered+1:]; len(rest) > 0 {
-			due := pubs[covered].T + p.Audit.DueMs
-			if int64(len(rest)) >= p.Audit.DuePublications {
-				due = min(due, rest[p.Audit.DuePublications-1].T)
-			}
 			check(tried && free-rest[0].T > p.Audit.OverdueMs, "AUDIT-OVERDUE", r, 0, fmt.Sprintf("sequence %d uncovered for over %dms", rest[0].Seq, p.Audit.OverdueMs))
-			check(v2 && !tried && due < free, "AUDIT-MISSING", r, 0, fmt.Sprintf("no audit recorded after sequence %d, though one was due at %d", pubs[covered].Seq, due))
+			check(v2 && !tried && dueAt(1) < free, "AUDIT-MISSING", r, 0, fmt.Sprintf("no audit recorded after sequence %d, though one was due at %d", pubs[covered].Seq, dueAt(1)))
 		}
 		for _, w := range writes {
 			inFlight := int64(0)
@@ -587,12 +616,7 @@ func main() {
 		}
 		ts, got := []int64{}, 0
 		for _, e := range planned[r] {
-			gi := -1
-			for k, g := range grants[r] {
-				if g.T <= e.T && e.T <= g.Deadline {
-					gi = k
-				}
-			}
+			gi := grantAt(e.T)
 			check(e.Writes > 0, "LEDGER", r, 0, "plan call records writes")
 			if !check(int64(gi) != e.Grant, "EXPIRED-PERMIT", r, 0, "plan call outside the live grant it names") {
 				u := &use[gi]
@@ -600,16 +624,10 @@ func main() {
 			}
 			ts = append(ts, e.T)
 		}
-		gi := -1
-		for k, g := range grants[r] {
-			if g.T <= ru.T0 && ru.T0 <= g.Deadline {
-				gi = k
-			}
-		}
+		gi := grantAt(ru.T0)
 		check(ok && (ru.Bytes > p.Ticket.Bytes || ru.Writes > p.Ticket.Writes || ru.Requests > p.Ticket.Requests), "LEDGER", r, 0, "fixture step exceeds the pre-send ticket")
 		if !check(ok && int64(gi) != ru.Grant, "EXPIRED-PERMIT", r, 0, "fixture step outside the grant it names, live at t0") && ok {
-			u := &use[gi]
-			u.Bytes, u.Writes, u.Requests = add(u.Bytes, ru.Bytes), add(u.Writes, ru.Writes), add(u.Requests, ru.Requests)
+			charge(gi, ru)
 		}
 		slices.Sort(ts)
 		for _, e := range append([]laneEntry{{event: event{clocks: clocks{Ticket: ru.T0}}, from: ru.T0}}, lane...) {
