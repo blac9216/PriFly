@@ -240,7 +240,8 @@ func (c *checker) ident(m map[string]any, p, prefix string) identity {
 // file's exact bytes, read through readRegular within the artifact bytes left
 // (w.left), with the declared digest, and
 // returns the artifact's identity and those of its references with an ID; a WorkItem/v1
-// entry is added to w with the body read from its bytes, every entry's schema
+// entry is added to w with the body read from its bytes, a Baseline/v1 entry
+// with the obligations read from its, every entry's schema
 // and ID, and each first ExecutionEnvelope/v1 ID, are added to w, and the
 // content of ExecutionEnvelope/v1, QualityEvaluation/v1 and each schema in
 // shapes is checked.
@@ -264,9 +265,11 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 	}
 	// An entry of another WorkItem schema version may be a Work Item.
 	w.unknown = w.unknown || !supported && strings.HasPrefix(schema, "WorkItem/")
-	defer func() { // an unreadable Work Item is still an entry, with no body
+	defer func() { // an unreadable Work Item or Baseline is still an entry, with no body
 		if isItem {
 			w.items = append(w.items, workItem{p, self.id, b})
+		} else if schema == "Baseline/v1" && self.id != "" {
+			w.baselines = append(w.baselines, workItem{p, self.id, b})
 		}
 	}()
 	name, ok := c.str(m, p, "path")

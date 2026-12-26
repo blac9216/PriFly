@@ -223,17 +223,17 @@ var hostile = map[string]func(dir string) error{
 	},
 	"covered-bounded-passing": func(dir string) error {
 		bsl := `{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": `
-		return errors.Join(addItems(dir, slice(-1), `{"kind": "ENABLER", "consumers": ["`+wiN(0)+`", "`+wiN(-1)+`"], "dependencies": [{"work_item": "`+wiN(-1)+`", "condition": " "}], "outcomes": [`+bsl+`"a"`+stated+`}, `+bsl+`"b"`+stated+`}], `+naming(fmt.Sprintf("xen_%032x", 0), bound)+`}`),
+		return errors.Join(addItems(dir, slice(-1), `{"kind": "ENABLER", "consumers": ["`+wiN(0)+`", "`+wiN(-1)+`"], "dependencies": [{"work_item": "`+wiN(-1)+`", "condition": " "}], "outcomes": [`+bsl+`"AT-08"`+stated+`}, `+bsl+`"fixture obligation"`+stated+`}], `+naming(fmt.Sprintf("xen_%032x", 0), bound)+`}`),
 			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{"bounds": {"attempts": 8, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 123456789012345678901234567890}, `+limits+`}`),
 			addArtifacts(dir, "qev", "QualityEvaluation/v1", `{`+attested+`, "results": [{"result": "PASS", `+cited+`}, {"result": "NOT_APPLICABLE", "applicability": " ", `+cited+`}]}`))
 	},
 	"unbound-work-item": func(dir string) error { // wi6 repeats wi0's bytes: reported once; wi7 is an unbound ENABLER, wi8 unbound with no outcomes; xen0 is an ExecutionEnvelope/v2 entry
 		item := func(envelope string) string {
-			return `{"kind": "SLICE", "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"` + stated + `}]` + envelope + `, ` + described + `}`
+			return `{"kind": "SLICE", "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "AT-08"` + stated + `}]` + envelope + `, ` + described + `}`
 		}
 		return errors.Join(addItems(dir, item(""), item(`, "execution_envelope": ["`+xenID+`", "`+xenID+`"]`), item(`, "execution_envelope": "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`),
 			item(`, "execution_envelope": "xen_\u001b[2K"`), item(`, "execution_envelope": "xen_`+fmt.Sprintf("%032x", 99)+`"`), item(`, "execution_envelope": "xen_`+fmt.Sprintf("%032x", 0)+`"`), item(""),
-			`{"kind": "ENABLER", "consumers": ["`+wiN(0)+`"], "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"`+stated+`}], `+described+`}`, `{"kind": "SLICE", "dependencies": [], `+described+`}`),
+			`{"kind": "ENABLER", "consumers": ["`+wiN(0)+`"], "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "AT-08"`+stated+`}], `+described+`}`, `{"kind": "SLICE", "dependencies": [], `+described+`}`),
 			addArtifacts(dir, "xen", "ExecutionEnvelope/v2", `{}`))
 	},
 	"shared-envelope": func(dir string) error { return addItems(dir, naming(xen2ID, slice())) }, // with the valid ENABLER
@@ -1520,7 +1520,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 35}, {"Member", 2}} {
+	}{{"Quote", 37}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+
@@ -1566,7 +1566,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	// package's own wrapping a single fmt call renders text at every call made to
 	// it while the selector inside it stands once: measured, a probeWrap(format
 	// string, args ...any) string returning fmt.Sprintf(format, args...), called
-	// three times, moves fmt.Sprintf by one and is green once 15 is recorded,
+	// three times, moves fmt.Sprintf by one and is green once the new count is recorded,
 	// with no fmt member named outside call position anywhere. That is the
 	// concatenation family rather than the shape the rule above refuses — the
 	// wrapper is itself a call site, so it cannot be added without moving a
@@ -1576,7 +1576,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Sprintf", 15}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
+	}{{"fmt.Sprintf", 16}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s sites in %s = %d, want %d (at %v): give a new site a case above driving a printable "+
