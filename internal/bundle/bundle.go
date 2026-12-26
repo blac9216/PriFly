@@ -79,8 +79,12 @@ const MaxDiagnostics = 1000
 // diagnostics were added in.
 type checker []Diagnostic
 
+// add adds a diagnostic, its path and detail cut at MaxPathBytes and
+// MaxDetailBytes. order compares them as cut, so the list is in the order shown.
 func (c *checker) add(path, code, format string, args ...any) {
-	d, h := Diagnostic{path, code, fmt.Sprintf(format, args...)}, *c
+	path, pathMark := shorten(path, MaxPathBytes)
+	detail, detailMark := shorten(fmt.Sprintf(format, args...), MaxDetailBytes)
+	d, h := Diagnostic{path + pathMark, code, detail + detailMark}, *c
 	i := len(h)
 	if i <= MaxDiagnostics { // a new leaf, moved up past each parent before it
 		h = append(h, d)
@@ -346,6 +350,11 @@ func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 st
 		return
 	}
 	manifestSHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
+	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
+	if w.values = countValues(raw); w.values > MaxValues {
+		c.add("$", "too-many-values", "bundle.json holds more than %d JSON values", MaxValues)
+		return
+	}
 	doc, isJSON := decodeValue(raw)
 	if c, complete = faults(raw); !isJSON {
 		c.add("$", "invalid-json", "bundle.json is not a single JSON value")
@@ -365,10 +374,9 @@ func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 st
 			c.add(fmt.Sprintf("$.jobs[%d]", i), "unsupported-job", "job/version %s is not supported", Quote(j))
 		}
 	}
-	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
 	artifacts, refs := c.entries(root, c.list(top, "$", "artifacts"), &w)
 	c.closure(artifacts, append(refs, w.refs...))
 	c.graph(w)
-	complete = w.left >= 0
+	complete = w.left >= 0 && w.values <= MaxValues
 	return
 }
