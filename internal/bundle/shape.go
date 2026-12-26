@@ -37,6 +37,7 @@ var shapes = map[string][]field{
 	// shape_authority.go
 
 	// shape_baseline.go
+	"Baseline/v1": baseline,
 
 	// shape_checks.go
 
