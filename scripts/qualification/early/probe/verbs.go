@@ -13,12 +13,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// fixtureRemote replicates the new database (Litestream's first sync) and creates the coordination record at the
-// fixture's application sequence, only if none exists.
+// fixtureRemote replicates the new database (Litestream's first sync), seeds the verifier image from it and creates
+// the coordination record at the fixture's application sequence, with the image's receipt, only if none exists.
 func fixtureRemote(st *runState, _ []string) (map[string]any, error) {
 	txid, replicated, err := litestreamSync(st)
 	if err != nil {
@@ -31,7 +32,14 @@ func fixtureRemote(st *runState, _ []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := encodeCoordination(coordinationRecord(st, st.FixtureSeq, fmt.Sprintf("%016x", txid)))
+	if err := seed(st, txid); err != nil {
+		return nil, err
+	}
+	rec := coordinationRecord(st, st.FixtureSeq, fmt.Sprintf("%016x", txid))
+	if rec["receipt"], err = receipt(st, st.Published, nil); err != nil {
+		return nil, err
+	}
+	b, err := encodeCoordination(rec)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +50,8 @@ func fixtureRemote(st *runState, _ []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"generator": st.Generator, "seed": st.Seed, "litestream": litestreamVersion, "dbBytes": size, "lineage": st.Lineage}, nil
+	return map[string]any{"generator": st.Generator, "seed": st.Seed, "litestream": litestreamVersion, "dbBytes": size, "lineage": st.Lineage,
+		"txid": fmt.Sprintf("%016x", txid), "verification": "FULL", "image": st.Published.SHA256}, nil
 }
 
 func fileSize(st *runState) (int64, error) {
@@ -82,11 +91,21 @@ func artifact(st *runState, a []string) (map[string]any, error) {
 	if !bytes.Equal(back, body) {
 		return nil, errors.New("artifact read-back differs from the upload")
 	}
-	st.Pending = &pending{N: n, Kind: kind, PayloadSha256: sum, PayloadBytes: size}
-	if err := st.save(); err != nil {
+	if err := st.stage(&pending{N: n, Kind: kind, PayloadSha256: sum, PayloadBytes: size}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"payloadSha256": sum, "payloadBytes": size}, nil
+}
+
+// stage keeps the artifact that command n's commit records, in a file of its own, so that uploads of other
+// commands do not touch it.
+func (st *runState) stage(p *pending) error {
+	b, _ := json.Marshal(p)
+	return os.WriteFile(st.staged(p.N), b, 0o600)
+}
+
+func (st *runState) staged(n int64) string {
+	return filepath.Join(st.Dir, fmt.Sprintf("pending-%d.json", n))
 }
 
 // beforeBegin runs just before commit begins its transaction; a test uses it to know commit has reached BEGIN.
@@ -110,21 +129,26 @@ func stateToken(q interface {
 	return token, err
 }
 
-// commit RUN SEQ N: apply command n (0: a renewal) as the runner's sequence SEQ, one application transaction after
-// SEQ-1: a Verification Evidence record carrying the command's artifact reference, the domain change its kind
-// makes, a Ledger event for each, and its command result.
+// commit RUN SEQ N: apply command n on the one-command path.
 func commit(st *runState, a []string) (map[string]any, error) {
 	v, err := counts(a)
 	if err != nil {
 		return nil, err
 	}
-	seq, n := v[0], v[1]
+	return apply(st, v[0], v[1])
+}
+
+// apply commits command n (0: a renewal) as the runner's sequence seq, one application transaction after seq-1: a
+// Verification Evidence record carrying the command's artifact reference, the domain change its kind makes, a
+// Ledger event for each, and its command result.
+func apply(st *runState, seq, n int64) (map[string]any, error) {
 	kind, sum, size := "renewal", "none", int64(0)
 	if n > 0 {
-		if st.Pending == nil || st.Pending.N != n {
-			return nil, fmt.Errorf("command %d has no uploaded artifact", n)
+		var p pending
+		if b, err := os.ReadFile(st.staged(n)); err != nil || json.Unmarshal(b, &p) != nil {
+			return nil, fmt.Errorf("command %d has no uploaded artifact (%v)", n, err)
 		}
-		kind, sum, size = st.Pending.Kind, st.Pending.PayloadSha256, st.Pending.PayloadBytes
+		kind, sum, size = p.Kind, p.PayloadSha256, p.PayloadBytes
 	}
 	db, err := openDB(filepath.Join(st.Dir, "q13.db"))
 	if err != nil {
@@ -357,18 +381,9 @@ func restore(st *runState, a []string) (map[string]any, error) {
 			_ = os.Remove(out + s)
 		}
 	}()
-	cmd := exec.Command(st.Litestream, "restore", "-config", filepath.Join(st.Dir, "litestream.yml"), "-txid", a[1], "-o", out, "-json", filepath.Join(st.Dir, "q13.db"))
-	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + st.Dir}, st.Dir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("litestream restore: %v: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	var res struct {
-		TXID string `json:"txid"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
-		return nil, fmt.Errorf("litestream restore output: %v", err)
+	restored, err := stockRestore(st, a[1], out)
+	if err != nil {
+		return nil, err
 	}
 	db, err := openDB(out)
 	if err != nil {
@@ -390,25 +405,69 @@ func restore(st *runState, a []string) (map[string]any, error) {
 	case co.Replica.Lineage != st.Lineage:
 		integrity = "coordination record lineage " + co.Replica.Lineage
 	}
-	sum := "none" // a renewal carries no artifact
-	err = db.QueryRow(`SELECT e.artifact_digest FROM verification_evidence e JOIN record_revision r ON r.record_id = e.id AND r.revision = e.revision
-		WHERE r.application_sequence = ?`, fixtureSeq+seq).Scan(&sum)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	return map[string]any{"restoreTxid": res.TXID, "restoredSeq": seq, "restoredPayloadSha256": sum, "integrity": integrity}, nil
+	sum, err := payloadAt(db, fixtureSeq+seq)
+	return map[string]any{"restoreTxid": restored, "restoredSeq": seq, "restoredPayloadSha256": sum, "integrity": integrity}, err
 }
 
-// cas RUN SEQ TXID: move the coordination record from SEQ-1 to (SEQ, TXID) with If-Match on the ETag it read,
-// then read it back. A lost race or any other answer fails the step; nothing retries.
+// payloadAt is the artifact digest that the command at an application sequence recorded, or "none" for a renewal.
+func payloadAt(db *sql.DB, seq int64) (string, error) {
+	sum := "none"
+	err := db.QueryRow(`SELECT e.artifact_digest FROM verification_evidence e JOIN record_revision r ON r.record_id = e.id AND r.revision = e.revision
+		WHERE r.application_sequence = ?`, seq).Scan(&sum)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return sum, err
+}
+
+// stockRestore has Litestream restore exactly txid from the remote into the new file out, and returns the TXID it
+// says it restored.
+func stockRestore(st *runState, txid, out string) (string, error) {
+	cmd := exec.Command(st.Litestream, "restore", "-config", filepath.Join(st.Dir, "litestream.yml"), "-txid", txid, "-o", out, "-json", filepath.Join(st.Dir, "q13.db"))
+	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + st.Dir}, st.Dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("litestream restore: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var res struct {
+		TXID string `json:"txid"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		return "", fmt.Errorf("litestream restore output: %v", err)
+	}
+	return res.TXID, nil
+}
+
+// cas RUN SEQ TXID: move the coordination record from SEQ-1 to (SEQ, TXID) on the one-command path, with no receipt.
 func cas(st *runState, a []string) (map[string]any, error) {
-	v, err := counts(a[:1])
+	seq, _, err := frontier(a)
 	if err != nil {
 		return nil, err
 	}
-	if !txidShape.MatchString(a[1]) {
-		return nil, fmt.Errorf("TXID %q is not 16 lowercase hex digits", a[1])
+	got, err := update(st, seq-1, seq, a[1])
+	if err != nil {
+		return nil, err
 	}
+	return map[string]any{"casSeq": got.Sequence - st.FixtureSeq, "casTxid": got.Position.TXID}, nil
+}
+
+// frontier parses the SEQ TXID arguments.
+func frontier(a []string) (seq int64, txid uint64, err error) {
+	v, err := counts(a[:1])
+	if err != nil {
+		return 0, 0, err
+	}
+	if !txidShape.MatchString(a[1]) {
+		return 0, 0, fmt.Errorf("TXID %q is not 16 lowercase hex digits", a[1])
+	}
+	txid, err = strconv.ParseUint(a[1], 16, 64)
+	return v[0], txid, err
+}
+
+// update moves the coordination record from sequence from to seq at txid with If-Match on the ETag it read, then
+// reads it back. A lost race or any other answer fails the step; nothing retries.
+func update(st *runState, from, seq int64, txid string) (*coordination, error) {
 	o, err := st.objects()
 	if err != nil {
 		return nil, err
@@ -418,23 +477,22 @@ func cas(st *runState, a []string) (map[string]any, error) {
 		return nil, err
 	}
 	cur, err := decodeCoordination(body)
-	if err != nil || cur.Sequence != st.FixtureSeq+v[0]-1 || cur.Replica.Lineage != st.Lineage || cur.Factory.ID != st.Factory || etag == "" {
-		return nil, fmt.Errorf("coordination record is %s (ETag %q, %v), not sequence %d of this run", body, etag, err, v[0]-1)
+	if err != nil || cur.Sequence != st.FixtureSeq+from || cur.Replica.Lineage != st.Lineage || cur.Factory.ID != st.Factory || etag == "" {
+		return nil, fmt.Errorf("coordination record is %s (ETag %q, %v), not sequence %d of this run", body, etag, err, from)
 	}
-	next, err := encodeCoordination(coordinationRecord(st, st.FixtureSeq+v[0], a[1]))
+	next, err := encodeCoordination(coordinationRecord(st, st.FixtureSeq+seq, txid))
 	if err != nil {
 		return nil, err
 	}
 	if code, err := o.put(coordinationKey, next, map[string]string{"If-Match": etag, "Content-Type": "application/json"}); err != nil || code != http.StatusOK {
 		return nil, fmt.Errorf("coordination record CAS: status %d %v", code, err)
 	}
-	body, _, err = o.get(coordinationKey)
-	if err != nil {
+	if body, _, err = o.get(coordinationKey); err != nil {
 		return nil, err
 	}
 	got, err := decodeCoordination(body)
 	if err != nil || got.Replica.Lineage != st.Lineage || got.Factory.ID != st.Factory {
 		return nil, fmt.Errorf("coordination record read-back %s (%v)", body, err)
 	}
-	return map[string]any{"casSeq": got.Sequence - st.FixtureSeq, "casTxid": got.Position.TXID}, nil
+	return got, nil
 }

@@ -120,10 +120,15 @@ func decode(b []byte) (*ltxFile, error) {
 	}
 }
 
-// checkImage reads the image, opened immutable so that nothing is written in it or beside it: SQLite integrity,
-// foreign keys, the migration lineage, the replica lineage, its last sequence exactly, and each member's result.
+// openImage opens the image immutable, so that nothing is written in it or beside it.
+func openImage(path string) (*sql.DB, error) {
+	return sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+}
+
+// checkImage reads the image: SQLite integrity, foreign keys, the migration lineage, the replica lineage, its last
+// sequence exactly, and each member's result.
 func checkImage(path, lineage string, first int64, results []string) error {
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+	db, err := openImage(path)
 	if err != nil {
 		return err
 	}
