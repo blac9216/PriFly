@@ -34,7 +34,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -384,16 +383,11 @@ func checkLitestream(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("Q13_LITESTREAM must be an absolute path")
 	}
-	f, err := os.Open(path)
+	got, err := fileSHA256(path)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != litestreamSHA256 {
+	if got != litestreamSHA256 {
 		return "", fmt.Errorf("Litestream executable SHA-256 %s is not the pinned %s release", got, litestreamVersion)
 	}
 	v, err := exec.Command(path, "version").Output()

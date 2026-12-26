@@ -1,0 +1,222 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/superfly/ltx"
+)
+
+// chain is a run of replica positions, 1 to its length: the database at each, as SQLite left it, the level-0 file
+// that leads there, by its key in the store, and the results of its commands. The reader writes none of it.
+type chain struct {
+	dir     string // holds an intact local copy of every file, where Litestream keeps its own
+	db      [][]byte
+	files   map[string][]byte
+	results []string
+	seq     []int64 // the last sequence at each position
+}
+
+// encode writes the pages of next that differ from prev as the level-0 file of one position.
+func encode(t *testing.T, txid uint64, prev, next []byte) []byte {
+	t.Helper()
+	const size = 4096
+	var b bytes.Buffer
+	e, _ := ltx.NewEncoder(&b)
+	err := e.EncodeHeader(ltx.Header{Version: ltx.Version, Flags: ltx.HeaderFlagNoChecksum, PageSize: size, Commit: uint32(len(next) / size),
+		MinTXID: ltx.TXID(txid), MaxTXID: ltx.TXID(txid)})
+	for i := 0; err == nil && i < len(next); i += size {
+		if page := next[i : i+size]; i+size > len(prev) || !bytes.Equal(page, prev[i:i+size]) {
+			err = e.EncodePage(ltx.PageHeader{Pgno: uint32(i/size + 1)}, page)
+		}
+	}
+	if err := errors.Join(err, e.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// newChain writes a small database on the real layout: commands, growth, pages freed inside it, and a VACUUM that
+// shrinks it.
+func newChain(t *testing.T) *chain {
+	t.Helper()
+	c := &chain{dir: t.TempDir(), files: map[string][]byte{}}
+	miniDB(t, c.dir)
+	path := filepath.Join(c.dir, "q13.db")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, fixtureSeq, _, err := readState(db)
+	st := &runState{Run: 1, Dir: c.dir, Seed: 9216, Lineage: testLineage, FixtureSeq: fixtureSeq}
+	local := filepath.Join(c.dir, ".q13.db-litestream", "ltx")
+	if err := errors.Join(err, os.MkdirAll(filepath.Join(local, "0000"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	var prev []byte
+	for i, change := range []string{"CREATE TABLE churn (b)", "", "INSERT INTO churn SELECT randomblob(3000) FROM sqlite_schema LIMIT 40", "", "",
+		"DELETE FROM churn WHERE rowid % 3 = 1", "VACUUM", ""} {
+		if change != "" {
+			_, err = db.Exec(change)
+		} else if _, err = commit(st, []string{fmt.Sprint(len(c.results) + 1), "0"}); err == nil {
+			var r string
+			r, err = resultAt(db, fixtureSeq+int64(len(c.results))+1)
+			c.results = append(c.results, r)
+		}
+		_, cerr := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+		next, rerr := os.ReadFile(path)
+		key := level0Key(uint64(i + 1))
+		c.files[key] = encode(t, uint64(i+1), prev, next)
+		if err := errors.Join(err, cerr, rerr, os.WriteFile(filepath.Join(local, key), c.files[key], 0o600)); err != nil {
+			t.Fatalf("change %d: %v", i, err)
+		}
+		c.db, c.seq, prev = append(c.db, next), append(c.seq, int64(len(c.results))), next
+	}
+	return c
+}
+
+// seeded is an image holding body, which its record says is the database at position at.
+func (c *chain) seeded(t *testing.T, at int, body []byte) *image {
+	t.Helper()
+	im := &image{path: filepath.Join(t.TempDir(), "image.db"), at: uint64(at), sha256: fmt.Sprintf("%x", sha256.Sum256(c.db[at-1]))}
+	if err := os.WriteFile(im.path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return im
+}
+
+// broken is the file of a position whose pages leave the database that change makes of the one before it.
+func (c *chain) broken(t *testing.T, txid uint64, change string) []byte {
+	t.Helper()
+	path := c.seeded(t, int(txid-1), c.db[txid-2]).path
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(change + "; PRAGMA wal_checkpoint(TRUNCATE)")
+	next, rerr := os.ReadFile(path)
+	if err := errors.Join(err, rerr, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return encode(t, txid, c.db[txid-2], next)
+}
+
+// serveFiles is a store holding files, where nil is a missing one.
+func serveFiles(t *testing.T, files map[string][]byte) objects {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := files[strings.TrimPrefix(r.URL.Path, "/")]
+		if b == nil {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	return objects{base: srv.URL + "/"}
+}
+
+func TestImageEqualsTheDatabaseAtEachPosition(t *testing.T) {
+	c := newChain(t)
+	o := serveFiles(t, c.files)
+	for _, step := range []int{1, 2, 7} { // one position at a time, two, and all at once
+		im := c.seeded(t, 1, c.db[0])
+		for at := 1; at+step <= len(c.db); at += step {
+			i, j := c.seq[at-1], c.seq[at+step-1]
+			if err := im.verify(o, &runState{Dir: c.dir, Lineage: testLineage}, uint64(at+step), i+1, c.results[i:j]); err != nil {
+				t.Fatalf("position %d by %d: %v", at+step, step, err)
+			}
+			got, _ := os.ReadFile(im.path)
+			if !bytes.Equal(got, c.db[at+step-1]) || im.at != uint64(at+step) || im.sha256 != fmt.Sprintf("%x", sha256.Sum256(got)) {
+				t.Fatalf("position %d by %d: the image differs from the database: %+v", at+step, step, im)
+			}
+		}
+	}
+	if len(c.db[2]) <= len(c.db[1]) || len(c.db[6]) >= len(c.db[5]) {
+		t.Fatal("the database did not grow and shrink")
+	}
+}
+
+// V03c and V03g: each fault is refused and the image discarded with no page written, while the local copy of every
+// file stays intact; the last cases fail a check of the image the files made.
+func TestImageRefusesDamage(t *testing.T) {
+	c := newChain(t)
+	const at, to = 3, 7
+	seed, first, results := c.db[at-1], c.seq[at-1]+1, c.results[c.seq[at-1]:c.seq[to-1]]
+	flip := func(b []byte, i int) []byte { b = bytes.Clone(b); b[i] ^= 1; return b }
+	k, before, last, n := level0Key(to), level0Key(to-1), c.files[level0Key(to)], len(c.files[level0Key(to)])
+	unseen := flip(seed, bytes.Index(seed, []byte(factoryVersion)))
+	if err := checkImage(c.seeded(t, at, unseen).path, testLineage, first, nil); err != nil {
+		t.Fatalf("a check of the content sees the changed byte: %v", err)
+	}
+	type remote = map[string][]byte
+	for _, x := range []struct {
+		name          string
+		remote        remote
+		image         []byte
+		to            uint64
+		lineage       string
+		results       []string
+		reason, after string // the refusal before a page is written, or after
+	}{
+		{"corrupt page", remote{k: flip(last, n/2)}, seed, to, testLineage, results, k, ""},
+		{"corrupt header", remote{k: flip(last, 40)}, seed, to, testLineage, results, k, ""},
+		{"corrupt checksum", remote{k: flip(last, n-1)}, seed, to, testLineage, results, "checksum mismatch", ""},
+		{"removed", remote{k: nil}, seed, to, testLineage, results, "status 404", ""},
+		{"truncated", remote{k: last[:n-1]}, seed, to, testLineage, results, k, ""},
+		{"swapped for an older file", remote{k: c.files[level0Key(at)]}, seed, to, testLineage, results, "holds positions", ""},
+		{"reordered", remote{k: c.files[before], before: last}, seed, to, testLineage, results, "holds positions", ""},
+		{"image byte no other check sees", nil, unseen, to, testLineage, results, "not the recorded", ""},
+		{"image cut short", nil, seed[:len(seed)-4096], to, testLineage, results, "not the recorded", ""},
+		{"no new position", nil, seed, at, testLineage, nil, "is not after", ""},
+		{"integrity", remote{k: c.broken(t, to, `PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage =
+			(SELECT rootpage FROM sqlite_schema WHERE name = 'project') WHERE name = 'requirement'`)}, seed, to, testLineage, results, "", "integrity check"},
+		{"foreign key", remote{k: c.broken(t, to, `PRAGMA foreign_keys = OFF; UPDATE requirement SET project_id = 'none'
+			WHERE id = (SELECT min(id) FROM requirement)`)}, seed, to, testLineage, results, "", "1 foreign-key violations"},
+		{"migration lineage", remote{k: c.broken(t, to, "UPDATE schema_migration SET checksum = '"+strings.Repeat("0", 64)+"'")},
+			seed, to, testLineage, results, "", "0 foreign-key violations, migration lineage"},
+		{"another lineage", nil, seed, to, strings.Repeat("f", 32), results, "", "replica lineage"},
+		{"a member missing", nil, seed, to, testLineage, append(results[:len(results):len(results)], "x"), "", "ends at sequence"},
+		{"a member unlisted", nil, seed, to, testLineage, results[:len(results)-1], "", "ends at sequence"},
+		{"another result", nil, seed, to, testLineage, append([]string{"x"}, results[1:]...), "", "has result"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			files := maps.Clone(c.files)
+			maps.Copy(files, x.remote)
+			im := c.seeded(t, at, x.image)
+			kept := im.path + ".kept" // a second name for the same file, which still shows it once the image is removed
+			if err := os.Link(im.path, kept); err != nil {
+				t.Fatal(err)
+			}
+			err := im.verify(serveFiles(t, files), &runState{Dir: c.dir, Lineage: x.lineage}, x.to, first, x.results)
+			left, _ := os.ReadFile(kept)
+			if err == nil || !strings.Contains(err.Error(), x.reason+x.after) {
+				t.Fatalf("got %v, want a refusal naming %q", err, x.reason+x.after)
+			}
+			if _, serr := os.Stat(im.path); !os.IsNotExist(serr) || im.sha256 != "" || im.at != 0 {
+				t.Errorf("the image was kept: %+v %v", im, serr)
+			}
+			if x.after == "" && !bytes.Equal(left, x.image) {
+				t.Error("a page was written before the refusal")
+			}
+		})
+	}
+}
+
+// lz4 v4.1.23 is retracted for a fault in a method that ltx does not call (source register, S82), so nothing here may
+// call lz4 itself.
+func TestProbeDoesNotImportLZ4(t *testing.T) {
+	out, err := exec.Command("go", "list", "-f", "{{.Imports}} {{.TestImports}}", "./...").Output()
+	if err != nil || !strings.Contains(string(out), "superfly/ltx") || strings.Contains(string(out), "pierrec/lz4") {
+		t.Fatalf("direct imports %s %v", out, err)
+	}
+}
