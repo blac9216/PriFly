@@ -241,8 +241,9 @@ func (c *checker) ident(m map[string]any, p, prefix string) identity {
 // (w.left), with the declared digest, and
 // returns the artifact's identity and those of its references with an ID; a WorkItem/v1
 // entry is added to w with the body read from its bytes, every entry's schema
-// and ID, and each first ExecutionEnvelope/v1 ID, are added to w, and
-// ExecutionEnvelope/v1 and QualityEvaluation/v1 content is checked.
+// and ID, and each first ExecutionEnvelope/v1 ID, are added to w, and the
+// content of ExecutionEnvelope/v1, QualityEvaluation/v1 and each schema in
+// shapes is checked.
 func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self identity, refs []identity) {
 	m := c.object(a, p, Schema, "id", "revision", "schema", "path", "sha256", "refs")
 	schema, isString := c.str(m, p, "schema")
@@ -284,7 +285,7 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 	if self.digest != "" && got != self.digest {
 		c.add(p+".sha256", "digest-mismatch", "declared %s, exact bytes hash to %s", Quote(self.digest), got)
 	}
-	if isItem || schema == "ExecutionEnvelope/v1" || schema == "QualityEvaluation/v1" {
+	if shapes[schema] != nil || isItem || schema == "ExecutionEnvelope/v1" || schema == "QualityEvaluation/v1" {
 		b = w.read(c, p, schema, got, content)
 	}
 	return self, refs
