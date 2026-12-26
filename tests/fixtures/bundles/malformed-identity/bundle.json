@@ -7,5 +7,9 @@
     {"id": "wi_8887ffc730f707abb82bb7cb7068e9140", "revision": "1", "schema": "WorkItem/v1", "path": ["artifacts/work-item.json"], "sha256": "e75149f5b53460eacd7e4bdb6af989a3903fb87754a129c906cb038f396646b3"},
     {"id": "wi_6e73c229223db574a3c8fa28dd5a1a5a", "schema": "Baseline/v1", "path": "../valid/artifacts/baseline.json", "sha256": "70E2A30E1B5A5D53B311FAF4E2EB50ACAED9C4BE464FDCA8F8EB72C6416EFE34"},
     7
-  ]
+  ],
+  "scope": {"project": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", "initiative": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "epic": 1},
+  "package_kind": "FOUNDATION",
+  "parents": {"product": {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 0, "sha256": "70E2"}, "delivery": 1},
+  "profiles": ["implementation-quality/v2", "ai-code-traps/v1", 7]
 }

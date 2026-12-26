@@ -33,7 +33,7 @@ func (c *checker) provenance(m map[string]any, cp string, trusted Profile) []ide
 			Quote(producer), Quote(reviewer))
 	}
 	if _, present := m["subject"]; present {
-		return c.ref(m["subject"], cp+".subject", "QualityEvaluation/v1")
+		return c.ref(m["subject"], cp+".subject", "QualityEvaluation/v1", "")
 	}
 	return nil
 }
@@ -63,5 +63,5 @@ func (c *checker) evidence(o map[string]any, rp string) []identity {
 		c.add(rp+".evidence", "missing-field", "required field is absent")
 		return nil
 	}
-	return c.ref(o["evidence"], rp+".evidence", "QualityEvaluation/v1")
+	return c.ref(o["evidence"], rp+".evidence", "QualityEvaluation/v1", "")
 }
