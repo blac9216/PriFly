@@ -38,10 +38,10 @@ func (c *checker) text(m map[string]any, path, key, code, detail string) {
 	}
 }
 
-// envelope rejects an ExecutionEnvelope/v1 content at p whose bounds object
+// envelope rejects an ExecutionEnvelope/v1 content m at p whose bounds object
 // is absent, lacks a bound, has an unknown bound or a bound not an integer >= 1.
-func (c *checker) envelope(p string, content []byte) {
-	m, bp := c.content(p, content), p+".content.bounds"
+func (c *checker) envelope(p string, m map[string]any) {
+	bp := p + ".content.bounds"
 	if _, present := m["bounds"]; m != nil && !present {
 		c.add(bp, "missing-field", "required field is absent")
 	} else if m != nil {
@@ -61,15 +61,15 @@ func numberText(v any) string {
 }
 
 // evaluation rejects every FAIL or UNKNOWN result in a QualityEvaluation/v1
-// content at p: no reviewed descriptor mapping makes an imported criterion
+// content m at p: no reviewed descriptor mapping makes an imported criterion
 // non-blocking yet (P14; ADR-0021 item 5; B02 split ruling, conflict 2). An
 // empty results array and a NOT_APPLICABLE result without a non-empty
 // applicability string are unresolved and rejected too. The content and each
 // result are closed objects, and provenance checks who produced and reviewed
 // it, against trusted, and what it names; it returns the references that
 // closure resolves.
-func (c *checker) evaluation(p string, content []byte, trusted Profile) []identity {
-	m, cp := c.content(p, content), p+".content"
+func (c *checker) evaluation(p string, m map[string]any, trusted Profile) []identity {
+	cp := p + ".content"
 	if m == nil {
 		return nil
 	}

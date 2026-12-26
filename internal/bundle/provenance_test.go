@@ -57,7 +57,7 @@ func TestProvenanceRefusesSelfReview(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var ch checker
-			ch.evaluation("$", []byte(c.content), c.profile)
+			ch.evaluation("$", ch.content("$", []byte(c.content)), c.profile)
 			want := append(c.want, Diagnostic{"$.content.subject", "missing-field", "required field is absent"})
 			if slices.SortFunc(want, order); !slices.Equal(ch.done(true), want) {
 				t.Errorf("got %v, want %v", ch.done(true), want)
