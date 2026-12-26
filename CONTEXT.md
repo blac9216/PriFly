@@ -250,6 +250,12 @@ Canonical vocabulary. Relationships belong in [the domain model](docs/explanatio
 
 **Published Frontier** — Remote recoverable state that the coordination record has made authoritative. not: latest remote bytes.
 
+**Publication Group** — Waiting commands committed separately, then verified and published together by one coordination update. not: triage Batch.
+
+**Verifier Image** — Database copy built only from bytes read back from the remote replica, used to prove a position before publication. not: the published read snapshot.
+
+**Full-Restore Audit** — Regular stock restore of a published position, compared with the digest recorded at its publication. not: restore drill.
+
 **Factory Generation** — Ownership epoch used to fence new publication/authorization; distinct from software version. not: time-based leader lease.
 
 **Recovery Root Manifest** — Immutable dependency closure needed to honor a supported checkpoint. not: latest snapshot only.
