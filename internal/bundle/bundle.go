@@ -29,6 +29,14 @@ var artifactSchemas = map[string]string{
 var jobs = []string{"implementer.implementation/v1", "implementer.current-correction/v1",
 	"reviewer.implementation/v1", "rebaser.semantic-conflict-correction/v1", "validator.target-execution/v1"}
 
+// profiles is the supported profile set: the /v1 rubric profiles of
+// quality-rubrics.md, which P14 selects.
+var profiles = []string{"stakeholder-need-quality/v1", "requirement-quality/v1", "quality-requirement-quality/v1",
+	"plan-quality/v1", "architecture-description-quality/v1", "architecture-evaluation-quality/v1", "risk-record-quality/v1",
+	"evidence-provenance-quality/v1", "verification-plan-quality/v1", "validation-plan-quality/v1", "product-quality-evaluation/v1",
+	"security-engineering-quality/v1", "implementation-quality/v1", "review-inspection-quality/v1", "acceptance-quality/v1",
+	"change-impact-quality/v1", "documentation-quality/v1", "estimate-quality/v1", "closure-quality/v1"}
+
 var (
 	digestRE   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	idRE       = regexp.MustCompile(`^([a-z]+)_[0-9a-f]{32}$`)
@@ -79,8 +87,12 @@ const MaxDiagnostics = 1000
 // diagnostics were added in.
 type checker []Diagnostic
 
+// add adds a diagnostic, its path and detail cut at MaxPathBytes and
+// MaxDetailBytes. order compares them as cut, so the list is in the order shown.
 func (c *checker) add(path, code, format string, args ...any) {
-	d, h := Diagnostic{path, code, fmt.Sprintf(format, args...)}, *c
+	path, pathMark := shorten(path, MaxPathBytes)
+	detail, detailMark := shorten(fmt.Sprintf(format, args...), MaxDetailBytes)
+	d, h := Diagnostic{path + pathMark, code, detail + detailMark}, *c
 	i := len(h)
 	if i <= MaxDiagnostics { // a new leaf, moved up past each parent before it
 		h = append(h, d)
@@ -240,7 +252,7 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 	}
 	self = c.ident(m, p, prefix)
 	for i, r := range c.list(m, p, "refs") {
-		refs = append(refs, c.ref(r, fmt.Sprintf("%s.refs[%d]", p, i), Schema)...)
+		refs = append(refs, c.ref(r, fmt.Sprintf("%s.refs[%d]", p, i), Schema, "")...)
 	}
 	isItem, b := schema == "WorkItem/v1", -1
 	if schema == "ExecutionEnvelope/v1" && self.id != "" && !w.schemaIDs[schema+" "+self.id] {
@@ -279,12 +291,57 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 }
 
 // ref checks the reference object v at path, a field of schema, and returns
-// its identity when it has an ID: closure compares only references with one.
-func (c *checker) ref(v any, path, schema string) []identity {
-	if r := c.ident(c.object(v, path, schema, "id", "revision", "sha256"), path, ""); r.id != "" {
+// its identity when it has an ID: closure compares only references with one. An
+// ID of a type other than prefix is invalid; prefix "" accepts any type.
+func (c *checker) ref(v any, path, schema, prefix string) []identity {
+	if r := c.ident(c.object(v, path, schema, "id", "revision", "sha256"), path, prefix); r.id != "" {
 		return []identity{r}
 	}
 	return nil
+}
+
+// declared checks what the manifest top says of the bundle as a whole: its
+// scope, its package kind (C1: FEATURE for this slice) and the jobs and
+// profiles it needs. It returns the parent baselines, which closure resolves.
+func (c *checker) declared(top map[string]any) (parents []identity) {
+	if v, present := top["scope"]; present {
+		scope := c.object(v, "$.scope", Schema, "project", "initiative")
+		c.id(scope, "$.scope", "project", "prj")
+		c.id(scope, "$.scope", "initiative", "ini")
+	}
+	if kind, ok := c.str(top, "$", "package_kind"); ok && kind != "FEATURE" {
+		c.add("$.package_kind", "unsupported-package-kind", `want "FEATURE", got %s`, Quote(kind))
+	}
+	if v, present := top["parents"]; present {
+		both := c.object(v, "$.parents", Schema, "product", "design")
+		for _, key := range []string{"product", "design"} {
+			if v, present := both[key]; present {
+				parents = append(parents, c.ref(v, "$.parents."+key, Schema, "bsl")...)
+			}
+		}
+	}
+	c.supported(top, "jobs", "job", jobs)
+	c.supported(top, "profiles", "profile", profiles)
+	return parents
+}
+
+// supported reports each value of the set at $.key that is not in allowed.
+func (c *checker) supported(top map[string]any, key, noun string, allowed []string) {
+	for i, v := range c.set(top, key) {
+		if s, _ := v.(string); !slices.Contains(allowed, s) {
+			c.add(fmt.Sprintf("$.%s[%d]", key, i), "unsupported-"+noun, "%s/version %s is not supported", noun, Quote(v))
+		}
+	}
+}
+
+// set is list for a manifest set that must not be empty (C1: missing content
+// fails explicitly). An absent or mistyped set is reported as that alone.
+func (c *checker) set(top map[string]any, key string) []any {
+	l := c.list(top, "$", key)
+	if l != nil && len(l) == 0 {
+		c.add("$."+key, "empty-set", "bundle declares no %s; missing content is not admissible", key)
+	}
+	return l
 }
 
 // entries checks each artifacts[] entry of list and returns the identities
@@ -346,6 +403,11 @@ func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 st
 		return
 	}
 	manifestSHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
+	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
+	if w.values = countValues(raw); w.values > MaxValues {
+		c.add("$", "too-many-values", "bundle.json holds more than %d JSON values", MaxValues)
+		return
+	}
 	doc, isJSON := decodeValue(raw)
 	if c, complete = faults(raw); !isJSON {
 		c.add("$", "invalid-json", "bundle.json is not a single JSON value")
@@ -357,18 +419,13 @@ func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 st
 		c.add("$.schema", "unsupported-schema", "want %q, got %s", Schema, Quote(m["schema"]))
 		return
 	}
-	top := c.object(doc, "$", Schema, "schema", "bundle_id", "revision", "jobs", "artifacts")
+	top := c.object(doc, "$", Schema, "schema", "bundle_id", "revision", "scope", "package_kind", "parents", "jobs", "profiles", "artifacts")
 	c.id(top, "$", "bundle_id", "bnd")
 	c.revision(top, "$", "revision")
-	for i, j := range c.list(top, "$", "jobs") {
-		if s, _ := j.(string); !slices.Contains(jobs, s) {
-			c.add(fmt.Sprintf("$.jobs[%d]", i), "unsupported-job", "job/version %s is not supported", Quote(j))
-		}
-	}
-	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
-	artifacts, refs := c.entries(root, c.list(top, "$", "artifacts"), &w)
-	c.closure(artifacts, append(refs, w.refs...))
+	parents := c.declared(top)
+	artifacts, refs := c.entries(root, c.set(top, "artifacts"), &w)
+	c.closure(artifacts, slices.Concat(refs, w.refs, parents))
 	c.graph(w)
-	complete = w.left >= 0
+	complete = w.left >= 0 && w.values <= MaxValues
 	return
 }

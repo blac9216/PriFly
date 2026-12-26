@@ -16,8 +16,9 @@ import (
 const usage = `Usage: prifly <command>
 
 Commands:
-  version                      Print the subject identity (version, commit, schema) for this build.
-  bundle inspect <bundle-dir>  Validate a local external planning bundle; stages or starts nothing.
+  version                               Print the subject identity (version, commit, schema) for this build.
+  bundle inspect [--json] <bundle-dir>  Validate a local external planning bundle; stages or starts nothing.
+                                        --json prints one BundleInspection/v1 object instead of text.
 `
 
 func main() {

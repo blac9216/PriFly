@@ -102,7 +102,8 @@ func TestReadRegular(t *testing.T) {
 
 // TestReadChecked hands readChecked a file opened read-write (so opening a FIFO
 // does not block, but reading it would) with the checked info of another file,
-// as if the name had been swapped between the check and the open.
+// as if the name had been swapped between the check and the open, or the checked
+// file already closed, so that asking what was opened fails.
 func TestReadChecked(t *testing.T) {
 	dir := t.TempDir()
 	checked, other, fifo := filepath.Join(dir, "checked"), filepath.Join(dir, "other"), filepath.Join(dir, "fifo")
@@ -116,6 +117,7 @@ func TestReadChecked(t *testing.T) {
 		"same-file":       {checked, ""},
 		"swapped-regular": {other, changed},
 		"swapped-fifo":    {fifo, changed},
+		"stat-error":      {checked, changed}, // closed below
 	} {
 		t.Run(label, func(t *testing.T) {
 			f, err := os.OpenFile(c.name, os.O_RDWR, 0)
@@ -123,6 +125,9 @@ func TestReadChecked(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer f.Close()
+			if label == "stat-error" {
+				f.Close()
+			}
 			done := make(chan string, 1)
 			go func() {
 				_, reason := readChecked(f, info, MaxFileBytes)
@@ -137,6 +142,31 @@ func TestReadChecked(t *testing.T) {
 				t.Fatalf("readChecked(%s) did not return within 10s", label)
 			}
 		})
+	}
+}
+
+// swapDir is a root in which the file is swapped after Stat: Open opens to.
+type swapDir struct {
+	*os.Root
+	to string
+}
+
+func (d swapDir) Open(string) (*os.File, error) { return d.Root.Open(d.to) }
+
+// TestReadRegularRechecks swaps the file between readRegular's check and its
+// open: readRegular must refuse what it opened, not read it.
+func TestReadRegularRechecks(t *testing.T) {
+	dir := t.TempDir()
+	err := errors.Join(os.WriteFile(dir+"/checked", []byte("{}"), 0o644), os.WriteFile(dir+"/other", []byte("[]"), 0o644))
+	root, openErr := os.OpenRoot(dir)
+	if err = errors.Join(err, openErr); err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for to, want := range map[string]string{"checked": "", "other": "changed between the check and the open"} {
+		if _, reason := readRegular(swapDir{root, to}, "checked", MaxFileBytes); reason != want {
+			t.Errorf("readRegular opening %s in place of the checked file: reason = %q, want %q", to, reason, want)
+		}
 	}
 }
 
@@ -577,6 +607,7 @@ func TestQuote(t *testing.T) {
 		"number":        {json.Number("0"), "0"},
 		"boolean":       {true, "true"},
 		"null":          {nil, "null"},
+		"no-character":  {strings.Repeat("\x80", 257), `""...(shortened)`}, // as an argument can be
 		"array":         {[]any{"\x1b[2K"}, "array"},
 		"object":        {map[string]any{"\x1b[2K": "\n"}, "object"},
 	} {

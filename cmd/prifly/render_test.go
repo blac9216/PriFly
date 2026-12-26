@@ -46,7 +46,7 @@ func TestCommandArgvRendersASCII(t *testing.T) {
 	}, {
 		name: "bundle with the wrong arguments", // bundle.go, the usage guard
 		args: []string{"bundle", "inspect", "a", nonASCIIArg},
-		want: `prifly: want bundle inspect <bundle-dir> (got ["inspect" "a" ` + nonASCIIArgEscaped + "])\n\n" + usage,
+		want: `prifly: want bundle inspect [--json] <bundle-dir> (got ["inspect" "a" ` + nonASCIIArgEscaped + "])\n\n" + usage,
 	}, {
 		name: "unknown command", // main.go, the dispatch fallthrough
 		args: []string{nonASCIIArg},
@@ -265,7 +265,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	// rather than a key nothing reads. The resolution runs the other way too, so
 	// a row cannot be held up by a call into some other package a file has bound
 	// to the name fmt. Measured, with the real fmt imported under another name
-	// and internal/bundle imported as fmt: the three rows below still read 6, 2
+	// and internal/bundle imported as fmt: the three rows below still read 6, 3
 	// and 2 through the aliased import, no fmt.Quote is recorded here, and it is
 	// the renderer row above that goes red.
 	//
@@ -316,7 +316,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Fprintf", 6}, {"fmt.Fprint", 2}, {"fmt.Fprintln", 2}} {
+	}{{"fmt.Fprintf", 6}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 2}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d (at %v): give the new site a case in "+
@@ -717,7 +717,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	for _, c := range []struct {
 		why  string
 		want int
-	}{{"as an fmt call's first argument", 10}, {"at an io.Writer parameter of this package", 4}} {
+	}{{"as an fmt call's first argument", 11}, {"at an io.Writer parameter of this package", 4}} {
 		if admitted[c.why] != c.want {
 			t.Errorf("stream expressions admitted %s in cmd/prifly = %d, want %d: a new write of "+
 				"operator-visible text needs a case in TestCommandArgvRendersASCII driving a printable "+
@@ -807,7 +807,7 @@ func streamNames(f *ast.File, imports map[string]string) map[string]bool {
 // count: the first-argument rule reads the package a selector resolves to and
 // not the member's name, so fmt.Fscan(os.Stdin, ...) is admitted the way a write
 // is — measured with fmt.Fprintln(os.Stdin, ...), which that rule reads the
-// same, at 11 against a want of 10.
+// same, at 12 against a want of 11.
 func streamExpr(e ast.Expr, imports map[string]string, streams map[string]bool) string {
 	switch e := e.(type) {
 	case *ast.Ident:

@@ -29,8 +29,56 @@ const MaxFileBytes = 16 << 20
 // cap. It is an implementation guard: no planning document fixes a value.
 const MaxArtifactBytes = 8 * MaxFileBytes
 
+// MaxValues caps the JSON values Inspect decodes in one bundle, as countValues
+// counts them over bundle.json and each distinct artifact content it decodes. A
+// content that takes the total past the cap is reported and never decoded, and
+// no later one is. It is an implementation guard: no planning document fixes a
+// value.
+//
+// It bounds memory, which MaxFileBytes does not: a decoded value can cost far
+// more than its text. The dearest known per value counted is a chain of
+// one-field objects, {"":{"":0}}, each level a map of about 340 bytes; at 512
+// bytes a value, this cap holds 256 MiB, and the text caps above about as much
+// again. Go's collector by default lets a heap reach about twice what is held,
+// so an inspection is expected to stay within 1 GiB of heap. TestValueMemory
+// pins the 512 bytes and TestInspectMemory the 1 GiB, each on the shapes it
+// names.
+const MaxValues = 1 << 19
+
+// MaxTextBytes, MaxPathBytes and MaxDetailBytes cap the text of one diagnostic:
+// the bytes of a bundle's string, number or key shown by Quote or Member,
+// before escaping, and of a whole path and a whole detail. What is longer is cut
+// there and followed by shortened, so a line is at most its code, the last two
+// caps, two marks and three separators. MaxTextBytes shows any one file name
+// whole (Linux allows 255 bytes), and MaxDetailBytes any detail naming two such
+// texts, fully escaped, with its reason; only the names of a long cycle pass
+// it. They are implementation guards: no planning document fixes a value.
+const (
+	MaxTextBytes   = 256
+	MaxPathBytes   = 1024
+	MaxDetailBytes = 3072
+)
+
+// shortened marks text cut at a cap. It stands outside any closed quotes, or
+// ends the path or detail, where exact text never has it: inside closed quotes
+// the same characters are the bundle's own.
+const shortened = "...(shortened)"
+
+// shorten returns s and "" when s holds at most limit bytes, else its first
+// limit bytes, or in valid UTF-8 up to three fewer so as not to split a
+// character, and shortened.
+func shorten(s string, limit int) (head, mark string) {
+	if len(s) <= limit {
+		return s, ""
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit], shortened
+}
+
 // incomplete ends a diagnostic list that stopped at a bound: MaxDiagnostics,
-// the path budget of Faults or MaxArtifactBytes.
+// the path budget of Faults, MaxArtifactBytes or, in an artifact, MaxValues.
 var incomplete = Diagnostic{"$", "incomplete-diagnostics", "list is incomplete: inspect stopped at a bound and diagnostics past it are not listed"}
 
 // Incomplete reports whether d is the diagnostic ending a list that stopped at
@@ -39,10 +87,11 @@ func (d Diagnostic) Incomplete() bool { return d == incomplete }
 
 // ReadRegular reads name through root, so the name cannot resolve outside the
 // root by "..", an absolute path or a symlink. The file must be a regular file,
-// checked before it is opened so a FIFO or device is never opened (opening one
-// can block), still the same file once open, and at most MaxFileBytes long. On
-// failure it returns a fixed reason for a diagnostic instead of the bytes; the
-// reason never contains name.
+// checked before it is opened so a FIFO or device found there is never opened
+// (opening one can block; one swapped in between the check and the open still
+// can, a risk the owner accepted), still the same file once open, and at most
+// MaxFileBytes long. On failure it returns a fixed reason for a diagnostic
+// instead of the bytes; the reason never contains name.
 func ReadRegular(root *os.Root, name string) ([]byte, string) {
 	b, reason := readRegular(root, name, MaxFileBytes)
 	if reason != "" {
@@ -51,9 +100,15 @@ func ReadRegular(root *os.Root, name string) ([]byte, string) {
 	return b, reason
 }
 
+// directory is what readRegular uses of an *os.Root, so a test can swap a file.
+type directory interface {
+	Stat(name string) (os.FileInfo, error)
+	Open(name string) (*os.File, error)
+}
+
 // readRegular is ReadRegular with a cap of limit bytes; on failure it also
 // returns any bytes it consumed.
-func readRegular(root *os.Root, name string, limit int) ([]byte, string) {
+func readRegular(root directory, name string, limit int) ([]byte, string) {
 	info, err := root.Stat(name)
 	// A permission error names a file that is present but out of reach, through
 	// a directory component that may not be traversed: reporting it as a name
@@ -99,10 +154,31 @@ func readCapped(r io.Reader, limit int) ([]byte, string) {
 	return b, ""
 }
 
+// countValues returns how many JSON values raw holds, counted without decoding
+// it as the commas and opening brackets outside its strings: at least one per
+// value but the outermost, and one more for an empty array or object. Where raw
+// is not valid JSON the count still covers all that decodeValue and faults read
+// of it, since they stop at the first error.
+func countValues(raw []byte) (n int) {
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		switch b := raw[i]; {
+		case b == '"':
+			inString = !inString
+		case b == '\\': // only in a string, in valid JSON
+			i++
+		case !inString && (b == ',' || b == '[' || b == '{'):
+			n++
+		}
+	}
+	return n
+}
+
 // DecodeJSON decodes raw as exactly one JSON value, keeping numbers as
 // json.Number. ok is false when raw is not valid JSON, when anything but JSON
 // whitespace follows the value (a stray "}", "]]]" or a second value), or when
-// Faults finds a repeated key or a string that would not decode exactly.
+// Faults finds a repeated key or a string that would not decode exactly. It does
+// not count values: the caller checks countValues first.
 func DecodeJSON(raw []byte) (v any, ok bool) {
 	v, ok = decodeValue(raw)
 	return v, ok && Faults(raw) == nil
@@ -120,12 +196,17 @@ func decodeValue(raw []byte) (v any, ok bool) {
 // Quote renders a decoded JSON value for output as printable ASCII: a string
 // quoted with every control and non-ASCII character escaped, a number or
 // boolean as its JSON literal, null as "null", and an array or object by kind
-// only, so none of its contents are printed.
+// only, so none of its contents are printed. A string or number past
+// MaxTextBytes is cut there and marked, after the closing quote of a string.
 func Quote(v any) string {
 	switch v := v.(type) {
 	case string:
-		return strconv.QuoteToASCII(v)
-	case json.Number, bool:
+		head, mark := shorten(v, MaxTextBytes)
+		return strconv.QuoteToASCII(head) + mark
+	case json.Number:
+		head, mark := shorten(string(v), MaxTextBytes)
+		return head + mark
+	case bool:
 		return fmt.Sprint(v)
 	case nil:
 		return "null"
@@ -139,11 +220,14 @@ var plainKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Member returns the JSON path of object field key under path: path.key when
 // key is a plain identifier, otherwise path["key"] with key escaped as by Quote.
+// A key past MaxTextBytes is cut there and marked: path.key...(shortened), when
+// what is left is plain, or path["key"...(shortened)].
 func Member(path, key string) string {
-	if plainKeyRE.MatchString(key) {
-		return path + "." + key
+	head, mark := shorten(key, MaxTextBytes)
+	if plainKeyRE.MatchString(head) {
+		return path + "." + head + mark
 	}
-	return path + "[" + strconv.QuoteToASCII(key) + "]"
+	return path + "[" + strconv.QuoteToASCII(head) + mark + "]"
 }
 
 // Faults returns the diagnostics of faults as a list (see checker.done).
@@ -158,9 +242,10 @@ func Faults(raw []byte) []Diagnostic {
 // encoding/json would silently resolve to the last value or map to U+FFFD. The
 // walk ends at a syntax error or after the first value without reporting it:
 // DecodeJSON then returns ok=false and Inspect adds invalid-json. A path is
-// built only for a fault, and the walk ends, with complete false, at a fault
-// found once the paths reported total len(raw) bytes, so memory stays linear
-// in len(raw) however deep raw nests.
+// built only for a fault and only until it passes MaxPathBytes, where add cuts
+// it, and the walk ends, with complete false, at a fault found once the paths
+// built total len(raw) bytes, so the time spent on paths stays linear in
+// len(raw) however deep raw nests.
 func faults(raw []byte) (c checker, complete bool) {
 	type frame struct {
 		key  string          // object: the key whose value is next or open
@@ -176,7 +261,9 @@ func faults(raw []byte) (c checker, complete bool) {
 		}
 		path := []byte("$") // appended to, never re-copied per level
 		for _, f := range stack[1:] {
-			if f.keys == nil {
+			if len(path) > MaxPathBytes {
+				break
+			} else if f.keys == nil {
 				path = fmt.Appendf(path, "[%d]", f.next-1)
 			} else {
 				path = append(path, Member("", f.key)...)

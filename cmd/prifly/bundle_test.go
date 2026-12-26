@@ -73,7 +73,8 @@ var hostile = map[string]func(dir string) error{
 	// Printable non-ASCII, which strconv.Quote would print raw and QuoteToASCII escapes,
 	// in every diagnostic detail a bundle can reach: a bundle ID, a revision, a digest, a
 	// job, an artifact path, an artifact schema and an unknown key; and, needing its own
-	// bundle because inspect stops at it, the manifest schema. The details whose value is
+	// bundle because inspect stops at it, the manifest schema. The package kind's detail is
+	// reached by empty-declarations. The details whose value is
 	// validated to a fixed ASCII shape before it is rendered are unreachable this way and
 	// are pinned by TestBundleDiagnosticsRenderASCII instead.
 	"printable-non-ascii": func(dir string) error {
@@ -85,6 +86,32 @@ var hostile = map[string]func(dir string) error{
 	},
 	"non-ascii-bundle-schema": func(dir string) error {
 		return replaceIn(dir, `"ExternalPlanningBundle/v1"`, `"ExternalPlanningBundle/v2\u00e9"`)
+	},
+	"missing-declarations": func(dir string) error {
+		return replaceIn(dir, ",\n  "+scopeField+"\n  \"package_kind\": \"FEATURE\",\n  "+parentsField+"\n  "+profilesField, "")
+	},
+	"mistyped-declarations": func(dir string) error {
+		return errors.Join(replaceIn(dir, scopeField, `"scope": [],`), replaceIn(dir, `"FEATURE"`, `7`), replaceIn(dir, parentsField, `"parents": "x",`), replaceIn(dir, profilesField, `"profiles": {}`))
+	},
+	"empty-declarations": func(dir string) error { // package_kind carries printable non-ASCII
+		return errors.Join(replaceIn(dir, scopeField, `"scope": {},`), replaceIn(dir, `"FEATURE"`, `"FEATURE\u00e9"`), replaceIn(dir, parentsField, `"parents": {},`), replaceIn(dir, profilesField, `"profiles": []`),
+			replaceIn(dir, jobsField, `"jobs": []`))
+	},
+	"null-declarations": func(dir string) error {
+		return errors.Join(replaceIn(dir, scopeField, `"scope": null,`), replaceIn(dir, `"FEATURE"`, `null`), replaceIn(dir, parentsField, `"parents": null,`), replaceIn(dir, profilesField, `"profiles": null`),
+			replaceIn(dir, jobsField, `"jobs": null`))
+	},
+	"mistyped-artifacts": withArtifacts(`{}`),
+	"null-artifacts":     withArtifacts(`null`),
+	"empty-artifacts":    withArtifacts(`[]`),
+	"incomplete-parents": func(dir string) error {
+		return replaceIn(dir, parentsField, `"parents": {"product": {}, "design": null},`)
+	},
+	"unknown-parent-field": func(dir string) error { // beside FEATURE in another letter case
+		return errors.Join(replaceIn(dir, parentsField, `"parents": {"product": [], "design": `+strings.TrimSuffix(bslRef, "}")+`, "note": 1}},`), replaceIn(dir, `"FEATURE"`, `"feature"`))
+	},
+	"unresolved-parents": func(dir string) error {
+		return replaceIn(dir, parentsField, `"parents": {"product": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}, "design": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+wiSHA+`"}},`)
 	},
 	"id-prefix":        func(dir string) error { return replaceIn(dir, `"bnd_`, `"wi_`) },
 	"id-length":        func(dir string) error { return replaceIn(dir, `12c12"`, `12c120"`) },
@@ -262,6 +289,28 @@ const (
 	cited    = `"criterion": "c", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
 )
 
+// The valid manifest's bundle-level declarations, for cases that edit them.
+const (
+	scopeField    = `"scope": {"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"},`
+	bslRef        = `{"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
+	parentsField  = `"parents": {"product": ` + bslRef + `, "design": ` + bslRef + `},`
+	jobsField     = `"jobs": ["implementer.implementation/v1", "reviewer.implementation/v1"]`
+	profilesField = `"profiles": ["implementation-quality/v1", "review-inspection-quality/v1"]`
+)
+
+// withArtifacts replaces the valid manifest's artifacts value with v.
+func withArtifacts(v string) func(dir string) error {
+	return func(dir string) error {
+		b, err := os.ReadFile(dir + "/bundle.json")
+		before, rest, _ := strings.Cut(string(b), `"artifacts": [`)
+		_, after, found := strings.Cut(rest, "\n  ]")
+		if err != nil || !found {
+			return fmt.Errorf("no artifacts array in bundle.json: %v", err)
+		}
+		return os.WriteFile(dir+"/bundle.json", []byte(before+`"artifacts": `+v+after), 0o644)
+	}
+}
+
 // incomplete is the diagnostic ending a list that stopped at a bound.
 const incomplete = "incomplete-diagnostics $: list is incomplete: inspect stopped at a bound and diagnostics past it are not listed"
 
@@ -390,7 +439,8 @@ func replaceIn(dir, old, new string) error {
 
 // TestBundleInspectFixtures asserts each fixture's exact output and exit code
 // on all of 20 runs (sorted diagnostics, never map order), finishing within
-// 30s, with the writable bundle tree left unchanged.
+// 30s, with the writable bundle tree left unchanged, and that one --json run says
+// the same.
 func TestBundleInspectFixtures(t *testing.T) {
 	const (
 		notPartOf  = ": field is not part of ExternalPlanningBundle/v1"
@@ -412,8 +462,51 @@ func TestBundleInspectFixtures(t *testing.T) {
 	shared := func(content string, count int, id string) string {
 		return fmt.Sprintf(`shared-envelope %s.execution_envelope: ExecutionEnvelope/v1 artifact "%s" is named by %d Work Items`, content, id, count)
 	}
+	noParents := []string{ // the valid manifest's parents, when it carries no artifacts
+		`unresolved-reference $.parents.design.id: no artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
+		`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`}
 	for variant, want := range map[string][]string{
-		"valid":           {"result: ok manifest_sha256=c5efab12f090dbd316f2e3f200316bb4f5f8d43d05c41ec31f08d0647177f563 (nothing staged or started)"},
+		"valid": {"result: ok manifest_sha256=c95fa3404f536b6303746d1f72eaf8e792aac7c4794b049bf88bdf1e101cfc4d (nothing staged or started)"},
+		"missing-declarations": {
+			`missing-field $.package_kind: required field is absent`,
+			`missing-field $.parents: required field is absent`,
+			`missing-field $.profiles: required field is absent`,
+			`missing-field $.scope: required field is absent`},
+		"mistyped-declarations": {
+			`invalid-type $.package_kind: want string`,
+			`invalid-type $.parents: want object`,
+			`invalid-type $.profiles: want array`,
+			`invalid-type $.scope: want object`},
+		"empty-declarations": {
+			`empty-set $.jobs: bundle declares no jobs; missing content is not admissible`,
+			`unsupported-package-kind $.package_kind: want "FEATURE", got "FEATURE\u00e9"`,
+			`missing-field $.parents.design: required field is absent`,
+			`missing-field $.parents.product: required field is absent`,
+			`empty-set $.profiles: bundle declares no profiles; missing content is not admissible`,
+			`missing-field $.scope.initiative: required field is absent`,
+			`missing-field $.scope.project: required field is absent`},
+		"null-declarations": {
+			`invalid-type $.jobs: want array`,
+			`invalid-type $.package_kind: want string`,
+			`invalid-type $.parents: want object`,
+			`invalid-type $.profiles: want array`,
+			`invalid-type $.scope: want object`},
+		"mistyped-artifacts": append([]string{`invalid-type $.artifacts: want array`}, noParents...),
+		"null-artifacts":     append([]string{`invalid-type $.artifacts: want array`}, noParents...),
+		"empty-artifacts":    append([]string{`empty-set $.artifacts: bundle declares no artifacts; missing content is not admissible`}, noParents...),
+		"incomplete-parents": {
+			`invalid-type $.parents.design: want object`,
+			`missing-field $.parents.product.id: required field is absent`,
+			`missing-field $.parents.product.revision: required field is absent`,
+			`missing-field $.parents.product.sha256: required field is absent`},
+		"unknown-parent-field": {
+			`unsupported-package-kind $.package_kind: want "FEATURE", got "feature"`,
+			`unknown-field $.parents.design.note: field is not part of ExternalPlanningBundle/v1`,
+			`invalid-type $.parents.product: want object`},
+		"unresolved-parents": {
+			`reference-revision-mismatch $.parents.design.revision: reference names 2, artifact $.artifacts[1] has revision 1`,
+			`reference-digest-mismatch $.parents.design.sha256: reference names "e75149f5b53460eacd7e4bdb6af989a3903fb87754a129c906cb038f396646b3", artifact $.artifacts[1] declares "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34"`,
+			`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_00000000000000000000000000000063"`},
 		"tampered-digest": {"digest-mismatch " + wi + `.sha256: declared "` + wiSHA + `", exact bytes hash to fd7e08ca1eb7efa6a194db6a76b3cc19d5c4c7fd56f3c4e1b4285411e1e894a8`},
 		"unsupported-version": {
 			"unresolved-baseline " + wi + `.content.outcomes[0].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
@@ -438,7 +531,19 @@ func TestBundleInspectFixtures(t *testing.T) {
 			"invalid-type $.artifacts[2]: want object",
 			`invalid-id $.bundle_id: want bnd_<32 lowercase hex>, got "id: ` + bundleID + `"`,
 			"invalid-type $.jobs: want array",
-			"invalid-revision $.revision: want integer >= 1, got 0"},
+			`unsupported-package-kind $.package_kind: want "FEATURE", got "FOUNDATION"`,
+			`unknown-field $.parents.delivery: field is not part of ExternalPlanningBundle/v1`,
+			`missing-field $.parents.design: required field is absent`,
+			`invalid-id $.parents.product.id: want bsl_<32 lowercase hex>, got "wi_8887ffc730f707abb82bb7cb7068e914"`,
+			`invalid-revision $.parents.product.revision: want integer >= 1, got 0`,
+			`invalid-digest $.parents.product.sha256: want 64 lowercase hex SHA-256, got "70E2"`,
+			`unsupported-profile $.profiles[0]: profile/version "implementation-quality/v2" is not supported`,
+			`unsupported-profile $.profiles[1]: profile/version "ai-code-traps/v1" is not supported`,
+			`unsupported-profile $.profiles[2]: profile/version 7 is not supported`,
+			"invalid-revision $.revision: want integer >= 1, got 0",
+			`unknown-field $.scope.epic: field is not part of ExternalPlanningBundle/v1`,
+			`invalid-id $.scope.initiative: want ini_<32 lowercase hex>, got "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a"`,
+			`invalid-id $.scope.project: want prj_<32 lowercase hex>, got "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"`},
 		"missing-reference": {
 			"unresolved-reference " + wi + `.refs[0].id: no artifact in this bundle has ID "wi_b171b88de6c22604fb5f583cc13b1fbe"`,
 			"reference-revision-mismatch " + wi + ".refs[1].revision: reference names 2, artifact " + bsl + " has revision 1",
@@ -720,8 +825,82 @@ func TestBundleInspectFixtures(t *testing.T) {
 			case <-time.After(30 * time.Second):
 				t.Fatal("inspect did not finish within 30s")
 			}
+			// The JSON form of the same inspection says what the text form says.
+			var stdout, stderr bytes.Buffer
+			jsonCode := run([]string{"bundle", "inspect", "--json", dir}, &stdout, &stderr)
+			if got := textOf(t, stdout.Bytes()); jsonCode != code || stderr.Len() != 0 || !slices.Equal(got, want) {
+				t.Errorf("--json: exit=%d stderr=%q, as text:\n%s\nwant exit %d and\n%s", jsonCode, stderr.String(), strings.Join(got, "\n"), code, strings.Join(want, "\n"))
+			}
+			printableASCII(t, "inspect --json output", stdout.String())
 			if snapshot(filepath.Dir(dir)) != before {
 				t.Error("bundle tree changed during inspect")
+			}
+		})
+	}
+}
+
+// textOf returns the lines the text form prints for the one inspection object b
+// holds, built from the object's own fields. It refuses a field it does not
+// know and a second value.
+func textOf(t *testing.T, b []byte) (lines []string) {
+	var got struct {
+		Schema, Result, Effect string
+		ManifestSHA256         string `json:"manifest_sha256"`
+		Complete               *bool
+		Diagnostics            []struct{ Path, Code, Detail string }
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&got); err != nil || got.Complete == nil || got.Diagnostics == nil {
+		t.Fatalf("--json output is not an inspection object with complete and diagnostics (%v):\n%s", err, b)
+	}
+	if rest := b[d.InputOffset():]; string(rest) != "\n" || got.Schema != "BundleInspection/v1" || got.Effect != "none" {
+		t.Errorf("--json output: schema %q, effect %q, %q after the object; want BundleInspection/v1, none and one newline", got.Schema, got.Effect, rest)
+	}
+	for _, d := range got.Diagnostics {
+		lines = append(lines, d.Code+" "+d.Path+": "+d.Detail)
+	}
+	result := "result: " + got.Result
+	switch {
+	case got.Result == "ok":
+		result += " manifest_sha256=" + got.ManifestSHA256 + " ("
+	case !*got.Complete:
+		result += fmt.Sprintf(" diagnostics-listed=%d (list incomplete; ", len(lines))
+	default:
+		result += fmt.Sprintf(" diagnostics=%d (", len(lines))
+	}
+	if got.Result != "ok" && got.ManifestSHA256 != "" {
+		t.Errorf("--json output: manifest_sha256 %q with result %q", got.ManifestSHA256, got.Result)
+	}
+	return append(lines, result+"nothing staged or started)")
+}
+
+// TestBundleInspectJSON pins the exact bytes of the JSON form for a valid bundle
+// and for an invalid one whose detail carries a quote, a backslash and angle
+// brackets. TestBundleInspectFixtures holds every other fixture's JSON form to
+// its text form.
+func TestBundleInspectJSON(t *testing.T) {
+	const invalid = `{"schema":"BundleInspection/v1","result":"invalid","effect":"none","complete":`
+	for _, c := range []struct {
+		name  string
+		setup func(dir string) error
+		code  int
+		want  string
+	}{
+		{"valid", func(string) error { return nil }, 0,
+			`{"schema":"BundleInspection/v1","result":"ok","effect":"none","manifest_sha256":"c95fa3404f536b6303746d1f72eaf8e792aac7c4794b049bf88bdf1e101cfc4d","complete":true,"diagnostics":[]}`},
+		{"invalid", func(dir string) error { return replaceIn(dir, "bnd_", `<\u00e9>`) }, 1,
+			invalid + `true,"diagnostics":[{"path":"$.bundle_id","code":"invalid-id","detail":"want bnd_<32 lowercase hex>, got \"<\\u00e9>` + strings.TrimPrefix(bundleID, "bnd_") + `\""}]}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := bundleCopy(t, "valid")
+			if err := c.setup(dir); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"bundle", "inspect", "--json", dir}, &stdout, &stderr)
+			if code != c.code || stderr.Len() != 0 || stdout.String() != c.want+"\n" {
+				t.Errorf("exit=%d stderr=%q stdout:\n%s\nwant exit %d and\n%s", code, stderr.String(), stdout.String(), c.code, c.want)
 			}
 		})
 	}
@@ -825,9 +1004,10 @@ func TestTamperedArtifactIsWhitespaceOnly(t *testing.T) {
 }
 
 func TestBundleUsageErrors(t *testing.T) {
-	for _, args := range [][]string{{"bundle"}, {"bundle", "inspect"}, {"bundle", "import", "x"}, {"bundle", "inspect", "a", "b"}} {
+	for _, args := range [][]string{{"bundle"}, {"bundle", "inspect"}, {"bundle", "import", "x"}, {"bundle", "inspect", "a", "b"},
+		{"bundle", "inspect", "--json"}, {"bundle", "inspect", "--json", "a", "b"}, {"bundle", "inspect", "a", "--json"}, {"bundle", "import", "--json", "x"}} {
 		var stdout, stderr bytes.Buffer
-		if code := run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "Usage:") {
+		if code := run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "\n  bundle inspect [--json] <bundle-dir>  ") {
 			t.Errorf("%q: exit=%d stdout=%q stderr=%q, want 2, empty stdout, usage", args, code, stdout.String(), stderr.String())
 		}
 	}
@@ -1123,18 +1303,18 @@ func declaredNames(fset *token.FileSet, f *ast.File) map[string][]token.Position
 // the number of fmt calls that render the package's text.
 //
 // It is the negative control for the call sites no bundle can reach. Fourteen of
-// the 28 Quote call sites render a value the checker has already validated into a
+// the 29 Quote call sites render a value the checker has already validated into a
 // fixed ASCII shape before the call — a typed ID (idRE), a decimal revision
 // (revisionRE), a 64-hex digest (digestRE), or the literal "FAIL"/"UNKNOWN" — so
 // strconv.Quote and strconv.QuoteToASCII return the same bytes there and no
-// fixture can separate them. The other 14 and both Member call sites are driven
+// fixture can separate them. The other 15 and both Member call sites are driven
 // end to end with a printable non-ASCII character by the cases above.
 //
 // The call-site counts are asserted so the enumeration stays by occurrence and
 // not by line: two lines of bundle.go carry two Quote calls each. A name given
 // Quote and called through it is not counted, measured: that count reads an
 // identifier in call position, so a binding and three calls through it leave it
-// at 28 and green. What the omission costs is nothing this count is for, since
+// at 29 and green. What the omission costs is nothing this count is for, since
 // each of those calls still renders through Quote, and giving a name Quote in
 // place of a real call lowers the number and is red. The fmt spellings that
 // render this package's text are counted by occurrence too, and for a reason
@@ -1324,7 +1504,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 28}, {"Member", 2}} {
+	}{{"Quote", 29}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+
