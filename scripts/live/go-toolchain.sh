@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the pinned Go toolchain for a live-probe job or host, from the one pin: GO_ARCHIVE and
+# Installs the pinned Go toolchain for go-checks.yml's q13-probe job and for a live-probe job or host, from the one pin: GO_ARCHIVE and
 # GO_ARCHIVE_SHA256 are read from .github/workflows/go-checks.yml (each must appear there exactly once), the
 # archive is fetched from go.dev and checked against the digest before it is extracted. No second copy of the
 # digest exists, so check-go-digest.sh's single-pin rule still covers every install.
