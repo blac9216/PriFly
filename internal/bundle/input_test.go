@@ -607,6 +607,7 @@ func TestQuote(t *testing.T) {
 		"number":        {json.Number("0"), "0"},
 		"boolean":       {true, "true"},
 		"null":          {nil, "null"},
+		"no-character":  {strings.Repeat("\x80", 257), `""...(shortened)`}, // as an argument can be
 		"array":         {[]any{"\x1b[2K"}, "array"},
 		"object":        {map[string]any{"\x1b[2K": "\n"}, "object"},
 	} {

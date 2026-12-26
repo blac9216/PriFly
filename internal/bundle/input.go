@@ -87,10 +87,11 @@ func (d Diagnostic) Incomplete() bool { return d == incomplete }
 
 // ReadRegular reads name through root, so the name cannot resolve outside the
 // root by "..", an absolute path or a symlink. The file must be a regular file,
-// checked before it is opened so a FIFO or device is never opened (opening one
-// can block), still the same file once open, and at most MaxFileBytes long. On
-// failure it returns a fixed reason for a diagnostic instead of the bytes; the
-// reason never contains name.
+// checked before it is opened so a FIFO or device found there is never opened
+// (opening one can block; one swapped in between the check and the open still
+// can, a risk the owner accepted), still the same file once open, and at most
+// MaxFileBytes long. On failure it returns a fixed reason for a diagnostic
+// instead of the bytes; the reason never contains name.
 func ReadRegular(root *os.Root, name string) ([]byte, string) {
 	b, reason := readRegular(root, name, MaxFileBytes)
 	if reason != "" {
@@ -99,8 +100,7 @@ func ReadRegular(root *os.Root, name string) ([]byte, string) {
 	return b, reason
 }
 
-// directory is what readRegular uses of an *os.Root; a test's swaps the file
-// between the two calls.
+// directory is what readRegular uses of an *os.Root, so a test can swap a file.
 type directory interface {
 	Stat(name string) (os.FileInfo, error)
 	Open(name string) (*os.File, error)

@@ -47,9 +47,8 @@ func inspected(dir string) (lines []string) {
 }
 
 // TestInspectShortensText pins the lines printed for a value or key of exactly
-// MaxTextBytes, which is shown whole, and past it, cut and marked: a plain key,
-// a quoted key, a string cut inside a two-byte character, which leaves the whole
-// character out, and a number.
+// MaxTextBytes, shown whole, and past it, cut and marked: a key plain as cut, a
+// quoted key, a string cut before a two-byte character it splits, and a number.
 func TestInspectShortensText(t *testing.T) {
 	k := strings.Repeat("k", 256)
 	want := []string{
@@ -63,7 +62,7 @@ func TestInspectShortensText(t *testing.T) {
 		`unknown-field $["-` + k[1:] + `"...(shortened)]: field is not part of ExternalPlanningBundle/v1`,
 	}
 	dir := writeBundle(t, `{"schema": "ExternalPlanningBundle/v1", "bundle_id": "`+k[1:]+"\u00e9"+`", "revision": -`+strings.Repeat("7", 256)+`,
-		"jobs": ["`+k+`", "`+k+`k", "x...(shortened)"], "artifacts": [], "`+k+`": 1, "`+k+`k": 1, "-`+k+`": 1}`)
+		"jobs": ["`+k+`", "`+k+`k", "x...(shortened)"], "artifacts": [], "`+k+`": 1, "`+k+`-": 1, "-`+k+`": 1}`)
 	if got := inspected(dir); !slices.Equal(got, want) {
 		t.Errorf("Inspect listed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
