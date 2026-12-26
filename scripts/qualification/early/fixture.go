@@ -44,6 +44,22 @@
 // leave one without. A failed command keeps its sequence number n (5714969372 item 3). Sums saturate, so the
 // P12a envelope (the header's prior cumulative usage, plan calls, fixture steps, commands, renewals) and the
 // per-grant maxima cannot wrap.
+// Trace v2 (D4: grouped publication) keeps every rule above, with these changes; only a v2 trace can count toward
+// V12a, and a v1 trace says so. The lane entry is a group line: its sequences first..last, its member commands,
+// and one lane, ticket, plan call and receipt for all of them. A command line carries its own upload, made before
+// its group's ticket and charged, with its own reservation, to the grant live at uploadStart (it needs no plan
+// call: the payload size bounds it); the group's first sequence, its own sequence, and its own release clock ack,
+// from which its delay runs. upload is none, verified or failed (a failed one keeps its whole charge). The fixture
+// step's receipt says FULL and every later one INCREMENTAL; the frontier CAS reads back the image digest. At most
+// maxWritesInFlight writes overlap, an upload, a sync and a CAS counting as one each while they run. An audit line
+// is a full restore outside the lane of the published sequence seq, t to end, charged without a plan call to the
+// grant live at t; it passes only at that position's T and image digest, and covers every publication up to it. An
+// audit is due dueMs after the last covered position (the fixture step at t0 at first) or at the duePublications-th
+// publication after it, whichever is first. AUDIT-FAILED: any audit that did not pass, retried or not.
+// AUDIT-OVERDUE: a publication stayed uncovered for over overdueMs, up to the audit that covered it or, after one
+// that failed, up to the run's last lane clock. AUDIT-MISSING: an audit fell due before that clock and none is
+// recorded after the last that covered anything. The first two are a miss of V12a; the third is neither a pass nor
+// shown to be a miss. The fixed schedule is never idle, so D4's idle audits are not judged, nor is a late start.
 package main
 
 import (
@@ -77,6 +93,9 @@ type procedure struct {
 	Schema, Sources, Litestream                                         string
 	Seed, Runs, DbMinBytes, DbMaxInitialBytes, DbMaxBytes, StepTimeoutS int64
 	WarmupMs, DurationMs, CadenceMs, CasMinSpacingMs                    int64
+	MaxWritesInFlight                                                   int64
+	Group                                                               struct{ Max int64 }
+	Audit                                                               struct{ DueMs, DuePublications, OverdueMs int64 }
 	Burst                                                               struct{ AtMs, Count int64 }
 	Mix                                                                 []slot
 	Grant, Control, Ticket, Envelope                                    limits
@@ -84,13 +103,14 @@ type procedure struct {
 }
 
 // fixed is the only procedure accepted, value for value from docs/reference/deployment-parameters.md:
-// litestream and casMinSpacingMs P4 L64; envelope P12a L75; grant, control and ticket P12b L76; runs, cadence,
+// litestream, casMinSpacingMs, group and audit P4 L64; maxWritesInFlight P12b L76; envelope P12a L75; grant, control and ticket P12b L76; runs, cadence,
 // duration, burst count and thresholds P13 L77; seed and database bytes L92; mix sizes and burst minute
 // L96; warm-up L98. This trace contract's own: the schema, sources, the 120 s step timeout, and the mix
 // kind labels, its names for L96's four command categories in order (package/annotation revision update,
 // attempt/result transition, Finding/review result update, target or command-reconciliation update).
-var fixed = procedure{Schema: "prifly/qualification/early-publication/v1", Litestream: "0.5.20", Seed: 9216, Runs: 3,
-	Sources:    "docs/reference/deployment-parameters.md P4, P12a, P12b, P13 fixed fixture and measurement method; D3 contract C3",
+var fixed = procedure{Schema: "prifly/qualification/early-publication/v2", Litestream: "0.5.20", Seed: 9216, Runs: 3,
+	Sources:           "docs/reference/deployment-parameters.md P4, P12a, P12b, P13 fixed fixture and measurement method; D3 contract C3 as D4 changes it",
+	MaxWritesInFlight: 2, Group: struct{ Max int64 }{16}, Audit: struct{ DueMs, DuePublications, OverdueMs int64 }{5 * 60000, 20, 15 * 60000},
 	DbMinBytes: 48 << 20, DbMaxInitialBytes: 52 << 20, DbMaxBytes: 64 << 20, StepTimeoutS: 120,
 	WarmupMs: 5 * 60000, DurationMs: 30 * 60000, CadenceMs: 15000, CasMinSpacingMs: 1100,
 	Burst: struct{ AtMs, Count int64 }{15 * 60000, 10}, Thresholds: struct{ P95Ms, MaxMs, BurstMs int64 }{10000, 30000, 120000},
@@ -116,6 +136,9 @@ type event struct {
 	Run, N, Seed, DbBytes, T0, T, Deadline, Arrival, Submit, PriorBytes, PriorRequests         int64
 	PayloadBytes, RestoredSeq, CasSeq, Bytes, Writes, Requests, Grant                          int64
 	ReservedBytes, ReservedWrites, ReservedRequests                                            int64
+	Verification, Image, CasImage, Upload                                                      string
+	First, Last, Group, Seq, UploadStart, UploadEnd, End                                       int64
+	Members                                                                                    []int64
 	renewal                                                                                    bool
 }
 
@@ -127,7 +150,9 @@ const reserved = " reservedBytes reservedWrites reservedRequests"
 const renewal = "ev run t deadline outcome reason bytes writes requests txid lineage restoreTxid restoredSeq integrity casSeq casTxid" + lane + reserved
 
 // results are the strings a failed command, which never reached its result, may leave empty.
-const results = " after txid lineage restoreTxid restoredPayloadSha256 integrity casTxid "
+const results = " after txid lineage restoreTxid restoredPayloadSha256 integrity casTxid image casImage "
+
+const traceV1, traceV2 = "prifly/qualification/early-publication-trace/v1", "prifly/qualification/early-publication-trace/v2"
 
 var keys = map[string]string{
 	"trace": "ev schema procedureSha256 runnerSha256 evaluatorSha256 probeSha256 manifestSha256 priorBytes priorRequests",
@@ -138,18 +163,28 @@ var keys = map[string]string{
 		"dbBytes txid lineage restoreTxid restoredSeq restoredPayloadSha256 integrity casSeq casTxid" + lane + reserved,
 }
 
+const receipt = " verification image casImage"
+
+var keysV2 = map[string]string{
+	"trace": keys["trace"], "grant": keys["grant"], "plan": keys["plan"], "run": keys["run"] + " txid verification image",
+	"group": "ev run first last members outcome reason bytes writes requests txid lineage restoreTxid restoredSeq integrity casSeq casTxid" + receipt + lane + reserved,
+	"cmd": "ev run n kind arrival submit outcome reason bytes writes requests payloadSha256 payloadBytes before after dbBytes " +
+		"restoredPayloadSha256 upload uploadStart uploadEnd group seq ack" + reserved,
+	"audit": "ev run t end seq txid image outcome reason bytes writes requests" + reserved,
+}
+
 type laneEntry struct {
 	event
 	grant int
 	from  int64 // plan window start: the lane clock before this entry (the fixture step, t0 alone, precedes the first)
 }
 
-var rejected bool
+var findings = map[string]bool{} // the codes reported
 
 func check(bad bool, code string, run, n int64, reason string) bool {
 	if bad {
 		fmt.Printf("REJECT %s run %d n %d: %s\n", code, run, n, reason)
-		rejected = true
+		findings[code] = true
 	}
 	return bad
 }
@@ -225,11 +260,18 @@ func strict(doc []byte, v any) (loose, round any, ok bool) {
 	return loose, canon(round), true
 }
 
-// parse reads one trace line under the grammar above.
-func parse(line []byte) (e event, ok bool) {
+// parse reads one trace line under the grammar above, by the key table of the trace's version.
+func parse(line []byte, v2 bool) (e event, ok bool) {
+	keys, renewal, done := keys, renewal, "published"
+	if v2 {
+		keys, renewal = keysV2, renewal+receipt
+	}
 	l, r, ok := strict(line, &e)
 	loose, _ := l.(map[string]any)
 	round, _ := r.(map[string]any)
+	if e.Ev == "audit" {
+		done = "passed"
+	}
 	want := strings.Fields(keys[e.Ev])
 	if _, ticket := loose["ticket"]; e.Ev == "grant" && ticket {
 		want, e.renewal = strings.Fields(renewal), true
@@ -241,10 +283,10 @@ func parse(line []byte) (e event, ok bool) {
 	}
 	_, outcome := loose["outcome"]
 	failed := e.Outcome == "failed"
-	ok = ok && keys[e.Ev] != "" && reflect.DeepEqual(loose, round) && (!outcome || failed || e.Outcome == "published")
+	ok = ok && keys[e.Ev] != "" && reflect.DeepEqual(loose, round) && (!outcome || failed || e.Outcome == done)
 	for k, x := range loose {
 		s, str := x.(string)
-		ok = ok && (!str || k == "reason" && (s == "") != failed || k != "reason" && (s != "" || failed && strings.Contains(results, " "+k+" ")))
+		ok = ok && x != nil && (!str || k == "reason" && (s == "") != failed || k != "reason" && (s != "" || failed && strings.Contains(results, " "+k+" ")))
 	}
 	return e, ok
 }
@@ -274,6 +316,7 @@ func main() {
 	}
 	var head, plans event
 	runs, grants, planned, cmds := map[int64]event{}, map[int64][]event{}, map[int64][]event{}, map[[2]int64]event{}
+	groups, audits := map[int64][]event{}, map[int64][]event{}
 	lines := bytes.Split(bytes.TrimSuffix(in[1], []byte("\n")), []byte("\n"))
 	if len(lines) > maxLines {
 		fail("trace over %d lines", maxLines)
@@ -282,7 +325,7 @@ func main() {
 		if len(line) > maxLine {
 			fail("malformed trace line %d", i+1) // before any decoding, so parse never sees more than maxLine bytes
 		}
-		e, ok := parse(line)
+		e, ok := parse(line, head.Schema == traceV2)
 		if !ok || (i == 0) != (e.Ev == "trace") {
 			fail("malformed trace line %d", i+1)
 		}
@@ -299,6 +342,10 @@ func main() {
 		case "plan":
 			plans.Bytes, plans.Requests = add(plans.Bytes, e.Bytes), add(plans.Requests, e.Requests)
 			planned[e.Run] = append(planned[e.Run], e)
+		case "group":
+			groups[e.Run] = append(groups[e.Run], e)
+		case "audit":
+			audits[e.Run] = append(audits[e.Run], e)
 		case "cmd":
 			_, dup := cmds[[2]int64{e.Run, e.N}]
 			check(dup, "SEQUENCE", e.Run, e.N, "command recorded twice")
@@ -312,9 +359,13 @@ func main() {
 		check(!hex.MatchString(h), "IDENTITY", 0, 0, "subject identity is not a SHA-256")
 	}
 	src, err := os.ReadFile(filepath.Join(filepath.Dir(os.Args[1]), "fixture.go")) // unreadable: the trace cannot be bound
-	check(err != nil || head.Schema != "prifly/qualification/early-publication-trace/v1" || head.ProcedureSha256 != sum(in[0]) || head.EvaluatorSha256 != sum(src),
+	check(err != nil || head.Schema != traceV1 && head.Schema != traceV2 || head.ProcedureSha256 != sum(in[0]) || head.EvaluatorSha256 != sum(src),
 		"IDENTITY", 0, 0, "trace is not bound to this procedure file and evaluator source")
 	fmt.Printf("SUBJECT procedure %s runner %s evaluator %s probe %s manifest %s\n", subject[0], subject[1], subject[2], subject[3], subject[4])
+	v2 := head.Schema == traceV2
+	if !v2 {
+		fmt.Println("TRACE v1: one command per publication, judged by the v1 rules; it cannot count toward D4 V12a")
+	}
 	seen, first, miss := map[string]bool{}, runs[1], false
 	usedBytes, usedRequests := add(head.PriorBytes, plans.Bytes), add(head.PriorRequests, plans.Requests)
 	for r := int64(1); r <= p.Runs; r++ {
@@ -325,6 +376,33 @@ func main() {
 		check(ok && (ru.Bytes < 1 || ru.Writes < 1 || ru.Requests < 1), "LEDGER", r, 0, "fixture step records no remote use")
 		seen[ru.Prefix], seen[ru.Lineage] = true, true
 		usedBytes, usedRequests = add(usedBytes, ru.Bytes), add(usedRequests, ru.Requests)
+		check(ok && v2 && (ru.Verification != "FULL" || !hex.MatchString(ru.Image)), "RECEIPT", r, 0, "fixture step's receipt is not a FULL check with an image SHA-256")
+		grantAt := func(t int64) int { // the last grant live at clock t, or -1
+			gi := -1
+			for k, g := range grants[r] {
+				if t > 0 && g.T <= t && t <= g.Deadline {
+					gi = k
+				}
+			}
+			return gi
+		}
+		use := make([]limits, len(grants[r]))
+		charge := func(gi int, e event) {
+			u := &use[gi]
+			u.Bytes, u.Writes, u.Requests = add(u.Bytes, e.Bytes), add(u.Writes, e.Writes), add(u.Requests, e.Requests)
+		}
+		ledger := func(e event, n, w int64, ticketed, done bool) { // w: the least bytes and writes of a send, 0 for an audit's reads
+			check(e.Bytes > p.Ticket.Bytes || e.Writes > p.Ticket.Writes || e.Requests > p.Ticket.Requests,
+				"LEDGER", r, n, "remote use exceeds the pre-send ticket")
+			check(e.ReservedBytes > p.Ticket.Bytes || e.ReservedWrites > p.Ticket.Writes || e.ReservedRequests > p.Ticket.Requests,
+				"LEDGER", r, n, "reservation exceeds the pre-send ticket")
+			check(done && (e.Bytes < w || e.Writes < w || e.Requests < 1), "LEDGER", r, n, "publication records no remote use")
+			check(ticketed && (e.ReservedBytes < w || e.ReservedWrites < w || e.ReservedRequests < 1),
+				"LEDGER", r, n, "ticketed entry records no reservation")
+			check(!done && ticketed && (e.Bytes != e.ReservedBytes || e.Writes != e.ReservedWrites || e.Requests != e.ReservedRequests),
+				"LEDGER", r, n, "failed ticketed entry does not record its reservation, which is charged in full")
+		}
+		writes := [][3]int64{} // start, end, n of each upload, sync and CAS
 		lane, renewalFailed := []laneEntry{}, false
 		for k, g := range grants[r] {
 			check(g.Deadline < g.T || g.Deadline-g.T > p.Grant.Ms, "EXPIRED-PERMIT", r, 0, fmt.Sprintf("grant %d ends before it starts or lasts over %dms", k, p.Grant.Ms))
@@ -343,7 +421,31 @@ func main() {
 				lane = append(lane, laneEntry{event: g, grant: k - 1})
 			}
 		}
-		lat, burst, failures := []int64{}, int64(0), int64(0)
+		owner := map[int64]event{} // the group of each v2 command
+		for _, g := range groups[r] {
+			if len(g.Members) > 0 {
+				g.N = g.Members[0]
+			}
+			check(len(g.Members) < 1 || int64(len(g.Members)) > p.Group.Max, "GROUP-SIZE", r, g.N, fmt.Sprintf("group of %d members, not 1 to %d", len(g.Members), p.Group.Max))
+			usedBytes, usedRequests = add(usedBytes, g.Bytes), add(usedRequests, g.Requests)
+			if gi := grantAt(g.Ticket); !check(gi < 0, "EXPIRED-PERMIT", r, g.N, fmt.Sprintf("remote use or publication without a ticket inside a live grant of at most %dms", p.Grant.Ms)) {
+				lane = append(lane, laneEntry{event: g, grant: gi})
+			}
+			if g.Outcome == "failed" {
+				fmt.Printf("FAILURE run %d group %d kind group reason %s\n", r, g.First, g.Reason)
+			}
+			for _, n := range g.Members {
+				_, dup := owner[n]
+				check(dup, "DUPLICATE-RELEASE", r, n, "command is a member twice")
+				owner[n] = g
+				c := cmds[[2]int64{r, n}]
+				check(c.Group != g.First, "MEMBER", r, n, "group lists a command that is missing or names another group")
+				check(c.Upload != "verified" || c.UploadEnd > g.Ticket, "UPLOAD", r, n, "artifact not read-verified before its group's ticket")
+				check(c.Outcome != g.Outcome || c.Ack > g.Ack, "PARTIAL-RELEASE", r, n, "member not released, or not failed, together with its group")
+				check(c.Outcome == "published" && c.Ack < g.CasEnd, "EARLY-ACK", r, n, "acknowledged before the frontier CAS result")
+			}
+		}
+		lat, burst, failures, failed := []int64{}, int64(0), int64(0), 0
 		payloads, prev := map[string]bool{}, event{}
 		for i, a := range arrivals {
 			n, m := int64(i+1), p.Mix[i%len(p.Mix)]
@@ -351,19 +453,28 @@ func main() {
 			if check(!ok, "DROPPED", r, n, "command missing; every latency, failure and timeout is retained") {
 				continue
 			}
-			check(c.Kind != m.Kind || c.Arrival != a || c.Submit != ru.T0+a || (c.Ticket != 0 && c.Ticket < c.Submit),
+			send := c.Ticket // the clock its own remote use starts at
+			if v2 {
+				send = c.UploadStart
+				g, in := owner[n]
+				check(!in && (c.Outcome == "published" || c.Group != 0 || c.Seq != 0 || c.Ack != 0), "MEMBER", r, n, "command released or numbered outside a group that lists it")
+				c.Txid, c.Lineage, c.RestoreTxid, c.CasTxid, c.Integrity = g.Txid, g.Lineage, g.RestoreTxid, g.CasTxid, g.Integrity
+				check(!slices.Contains([]string{"none", "verified", "failed"}, c.Upload) || (c.Upload == "none") != (send == 0) || c.UploadEnd < send,
+					"UPLOAD", r, n, "upload state and clocks disagree")
+				ledger(c, n, 1, send != 0, c.Upload != "failed" && send != 0)
+				writes = append(writes, [3]int64{send, c.UploadEnd, n})
+			}
+			check(c.Kind != m.Kind || c.Arrival != a || c.Submit != ru.T0+a || (send != 0 && send < c.Submit),
 				"SCHEDULE", r, n, "kind, arrival or submission clock is not the fixed schedule")
 			usedBytes, usedRequests = add(usedBytes, c.Bytes), add(usedRequests, c.Requests)
-			gi := -1
-			for k, g := range grants[r] {
-				if c.Ticket > 0 && g.T <= c.Ticket && c.Ticket <= g.Deadline {
-					gi = k
-				}
-			}
-			if gi >= 0 {
+			gi := grantAt(send)
+			if gi >= 0 && v2 {
+				charge(gi, c)
+			} else if gi >= 0 {
+				c.Members = []int64{n}
 				lane = append(lane, laneEntry{event: c, grant: gi})
 			}
-			check(gi < 0 && (c.clocks != clocks{} || c.Outcome == "published" || c.Bytes != 0 || c.Writes != 0 || c.Requests != 0 ||
+			check(gi < 0 && (c.clocks != clocks{} || send != 0 || c.UploadEnd != 0 || c.Outcome == "published" || c.Bytes != 0 || c.Writes != 0 || c.Requests != 0 ||
 				c.ReservedBytes != 0 || c.ReservedWrites != 0 || c.ReservedRequests != 0),
 				"EXPIRED-PERMIT", r, n, fmt.Sprintf("remote use or publication without a ticket inside a live grant of at most %dms", p.Grant.Ms))
 			l := int64(math.MaxInt64)
@@ -379,6 +490,7 @@ func main() {
 				l = c.Ack - c.Submit
 				fmt.Printf("LATENCY run %d n %d kind %s arrival %d ms %d\n", r, n, c.Kind, a, l)
 			} else {
+				failed++
 				fmt.Printf("FAILURE run %d n %d kind %s arrival %d reason %s\n", r, n, c.Kind, a, c.Reason)
 			}
 			if a >= p.WarmupMs {
@@ -389,21 +501,32 @@ func main() {
 			}
 		}
 		sort.SliceStable(lane, func(i, j int) bool { return lane[i].Ticket < lane[j].Ticket })
-		free, lastCas, lastN, renewals, use := int64(0), int64(math.MinInt64/2), int64(0), int64(0), make([]limits, len(grants[r]))
+		free, lastCas, lastN, renewals := int64(0), int64(math.MinInt64/2), int64(0), int64(0)
+		pubs := []event{{T: ru.T0, Txid: ru.Txid, Image: ru.Image}} // the published positions: Seq, T its CAS result, Txid, Image
 		blocked := false
 		for i, e := range lane {
 			lane[i].from = free
 			published, reached, last := e.Outcome == "published", true, e.Ticket
 			check(blocked && published, "RENEWAL", r, e.N, "entry published after a failed renewal blocked the lane")
 			blocked = blocked || e.renewal && !published
-			if e.N > 0 {
-				check(e.N <= lastN, "OLD-FRONTIER", r, e.N, fmt.Sprintf("command entered the lane after command %d; the frontier moved backwards", lastN))
-				lastN = e.N
+			for _, n := range e.Members {
+				check(n <= lastN, "OLD-FRONTIER", r, n, fmt.Sprintf("command entered the lane after command %d; the frontier moved backwards", lastN))
+				lastN = n
+				check(v2 && cmds[[2]int64{r, n}].Seq != n+renewals, "SEQUENCE", r, n, "member's sequence is not its number plus the renewals before it")
 			}
-			want := e.N + renewals
 			if e.renewal {
 				renewals++
-				want = lastN + renewals
+			}
+			want := lastN + renewals
+			check(v2 && !e.renewal && (e.First != e.N+renewals || e.Last != want), "SEQUENCE", r, e.N, "group's first and last sequence are not those of its first and last member")
+			if v2 {
+				writes = append(writes, [3]int64{e.SyncStart, e.SyncEnd, e.N}, [3]int64{e.CasStart, e.CasEnd, e.N})
+			}
+			if v2 && published {
+				check(e.Verification != "INCREMENTAL", "RECEIPT", r, e.N, "publication after the fixture step not verified incrementally")
+				check(!hex.MatchString(e.Image) || e.CasImage != e.Image || e.Image == pubs[len(pubs)-1].Image,
+					"WRONG-DIGEST", r, e.N, "image digest is not a new SHA-256 that the frontier CAS reads back")
+				pubs = append(pubs, event{Seq: e.CasSeq, T: e.CasEnd, Txid: e.Txid, Image: e.Image})
 			}
 			for _, seq := range []int64{e.RestoredSeq, e.CasSeq} {
 				check(published && seq < want, "OLD-FRONTIER", r, e.N, fmt.Sprintf("restore or frontier at sequence %d", seq))
@@ -421,17 +544,46 @@ func main() {
 				check(e.CasStart-lastCas < p.CasMinSpacingMs, "PACING", r, e.N, fmt.Sprintf("CAS write under %dms after the previous one", p.CasMinSpacingMs))
 				lastCas = e.CasStart
 			}
-			check(e.Bytes > p.Ticket.Bytes || e.Writes > p.Ticket.Writes || e.Requests > p.Ticket.Requests,
-				"LEDGER", r, e.N, "remote use exceeds the pre-send ticket")
-			check(e.ReservedBytes > p.Ticket.Bytes || e.ReservedWrites > p.Ticket.Writes || e.ReservedRequests > p.Ticket.Requests,
-				"LEDGER", r, e.N, "reservation exceeds the pre-send ticket")
-			check(published && (e.Bytes < 1 || e.Writes < 1 || e.Requests < 1), "LEDGER", r, e.N, "publication records no remote use")
-			check(e.Ticket != 0 && (e.ReservedBytes < 1 || e.ReservedWrites < 1 || e.ReservedRequests < 1),
-				"LEDGER", r, e.N, "ticketed entry records no reservation")
-			check(!published && e.Ticket != 0 && (e.Bytes != e.ReservedBytes || e.Writes != e.ReservedWrites || e.Requests != e.ReservedRequests),
-				"LEDGER", r, e.N, "failed ticketed entry does not record its reservation, which is charged in full")
-			u := &use[e.grant]
-			u.Bytes, u.Writes, u.Requests = add(u.Bytes, e.Bytes), add(u.Writes, e.Writes), add(u.Requests, e.Requests)
+			ledger(e.event, e.N, 1, e.Ticket != 0, published)
+			charge(e.grant, e.event)
+		}
+		sort.SliceStable(audits[r], func(i, j int) bool { return audits[r][i].T < audits[r][j].T })
+		covered, tried, busy := 0, false, int64(0) // the last covered position, whether an audit after it failed, the last audit's end
+		for _, e := range audits[r] {
+			usedBytes, usedRequests = add(usedBytes, e.Bytes), add(usedRequests, e.Requests)
+			check(e.End < e.T || e.T < busy, "AUDIT-OVERLAP", r, 0, fmt.Sprintf("audit at %d ends before it starts, or starts before the one before it ended", e.T))
+			busy = max(busy, e.End)
+			if gi := grantAt(e.T); !check(gi < 0, "EXPIRED-PERMIT", r, 0, fmt.Sprintf("audit at %d outside a live grant", e.T)) {
+				charge(gi, e)
+			}
+			ledger(e, 0, 0, true, e.Outcome == "passed")
+			check(e.Writes > 0 || e.ReservedWrites > 0, "LEDGER", r, 0, "audit records writes")
+			at := slices.IndexFunc(pubs, func(q event) bool { return q.Seq == e.Seq && q.T <= e.T })
+			check(at < 0, "AUDIT-POSITION", r, 0, fmt.Sprintf("audit at %d names no position published before it", e.T))
+			bad := check(e.Outcome != "passed" || at >= 0 && (e.Txid != pubs[at].Txid || e.Image != pubs[at].Image),
+				"AUDIT-FAILED", r, 0, fmt.Sprintf("audit at %d of sequence %d failed, or its T or image digest is not the recorded one", e.T, e.Seq))
+			tried = tried || bad
+			if !bad && at > covered {
+				check(e.End-pubs[covered+1].T > p.Audit.OverdueMs, "AUDIT-OVERDUE", r, 0, fmt.Sprintf("sequence %d uncovered for over %dms", pubs[covered+1].Seq, p.Audit.OverdueMs))
+				covered, tried = at, false
+			}
+		}
+		if rest := pubs[covered+1:]; len(rest) > 0 {
+			due := pubs[covered].T + p.Audit.DueMs
+			if int64(len(rest)) >= p.Audit.DuePublications {
+				due = min(due, rest[p.Audit.DuePublications-1].T)
+			}
+			check(tried && free-rest[0].T > p.Audit.OverdueMs, "AUDIT-OVERDUE", r, 0, fmt.Sprintf("sequence %d uncovered for over %dms", rest[0].Seq, p.Audit.OverdueMs))
+			check(v2 && !tried && due < free, "AUDIT-MISSING", r, 0, fmt.Sprintf("no audit recorded after sequence %d, though one was due at %d", pubs[covered].Seq, due))
+		}
+		for _, w := range writes {
+			inFlight := int64(0)
+			for _, o := range writes {
+				if o[0] > 0 && o[0] <= w[0] && (w[0] < o[1] || o[1] == 0) { // no end recorded: still in flight
+					inFlight++
+				}
+			}
+			check(inFlight > p.MaxWritesInFlight, "WRITES", r, w[2], fmt.Sprintf("%d writes in flight, over %d", inFlight, p.MaxWritesInFlight))
 		}
 		ts, got := []int64{}, 0
 		for _, e := range planned[r] {
@@ -485,16 +637,44 @@ func main() {
 		p95, worst := lat[int(math.Ceil(0.95*float64(len(lat))))-1], lat[len(lat)-1]
 		meets := p95 <= p.Thresholds.P95Ms && worst <= p.Thresholds.MaxMs && burst <= p.Thresholds.BurstMs && !renewalFailed
 		miss = miss || !meets
+		if v2 { // the warm-up's failures included; printed whatever the verdict
+			fmt.Printf("LIMITS run %d failed commands %d p95 %d of %d max %d of %d burst %d of %d audits %d\n",
+				r, failed, p95, p.Thresholds.P95Ms, worst, p.Thresholds.MaxMs, burst, p.Thresholds.BurstMs, len(audits[r]))
+		}
 		fmt.Printf("RUN %d measured %d failures %d p95 %d max %d burst %d meets %t\n", r, len(lat), failures, p95, worst, burst, meets)
 	}
 	check(usedBytes > p.Envelope.Bytes || usedRequests > p.Envelope.Requests, "LEDGER", 0, 0, "trace exceeds the P12a envelope (prior use, plan calls, fixture steps, commands and renewals)")
-	switch {
-	case rejected:
-		fmt.Println("VERDICT: trace rejected; no feasibility result")
-		os.Exit(1)
-	case miss:
-		fmt.Println("VERDICT: a run misses a fixed publication threshold; feasibility evidence only")
-		os.Exit(3)
+	verdict := func(code int, v1, text string) {
+		if text = "trace v2: " + text; !v2 {
+			text = v1
+		}
+		fmt.Println("VERDICT: " + text)
+		os.Exit(code)
 	}
-	fmt.Println("VERDICT: every run meets the fixed publication thresholds; feasibility evidence only, not a Q13 PASS")
+	parts, rejected := []string{}, "trace rejected; no feasibility result"
+	if findings["AUDIT-FAILED"] || findings["AUDIT-OVERDUE"] {
+		parts = append(parts, "a failed or overdue audit, so the run misses V12a")
+	}
+	if findings["AUDIT-MISSING"] {
+		parts = append(parts, "a due audit has no record, which is not a pass and not shown to be a miss")
+	}
+	other := len(findings)
+	for _, code := range []string{"AUDIT-FAILED", "AUDIT-OVERDUE", "AUDIT-MISSING"} {
+		if findings[code] {
+			other--
+		}
+	}
+	switch {
+	case other > 0 && len(parts) > 0:
+		verdict(1, rejected, strings.Join(append(parts, "the trace is also rejected for other findings"), "; "))
+	case other > 0:
+		verdict(1, rejected, rejected)
+	case len(parts) > 0:
+		verdict(1, rejected, strings.Join(parts, "; "))
+	case miss:
+		text := "a run misses a fixed publication threshold; feasibility evidence only"
+		verdict(3, text, text)
+	}
+	text := "every run meets the fixed publication thresholds; feasibility evidence only, not a "
+	verdict(0, text+"Q13 PASS", text+"V12a PASS")
 }
