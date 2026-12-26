@@ -5,7 +5,8 @@
 # date and sleep on the virtual clock of test-publication.sh, and compares the trace with what the stand-in
 # received. Group "refusals" calls the probe and its gateway directly. Group "fixture" runs the probe package's Go
 # tests without the race detector, the only place the fixture tests run: they generate the 50 MiB P13 fixture
-# several times, which takes minutes under -race, so "go test -race ./..." leaves them out. Litestream: LITESTREAM names the 0.5.20
+# several times, which takes minutes under -race, so "go test -race ./..." leaves them out. Group "image" runs the
+# package's tests of the verifier image on files that Litestream writes to the stand-in. Litestream: LITESTREAM names the 0.5.20
 # executable, or scripts/live/litestream-install.sh downloads the pinned release archive and checks it against
 # the digest pinned there before extracting it. EARLY may name a scratch copy of
 # scripts/qualification/early (mutant pass), in a tree that also holds the repository's go.mod, go.sum and
@@ -222,10 +223,21 @@ if group fixture; then
   # The probe package's tests, the fixture tests included, without the race detector: P13 counts and states, the
   # golden identity and size, the schema digest, the migration ledger row, every record against its schema, commit,
   # restore and the commit-beside-another-writer case.
-  set +e; (cd "$EARLY/probe" && go test -count=1 -v .) >"$work/gotest" 2>&1; rc=$?; set -e
+  set +e; (cd "$EARLY/probe" && go test -count=1 -v -skip 'TestImage.*Litestream' .) >"$work/gotest" 2>&1; rc=$?; set -e
   ok "the probe package's tests pass" test "$rc" -eq 0
   ok "and the fixture tests ran in them" grep -qx -- '--- PASS: TestFixtureIsTheP13WorkloadAndReproducible ([0-9.]*s)' "$work/gotest"
   ((rc == 0)) || tail -n 40 "$work/gotest"
+fi
+
+if group image; then
+  # V03c, V03d and V03g (#480): the image against a stock restore at 500 positions and against the writer's database,
+  # and each fault in a file that Litestream wrote. Without the variables exported above these tests skip.
+  set +e; (cd "$EARLY/probe" && go test -count=1 -v -run 'TestImage.*Litestream' .) >"$work/imagetest" 2>&1; rc=$?; set -e
+  ok "the image tests on Litestream's files pass" test "$rc" -eq 0
+  ok "the image equalled a stock restore at each position" grep -q -- '^--- PASS: TestImageEqualsAStockRestoreAtEachLitestreamPosition ' "$work/imagetest"
+  ok "each fault in a file that Litestream wrote was refused" grep -q -- '^--- PASS: TestImageRefusesDamageToLitestreamFiles ' "$work/imagetest"
+  grep -E 'files end inside the run|positions equal' "$work/imagetest" || :
+  ((rc == 0)) || tail -n 40 "$work/imagetest"
 fi
 echo "$fails failed"
 ((fails == 0))
