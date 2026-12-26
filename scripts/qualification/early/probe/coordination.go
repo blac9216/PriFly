@@ -52,6 +52,12 @@ type coordination struct {
 	Sequence int64                 `json:"published_application_sequence"`
 	Position struct{ TXID string } `json:"restore_position"`
 	Replica  struct{ Lineage string }
+	Receipt  *struct {
+		Lineage, TXID string
+		First         int64 `json:"first_sequence"`
+		Last          int64 `json:"last_sequence"`
+		Members       []struct{}
+	}
 }
 
 func decodeCoordination(b []byte) (*coordination, error) {
@@ -63,5 +69,13 @@ func decodeCoordination(b []byte) (*coordination, error) {
 		return nil, fmt.Errorf("coordination record: %w", err)
 	}
 	var c coordination
-	return &c, json.NewDecoder(bytes.NewReader(b)).Decode(&c)
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(&c); err != nil {
+		return nil, err
+	}
+	// The receipt must be of the position that the record publishes, and a FULL one names that sequence alone. This
+	// rule is the probe's own: the product will carry an older receipt on purpose, during a takeover.
+	if r := c.Receipt; r != nil && (r.Lineage != c.Replica.Lineage || r.TXID != c.Position.TXID || r.Last != c.Sequence || r.Last-r.First+1 != int64(max(len(r.Members), 1))) {
+		return nil, fmt.Errorf("coordination record: its receipt %+v is not of its lineage %s at sequence %d, TXID %s", *r, c.Replica.Lineage, c.Sequence, c.Position.TXID)
+	}
+	return &c, nil
 }

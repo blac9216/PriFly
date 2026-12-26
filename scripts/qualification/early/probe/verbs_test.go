@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,11 +40,24 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 			continue
 		}
 		b, w, r := out["planBytes"].(int64), out["planWrites"].(int), out["planRequests"].(int)
-		if b != c.bytes+dbMaxBytes+1<<20 || b > 256<<20 || w < 1 || w > 1024 || r < 1 || r > 8192 {
-			t.Errorf("plan %s: bound %d %d %d, want payload + 65 MiB within the 256 MiB/1,024/8,192 ticket", c.what, b, w, r)
+		want := c.bytes + 65<<20
+		if c.what == "fixture" {
+			want = 129 << 20
+		}
+		if b != want || b > 256<<20 || w < 1 || w > 1024 || r < 1 || r > 8192 {
+			t.Errorf("plan %s: bound %d %d %d, want %d bytes within the 256 MiB/1,024/8,192 ticket", c.what, b, w, r, want)
 		}
 		if out["bytes"] != int64(0) || out["writes"] != int64(0) || out["requests"] != int64(0) {
 			t.Errorf("plan %s reports remote use %v", c.what, out)
+		}
+	}
+	// The fixture's own first file, a compaction of it inside the step, and the record after both: all fit, at the ceiling.
+	out, _ := plan([]string{"1", "fixture", "0", "0", "0", "0"})
+	m := &meter{}
+	_ = m.begin(out["planBytes"].(int64), int64(out["planWrites"].(int)), int64(out["planRequests"].(int)))
+	for _, body := range []int64{dbMaxBytes, dbMaxBytes, 1 << 20} {
+		if err := m.admit(true, body); err != nil {
+			t.Errorf("a fixture with a compaction inside it: %d bytes: %v", body, err)
 		}
 	}
 	if out, err := declare(nil); err != nil || out["bytes"] != int64(0) || out["writes"] != int64(0) || out["requests"] != int64(0) {
@@ -127,6 +141,10 @@ func casSetup(t *testing.T, seq int64) (*runState, *fakeStore) {
 
 func TestCASMovesTheCoordinationRecordOnlyFromItsPredecessor(t *testing.T) {
 	st, f := casSetup(t, 4)
+	_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
+	f.body = coordinationAt(t, st, 4, "0000000000000001", func(r map[string]any) { // the fixture's; the one-command path writes none
+		r["receipt"], _ = receipt(st, &position{4, 1, strings.Repeat("a", 64)}, nil)
+	})
 	out, err := cas(st, []string{"5", "00000000000000aa"})
 	if err != nil || out["casSeq"] != int64(5) || out["casTxid"] != "00000000000000aa" {
 		t.Fatalf("cas: %v %v", out, err)
@@ -246,16 +264,19 @@ func TestArtifactUploadsOnceAndVerifiesTheReadBack(t *testing.T) {
 	if !bytesEqual(o.objects[key], want) || out["payloadBytes"] != int64(65536) || len(o.puts) != 1 || o.puts[0] != key+" *" {
 		t.Fatalf("upload %v puts %v", out, o.puts)
 	}
-	if st.Pending == nil || st.Pending.N != 3 || st.Pending.PayloadSha256 != out["payloadSha256"] {
-		t.Fatalf("pending %+v", st.Pending)
+	if b, err := os.ReadFile(st.staged(3)); err != nil || !strings.Contains(string(b), `"N":3,"Kind":"finding-review","PayloadSha256":"`+out["payloadSha256"].(string)) {
+		t.Fatalf("staged %s %v", b, err)
 	}
 	if _, err := artifact(st, []string{"3", "finding-review", "65536"}); err == nil {
 		t.Fatal("an existing artifact was uploaded over")
 	}
 	st, o = objSetup(t)
 	o.corrupt = true
-	if _, err := artifact(st, []string{"3", "finding-review", "65536"}); err == nil || st.Pending != nil {
+	if _, err := artifact(st, []string{"3", "finding-review", "65536"}); err == nil {
 		t.Fatalf("a read-back that differs was accepted: %v", err)
+	}
+	if _, err := os.Stat(st.staged(3)); err == nil {
+		t.Fatal("a read-back that differs was staged")
 	}
 	st, _ = objSetup(t)
 	for _, bad := range [][]string{{"0", "finding-review", "10"}, {"1", "renewal", "10"}, {"1", "finding-review", "0"}, {"1", "finding-review", "134217729"}} {
@@ -449,34 +470,85 @@ func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
 	}
 }
 
+// fakeRestore makes the run's Litestream a stand-in whose "restore" copies the database in from to -o and prints the
+// TXID it was asked for.
+func fakeRestore(t *testing.T, st *runState, from string) {
+	t.Helper()
+	db, _ := openDB(filepath.Join(from, "q13.db"))
+	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	db.Close()
+	st.Litestream = filepath.Join(st.Dir, "litestream")
+	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(from, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
+	if err := os.WriteFile(st.Litestream, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
-	st, o := objSetup(t)
-	st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq, st.Generator = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", 6830, "g"
-	fakeLitestream(t, st.Dir, 1, 1)
+	setup := func(txid, replicated uint64) (*runState, *objStore) {
+		st, o := objSetup(t)
+		miniDB(t, st.Dir)
+		// The writer's file moves on after the copy that the restore makes, so their digests differ.
+		copied := filepath.Join(st.Dir, "copied")
+		_ = os.Mkdir(copied, 0o700)
+		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+		_, err := db.Exec("VACUUM INTO ?", filepath.Join(copied, "q13.db"))
+		if _, err2 := db.Exec("PRAGMA user_version = 1"); err != nil || err2 != nil {
+			t.Fatal(err, err2)
+		}
+		db.Close()
+		fakeRestore(t, st, copied)
+		_, seq, _, _ := localState(filepath.Join(st.Dir, "q13.db"))
+		st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq, st.Generator = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", seq, "g"
+		_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
+		fakeLitestream(t, st.Dir, txid, replicated)
+		return st, o
+	}
+	st, o := setup(1, 1)
 	out, err := fixtureRemote(st, nil)
 	if err != nil || out["lineage"] != testLineage || out["litestream"] != litestreamVersion || out["seed"] != int64(9216) || out["generator"] != "g" {
 		t.Fatalf("fixture %v %v", out, err)
 	}
-	if got := o.objects["/b/p/"+coordinationKey]; string(got) != string(coordinationAt(t, st, 0, "0000000000000001", nil)) || o.puts[0] != "/b/p/"+coordinationKey+" *" {
-		t.Fatalf("coordination record %s, puts %v", got, o.puts)
+	// The record carries the FULL receipt of the image, which is what the stock restore made.
+	image, _ := fileSHA256(st.imagePath())
+	stock, _ := fileSHA256(filepath.Join(st.Dir, "copied", "q13.db"))
+	writer, _ := fileSHA256(filepath.Join(st.Dir, "q13.db"))
+	want := coordinationAt(t, st, 0, "0000000000000001", func(r map[string]any) {
+		r["receipt"], _ = receipt(st, &position{0, 1, stock}, nil)
+	})
+	if got := o.objects["/b/p/"+coordinationKey]; string(got) != string(want) || image != stock || image == writer || out["image"] != stock || out["verification"] != "FULL" || o.puts[0] != "/b/p/"+coordinationKey+" *" {
+		t.Fatalf("coordination record %s, want %s; image %s, writer %s; puts %v", got, want, image, writer, o.puts)
 	}
 	if _, err := fixtureRemote(st, nil); err == nil {
 		t.Fatal("a second fixture replaced an existing coordination record")
 	}
-	for _, c := range [][2]uint64{{2, 1}, {0, 0}} {
-		st, o = objSetup(t)
-		st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", 6830
-		fakeLitestream(t, st.Dir, c[0], c[1])
-		if _, err := fixtureRemote(st, nil); err == nil || len(o.puts) != 0 {
-			t.Fatalf("a fixture whose first sync reports TXID %d replicated %d: %v, %d PUTs", c[0], c[1], err, len(o.puts))
+	for name, c := range map[string]struct {
+		txid, replicated uint64
+		change           func(*runState)
+		reason           string
+	}{
+		"a replica behind": {2, 1, func(*runState) {}, "replicated TXID 1 of 2"},
+		"TXID 0":           {0, 0, func(*runState) {}, "replicated TXID 0 of 0"},
+		"a record its schema refuses (no bucket reference)": {1, 1, func(st *runState) { st.BucketRef = "" }, "coordination record"},
+		"a restore that fails":                              {1, 1, func(st *runState) { st.Litestream = "/bin/false" }, "litestream restore"},
+		"a restore of another position": {1, 1, func(st *runState) {
+			b, _ := os.ReadFile(st.Litestream)
+			_ = os.WriteFile(st.Litestream, bytes.Replace(b, []byte(`"$t"`), []byte("0000000000000002"), 1), 0o700)
+		}, "restored TXID"},
+		"a restore of another sequence": {1, 1, func(st *runState) {
+			other := *st
+			other.Dir = filepath.Join(st.Dir, "copied")
+			if _, err := commit(&other, []string{"1", "0"}); err != nil {
+				t.Fatal(err)
+			}
+		}, "ends at sequence 1, not 0"},
+		"a restore of another lineage": {1, 1, func(st *runState) { st.Lineage = strings.Repeat("f", 32) }, "replica lineage"},
+	} {
+		st, o = setup(c.txid, c.replicated)
+		c.change(st)
+		if _, err := fixtureRemote(st, nil); err == nil || !strings.Contains(err.Error(), c.reason) || len(o.puts) != 0 {
+			t.Errorf("a fixture with %s: %v, %d PUTs", name, err, len(o.puts))
 		}
-	}
-	// The record is validated before it is written: one the schema refuses (no bucket reference) is never PUT.
-	st, o = objSetup(t)
-	st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq = testLineage, "fac_"+strings.Repeat("1", 32), "", 6830
-	fakeLitestream(t, st.Dir, 1, 1)
-	if _, err := fixtureRemote(st, nil); err == nil || !strings.Contains(err.Error(), "coordination record") || len(o.puts) != 0 {
-		t.Fatalf("a fixture with no bucket reference: %v, %d PUTs", err, len(o.puts))
 	}
 }
 
