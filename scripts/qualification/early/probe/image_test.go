@@ -27,14 +27,14 @@ type chain struct {
 	seq     []int64 // the last sequence at each position
 }
 
-// encode writes the pages of next that differ from prev as the level-0 file of one position.
-func encode(t *testing.T, txid uint64, prev, next []byte) []byte {
+// encode writes the pages of next that differ from prev as a file of positions lo to hi.
+func encode(t *testing.T, lo, hi uint64, prev, next []byte) []byte {
 	t.Helper()
 	const size = 4096
 	var b bytes.Buffer
 	e, _ := ltx.NewEncoder(&b)
 	err := e.EncodeHeader(ltx.Header{Version: ltx.Version, Flags: ltx.HeaderFlagNoChecksum, PageSize: size, Commit: uint32(len(next) / size),
-		MinTXID: ltx.TXID(txid), MaxTXID: ltx.TXID(txid)})
+		MinTXID: ltx.TXID(lo), MaxTXID: ltx.TXID(hi)})
 	for i := 0; err == nil && i < len(next); i += size {
 		if page := next[i : i+size]; i+size > len(prev) || !bytes.Equal(page, prev[i:i+size]) {
 			err = e.EncodePage(ltx.PageHeader{Pgno: uint32(i/size + 1)}, page)
@@ -77,7 +77,7 @@ func newChain(t *testing.T) *chain {
 		_, cerr := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 		next, rerr := os.ReadFile(path)
 		key := level0Key(uint64(i + 1))
-		c.files[key] = encode(t, uint64(i+1), prev, next)
+		c.files[key] = encode(t, uint64(i+1), uint64(i+1), prev, next)
 		if err := errors.Join(err, cerr, rerr, os.WriteFile(filepath.Join(local, key), c.files[key], 0o600)); err != nil {
 			t.Fatalf("change %d: %v", i, err)
 		}
@@ -109,7 +109,7 @@ func (c *chain) broken(t *testing.T, txid uint64, change string) []byte {
 	if err := errors.Join(err, rerr, db.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return encode(t, txid, c.db[txid-2], next)
+	return encode(t, txid, txid, c.db[txid-2], next)
 }
 
 // serveFiles is a store holding files, where nil is a missing one.
@@ -170,11 +170,13 @@ func TestImageRefusesDamage(t *testing.T) {
 	}{
 		{"corrupt page", remote{k: flip(last, n/2)}, seed, to, testLineage, results, k, ""},
 		{"corrupt header", remote{k: flip(last, 40)}, seed, to, testLineage, results, k, ""},
-		{"corrupt checksum", remote{k: flip(last, n-1)}, seed, to, testLineage, results, "checksum mismatch", ""},
+		{"corrupt checksum", remote{before: flip(c.files[before], len(c.files[before])-1)}, seed, to, testLineage, results, "checksum mismatch", ""},
 		{"removed", remote{k: nil}, seed, to, testLineage, results, "status 404", ""},
 		{"truncated", remote{k: last[:n-1]}, seed, to, testLineage, results, k, ""},
-		{"swapped for an older file", remote{k: c.files[level0Key(at)]}, seed, to, testLineage, results, "holds positions", ""},
+		{"swapped for an older file", remote{level0Key(at + 1): c.files[level0Key(at)]}, seed, to, testLineage, results, "holds positions", ""},
 		{"reordered", remote{k: c.files[before], before: last}, seed, to, testLineage, results, "holds positions", ""},
+		{"from an older position", remote{k: encode(t, to-1, to, c.db[to-2], c.db[to-1])}, seed, to, testLineage, results, "holds positions", ""},
+		{"to a newer position", remote{k: encode(t, to, to+1, c.db[to-2], c.db[to-1])}, seed, to, testLineage, results, "holds positions", ""},
 		{"image byte no other check sees", nil, unseen, to, testLineage, results, "not the recorded", ""},
 		{"image cut short", nil, seed[:len(seed)-4096], to, testLineage, results, "not the recorded", ""},
 		{"no new position", nil, seed, at, testLineage, nil, "is not after", ""},
@@ -188,6 +190,7 @@ func TestImageRefusesDamage(t *testing.T) {
 		{"a member missing", nil, seed, to, testLineage, append(results[:len(results):len(results)], "x"), "", "ends at sequence"},
 		{"a member unlisted", nil, seed, to, testLineage, results[:len(results)-1], "", "ends at sequence"},
 		{"another result", nil, seed, to, testLineage, append([]string{"x"}, results[1:]...), "", "has result"},
+		{"another last result", nil, seed, to, testLineage, append(results[:len(results)-1:len(results)-1], "x"), "", "has result"},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			files := maps.Clone(c.files)
