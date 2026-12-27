@@ -38,8 +38,8 @@ for _ in $(seq 100); do [[ -s "$work/port" ]] && break; sleep 0.1; done
 export Q13_BUCKET_REF=bucket:example Q13_S3_ENDPOINT="http://127.0.0.1:$(cat "$work/port")" Q13_S3_BUCKET=q13-bucket \
   Q13_S3_KEY_ID=probe-key Q13_S3_SECRET=probe-secret Q13_LITESTREAM="$LITESTREAM"
 mkdir "$work/vclock"
-printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; c=$((c + 7)); echo "$c" >"$VCLOCK"; printf "%d.%03d000000\n" $((c / 1000)) $((c % 1000))' >"$work/vclock/date"
-printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; s="${1/./}"; echo $((c + 10#$s)) >"$VCLOCK"' >"$work/vclock/sleep"
+printf '#!/usr/bin/env bash\n%s\n' 'exec 9>>"$VCLOCK.lock"; flock 9; read -r c <"$VCLOCK"; c=$((c + 7)); echo "$c" >"$VCLOCK"; printf "%d.%03d000000\n" $((c / 1000)) $((c % 1000))' >"$work/vclock/date"
+printf '#!/usr/bin/env bash\n%s\n' 'exec 9>>"$VCLOCK.lock"; flock 9; read -r c <"$VCLOCK"; s="${1/./}"; echo $((c + 10#$s)) >"$VCLOCK"' >"$work/vclock/sleep"
 chmod +x "$work"/vclock/*
 P="$EARLY/probe.sh"
 log="$work/s3/requests.log"
@@ -94,20 +94,17 @@ if group accept; then
     --probe "$P" --ledger "$d/ledger.json" --work "$d/work" 2>&1 >"$d/out" | stamp >"$d/err"; echo "${PIPESTATUS[0]}" >"$d/rc"
   set -e
   t="$d/work/trace.jsonl"
-  # No audit runs until #456, so the evaluator refuses the trace for its missing audits, and for nothing else.
-  ok "the runner's trace with the probe is refused (exit 1)" grep -qx 1 "$d/rc"
-  ok "the verdict is a missing audit record" grep -qxF "VERDICT: trace v2: a due audit has no record, which is not a pass and not shown to be a miss" "$d/out"
-  ok "every finding is a missing or overdue audit, and each run has one" \
-    test "$(sed -nE 's/^REJECT (AUDIT-MISSING|AUDIT-OVERDUE) (run [123]) .*/\2/p; t; s/^REJECT .*/other/p' "$d/out" | sort -u | paste -sd' ')" = "run 1 run 2 run 3"
-  ok "no command failed and every run meets every P13 limit" test "$(grep -cE '^LIMITS run [123] failed commands 0 |^RUN [123] .* failures 0 .* meets true$' "$d/out")" = 6
+  ok "the runner's trace with the probe is accepted (exit 0)" grep -qx 0 "$d/rc"
+  ok "the verdict is feasibility evidence, never a V12a PASS" grep -qxF "VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS" "$d/out"
+  ok "at least 6 audits in each run, every one equal" jq -se 'map(select(.ev == "audit")) | group_by(.run) | length == 3 and all(length >= 6 and all(.[]; .outcome == "passed"))' "$t"
   ok "every command of all three runs published, the burst in groups" jq -se 'map(select(.ev == "cmd")) as $c | ($c | length == 450 and all(.[]; .outcome == "published"))
     and (map(select(.ev == "group")) | group_by(.run) | all(map(.members | length) | max > 2))' "$t"
   ok "the trace binds the probe wrapper's SHA-256" jq -se --arg s "$(sha256sum "$P" | cut -c1-64)" '.[0].probeSha256 == $s' "$t"
   ok "three fresh lineages and prefixes from one generator at 48-52 MiB" jq -se 'map(select(.ev == "run")) | length == 3 and (map(.lineage) | unique | length == 3)
     and (map(.prefix) | unique | length == 3) and (map(.generator) | unique | length == 1) and all(.[]; .dbBytes >= 50331648 and .dbBytes <= 54525952 and .seed == 9216)' "$t"
   # The stand-in's log is what arrived; the trace is what the probe reported. Plan calls report no use, so the
-  # fixture, upload, group and renewal lines must account every request, every PUT and every uploaded byte.
-  sum='map(select(.ev == "run" or .ev == "cmd" or .ev == "group" or .ev == "grant" or .ev == "plan") | {b: (.bytes // 0), w: (.writes // 0), r: (.requests // 0)})
+  # fixture, upload, group, renewal and audit lines must account every request, every PUT and every uploaded byte.
+  sum='map(select(.ev == "run" or .ev == "cmd" or .ev == "group" or .ev == "grant" or .ev == "plan" or .ev == "audit") | {b: (.bytes // 0), w: (.writes // 0), r: (.requests // 0)})
     | {b: (map(.b) | add), w: (map(.w) | add), r: (map(.r) | add)}'
   arrived="$(awk '{r++} $1 == "PUT" {w++; b += $4} END {printf "{\"b\":%d,\"w\":%d,\"r\":%d}", b, w, r}' "$log")"
   ok "trace use equals what the stand-in received: requests, PUTs, uploaded bytes" jq -se --argjson a "$arrived" "$sum == \$a" "$t"
@@ -320,6 +317,65 @@ if group image; then
   ok "a lineage that Litestream replicates opens only on the source copy's rows" grep -q -- '^--- PASS: TestImageOpensALitestreamLineageOnlyOnTheSourceCopysRows ' "$work/imagetest"
   grep -E 'files end inside the run|positions equal' "$work/imagetest" || :
   ((rc == 0)) || tail -n 40 "$work/imagetest"
+fi
+
+if group damage; then
+  # V10a: publication.sh on the fixed procedure with the real probe, behind a wrapper that damages one replica file in
+  # the store just before each run's second audit (damage.go; FILE:HOW for each run). To shorten a run, the wrapper also moves the
+  # virtual clock 90 s at a group's plan call, while the grant lasts, so that a group takes about 6 commands. Litestream compacts
+  # only while a lane step is open, so a sync is held open (hold.py): a run's first until the whole database is compacted once,
+  # which may otherwise replace a damaged snapshot, and for a compacted file the first after the first audit, until there is one. A run without damage loses its first group instead.
+  go build -o "$work/damage" "$HERE/damage.go"
+  cat >"$work/damaging" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+d="$DAMAGE_DIR"; IFS=, read -ra how <<<"none,$DAMAGE"
+case "$1 ${how[${2:-0}]:-none}" in
+  "group none") exit 1 ;;
+  "plan none" | "declare "*) ;;
+  "plan "*) exec 9>>"$VCLOCK.lock"; flock 9; c=$(cat "$VCLOCK"); [[ $3 != group ]] || ((c + 120000 > $(cat "$d/opened") + 600000)) || echo $((c + 90000)) >"$VCLOCK"
+    [[ $3 == group ]] || echo "$c" >"$d/opened"
+    exec 9>&- ;;
+  "sync "*:*) w=first l="$d/work/run$2/l.sock"; [[ ! -e $d/audit$2 ]] || w=${how[$2]%%:*}
+    found=("$DAMAGE_BIN" "$DAMAGE_STORE" "$(cat "$d/prefix$2")" ffffffffffffffff "$w" find)
+    "${found[@]}" >&2 2>/dev/null || { mv "$l" "$l.real"; python3 "$d/../hold.py" "$l" "$l.real" "${found[@]}" & until [[ -S $l ]]; do command -p sleep 0.1; done
+      rc=0; "$DAMAGE_PROBE" "$@" || rc=$?; wait; mv "$l.real" "$l"; exit $rc; } ;;
+  "fixture "*) echo "$4" >"$d/prefix$2" ;;
+  "audit "*) if [[ -e $d/audit$2 ]]; then echo "$4" >"$d/txid$2"; "$DAMAGE_BIN" "$DAMAGE_STORE" "$(cat "$d/prefix$2")" "$4" ${how[$2]/:/ } >"$d/key$2"; else : >"$d/audit$2"; fi ;;
+esac
+exec "$DAMAGE_PROBE" "$@"
+EOF
+  cat >"$work/hold.py" <<'EOF'
+# hold.py LISTEN REAL COMMAND...: passes one sync request on to Litestream's socket once COMMAND succeeds, or after 80 s
+import socket, subprocess, sys, time
+server, real, end = socket.socket(socket.AF_UNIX), socket.socket(socket.AF_UNIX), time.time() + 80
+server.bind(sys.argv[1]); server.listen(); client = server.accept()[0]
+while subprocess.run(sys.argv[3:], capture_output=True).returncode and time.time() < end: time.sleep(0.3)
+real.connect(sys.argv[2]); real.sendall(client.recv(65536)); real.settimeout(2)
+try:
+    while data := real.recv(65536): client.sendall(data)
+except OSError: pass  # no more to come
+EOF
+  chmod +x "$work/damaging"
+  damaged() {  # NAME FILE:HOW,...: one invocation
+    local d="$work/$1"; mkdir -p "$d/tmp"; echo 1789000000000 >"$d/clock"; echo '{"bytes":0,"requests":0}' >"$d/ledger.json"
+    set +e; timeout -k 5 1200 env PATH="$work/vclock:$PATH" VCLOCK="$d/clock" Q13_PROBE_STATE="$d/state" DAMAGE="$2" DAMAGE_DIR="$d" DAMAGE_STORE="$work/s3/objects" DAMAGE_BIN="$work/damage" DAMAGE_PROBE="$P" \
+      bash "$EARLY/publication.sh" --manifest "$HERE/manifest.json" --probe "$work/damaging" --ledger "$d/ledger.json" --work "$d/work" >"$d/out" 2>"$d/err"; echo $? >"$d/rc"
+    Q13_PROBE_STATE="$d/state" "$P" stop >/dev/null 2>&1; set -e
+  }
+  damaged damage1 snapshot:flip,snapshot:value,compacted:flip & first=$!; damaged damage2 compacted:value; wait "$first"
+  ok "the runner reserves what the probe plans for an audit" test "$("$P" plan 1 audit 0 0 0 0 | jq -r .planRequests)" = "$(sed -nE 's/^AID=.* AR=([0-9]+) .*/\1/p' "$EARLY/publication.sh")"
+  for c in damage1:1:snapshot:flip damage1:2:snapshot:value damage1:3:compacted:flip damage2:1:compacted:value; do
+    IFS=: read -r g r what how <<<"$c"; d="$work/$g" t="$work/$g/work/trace.jsonl"
+    ok "$what, $how: the first audit passes, the one after the damage fails, and the trace fails" sh -c "grep -qx 1 '$d/rc' && grep -q '^REJECT AUDIT-FAILED run $r ' '$d/out' && jq -se 'map(select(.ev == \"audit\" and .run == $r).outcome) == [\"passed\", \"failed\"]' '$t'"
+    ok "$what, $how: that audit is the first failure, and no update is sent after it" jq -se --argjson r "$r" 'map(select(.run == $r)) | (map(select(.ev == "audit"))[1].end) as $e
+      | (map(select(.ticket)) | length > 3 and all(.[]; .casStart < $e and (.outcome == "published" or .casStart == 0 and .reason == "audit-exit1"))) and (map(select(.ev == "plan").t) | max < $e) and all(.[] | select(.ev == "cmd"); .reason | IN("", "audit-exit1", "lane-blocked"))' "$t"
+    [[ $how == value ]] || continue
+    ok "$what, value: the output says that the digest differs" grep -q "audit mismatch" "$d/err"
+    sed "s|http://127.0.0.1:[0-9]*|$Q13_S3_ENDPOINT|; s|probe-gateway|probe-secret|" "$d/work/run$r/litestream.yml" >"$d/restore.yml"
+    ok "$what, value: a stock restore succeeds and passes the integrity check" env -i PATH="$PATH" PROBE_STEP=probe-key \
+      "$LITESTREAM" restore -config "$d/restore.yml" -txid "$(cat "$d/txid$r")" -integrity-check full -o "$d/restored.db" "$d/work/run$r/q13.db"
+  done
 fi
 echo "$fails failed"
 ((fails == 0))
