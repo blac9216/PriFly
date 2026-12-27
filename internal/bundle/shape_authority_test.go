@@ -1,0 +1,11 @@
+package bundle
+
+import "testing"
+
+func TestReviewPackageShape(t *testing.T) {
+	checkShape(t, "ReviewPackage/v1", "rpk.json", nil, []string{"annotations", "unresolved_questions"})
+}
+
+func TestPhaseReleaseShape(t *testing.T) {
+	checkShape(t, "PhaseRelease/v1", "rel.json", []string{"valid_until", "supersedes"}, []string{"limitations", "baselines"})
+}

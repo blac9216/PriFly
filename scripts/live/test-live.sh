@@ -1228,14 +1228,16 @@ for x in 0 1 3 2 20 21; do
   same "rehearsal: the p12a ledger after publication.sh exits $x" "$want" "$(cat "$rs/o$x/p12a-after.json")"
 done
 
-# --- rehearse.sh: the whole free path ---
+# --- rehearse.sh: the whole free path. It fails until #456: no audit runs yet, so publication.sh exits 1 for that alone ---
 set +e; PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e
-check "rehearsal: green" 0 "$rc" "publication.sh (fake probe, virtual clock): exit 0" "$work/out"
+check "rehearsal: fails, because publication.sh exits 1" 1 "$rc" "publication.sh (fake probe, virtual clock): exit 1" "$work/out"
 same "rehearsal: every step and exit, in order" \
-  "preflight: exit 0|harness ledger pre-charge: exit 0|harness.sh (fake launcher): exit 0|harness ledger settle: exit 0|p12a ledger pre-charge: exit 0|publication.sh (fake probe, virtual clock): exit 0|p12a ledger settle: exit 0" \
+  "preflight: exit 0|harness ledger pre-charge: exit 0|harness.sh (fake launcher): exit 0|harness ledger settle: exit 0|p12a ledger pre-charge: exit 0|publication.sh (fake probe, virtual clock): exit 1|p12a ledger settle: exit 0" \
   "$(paste -sd'|' "$work/out")"
 same "rehearsal: harness verdict" "VERDICT: expected observations for both candidates (local trace only; not a live PASS)" "$(tail -n1 "$work/rho/harness.out")"
-same "rehearsal: publication verdict" "VERDICT: every run meets the fixed publication thresholds; feasibility evidence only, not a Q13 PASS" "$(tail -n1 "$work/rho/publication.out")"
+same "rehearsal: publication verdict" "VERDICT: trace v2: a due audit has no record, which is not a pass and not shown to be a miss" "$(tail -n1 "$work/rho/publication.out")"
+same "rehearsal: every publication finding is a missing or overdue audit, in each run" "run 1|run 2|run 3" \
+  "$(sed -nE 's/^REJECT (AUDIT-MISSING|AUDIT-OVERDUE) (run [123]) .*/\2/p; t; s/^REJECT .*/other/p' "$work/rho/publication.out" | sort -u | paste -sd'|')"
 same "rehearsal: the harness ledger settled at the measured time" "$(jq -c '{seconds}' "$work/rho/harness-time.json")" "$(cat "$work/rho/harness-after.json")"
 same "rehearsal: the p12a ledger settled at publication.sh's final ledger" "$(cat "$work/rh/p/ledger.json")" "$(cat "$work/rho/p12a-after.json")"
 same "rehearsal: the p12a ledger is below the envelope again" 1 "$(jq '.bytes < 8589934592 and .requests < 100000 and .requests > 0 | if . then 1 else 0 end' "$work/rho/p12a-after.json")"

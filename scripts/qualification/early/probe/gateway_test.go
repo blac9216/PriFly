@@ -22,14 +22,9 @@ import (
 
 func TestMeterAdmitsOnlyWhatFitsAnOpenStep(t *testing.T) {
 	m := &meter{}
-	if m.admit(false, 0) == nil {
-		t.Fatal("a request with no step open was admitted")
-	}
-	if err := m.begin(10, 1, 2); err != nil {
+	s, err := m.begin(lane, 10, 1, 2)
+	if err != nil {
 		t.Fatal(err)
-	}
-	if m.begin(1, 1, 1) == nil {
-		t.Fatal("a second step opened while one is open")
 	}
 	for i, c := range []struct {
 		write bool
@@ -43,14 +38,14 @@ func TestMeterAdmitsOnlyWhatFitsAnOpenStep(t *testing.T) {
 		{false, 0, true},  // the second request, exactly at the allowance
 		{false, 0, false}, // a third
 	} {
-		if err := m.admit(c.write, c.body); (err == nil) != c.ok {
+		if err := m.admit(s, c.write, c.body); (err == nil) != c.ok {
 			t.Fatalf("case %d: admit(%v, %d) = %v, want admitted %v", i, c.write, c.body, err, c.ok)
 		}
 	}
-	if b, w, r := m.end(); b != 10 || w != 1 || r != 2 {
+	if b, w, r := m.end(s); b != 10 || w != 1 || r != 2 {
 		t.Fatalf("use %d %d %d, want 10 1 2: a refused request is charged nothing", b, w, r)
 	}
-	if m.admit(false, 0) == nil {
+	if m.admit(s, false, 0) == nil {
 		t.Fatal("a request after the step closed was admitted")
 	}
 }
@@ -60,12 +55,12 @@ func TestMeterIdle(t *testing.T) {
 	if !m.idle() {
 		t.Fatal("no step for longer than the limit is not idle")
 	}
-	_ = m.begin(1, 1, 1)
+	s, _ := m.begin(upload, 1, 1, 1)
 	m.last = time.Now().Add(-idleLimit - time.Second)
 	if m.idle() {
 		t.Fatal("an open step is idle")
 	}
-	m.end()
+	m.end(s)
 	if m.idle() {
 		t.Fatal("a step that just closed is idle")
 	}
@@ -155,6 +150,15 @@ func testGateway(t *testing.T) (*gateway, *seen, *httptest.Server) {
 	return g, s, serveGateway(g)
 }
 
+// inStep names a step in a request.
+func inStep(name string, r *http.Request) *http.Request {
+	r.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+name+"/")
+	return r
+}
+
+// inLane names the open lane step in a request, as Litestream's replication does.
+func inLane(r *http.Request) *http.Request { return inStep(laneName, r) }
+
 // serveGateway serves g as serve does, with each request's connection in its context.
 func serveGateway(g *gateway) *httptest.Server {
 	srv := httptest.NewUnstartedServer(g)
@@ -166,10 +170,10 @@ func serveGateway(g *gateway) *httptest.Server {
 func TestGatewayForwardsSignedAndCharges(t *testing.T) {
 	g, s, srv := testGateway(t)
 	defer srv.Close()
-	_ = g.meter.begin(100, 5, 5)
+	_, _ = g.meter.begin(lane, 100, 5, 5)
 	req, _ := http.NewRequest("PUT", srv.URL+"/b/p/a b?x-id=PutObject", strings.NewReader("hello"))
 	req.Header.Set("If-Match", `"etag"`)
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=litestream-placeholder")
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+laneName+"/placeholder")
 	req.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
 	req.Header.Set("X-Amz-Meta-Litestream-Timestamp", "1")
 	req.Header.Set("User-Agent", "not-forwarded")
@@ -202,7 +206,7 @@ func TestGatewayForwardsSignedAndCharges(t *testing.T) {
 	case r.Header.Get("If-Match") != `"etag"` || r.Header.Get("User-Agent") == "not-forwarded":
 		t.Errorf("forwarded headers If-Match %q User-Agent %q", r.Header.Get("If-Match"), r.Header.Get("User-Agent"))
 	}
-	if b, w, rr := g.meter.end(); b != 5 || w != 1 || rr != 1 {
+	if b, w, rr := g.meter.end(g.meter.find(laneName)); b != 5 || w != 1 || rr != 1 {
 		t.Errorf("charged %d %d %d, want 5 1 1", b, w, rr)
 	}
 }
@@ -212,6 +216,7 @@ func TestGatewayRefusesUnsentAndUncharged(t *testing.T) {
 	defer srv.Close()
 	do := func(method, target string, length int64, body string) int {
 		req, _ := http.NewRequest(method, srv.URL+target, strings.NewReader(body))
+		inLane(req)
 		if length >= 0 {
 			req.ContentLength = length
 		}
@@ -225,7 +230,7 @@ func TestGatewayRefusesUnsentAndUncharged(t *testing.T) {
 	if code := do("GET", "/b/p/a", -1, ""); code != http.StatusServiceUnavailable {
 		t.Errorf("no step open: status %d, want 503", code)
 	}
-	_ = g.meter.begin(maxObject+10, 5, 5)
+	_, _ = g.meter.begin(lane, maxObject+10, 5, 5)
 	for _, c := range []struct {
 		method, target string
 		length         int64
@@ -267,7 +272,7 @@ func TestGatewayRefusesUnsentAndUncharged(t *testing.T) {
 	if len(s.reqs) != 0 {
 		t.Fatalf("%d refused requests reached the upstream", len(s.reqs))
 	}
-	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+	if b, w, r := g.meter.end(g.meter.find(laneName)); b != 0 || w != 0 || r != 0 {
 		t.Fatalf("refusals charged %d %d %d", b, w, r)
 	}
 }
@@ -280,7 +285,7 @@ func TestControlProtocol(t *testing.T) {
 	}
 	m := &meter{}
 	quit := make(chan struct{})
-	go control(ln, m, func() { close(quit) })
+	go control(ln, m, func() { close(quit) }, t.Logf)
 	dial := func() (net.Conn, *bufio.Reader) {
 		c, err := net.Dial("unix", filepath.Join(dir, "m.sock"))
 		if err != nil {
@@ -294,33 +299,27 @@ func TestControlProtocol(t *testing.T) {
 		return strings.TrimSpace(l)
 	}
 	c, r := dial()
-	for _, bad := range []string{"open 1 1", "open -1 1 1", "open 1 1 x", "open 01 1 1x", "close"} {
+	for _, bad := range []string{"open lane 1 1", "open lane -1 1 1", "open lane 1 1 x", "open lane 01 1 1x", "open 1 1 1", "open other 1 1 1", "close"} {
 		if got := say(c, r, bad); !strings.HasPrefix(got, "err") {
 			t.Errorf("%q answered %q, want an error", bad, got)
 		}
 	}
-	if got := say(c, r, "open 7 1 2"); got != "ok" {
+	if got := say(c, r, "open lane 7 1 2"); got != "ok lane-1" {
 		t.Fatalf("open answered %q", got)
 	}
 	c2, r2 := dial()
-	if got := say(c2, r2, "open 1 1 1"); !strings.HasPrefix(got, "err") {
+	if got := say(c2, r2, "open lane 1 1 1"); !strings.HasPrefix(got, "err") {
 		t.Errorf("a second step opened beside the first: %q", got)
 	}
-	_ = m.admit(true, 7)
+	_ = m.admit(m.find("lane-1"), true, 7)
 	if got := say(c, r, "close"); got != "used 7 1 1" {
 		t.Errorf("close answered %q", got)
 	}
-	if got := say(c, r, "open 1 1 1"); got != "ok" {
+	if got := say(c, r, "open lane 1 1 1"); got != "ok lane-2" {
 		t.Fatalf("reopen answered %q", got)
 	}
 	c.Close() // a step whose probe is gone closes
-	for i := 0; i < 100 && m.admit(false, 0) == nil; i++ {
-		m.mu.Lock()
-		m.usedR = 0
-		m.mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
-	}
-	if m.admit(false, 0) == nil {
+	if !within(func() bool { return m.find("lane-2") == nil }) {
 		t.Error("a step stayed open after its connection ended")
 	}
 	if got := say(c2, r2, "quit"); got != "bye" {
@@ -337,9 +336,10 @@ func TestGatewaySignsTheSessionTokenAndRefusesTheClients(t *testing.T) {
 	for _, token := range []string{"FQoGZXIvYXdzEXAMPLETOKEN/+=", ""} {
 		g, s, srv := testGateway(t)
 		g.up.token = token
-		_ = g.meter.begin(100, 5, 5)
+		_, _ = g.meter.begin(lane, 100, 5, 5)
 		put := func(clientToken string) int {
 			req, _ := http.NewRequest("PUT", srv.URL+"/b/p/a", strings.NewReader("hello"))
+			inLane(req)
 			if clientToken != "" {
 				req.Header.Set("X-Amz-Security-Token", clientToken)
 			}
@@ -365,7 +365,7 @@ func TestGatewaySignsTheSessionTokenAndRefusesTheClients(t *testing.T) {
 		case token == "" && (r.Header.Values("X-Amz-Security-Token") != nil || !strings.Contains(auth, "SignedHeaders=host;x-amz-content-sha256;x-amz-date,")):
 			t.Errorf("no token: upstream X-Amz-Security-Token %q, Authorization %q; want none", r.Header.Values("X-Amz-Security-Token"), auth)
 		}
-		if b, w, rr := g.meter.end(); b != 5 || w != 1 || rr != 1 {
+		if b, w, rr := g.meter.end(g.meter.find(laneName)); b != 5 || w != 1 || rr != 1 {
 			t.Errorf("token %q: charged %d %d %d, want 5 1 1 (the refused PUT charged nothing)", token, b, w, rr)
 		}
 		srv.Close()
@@ -414,7 +414,7 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 	var logs []string
 	g := newGateway(&meter{}, upstream{endpoint: u, region: "auto", keyID: "KEY-ID", secret: "SECRET", token: "TOKEN"}, "b", "p/", up.Client(),
 		func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() })
-	_ = g.meter.begin(100, 10, 10)
+	_, _ = g.meter.begin(lane, 100, 10, 10)
 	ms := regexp.MustCompile(` ms=([0-9]+) `)
 	const ids = ` etag="\"e1\"" date="D1" server="S1" x-amz-request-id="rid\tx" cf-ray="ray-SJC"`
 	noSecret := func(line string) {
@@ -436,7 +436,7 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 	} {
 		logs = nil
 		w := httptest.NewRecorder()
-		g.ServeHTTP(w, httptest.NewRequest(c.method, c.target, strings.NewReader(c.body)))
+		g.ServeHTTP(w, inLane(httptest.NewRequest(c.method, c.target, strings.NewReader(c.body))))
 		if w.Body.String() != c.answer {
 			t.Errorf("%s: the client read %d bytes, want the store's %d unchanged", c.target, w.Body.Len(), len(c.answer))
 		}
@@ -460,14 +460,14 @@ func TestGatewayRecordsEveryAnswer(t *testing.T) {
 	}
 	up.Close()
 	logs = nil
-	g.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PUT", "/b/p/a", strings.NewReader("hello")))
+	g.ServeHTTP(httptest.NewRecorder(), inLane(httptest.NewRequest("PUT", "/b/p/a", strings.NewReader("hello"))))
 	if len(logs) != 1 || !regexp.MustCompile(`^upstream PUT /b/p/a sent=5 ms=[0-9]+: .+`).MatchString(logs[0]) {
 		t.Errorf("a store that did not answer logged %q, want one upstream line", logs)
 	}
 	noSecret(strings.Join(logs, "\n"))
 	logs = nil
 	g.client.Transport = http2Answer{}
-	g.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/b/p/a", nil))
+	g.ServeHTTP(httptest.NewRecorder(), inLane(httptest.NewRequest("GET", "/b/p/a", nil)))
 	if len(logs) != 1 || !strings.HasSuffix(logs[0], " proto=HTTP/2.0") {
 		t.Errorf("an HTTP/2 answer logged %q, want one line ending proto=HTTP/2.0", logs)
 	}
@@ -522,7 +522,7 @@ func (u *slowUpstream) count() (puts, gets int) {
 func (u *slowUpstream) gateway(t *testing.T, logf func(string, ...any)) *gateway {
 	ep, _ := url.Parse(u.srv.URL)
 	g := newGateway(&meter{}, upstream{endpoint: ep, region: "auto", keyID: "KID", secret: "SECRET"}, "b", "p/", u.srv.Client(), logf)
-	_ = g.meter.begin(1<<20, 10, 10)
+	_, _ = g.meter.begin(lane, 1<<20, 10, 10)
 	return g
 }
 
@@ -557,11 +557,15 @@ type readFlag struct {
 
 func (f *readFlag) Read(p []byte) (int, error) { f.read.Store(true); return f.r.Read(p) }
 
-// P12b: at most 2 forwarded writes in flight. The third of three concurrent PUTs is neither read nor forwarded
+// P12b: at most 2 forwarded writes in flight across all steps. The third of three concurrent PUTs, one of the lane and
+// two of uploads, is neither read nor forwarded
 // until one of the first two has its upstream answer, and a GET sent meanwhile is forwarded at once.
 func TestGatewayHoldsAtMostTwoWritesInFlight(t *testing.T) {
 	u := newSlowUpstream(t)
 	g := u.gateway(t, t.Logf)
+	u1, _ := g.meter.begin(upload, 1<<20, 10, 10)
+	u2, _ := g.meter.begin(upload, 1<<20, 10, 10)
+	names := []string{laneName, u1.name, u2.name}
 	var bodies [3]*readFlag
 	var done [3]chan int
 	for i := range bodies {
@@ -570,7 +574,7 @@ func TestGatewayHoldsAtMostTwoWritesInFlight(t *testing.T) {
 			t.Fatal("the first two PUTs did not reach the upstream")
 		}
 		go func() {
-			r := httptest.NewRequest("PUT", "/b/p/a", bodies[i])
+			r := inStep(names[i], httptest.NewRequest("PUT", "/b/p/a", bodies[i]))
 			r.ContentLength = 5
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, r)
@@ -584,7 +588,7 @@ func TestGatewayHoldsAtMostTwoWritesInFlight(t *testing.T) {
 	get := make(chan int, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		g.ServeHTTP(w, httptest.NewRequest("GET", "/b/p/a", nil))
+		g.ServeHTTP(w, inLane(httptest.NewRequest("GET", "/b/p/a", nil)))
 		get <- w.Code
 	}()
 	select {
@@ -609,8 +613,8 @@ func TestGatewayHoldsAtMostTwoWritesInFlight(t *testing.T) {
 			t.Errorf("PUT %d: status %d", i, code)
 		}
 	}
-	if b, w, r := g.meter.end(); b != 15 || w != 3 || r != 4 {
-		t.Errorf("charged %d %d %d, want 15 3 4", b, w, r)
+	if b, w, r := g.meter.end(g.meter.find(laneName)); b != 5 || w != 1 || r != 2 || u1.usedB != 5 || u2.usedB != 5 {
+		t.Errorf("the lane was charged %d %d %d and the uploads %d and %d bytes, want 5 1 2, 5 and 5", b, w, r, u1.usedB, u2.usedB)
 	}
 }
 
@@ -637,7 +641,7 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 	held := make(chan int, 2)
 	for range 2 { // two writes in flight, held at the upstream
 		go func() {
-			r := httptest.NewRequest("PUT", "/b/p/held", strings.NewReader("hello"))
+			r := inLane(httptest.NewRequest("PUT", "/b/p/held", strings.NewReader("hello")))
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, r)
 			held <- w.Code
@@ -649,6 +653,7 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 	stays := make(chan int, 1)
 	go func() {
 		req, _ := http.NewRequest("PUT", srv.URL+"/b/p/stays", strings.NewReader("stays"))
+		inLane(req)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			stays <- 0
@@ -661,7 +666,7 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprint(c, "PUT /b/p/leaves HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\n\r\nleaves")
+	fmt.Fprint(c, "PUT /b/p/leaves HTTP/1.1\r\nHost: x\r\nAuthorization: AWS4-HMAC-SHA256 Credential=probe-gateway/\r\nContent-Length: 6\r\n\r\nleaves")
 	time.Sleep(300 * time.Millisecond) // both are waiting for a slot
 	c.Close()
 	if !within(func() bool { return abandoned() == 1 }) {
@@ -688,7 +693,7 @@ func TestGatewayDropsAWaitingWriteWhoseClientLeft(t *testing.T) {
 	if p, _ := u.count(); p != 3 || abandoned() != 1 {
 		t.Errorf("%d upstream PUTs and %d abandoned, want 3 and 1", p, abandoned())
 	}
-	if b, w, r := g.meter.end(); b != 15 || w != 3 || r != 3 {
+	if b, w, r := g.meter.end(g.meter.find(laneName)); b != 15 || w != 3 || r != 3 {
 		t.Errorf("charged %d %d %d, want 15 3 3: the abandoned PUT is charged nothing", b, w, r)
 	}
 }
@@ -703,7 +708,7 @@ func TestGatewayWaitEndsWithTheRequestContext(t *testing.T) {
 	g.writes <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	body := &readFlag{r: strings.NewReader("hello")}
-	r := httptest.NewRequest("PUT", "/b/p/a", body).WithContext(ctx)
+	r := inLane(httptest.NewRequest("PUT", "/b/p/a", body)).WithContext(ctx)
 	r.ContentLength = 5
 	done := make(chan struct{})
 	w := httptest.NewRecorder()
@@ -721,7 +726,7 @@ func TestGatewayWaitEndsWithTheRequestContext(t *testing.T) {
 	if p, _ := u.count(); p != 0 || body.read.Load() {
 		t.Errorf("%d upstream PUTs, body read %v; want none and unread", p, body.read.Load())
 	}
-	if b, w, rr := g.meter.end(); b != 0 || w != 0 || rr != 0 {
+	if b, w, rr := g.meter.end(g.meter.find(laneName)); b != 0 || w != 0 || rr != 0 {
 		t.Errorf("charged %d %d %d, want nothing", b, w, rr)
 	}
 }
@@ -748,7 +753,7 @@ func TestGatewayGivesBackTheSlotOnEveryPath(t *testing.T) {
 	put := func(g *gateway, body string, length int64) int { // a PUT left waiting for a slot gives up after 2 s
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		r := httptest.NewRequest("PUT", "/b/p/a", strings.NewReader(body)).WithContext(ctx)
+		r := inLane(httptest.NewRequest("PUT", "/b/p/a", strings.NewReader(body))).WithContext(ctx)
 		r.ContentLength = length
 		w := httptest.NewRecorder()
 		g.ServeHTTP(w, r)
@@ -759,15 +764,15 @@ func TestGatewayGivesBackTheSlotOnEveryPath(t *testing.T) {
 			t.Fatalf("short body: status %d", code)
 		}
 	}
-	g.meter.end()
-	for i := 0; i < 3; i++ { // no step open: 503
+	g.meter.find(laneName).allowW = 0
+	for i := 0; i < 3; i++ { // no room in the step: 503
 		if code := put(g, "hello", 5); code != http.StatusServiceUnavailable {
-			t.Fatalf("no step: status %d", code)
+			t.Fatalf("no room: status %d", code)
 		}
 	}
 	dead, _ := url.Parse("http://127.0.0.1:1")
 	bad := newGateway(&meter{}, upstream{endpoint: dead, region: "auto", keyID: "K", secret: "S"}, "b", "p/", http.DefaultClient, t.Logf)
-	_ = bad.meter.begin(100, 10, 10)
+	_, _ = bad.meter.begin(lane, 100, 10, 10)
 	for i := 0; i < 3; i++ { // the upstream refuses the connection: 502
 		if code := put(bad, "hello", 5); code != http.StatusBadGateway {
 			t.Fatalf("failed upstream: status %d", code)
@@ -799,7 +804,7 @@ func abandonedClient(t *testing.T, end func(c *net.TCPConn)) (*gateway, *slowUps
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprint(c, "PUT /b/p/w HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbody")
+	fmt.Fprint(c, "PUT /b/p/w HTTP/1.1\r\nHost: x\r\nAuthorization: AWS4-HMAC-SHA256 Credential=probe-gateway/\r\nContent-Length: 4\r\n\r\nbody")
 	time.Sleep(200 * time.Millisecond) // the PUT is waiting for a slot
 	end(c.(*net.TCPConn))
 	return g, u, c.(*net.TCPConn), func() int {
@@ -827,7 +832,7 @@ func TestGatewayAnswersAHalfClosedWaitingWrite503(t *testing.T) {
 	if p, _ := u.count(); p != 0 || abandoned() != 1 {
 		t.Errorf("%d upstream PUTs, %d abandoned; want 0 and 1", p, abandoned())
 	}
-	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+	if b, w, r := g.meter.end(g.meter.find(laneName)); b != 0 || w != 0 || r != 0 {
 		t.Errorf("charged %d %d %d, want nothing", b, w, r)
 	}
 }
@@ -843,7 +848,7 @@ func TestGatewayDropsAWaitingWriteWhoseClientReset(t *testing.T) {
 	if p, _ := u.count(); p != 0 {
 		t.Errorf("%d upstream PUTs, want 0", p)
 	}
-	if b, w, r := g.meter.end(); b != 0 || w != 0 || r != 0 {
+	if b, w, r := g.meter.end(g.meter.find(laneName)); b != 0 || w != 0 || r != 0 {
 		t.Errorf("charged %d %d %d, want nothing", b, w, r)
 	}
 }
