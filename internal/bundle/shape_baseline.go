@@ -2,8 +2,10 @@
 
 package bundle
 
+var baselineKinds = []string{"PRODUCT", "DESIGN", "DELIVERY"}
+
 var baseline = []field{
-	req("baseline_kind", enum("PRODUCT", "DESIGN", "DELIVERY")),
+	req("baseline_kind", enum(baselineKinds...)),
 	req("scope", text),
 	req("obligations", list(1, object(req("key", text), req("statement", text)))),
 	req("members", list(1, exact(""))),
