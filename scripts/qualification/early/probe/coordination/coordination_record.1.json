@@ -4,7 +4,7 @@
   "description": "The R2 coordination record (PRD 23.2 and 23.4, ADR-0006; schemas.md Publication/recovery): Factory identity, generation, lifecycle state, published application sequence, concrete restore position, replica identity and predecessor frontier. Its object version is the store's ETag, which every conditional update compares, so the body does not repeat it. A value that cannot be known is UNKNOWN, and unknown names exactly those fields with the reason. A Factory identity whose scope is QUALIFICATION_RUN is a per-run qualification identity, not a Factory: it has no generation, lifecycle state or predecessor, so those are UNKNOWN or null.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["kind", "schema_version", "factory", "generation", "lifecycle_state", "published_application_sequence", "restore_position", "replica", "predecessor", "unknown"],
+  "required": ["kind", "schema_version", "factory", "generation", "lifecycle_state", "published_application_sequence", "restore_position", "replica", "predecessor", "receipt", "unknown"],
   "properties": {
     "kind": {"const": "coordination_record"},
     "schema_version": {"const": 1},
@@ -54,7 +54,7 @@
       ]
     },
     "receipt": {
-      "description": "The verification receipt of the restore position (ADR-0033). FULL is a stock restore at the start of a lineage, with no members. INCREMENTAL proves a group, whose members are in sequence order. It is optional only for the Q13 probe's one-command path.",
+      "description": "The verification receipt of the restore position (ADR-0033). FULL is a stock restore at the start of a lineage, with no members. INCREMENTAL proves a group, whose members are in sequence order.",
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "lineage", "txid", "first_sequence", "last_sequence", "members", "image_sha256", "tools"],

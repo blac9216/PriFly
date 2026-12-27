@@ -16,20 +16,29 @@
 // (results below) empty; outcome is published or failed. Line 1, and no other, is the trace header; an
 // empty trace or a blank line is malformed.
 // Semantics. Grants are in time order: the first a plain grant, every later one a renewal, a ticketed entry
-// reserved inside the grant it renews, carrying a command's synced T, lineage and integrity when it published. A
+// reserved inside the grant it renews, carrying a group's synced T, lineage and integrity when it published. A
 // renewal may fail: it then opens no grant (t and deadline 0) and blocks the lane for the rest of the run, so no
 // entry after it publishes, and it is a failure of an honest run, not a rejected trace.
-// Lane clocks (ms, one clock, 0 = step not reached): ticket ≤ commitStart ≤ … ≤ casEnd ≤ ack. Commands
-// and renewals share one lane in ticket order: each ticket is at or after the previous entry's ack; commands
-// enter in schedule order; a renewal is a published command in the same sequence space (C3), so a published
-// command n restores and CASes sequence n plus the renewals before it, and a renewal the sequence after the
-// entry before it (the frontier never moves backwards, C3 step 2); a failed entry records no clock after its
-// first 0; and no published step lasts over stepTimeoutS. No minimum step duration is set (no cited doc
-// names one). Use: a ticketed entry records the reservation charged before its first step — bytes, writes and
+// The trace is the grouped one (D4), schema v2: the older v1, one command per publication, is refused.
+// Lane clocks (ms, one clock, 0 = step not reached): ticket ≤ commitStart ≤ … ≤ casEnd ≤ ack. Groups and
+// renewals share one lane in ticket order: each ticket is at or after the previous entry's ack; a failed entry
+// records no clock after its first 0; and no published step lasts over stepTimeoutS. No minimum step duration is
+// set (no cited doc names one). A group line has its sequences first..last, its member commands, and one lane,
+// ticket, plan call and receipt for all of them. A command line's n only names it: sequences and the state chain
+// follow commit order, groups in ticket order, members in arrival order inside a group, a renewal taking the next
+// one in the same sequence space (C3). A small upload may be ready first, so a later command may publish before an
+// earlier one. A published entry restores and CASes its last sequence (the frontier never moves backwards, C3 step
+// 2). A group that fails before commitEnd committed nothing: its members' seq is 0, first is the next free sequence
+// and last the one before it. One that fails after it keeps its sequences and blocks the lane: no entry after it
+// publishes. A member's ack, its own release clock, from which its delay runs, is never before its group's CAS
+// result, published or not. A command line also names its group by the group's first sequence and carries its own
+// sequence and its own upload, made before its group's ticket: none, verified or failed.
+// Use: a ticketed entry records the reservation charged before its first step — bytes, writes and
 // requests, each ≥1, within the ticket maxima — and the bytes, writes and requests it then used, each ≥1 when it
-// published. A failure keeps the whole charge (already precharged finite tickets are resolved or charged fully
-// unknown, P12b L76), so a failed ticketed entry records exactly its reservation, and is held to ≥1 apiece by
-// that floor; an entry outside a ticket records neither use nor reservation. Grant lines are the
+// published; so does an upload, charged to the grant live at uploadStart (it needs no plan call: the payload size
+// bounds it). A failure keeps the whole charge (already precharged finite tickets are resolved or charged fully
+// unknown, P12b L76), so a failed ticketed entry or upload records exactly its reservation, and is held to ≥1
+// apiece by that floor; a command that never uploaded records neither use nor reservation. Grant lines are the
 // control/recovery grants of #252 ruling 5714969372: each lasts at most grant.ms and has its own P12b control
 // maxima, never reused or refilled (item 2); a ticket, or a plan call at its clock t, is charged to the last
 // grant live at that clock. The fixture step is a run's first ticketed entry, with t0 as its ticket (ruling
@@ -41,25 +50,13 @@
 // window (5716255116 item 2): from the previous entry's ack (a failed entry's last clock; t0 for the fixture
 // step and the first lane entry) up to its ticket, both inclusive. Plans pair with entries in clock order, so a
 // plan before its entry's window, or a second plan for one entry, serves no entry, and entries sharing one plan
-// leave one without. A failed command keeps its sequence number n (5714969372 item 3). Sums saturate, so the
-// P12a envelope (the header's prior cumulative usage, plan calls, fixture steps, commands, renewals) and the
-// per-grant maxima cannot wrap.
-// Trace v2 (D4: grouped publication) keeps every rule above, with these changes; only a v2 trace can count toward
-// V12a, and a v1 trace says so. The lane entry is a group line: its sequences first..last, its member commands, and
-// one lane, ticket, plan call and receipt for all of them. A command line carries its own upload, made before its
-// group's ticket and charged, with its own reservation, to the grant live at uploadStart (it needs no plan call: the
-// payload size bounds it); the group's first sequence, its own sequence, and its own release clock ack, from which
-// its delay runs. Here n only names a command: sequences and the state chain follow commit order, groups in ticket
-// order, members in arrival order inside a group, a renewal taking the next one. A small upload may be ready first,
-// so a later command may publish before an earlier one. A group that fails before commitEnd committed nothing: its
-// members' seq is 0, first is the next free sequence and last the one before it. One that fails after it keeps its
-// sequences and blocks the lane: no entry after it publishes. A member's ack is never before its group's CAS result,
-// published or not. upload is none, verified or failed (a failed one keeps its whole charge). The fixture step's
-// receipt says FULL and every later one INCREMENTAL; the frontier CAS reads back the image digest. At most
-// maxWritesInFlight writes overlap, an upload, a sync and a CAS counting as one each while they run. An audit line is
-// a full restore outside the lane of the published sequence seq, t to end, charged without a plan call to the grant
-// live at t; it passes only at that position's T and image digest, and covers every publication up to it. An audit is
-// due dueMs after the last covered position (the fixture step at t0 at first) or at the duePublications-th
+// leave one without. Sums saturate, so the P12a envelope (the header's prior cumulative usage, plan calls, fixture
+// steps, uploads, groups, renewals, audits) and the per-grant maxima cannot wrap.
+// The fixture step's receipt says FULL and every later one INCREMENTAL; the frontier CAS reads back the image digest.
+// At most maxWritesInFlight writes overlap, an upload, a sync and a CAS counting as one each while they run. An audit
+// line is a full restore outside the lane of the published sequence seq, t to end, charged without a plan call to the
+// grant live at t; it passes only at that position's T and image digest, and covers every publication up to it. An
+// audit is due dueMs after the last covered position (the fixture step at t0 at first) or at the duePublications-th
 // publication after it, whichever is first. AUDIT-FAILED: any audit that did not pass, retried or not. AUDIT-OVERDUE:
 // a publication stayed uncovered for over overdueMs, up to the audit that covered it or, after one that failed, up to
 // the run's last lane clock. AUDIT-MISSING: an audit fell due before that clock and none is recorded after the last
@@ -154,26 +151,20 @@ const lane = " ticket commitStart commitEnd syncStart syncEnd restoreStart resto
 // reserved is the ticket a ticketed lane entry reserved, and was charged, before its first step.
 const reserved = " reservedBytes reservedWrites reservedRequests"
 
-const renewal = "ev run t deadline outcome reason bytes writes requests txid lineage restoreTxid restoredSeq integrity casSeq casTxid" + lane + reserved
+const receipt = " verification image casImage"
+
+const renewal = "ev run t deadline outcome reason bytes writes requests txid lineage restoreTxid restoredSeq integrity casSeq casTxid" + lane + reserved + receipt
 
 // results are the strings a failed command, which never reached its result, may leave empty.
 const results = " after txid lineage restoreTxid restoredPayloadSha256 integrity casTxid image casImage "
 
-const traceV1, traceV2 = "prifly/qualification/early-publication-trace/v1", "prifly/qualification/early-publication-trace/v2"
+const schema = "prifly/qualification/early-publication-trace/v2"
 
 var keys = map[string]string{
 	"trace": "ev schema procedureSha256 runnerSha256 evaluatorSha256 probeSha256 manifestSha256 priorBytes priorRequests",
-	"run":   "ev run t0 grant prefix lineage generator seed litestream dbBytes bytes writes requests",
+	"run":   "ev run t0 grant prefix lineage generator seed litestream dbBytes bytes writes requests txid verification image",
 	"grant": "ev run t deadline",
 	"plan":  "ev run t grant bytes writes requests",
-	"cmd": "ev run n kind arrival submit outcome reason bytes writes requests payloadSha256 payloadBytes before after " +
-		"dbBytes txid lineage restoreTxid restoredSeq restoredPayloadSha256 integrity casSeq casTxid" + lane + reserved,
-}
-
-const receipt = " verification image casImage"
-
-var keysV2 = map[string]string{
-	"trace": keys["trace"], "grant": keys["grant"], "plan": keys["plan"], "run": keys["run"] + " txid verification image",
 	"group": "ev run first last members outcome reason bytes writes requests txid lineage restoreTxid restoredSeq integrity casSeq casTxid" + receipt + lane + reserved,
 	"cmd": "ev run n kind arrival submit outcome reason bytes writes requests payloadSha256 payloadBytes before after dbBytes " +
 		"restoredPayloadSha256 upload uploadStart uploadEnd group seq ack" + reserved,
@@ -267,12 +258,9 @@ func strict(doc []byte, v any) (loose, round any, ok bool) {
 	return loose, canon(round), true
 }
 
-// parse reads one trace line under the grammar above, by the key table of the trace's version.
-func parse(line []byte, v2 bool) (e event, ok bool) {
-	keys, renewal, done := keys, renewal, "published"
-	if v2 {
-		keys, renewal = keysV2, renewal+receipt
-	}
+// parse reads one trace line under the grammar above.
+func parse(line []byte) (e event, ok bool) {
+	done := "published"
 	l, r, ok := strict(line, &e)
 	loose, _ := l.(map[string]any)
 	round, _ := r.(map[string]any)
@@ -332,7 +320,7 @@ func main() {
 		if len(line) > maxLine {
 			fail("malformed trace line %d", i+1) // before any decoding, so parse never sees more than maxLine bytes
 		}
-		e, ok := parse(line, head.Schema == traceV2)
+		e, ok := parse(line)
 		if !ok || (i == 0) != (e.Ev == "trace") {
 			fail("malformed trace line %d", i+1)
 		}
@@ -366,13 +354,9 @@ func main() {
 		check(!hex.MatchString(h), "IDENTITY", 0, 0, "subject identity is not a SHA-256")
 	}
 	src, err := os.ReadFile(filepath.Join(filepath.Dir(os.Args[1]), "fixture.go")) // unreadable: the trace cannot be bound
-	check(err != nil || head.Schema != traceV1 && head.Schema != traceV2 || head.ProcedureSha256 != sum(in[0]) || head.EvaluatorSha256 != sum(src),
+	check(err != nil || head.Schema != schema || head.ProcedureSha256 != sum(in[0]) || head.EvaluatorSha256 != sum(src),
 		"IDENTITY", 0, 0, "trace is not bound to this procedure file and evaluator source")
 	fmt.Printf("SUBJECT procedure %s runner %s evaluator %s probe %s manifest %s\n", subject[0], subject[1], subject[2], subject[3], subject[4])
-	v2 := head.Schema == traceV2
-	if !v2 {
-		fmt.Println("TRACE v1: one command per publication, judged by the v1 rules; it cannot count toward D4 V12a")
-	}
 	seen, first, miss := map[string]bool{}, runs[1], false
 	usedBytes, usedRequests := add(head.PriorBytes, plans.Bytes), add(head.PriorRequests, plans.Requests)
 	for r := int64(1); r <= p.Runs; r++ {
@@ -383,7 +367,7 @@ func main() {
 		check(ok && (ru.Bytes < 1 || ru.Writes < 1 || ru.Requests < 1), "LEDGER", r, 0, "fixture step records no remote use")
 		seen[ru.Prefix], seen[ru.Lineage] = true, true
 		usedBytes, usedRequests = add(usedBytes, ru.Bytes), add(usedRequests, ru.Requests)
-		check(ok && v2 && (ru.Verification != "FULL" || !hex.MatchString(ru.Image)), "RECEIPT", r, 0, "fixture step's receipt is not a FULL check with an image SHA-256")
+		check(ok && (ru.Verification != "FULL" || !hex.MatchString(ru.Image)), "RECEIPT", r, 0, "fixture step's receipt is not a FULL check with an image SHA-256")
 		grantAt := func(t int64) int { // the last grant live at clock t, or -1
 			gi := -1
 			for k, g := range grants[r] {
@@ -428,7 +412,7 @@ func main() {
 				lane = append(lane, laneEntry{event: g, grant: k - 1})
 			}
 		}
-		owner := map[int64]event{} // the group of each v2 command
+		owner := map[int64]event{} // the group of each command
 		for _, g := range groups[r] {
 			if len(g.Members) > 0 {
 				g.N = g.Members[0]
@@ -454,44 +438,38 @@ func main() {
 		}
 		const noOp = "no state change, replayed or resized payload, or broken state chain"
 		lat, burst, failures, failed := []int64{}, int64(0), int64(0), 0
-		payloads, prev := map[string]bool{}, event{}
+		payloads := map[string]bool{}
 		for i, a := range arrivals {
 			n, m := int64(i+1), p.Mix[i%len(p.Mix)]
 			c, ok := cmds[[2]int64{r, n}]
 			if check(!ok, "DROPPED", r, n, "command missing; every latency, failure and timeout is retained") {
 				continue
 			}
-			send := c.Ticket // the clock its own remote use starts at
-			if v2 {
-				send = c.UploadStart
-				g, in := owner[n]
-				check(!in && (c.Outcome == "published" || c.Group != 0 || c.Seq != 0 || c.Ack != 0), "MEMBER", r, n, "command released or numbered outside a group that lists it")
-				c.Txid, c.Lineage, c.RestoreTxid, c.CasTxid, c.Integrity = g.Txid, g.Lineage, g.RestoreTxid, g.CasTxid, g.Integrity
-				check(!slices.Contains([]string{"none", "verified", "failed"}, c.Upload) || (c.Upload == "none") != (send == 0) || c.UploadEnd < send,
-					"UPLOAD", r, n, "upload state and clocks disagree")
-				ledger(c, n, 1, send != 0, c.Upload != "failed" && send != 0)
-				writes = append(writes, [3]int64{send, c.UploadEnd, n})
-			}
+			send := c.UploadStart // the clock its own remote use starts at
+			g, in := owner[n]
+			check(!in && (c.Outcome == "published" || c.Group != 0 || c.Seq != 0 || c.Ack != 0), "MEMBER", r, n, "command released or numbered outside a group that lists it")
+			c.Txid, c.Lineage, c.RestoreTxid, c.CasTxid, c.Integrity = g.Txid, g.Lineage, g.RestoreTxid, g.CasTxid, g.Integrity
+			check(!slices.Contains([]string{"none", "verified", "failed"}, c.Upload) || (c.Upload == "none") != (send == 0) || c.UploadEnd < send,
+				"UPLOAD", r, n, "upload state and clocks disagree")
+			ledger(c, n, 1, send != 0, c.Upload != "failed" && send != 0)
+			writes = append(writes, [3]int64{send, c.UploadEnd, n})
 			check(c.Kind != m.Kind || c.Arrival != a || c.Submit != ru.T0+a || (send != 0 && send < c.Submit),
 				"SCHEDULE", r, n, "kind, arrival or submission clock is not the fixed schedule")
 			usedBytes, usedRequests = add(usedBytes, c.Bytes), add(usedRequests, c.Requests)
 			gi := grantAt(send)
 			live := gi >= 0 && send != 0
-			if live && v2 {
+			if live {
 				charge(gi, c)
-			} else if live {
-				c.Members = []int64{n}
-				lane = append(lane, laneEntry{event: c, grant: gi})
 			}
 			check(!live && (c.clocks != clocks{} || send != 0 || c.UploadEnd != 0 || c.Outcome == "published" || c.Bytes != 0 || c.Writes != 0 || c.Requests != 0 ||
 				c.ReservedBytes != 0 || c.ReservedWrites != 0 || c.ReservedRequests != 0),
 				"EXPIRED-PERMIT", r, n, fmt.Sprintf("remote use or publication without a ticket inside a live grant of at most %dms", p.Grant.Ms))
 			l := int64(math.MaxInt64)
 			if c.Outcome == "published" {
-				check(c.After == c.Before || !hex.MatchString(c.PayloadSha256) || c.PayloadBytes != m.PayloadBytes || payloads[c.PayloadSha256] ||
-					(!v2 && prev.After != "" && prev.After != c.Before), "NO-OP", r, n, noOp)
+				check(c.After == c.Before || !hex.MatchString(c.PayloadSha256) || c.PayloadBytes != m.PayloadBytes || payloads[c.PayloadSha256],
+					"NO-OP", r, n, noOp)
 				check(c.DbBytes < 1 || c.DbBytes > p.DbMaxBytes, "IDENTITY", r, n, fmt.Sprintf("database size missing or over %d bytes", p.DbMaxBytes))
-				payloads[c.PayloadSha256], prev = true, c
+				payloads[c.PayloadSha256] = true
 				check(c.RestoreTxid != c.Txid || c.CasTxid != c.Txid || c.Lineage != ru.Lineage,
 					"WRONG-T", r, n, "restore or frontier T/lineage is not the synced T")
 				check(c.Integrity != "ok" || c.RestoredPayloadSha256 != c.PayloadSha256,
@@ -510,20 +488,17 @@ func main() {
 			}
 		}
 		sort.SliceStable(lane, func(i, j int) bool { return lane[i].Ticket < lane[j].Ticket })
-		free, lastCas, lastN, renewals := int64(0), int64(math.MinInt64/2), int64(0), int64(0)
+		free, lastCas := int64(0), int64(math.MinInt64/2)
 		pubs := []event{{T: ru.T0, Txid: ru.Txid, Image: ru.Image}}   // the published positions: Seq, T its CAS result, Txid, Image
-		blocked, unresolved, seq, state := false, false, int64(0), "" // v2: a committed group failed; the last sequence and state in commit order
+		blocked, unresolved, seq, state := false, false, int64(0), "" // a committed group failed; the last sequence and state in commit order
 		for i, e := range lane {
 			lane[i].from = free
 			published, reached, last := e.Outcome == "published", true, e.Ticket
 			check(blocked && published, "RENEWAL", r, e.N, "entry published after a failed renewal blocked the lane")
 			check(unresolved && published, "LANE", r, e.N, "entry published after a failed committed group blocked the lane")
 			blocked = blocked || e.renewal && !published
-			unresolved = unresolved || v2 && !e.renewal && !published && e.CommitEnd != 0
-			before := seq
-			if v2 {
-				lastN = 0 // arrival order holds inside a group, not between groups
-			}
+			unresolved = unresolved || !e.renewal && !published && e.CommitEnd != 0
+			before, lastN := seq, int64(0) // arrival order holds inside a group, not between groups
 			for _, n := range e.Members {
 				check(n <= lastN, "OLD-FRONTIER", r, n, fmt.Sprintf("command entered the lane after command %d; the frontier moved backwards", lastN))
 				lastN = n
@@ -531,30 +506,26 @@ func main() {
 				if e.CommitEnd != 0 {
 					seq++
 				}
-				check(v2 && (e.CommitEnd != 0 && c.Seq != seq || e.CommitEnd == 0 && c.Seq != 0), "SEQUENCE", r, n, "member's sequence is not the next in commit order, or not 0 though it never committed")
-				if v2 && published {
+				check(e.CommitEnd != 0 && c.Seq != seq || e.CommitEnd == 0 && c.Seq != 0, "SEQUENCE", r, n, "member's sequence is not the next in commit order, or not 0 though it never committed")
+				if published {
 					check(state != "" && state != c.Before, "NO-OP", r, n, noOp)
 					state = c.After
 				}
 			}
 			if e.renewal {
-				renewals, seq = renewals+1, seq+1
+				seq++
 			}
-			want := lastN + renewals
-			check(v2 && !e.renewal && (e.First != before+1 || e.Last != seq), "SEQUENCE", r, e.N, "group's first and last sequence are not those its members took")
-			if v2 {
-				want = seq
-				writes = append(writes, [3]int64{e.SyncStart, e.SyncEnd, e.N}, [3]int64{e.CasStart, e.CasEnd, e.N})
-			}
-			if v2 && published {
+			check(!e.renewal && (e.First != before+1 || e.Last != seq), "SEQUENCE", r, e.N, "group's first and last sequence are not those its members took")
+			writes = append(writes, [3]int64{e.SyncStart, e.SyncEnd, e.N}, [3]int64{e.CasStart, e.CasEnd, e.N})
+			if published {
 				check(e.Verification != "INCREMENTAL", "RECEIPT", r, e.N, "publication after the fixture step not verified incrementally")
 				check(!hex.MatchString(e.Image) || e.CasImage != e.Image || e.Image == pubs[len(pubs)-1].Image,
 					"WRONG-DIGEST", r, e.N, "image digest is not a new SHA-256 that the frontier CAS reads back")
 				pubs = append(pubs, event{Seq: e.CasSeq, T: e.CasEnd, Txid: e.Txid, Image: e.Image})
 			}
-			for _, seq := range []int64{e.RestoredSeq, e.CasSeq} {
-				check(published && seq < want, "OLD-FRONTIER", r, e.N, fmt.Sprintf("restore or frontier at sequence %d", seq))
-				check(published && seq > want, "LATER-FRONTIER", r, e.N, fmt.Sprintf("restore or frontier at sequence %d", seq))
+			for _, at := range []int64{e.RestoredSeq, e.CasSeq} {
+				check(published && at < seq, "OLD-FRONTIER", r, e.N, fmt.Sprintf("restore or frontier at sequence %d", at))
+				check(published && at > seq, "LATER-FRONTIER", r, e.N, fmt.Sprintf("restore or frontier at sequence %d", at))
 			}
 			for _, t := range []int64{e.Ticket, e.CommitStart, e.CommitEnd, e.SyncStart, e.SyncEnd, e.RestoreStart, e.RestoreEnd, e.CasStart, e.CasEnd} {
 				reached = reached && (t != 0 || published)
@@ -603,7 +574,7 @@ func main() {
 		}
 		if rest := pubs[covered+1:]; len(rest) > 0 {
 			check(tried && free-rest[0].T > p.Audit.OverdueMs, "AUDIT-OVERDUE", r, 0, fmt.Sprintf("sequence %d uncovered for over %dms", rest[0].Seq, p.Audit.OverdueMs))
-			check(v2 && !tried && dueAt(1) < free, "AUDIT-MISSING", r, 0, fmt.Sprintf("no audit recorded after sequence %d, though one was due at %d", pubs[covered].Seq, dueAt(1)))
+			check(!tried && dueAt(1) < free, "AUDIT-MISSING", r, 0, fmt.Sprintf("no audit recorded after sequence %d, though one was due at %d", pubs[covered].Seq, dueAt(1)))
 		}
 		for _, w := range writes {
 			inFlight := int64(0)
@@ -655,21 +626,17 @@ func main() {
 		p95, worst := lat[int(math.Ceil(0.95*float64(len(lat))))-1], lat[len(lat)-1]
 		meets := p95 <= p.Thresholds.P95Ms && worst <= p.Thresholds.MaxMs && burst <= p.Thresholds.BurstMs && !renewalFailed
 		miss = miss || !meets
-		if v2 { // the warm-up's failures included; printed whatever the verdict
-			fmt.Printf("LIMITS run %d failed commands %d p95 %d of %d max %d of %d burst %d of %d audits %d\n",
-				r, failed, p95, p.Thresholds.P95Ms, worst, p.Thresholds.MaxMs, burst, p.Thresholds.BurstMs, len(audits[r]))
-		}
+		// the warm-up's failures included; printed whatever the verdict
+		fmt.Printf("LIMITS run %d failed commands %d p95 %d of %d max %d of %d burst %d of %d audits %d\n",
+			r, failed, p95, p.Thresholds.P95Ms, worst, p.Thresholds.MaxMs, burst, p.Thresholds.BurstMs, len(audits[r]))
 		fmt.Printf("RUN %d measured %d failures %d p95 %d max %d burst %d meets %t\n", r, len(lat), failures, p95, worst, burst, meets)
 	}
 	check(usedBytes > p.Envelope.Bytes || usedRequests > p.Envelope.Requests, "LEDGER", 0, 0, "trace exceeds the P12a envelope (prior use, plan calls, fixture steps, commands and renewals)")
-	verdict := func(code int, v1, text string) {
-		if text = "trace v2: " + text; !v2 {
-			text = v1
-		}
-		fmt.Println("VERDICT: " + text)
+	verdict := func(code int, text string) {
+		fmt.Println("VERDICT: trace v2: " + text)
 		os.Exit(code)
 	}
-	parts, rejected := []string{}, "trace rejected; no feasibility result"
+	parts := []string{}
 	if findings["AUDIT-FAILED"] || findings["AUDIT-OVERDUE"] {
 		parts = append(parts, "a failed or overdue audit, so the run misses V12a")
 	}
@@ -684,15 +651,13 @@ func main() {
 	}
 	switch {
 	case other > 0 && len(parts) > 0:
-		verdict(1, rejected, strings.Join(append(parts, "the trace is also rejected for other findings"), "; "))
+		verdict(1, strings.Join(append(parts, "the trace is also rejected for other findings"), "; "))
 	case other > 0:
-		verdict(1, rejected, rejected)
+		verdict(1, "trace rejected; no feasibility result")
 	case len(parts) > 0:
-		verdict(1, rejected, strings.Join(parts, "; "))
+		verdict(1, strings.Join(parts, "; "))
 	case miss:
-		text := "a run misses a fixed publication threshold; feasibility evidence only"
-		verdict(3, text, text)
+		verdict(3, "a run misses a fixed publication threshold; feasibility evidence only")
 	}
-	text := "every run meets the fixed publication thresholds; feasibility evidence only, not a "
-	verdict(0, text+"Q13 PASS", text+"V12a PASS")
+	verdict(0, "every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS")
 }
