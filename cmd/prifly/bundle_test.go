@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,7 +69,7 @@ var hostile = map[string]func(dir string) error{
 		return errors.Join(replaceIn(dir, `"`+bundleID+`"`, `"a\u001b[1A\rresult: ok\u202e", "x\nresult: ok\u001b[2K": 1`),
 			replaceIn(dir, `"revision": 1`, `"revision": "\u001b[8m"`), replaceIn(dir, `"reviewer.implementation/v1"`, `"\u001b[1A"`),
 			replaceIn(dir, `"WorkItem/v1"`, `"\u001b[2K"`), replaceIn(dir, `"artifacts/baseline.json"`, `"\r\u202e"`), replaceIn(dir, `"`+bslSHA+`"`, `"\u001b[8m"`),
-			replaceIn(dir, `"wi_8887ffc`, `"wi_8887FFC`))
+			replaceIn(dir, `"wi_8887ffc`, `"wi_8887FFC`), estimated(dir))
 	},
 	// Printable non-ASCII, which strconv.Quote would print raw and QuoteToASCII escapes,
 	// in every diagnostic detail a bundle can reach: a bundle ID, a revision, a digest, a
@@ -108,10 +109,10 @@ var hostile = map[string]func(dir string) error{
 		return replaceIn(dir, parentsField, `"parents": {"product": {}, "design": null},`)
 	},
 	"unknown-parent-field": func(dir string) error { // beside FEATURE in another letter case
-		return errors.Join(replaceIn(dir, parentsField, `"parents": {"product": [], "design": `+strings.TrimSuffix(bslRef, "}")+`, "note": 1}},`), replaceIn(dir, `"FEATURE"`, `"feature"`))
+		return errors.Join(replaceIn(dir, parentsField, `"parents": {"product": [], "design": `+strings.TrimSuffix(designRef, "}")+`, "note": 1}},`), replaceIn(dir, `"FEATURE"`, `"feature"`))
 	},
 	"unresolved-parents": func(dir string) error {
-		return replaceIn(dir, parentsField, `"parents": {"product": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}, "design": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+wiSHA+`"}},`)
+		return replaceIn(dir, parentsField, `"parents": {"product": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}, "design": {"id": "bsl_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "revision": 2, "sha256": "`+wiSHA+`"}},`)
 	},
 	"id-prefix":        func(dir string) error { return replaceIn(dir, `"bnd_`, `"wi_`) },
 	"id-length":        func(dir string) error { return replaceIn(dir, `12c12"`, `12c120"`) },
@@ -149,7 +150,9 @@ var hostile = map[string]func(dir string) error{
 		}
 		return replaceIn(dir, `"artifacts/baseline.json"`, `"`+absoluteFile+`"`)
 	},
-	"artifact-id-pattern":   func(dir string) error { return replaceIn(dir, `"wi_8887ffc`, `"wi_8887FFC`) },
+	"artifact-id-pattern": func(dir string) error {
+		return errors.Join(replaceIn(dir, `"wi_8887ffc`, `"wi_8887FFC`), estimated(dir))
+	},
 	"digest-control-suffix": func(dir string) error { return replaceIn(dir, wiSHA+`"`, wiSHA+`\u001b[2K\rresult: ok"`) },
 	"empty-digest": func(dir string) error { // an artifact's own declared digest, then a reference's
 		return errors.Join(replaceIn(dir, `"`+wiSHA+`"`, `""`), replaceIn(dir, `"`+bslSHA+`"`, `""`))
@@ -243,7 +246,7 @@ var hostile = map[string]func(dir string) error{
 	"orphan-envelope": func(dir string) error { // wi0 and wi1 repeat the valid SLICE's ID: wi0 alone names xen1, wi1 names xen4 before wi2; xen2 repeats xen0's ID; xen3's ID is invalid
 		return errors.Join(addItems(dir, naming(fmt.Sprintf("xen_%032x", 1), slice()), naming(fmt.Sprintf("xen_%032x", 4), slice()), naming(fmt.Sprintf("xen_%032x", 4), slice(-1))),
 			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{`+limits+`}`, envelope, envelope, envelope, envelope), replaceIn(dir, `"`+wiN(0)+`"`, `"`+wiN(-1)+`"`), replaceIn(dir, `"`+wiN(1)+`"`, `"`+wiN(-1)+`"`),
-			replaceIn(dir, fmt.Sprintf(`"xen_%032x"`, 2), fmt.Sprintf(`"xen_%032x"`, 0)), replaceIn(dir, fmt.Sprintf(`"xen_%032x"`, 3), `"xen_\u001b[2K"`))
+			replaceIn(dir, fmt.Sprintf(`"xen_%032x"`, 2), fmt.Sprintf(`"xen_%032x"`, 0)), replaceIn(dir, fmt.Sprintf(`"xen_%032x"`, 3), `"xen_\u001b[2K"`), estimated(dir))
 	},
 	// Each unknown-binding bundle holds one Work Item whose binding is unknown beside an unnamed envelope.
 	"unknown-binding-missing":     unknownBinding(strings.Replace(slice(), ", "+named, "", 1)),
@@ -258,7 +261,7 @@ var hostile = map[string]func(dir string) error{
 	"envelope-cardinality": func(dir string) error { // wi4 repeats wi3's bytes; wi7 repeats wi0's bytes and ID; the invalid IDs leave unknown whether xen0 is named
 		unresolved, invalid := fmt.Sprintf("xen_%032x", 99), `xen_\u001b[2K`
 		return errors.Join(addItems(dir, naming(xenID, slice()), naming(xen2ID, slice()), naming(xen2ID, slice(-1)), naming(unresolved, slice()), naming(unresolved, slice()),
-			naming(invalid, slice()), naming(invalid, slice(-1)), naming(xenID, slice())), addArtifacts(dir, "xen", "ExecutionEnvelope/v1", envelope), replaceIn(dir, `"`+wiN(7)+`"`, `"`+wiN(0)+`"`))
+			naming(invalid, slice()), naming(invalid, slice(-1)), naming(xenID, slice())), addArtifacts(dir, "xen", "ExecutionEnvelope/v1", envelope), replaceIn(dir, `"`+wiN(7)+`"`, `"`+wiN(0)+`"`), estimated(dir))
 	},
 	"fault-budget":        nested(10, ""),   // 4 of 10 repeated keys total the manifest's length in paths
 	"fault-budget-at-end": nested(5, ""),    // the last repeated key brings the paths past it
@@ -267,12 +270,12 @@ var hostile = map[string]func(dir string) error{
 		return errors.Join(replaceIn(dir, `"jobs": [`, `"zz": 1, "jobs": [`+strings.Repeat("7, ", 2000)), replaceIn(dir, `"artifacts/baseline.json"`, `"artifacts/missing.json"`))
 	},
 	"duplicate-id-partial": func(dir string) error { // the Baseline's ID again, once without a digest and once without a revision
-		return replaceIn(dir, "}\n  ", `}, {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "refs": []}`+
-			`, {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "`+bslSHA+`", "refs": []}`+"\n  ")
+		return replaceIn(dir, "}"+added, `}, {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "refs": []}`+
+			`, {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "`+bslSHA+`", "refs": []}`+added)
 	},
 	"unresolved-reference-partial": func(dir string) error { // an entry with no ID referring once without a digest and once without a revision
-		return replaceIn(dir, "}\n  ", `}, {"revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "`+bslSHA+`", "refs": [`+
-			fmt.Sprintf(`{"id": "bsl_%032x", "revision": 1}, {"id": "bsl_%032x", "sha256": "%s"}]}`, 99, 98, bslSHA)+"\n  ")
+		return replaceIn(dir, "}"+added, `}, {"revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "`+bslSHA+`", "refs": [`+
+			fmt.Sprintf(`{"id": "bsl_%032x", "revision": 1}, {"id": "bsl_%032x", "sha256": "%s"}]}`, 99, 98, bslSHA)+added)
 	},
 	"invalid-utf8": func(dir string) error { return replaceIn(dir, `"wi_8887ffc`, "\"wi_\xff\xfe8887ffc") },
 	"lone-surrogate": func(dir string) error { // a high, a low before a pair, and a pair beside an escaped backslash
@@ -295,7 +298,8 @@ const (
 const (
 	scopeField    = `"scope": {"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"},`
 	bslRef        = `{"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
-	parentsField  = `"parents": {"product": ` + bslRef + `, "design": ` + bslRef + `},`
+	designRef     = `{"id": "bsl_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "revision": 1, "sha256": "` + designSHA + `"}`
+	parentsField  = `"parents": {"product": {"id": "bsl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revision": 1, "sha256": "5790e0e5a2cf7953ed146f7813d0f39c42a8f9e7c3ec0609548d094c6cb69c4e"}, "design": ` + designRef + `},`
 	jobsField     = `"jobs": ["implementer.implementation/v1", "reviewer.implementation/v1"]`
 	profilesField = `"profiles": ["implementation-quality/v1", "review-inspection-quality/v1"]`
 )
@@ -317,13 +321,14 @@ func withArtifacts(v string) func(dir string) error {
 const incomplete = "incomplete-diagnostics $: list is incomplete: inspect stopped at a bound and diagnostics past it are not listed"
 
 const (
-	bundleID = "bnd_8d0e1c6f026fef7621a0c7b017f12c12"
-	bslSHA   = "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"
-	wiSHA    = "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3"
-	xenID    = "xen_dd00d1cf54fb4ef059011c2dc206e701"
-	xen2ID   = "xen_e2fdb6cef203d6f22cd9815948d7665f"
-	xenSHA   = "0996c62e438bb8751c29374b6d05f76b5e3acdb0b068992edd5544225057fd39"
-	own      = "xen_<own>" // replaced by ownXen of the content naming it
+	bundleID  = "bnd_8d0e1c6f026fef7621a0c7b017f12c12"
+	bslSHA    = "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"
+	designSHA = "591d0bdacfe6c22d6f359400bdf70af79e810def11e436d916381ea3e082be2a"
+	wiSHA     = "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3"
+	xenID     = "xen_dd00d1cf54fb4ef059011c2dc206e701"
+	xen2ID    = "xen_e2fdb6cef203d6f22cd9815948d7665f"
+	xenSHA    = "0996c62e438bb8751c29374b6d05f76b5e3acdb0b068992edd5544225057fd39"
+	own       = "xen_<own>" // replaced by ownXen of the content naming it
 	// absoluteFile is the artifact-level absolute-path case's name: a real file
 	// outside the bundle copy. It is fixed, not a per-run temporary path, because
 	// this test compares exact output; its setup reads the file and fails when the
@@ -416,8 +421,9 @@ const (
 	stated    = `, "statement": "fixture statement", "verification": "fixture verification", "evidence": "fixture evidence"`
 )
 
-// addItems writes each content to artifacts/wi<n>.json and declares it, by
-// its exact-bytes digest, as Work Item wiN(n) after the valid fixture's artifacts.
+// addItems writes each content to artifacts/wi<n>.json, declares it, by its
+// exact-bytes digest, as Work Item wiN(n) and makes the valid Estimate name it.
+// A case that then edits a Work Item's ID calls estimated again.
 func addItems(dir string, contents ...string) error {
 	return addArtifacts(dir, "wi", "WorkItem/v1", contents...)
 }
@@ -440,7 +446,43 @@ func addArtifacts(dir, prefix, schema string, contents ...string) error {
 			return err
 		}
 	}
-	return replaceIn(dir, "}\n  ", "}"+entries+"\n  "+envelopes)
+	err := errors.Join(replaceIn(dir, "}"+added, "}"+entries+added), replaceIn(dir, "}\n  ]", "}"+envelopes+"\n  ]"))
+	if schema == "WorkItem/v1" {
+		err = errors.Join(err, estimated(dir))
+	}
+	return err
+}
+
+// added starts the valid manifest's Estimate entry, which is after the five
+// entries the cases name: addArtifacts adds its entries before it.
+const added = ",\n    {\"id\": \"est_"
+
+var workItemID = regexp.MustCompile(`^wi_[0-9a-f]{32}$`)
+
+// estimated makes the valid Estimate name the first entry of each valid Work
+// Item ID in the manifest, and nothing else.
+func estimated(dir string) error {
+	var manifest struct {
+		Artifacts []struct{ ID, SHA256 string }
+	}
+	raw, err := os.ReadFile(dir + "/bundle.json")
+	est, estErr := os.ReadFile(dir + "/artifacts/estimate.json")
+	if err = errors.Join(err, estErr, json.Unmarshal(raw, &manifest)); err != nil {
+		return err
+	}
+	refs, seen := []string{}, map[string]bool{}
+	for _, a := range manifest.Artifacts {
+		if workItemID.MatchString(a.ID) && !seen[a.ID] {
+			seen[a.ID], refs = true, append(refs, fmt.Sprintf(`{"id": "%s", "revision": 1, "sha256": "%s"}`, a.ID, a.SHA256))
+		}
+	}
+	_, rest, found := strings.Cut(string(est), `], "footprint"`)
+	if !found {
+		return errors.New("estimate.json has no footprint after its work_items")
+	}
+	next := []byte(`{"work_items": [` + strings.Join(refs, ", ") + `], "footprint"` + rest)
+	return errors.Join(os.WriteFile(dir+"/artifacts/estimate.json", next, 0o644),
+		replaceIn(dir, fmt.Sprintf("%x", sha256.Sum256(est)), fmt.Sprintf("%x", sha256.Sum256(next))))
 }
 
 func replaceIn(dir, old, new string) error {
@@ -477,10 +519,10 @@ func TestBundleInspectFixtures(t *testing.T) {
 		return fmt.Sprintf(`shared-envelope %s.execution_envelope: ExecutionEnvelope/v1 artifact "%s" is named by %d Work Items`, content, id, count)
 	}
 	noParents := []string{ // the valid manifest's parents, when it carries no artifacts
-		`unresolved-reference $.parents.design.id: no artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
-		`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`}
+		`unresolved-reference $.parents.design.id: no artifact in this bundle has ID "bsl_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`,
+		`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`}
 	for variant, want := range map[string][]string{
-		"valid": {"result: ok manifest_sha256=e5e7b9857ed5ebcb8b0032481d03172ea7fe55c09f5588a617c39ec3b3bfc5dd (nothing staged or started)"},
+		"valid": {"result: ok manifest_sha256=78fa0881cb9602cf828bf829e556fa924904bc924c5989356e23bd6df196bc78 (nothing staged or started)"},
 		"missing-declarations": {
 			`missing-field $.package_kind: required field is absent`,
 			`missing-field $.parents: required field is absent`,
@@ -518,14 +560,16 @@ func TestBundleInspectFixtures(t *testing.T) {
 			`unknown-field $.parents.design.note: field is not part of ExternalPlanningBundle/v1`,
 			`invalid-type $.parents.product: want object`},
 		"unresolved-parents": {
-			`reference-revision-mismatch $.parents.design.revision: reference names 2, artifact $.artifacts[1] has revision 1`,
-			`reference-digest-mismatch $.parents.design.sha256: reference names "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3", artifact $.artifacts[1] declares "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"`,
+			`reference-revision-mismatch $.parents.design.revision: reference names 2, artifact $.artifacts[7] has revision 1`,
+			`reference-digest-mismatch $.parents.design.sha256: reference names "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3", artifact $.artifacts[7] declares "` + designSHA + `"`,
 			`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_00000000000000000000000000000063"`},
 		"tampered-digest": {"digest-mismatch " + wi + `.sha256: declared "` + wiSHA + `", exact bytes hash to 6c4e470a277d195b11ed844588e81390ad58dab0bb6099dec07e31d858ab441e`},
 		"unsupported-version": {
 			"undeclared-job " + wi + `.content.capabilities[0].job: the manifest declares no job "implementer.implementation/v1"`,
 			"unresolved-baseline " + wi + `.content.outcomes[0].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
 			"unsupported-schema " + bsl + `.schema: artifact schema "Baseline/v2" is not supported`,
+			`undeclared-job $.artifacts[3].content.capabilities[0].job: the manifest declares no job "implementer.implementation/v1"`,
+			`unresolved-baseline $.artifacts[3].content.outcomes[0].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
 			`unsupported-job $.jobs[0]: job/version "implementer.implementation/v2" is not supported`},
 		"unsupported-bundle-schema": {`unsupported-schema $.schema: want "ExternalPlanningBundle/v1", got "ExternalPlanningBundle/v2\x1b[2K"`},
 		"unsupported-authority-field": {
@@ -905,7 +949,7 @@ func TestBundleInspectJSON(t *testing.T) {
 		want  string
 	}{
 		{"valid", func(string) error { return nil }, 0,
-			`{"schema":"BundleInspection/v1","result":"ok","effect":"none","manifest_sha256":"e5e7b9857ed5ebcb8b0032481d03172ea7fe55c09f5588a617c39ec3b3bfc5dd","complete":true,"diagnostics":[]}`},
+			`{"schema":"BundleInspection/v1","result":"ok","effect":"none","manifest_sha256":"78fa0881cb9602cf828bf829e556fa924904bc924c5989356e23bd6df196bc78","complete":true,"diagnostics":[]}`},
 		{"invalid", func(dir string) error { return replaceIn(dir, "bnd_", `<\u00e9>`) }, 1,
 			invalid + `true,"diagnostics":[{"path":"$.bundle_id","code":"invalid-id","detail":"want bnd_<32 lowercase hex>, got \"<\\u00e9>` + strings.TrimPrefix(bundleID, "bnd_") + `\""}]}`},
 	} {
@@ -926,7 +970,7 @@ func TestBundleInspectJSON(t *testing.T) {
 // paddedArtifacts writes each file of sizes as the valid Baseline padded with
 // spaces to that many bytes and adds a Baseline/v1 entry for each of names,
 // declaring the digest of that file, or of no bytes for a name not in sizes,
-// after the valid bundle's five entries (3,767 bytes of artifacts).
+// after the valid bundle's eight entries (6,095 bytes of artifacts).
 func paddedArtifacts(dir string, sizes map[string]int, names ...string) error {
 	baseline, err := os.ReadFile(dir + "/artifacts/baseline.json")
 	errs, entries, padded := []error{err}, "", map[string][]byte{}
@@ -946,8 +990,8 @@ func paddedArtifacts(dir string, sizes map[string]int, names ...string) error {
 // bytes, one past MaxArtifactBytes once it is passed, plus under 1,024 bytes of
 // other reads by the process, which vary between runs, so a read limit 1,024
 // bytes too high fails. TestArtifactReadLimit pins each read's limit exactly.
-//   - over-cap: $.artifacts[12], 16 MiB, is reached with 8 MiB - 2,986 B left, and
-//     [13] is not read.
+//   - over-cap: $.artifacts[15], 16 MiB, is reached with 8 MiB - 5,314 B left, and
+//     [16] is not read.
 //   - at-cap: the artifacts total exactly MaxArtifactBytes, which is not passed.
 //   - past-cap: at-cap, then an 8-byte artifact with a wrong digest, which gets
 //     the cap diagnostic, and a missing one, which is not read.
@@ -958,7 +1002,7 @@ func TestArtifactBytesCap(t *testing.T) {
 	// of the artifact name is pinned here: this is the only case that reaches it, since
 	// TestBundleInspectFixtures never passes MaxArtifactBytes.
 	const tampered = "tamper\u00e9d"
-	sizes, fill := map[string]int{"full": 16 << 20, "rest": 16<<20 - 3767}, []string{"rest", "full", "full", "full", "full", "full", "full", "full"}
+	sizes, fill := map[string]int{"full": 16 << 20, "rest": 16<<20 - 6095}, []string{"rest", "full", "full", "full", "full", "full", "full", "full"}
 	for _, c := range []struct {
 		name  string
 		setup func(dir string) error
@@ -967,12 +1011,12 @@ func TestArtifactBytesCap(t *testing.T) {
 	}{
 		{"over-cap", func(dir string) error {
 			return paddedArtifacts(dir, map[string]int{"half": 8 << 20, "baseline": 16 << 20}, "half", "baseline", "baseline", "baseline", "baseline", "baseline", "baseline", "baseline", "missing")
-		}, bundle.MaxArtifactBytes + 1, `unreadable-artifact $.artifacts[12].path: "artifacts/baseline.json"` + over + `digest-mismatch $.artifacts[1].sha256: declared "` + bslSHA + `", exact bytes hash to c5732e3bab1aba70a5e031eb594958ad364efa9d9e8faeddc31abf240ce4dac9
+		}, bundle.MaxArtifactBytes + 1, `unreadable-artifact $.artifacts[15].path: "artifacts/baseline.json"` + over + `digest-mismatch $.artifacts[1].sha256: declared "` + bslSHA + `", exact bytes hash to c5732e3bab1aba70a5e031eb594958ad364efa9d9e8faeddc31abf240ce4dac9
 ` + incomplete + "\nresult: invalid diagnostics-listed=3 (list incomplete; nothing staged or started)\n"},
 		{"at-cap", func(dir string) error { return paddedArtifacts(dir, sizes, fill...) }, bundle.MaxArtifactBytes, "result: ok"},
 		{"past-cap", func(dir string) error {
 			return errors.Join(os.WriteFile(dir+"/artifacts/"+tampered+".json", []byte("tampered"), 0o644), paddedArtifacts(dir, sizes, append(fill, tampered, "missing")...))
-		}, bundle.MaxArtifactBytes + 1, `unreadable-artifact $.artifacts[13].path: "artifacts/tamper\u00e9d.json"` + over + incomplete + "\nresult: invalid diagnostics-listed=2 (list incomplete; nothing staged or started)\n"},
+		}, bundle.MaxArtifactBytes + 1, `unreadable-artifact $.artifacts[16].path: "artifacts/tamper\u00e9d.json"` + over + incomplete + "\nresult: invalid diagnostics-listed=2 (list incomplete; nothing staged or started)\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := bundleCopy(t, "valid")

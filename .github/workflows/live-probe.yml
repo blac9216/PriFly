@@ -1,4 +1,5 @@
-# Gated live probes for Q12 (#221) and Q13 (#229) under P1a (#385). Issue #387 is the specification.
+# Gated live probes for Q12 (#221), Q13 (#229) and Q20 (#458) under P1a (#385). Issue #387 is the specification.
+# Q20 is probe q13 with issue 458: the same runner, on the design that saves commands in groups.
 #
 # Dispositions:
 # - Triggers: workflow_dispatch only, so dispatching needs write access. No push, pull_request or

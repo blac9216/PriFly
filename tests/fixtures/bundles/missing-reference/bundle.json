@@ -13,10 +13,15 @@
     {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce", "refs": [
       {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 3, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"}
     ]},
-    {"id": "xen_dd00d1cf54fb4ef059011c2dc206e701", "revision": 1, "schema": "ExecutionEnvelope/v1", "path": "artifacts/envelope.json", "sha256": "0996c62e438bb8751c29374b6d05f76b5e3acdb0b068992edd5544225057fd39", "refs": []}
+    {"id": "xen_dd00d1cf54fb4ef059011c2dc206e701", "revision": 1, "schema": "ExecutionEnvelope/v1", "path": "artifacts/envelope.json", "sha256": "0996c62e438bb8751c29374b6d05f76b5e3acdb0b068992edd5544225057fd39", "refs": []},
+    {"id": "wi_95dbf730a48380c035df32a112c222ba", "revision": 1, "schema": "WorkItem/v1", "path": "artifacts/enabler.json", "sha256": "3439360cd9157526ed6dccadd5fbc14b9967624a94c7b3a3eb253d062e07f251", "refs": []},
+    {"id": "xen_e2fdb6cef203d6f22cd9815948d7665f", "revision": 1, "schema": "ExecutionEnvelope/v1", "path": "artifacts/envelope.json", "sha256": "0996c62e438bb8751c29374b6d05f76b5e3acdb0b068992edd5544225057fd39", "refs": []},
+    {"id": "est_66666666666666666666666666666666", "revision": 1, "schema": "Estimate/v1", "path": "artifacts/estimate.json", "sha256": "0d978e628290846bc333defcb835cfc62e6ff29fdf3b47b230727095f3c670fa", "refs": []},
+    {"id": "bsl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/product.json", "sha256": "5790e0e5a2cf7953ed146f7813d0f39c42a8f9e7c3ec0609548d094c6cb69c4e", "refs": []},
+    {"id": "bsl_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/design.json", "sha256": "591d0bdacfe6c22d6f359400bdf70af79e810def11e436d916381ea3e082be2a", "refs": []}
   ],
   "scope": {"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"},
   "package_kind": "FEATURE",
-  "parents": {"product": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"}, "design": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"}},
+  "parents": {"product": {"id": "bsl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revision": 1, "sha256": "5790e0e5a2cf7953ed146f7813d0f39c42a8f9e7c3ec0609548d094c6cb69c4e"}, "design": {"id": "bsl_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "revision": 1, "sha256": "591d0bdacfe6c22d6f359400bdf70af79e810def11e436d916381ea3e082be2a"}},
   "profiles": ["implementation-quality/v1", "review-inspection-quality/v1"]
 }
