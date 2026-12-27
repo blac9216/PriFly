@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 // good holds HerdR 0.9.5's replies, without the members the client does not read.
@@ -171,8 +170,9 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 			t.Errorf("%q: %v after %q", argv, err, sent)
 		}
 	}
-	twoRules := Allowed{"/x", []func(string) bool{utf8.ValidString, func(string) bool { return false }}}
-	if twoRules.check([]string{"/x", "a", "b"}) == nil || (Allowed{Path: "x"}).check([]string{"x"}) == nil {
-		t.Error("the second argument's rule is not used, or a relative path is allowed")
+	is := func(want string) func(string) bool { return func(arg string) bool { return arg == want } }
+	two := Allowed{"/x", []func(string) bool{is("a"), is("b")}}
+	if two.check([]string{"/x", "a", "b"}) != nil || two.check([]string{"/x", "b", "b"}) == nil || two.check([]string{"/x", "a", "a"}) == nil || (Allowed{Path: "x"}).check([]string{"x"}) == nil {
+		t.Error("an argument is not checked by its own rule, or a relative path is allowed")
 	}
 }
