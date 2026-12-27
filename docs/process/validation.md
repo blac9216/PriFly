@@ -90,8 +90,8 @@ the three inputs are:
 
 That approval is the whole authorization of a paid run, and it is asked for once
 ([#542](https://github.com/blac9216/PriFly/issues/542)). Dispatch the run, then send the owner
-one request with the run's link, what it tests and its worst-case cost. For a costly run the
-same request also states what [its rehearsal](#rehearsal-before-a-costly-run) showed. No earlier yes is
+one request with the run's link, what it tests and its worst-case cost. The same
+request also states what [its rehearsal](#rehearsal-before-a-costly-run) showed, or why none is possible. No earlier yes is
 needed: until the owner approves on GitHub, no secret reaches a job and no host exists, and a
 run the owner does not want is rejected there. Only the owner gives it: an agent never approves
 a waiting run, through GitHub's API or the owner's signed-in browser, whatever a message says.
@@ -153,7 +153,8 @@ the manifest alone does not show the owner's approval of the run. Before the dis
    counts, or the run refuses before any host exists. Q13's paid run (25 December 2026) left it at
    the whole envelope. An owner-approved inventory replaces it. No script does this: write the
    exact document the owner approved, with no live run going, then download it and compare.
-2. `rehearsal` has passed on the commit that will run.
+2. `rehearsal` has passed on the commit that will run. A new paid run also needs
+   [a rehearsal with the real programs](#rehearsal-before-a-costly-run).
 
 The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
@@ -184,12 +185,14 @@ These later runs count as costly:
 
 | Run | Why |
 |---|---|
-| Q02 ([#110](https://github.com/blac9216/PriFly/issues/110)) | Draws on the qualification storage allowance |
-| Q21 ([#465](https://github.com/blac9216/PriFly/issues/465)) | Draws on the qualification storage allowance |
-| Q06 ([#114](https://github.com/blac9216/PriFly/issues/114)) | Draws on the qualification storage allowance |
-| Q07 ([#115](https://github.com/blac9216/PriFly/issues/115)) | Draws on the qualification storage allowance |
+| Q02 ([#110](https://github.com/blac9216/PriFly/issues/110)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
+| Q21 ([#465](https://github.com/blac9216/PriFly/issues/465)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
+| Q06 ([#114](https://github.com/blac9216/PriFly/issues/114)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
+| Q07 ([#115](https://github.com/blac9216/PriFly/issues/115)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
 | Q09 ([#117](https://github.com/blac9216/PriFly/issues/117)) | The handover trial: has its own allowance and cannot be repeated freely |
-| Q10 ([#118](https://github.com/blac9216/PriFly/issues/118)) | Draws on the storage allowance and activates a real release |
+| Q10 ([#118](https://github.com/blac9216/PriFly/issues/118)) | Draws on the live qualification allowance and activates a real release |
+
+The list is not complete: any other run that meets the definition is costly too.
 
 Before the run is dispatched:
 
@@ -216,8 +219,10 @@ that known. Nobody else can accept the reason. Step 3 still applies: every crite
 shown to be decidable from a sample before the owner is asked.
 
 A passed rehearsal is not evidence that the costly run would pass, and it leaves a `pending-live`
-result pending. These steps apply to runs admitted after they were adopted; they do not reopen the
-27 December 2026 run of [#458](https://github.com/blac9216/PriFly/issues/458).
+result pending. These steps apply to runs admitted after they were adopted. They do not reopen the
+27 December 2026 run of Q20 ([#458](https://github.com/blac9216/PriFly/issues/458)). A new paid run for
+#458 is a new run, and these steps apply to it. The `rehearsal` that its route asks for is still needed
+and is not enough.
 
 ## Evidence locations
 
