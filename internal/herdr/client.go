@@ -38,7 +38,7 @@ const (
 type Error struct {
 	Call           string // the HerdR method it stopped at, or "allowlist"
 	Outcome        Outcome
-	WorkspaceID    string // the new workspace, if HerdR named one
+	WorkspaceID    string // the new workspace, if its reply was usable
 	ShellMayRemain bool   // a workspace, perhaps unnamed, may still hold a shell running as the server's user
 	Err            error
 }
@@ -92,7 +92,7 @@ func (c *Client) call(ctx context.Context, method string, params object, result 
 	case method == "ping":
 		return fail(Refused, fmt.Errorf("not HerdR %s, protocol %d: %.200q", Version, Protocol, line))
 	}
-	return fail(Unknown, fmt.Errorf("unusable reply: %.200q", line))
+	return fail(Unknown, fmt.Errorf("unusable reply of %d bytes", len(line))) // not quoted: it can repeat the arguments
 }
 
 // connect refuses a socket or directory that others can use, by its own mode and owner, and a server that

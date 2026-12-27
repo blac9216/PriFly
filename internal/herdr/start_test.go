@@ -3,7 +3,6 @@
 package herdr
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // good holds HerdR 0.9.5's replies, without the members the client does not read.
@@ -50,7 +50,9 @@ func start(at string, fault func(net.Conn), prepare func(*Client), argv ...strin
 	go func() {
 		all := ""
 		for conn, err := server.Accept(); err == nil; conn, err = server.Accept() {
-			line, _ := bufio.NewReader(conn).ReadString('\n')
+			buf := make([]byte, 4096) // less than a long request, so that one can be cut off
+			n, _ := conn.Read(buf)
+			line := string(buf[:n])
 			all += line
 			if method := strings.Split(line+`""""`, `"`)[3]; fault != nil && method == at {
 				fault(conn)
@@ -115,6 +117,10 @@ func TestBadReplies(t *testing.T) {
 			}
 		}
 	}
+	_, err, _ := start("layout.apply", say(""), func(*Client) {}, "/bin/x", strings.Repeat("a", replyLimit))
+	if err == nil || err.Call != "layout.apply" || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") {
+		t.Errorf("dropped during the request: %v", err)
+	}
 	for _, f := range faults {
 		t.Run(f.at+" "+f.name, func(t *testing.T) {
 			t.Parallel()
@@ -123,8 +129,8 @@ func TestBadReplies(t *testing.T) {
 			if err == nil || err.Call != f.at || err.Outcome != f.want || started.PaneID != "" || strings.Count(sent, "\n") != calls {
 				t.Fatalf("got %v, %v after\n%s", started, err, sent)
 			}
-			if err.ShellMayRemain != (calls == 3 || calls == 2 && f.want == Unknown) || (err.WorkspaceID == "w2") != (calls == 3) {
-				t.Errorf("what is left behind: %v", err)
+			if err.ShellMayRemain != (calls == 3 || calls == 2 && f.want == Unknown) || (err.WorkspaceID == "w2") != (calls == 3) || strings.Contains(err.Error(), "<b>") {
+				t.Errorf("what is left behind, or an argument in the error: %v", err)
 			}
 		})
 	}
@@ -165,7 +171,8 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 			t.Errorf("%q: %v after %q", argv, err, sent)
 		}
 	}
-	if (Allowed{Path: "x"}).check([]string{"x"}) == nil {
-		t.Error("a relative path is allowed")
+	twoRules := Allowed{"/x", []func(string) bool{utf8.ValidString, func(string) bool { return false }}}
+	if twoRules.check([]string{"/x", "a", "b"}) == nil || (Allowed{Path: "x"}).check([]string{"x"}) == nil {
+		t.Error("the second argument's rule is not used, or a relative path is allowed")
 	}
 }
