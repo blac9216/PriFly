@@ -67,6 +67,16 @@ func TestOnlyTheSecretItselfProves(t *testing.T) {
 	if bytes.Equal(s.Bytes(), other.Bytes()) || bytes.Equal(s.Bytes(), make([]byte, 32)) {
 		t.Fatal("the secret is not random")
 	}
+	var used [32]byte // a byte that is random is 0 in all of 16 secrets once in 2^128
+	for range 16 {
+		next, _ := Bind(who, expiry)
+		for i, v := range next.Bytes() {
+			used[i] |= v
+		}
+	}
+	if bytes.IndexByte(used[:], 0) >= 0 {
+		t.Errorf("some bytes are never set: %x", used)
+	}
 	wrong := map[string][]byte{
 		"another attempt's": other.Bytes(), "nil": nil, "empty": {}, "shorter": s.Bytes()[:31],
 		"longer": append(slices.Clone(s.Bytes()), 0), "its digest": b.SecretDigest[:],
