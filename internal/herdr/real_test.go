@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 
 func TestRealStart(t *testing.T) {
 	ask := func(method string, params object, result any) {
-		if e := real.call(t.Context(), method, params, result, func() bool { return true }); e != nil {
+		if _, e := real.call(t.Context(), method, params, result, func() bool { return true }); e != nil {
 			t.Fatal(e)
 		}
 	}

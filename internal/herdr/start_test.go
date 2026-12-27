@@ -4,11 +4,13 @@ package herdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,7 +41,19 @@ func must[T any](v T, err error) T {
 
 // start runs Start against a fake server, which answers as good does except that fault answers method at.
 // prepare may change the client or its socket first. The last result is what the server received.
-func start(at string, fault func(net.Conn), prepare func(*Client), argv ...string) (Started, *Error, string) {
+func start(at string, fault func(net.Conn), prepare func(*Client), argv ...string) (started Started, e *Error, sent string) {
+	sent = serve(at, fault, func(c *Client) {
+		prepare(c)
+		allowed := Allowed{"/bin/x", []func(string) bool{func(arg string) bool { return arg[0] != '-' }}}
+		var err error
+		started, err = c.Start(context.Background(), allowed, argv, "one")
+		e, _ = err.(*Error)
+	})
+	return started, e, sent
+}
+
+// serve runs use with a client of the fake server, and returns what the server received.
+func serve(at string, fault func(net.Conn), use func(*Client)) string {
 	dir := must(os.MkdirTemp("", "h")) // t.TempDir can pass the 107 bytes a socket's path may have
 	defer os.RemoveAll(dir)
 	socket := filepath.Join(dir, "s")
@@ -64,17 +78,15 @@ func start(at string, fault func(net.Conn), prepare func(*Client), argv ...strin
 	}()
 	c := New(socket, uint32(os.Getuid()))
 	c.limit = 2 * time.Second
-	prepare(c)
-	allowed := Allowed{"/bin/x", []func(string) bool{func(arg string) bool { return arg[0] != '-' }}}
-	started, err := c.Start(context.Background(), allowed, argv, "one")
+	use(c)
 	server.Close()
-	e, _ := err.(*Error)
-	return started, e, <-received
+	return <-received
 }
 
 func TestStartSendsTheseBytes(t *testing.T) {
 	started, err, sent := start("", nil, func(*Client) {}, "/bin/x", "a <b>")
-	if err != nil || fmt.Sprintf("%q", started) != `{"w2" "w2:p2" ["/bin/x" "a <b>"]}` || sent != strings.Join(requests, "\n")+"\n" {
+	self, _, _ := inspect(os.Getpid())
+	if err != nil || !reflect.DeepEqual(started, Started{"w2", "w2:p2", []string{"/bin/x", "a <b>"}, self}) || self.PID == 0 || sent != strings.Join(requests, "\n")+"\n" {
 		t.Errorf("got %v, %v after\n%s", started, err, sent)
 	}
 }
@@ -159,6 +171,9 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 		{"is not a private directory", func(c *Client) { c.dirOwner++ }},
 		{"/s is not a private socket", func(c *Client) { c.socketOwner++ }},
 		{"is not run by user", func(c *Client) { c.serverUser++ }},
+		{"cannot be identified: gone", func(c *Client) {
+			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, errors.New("gone") }
+		}},
 	} {
 		_, err, sent := start("", nil, refused.prepare, "/bin/x", "a <b>")
 		if err == nil || err.Outcome != Refused || err.Call != "ping" || !strings.Contains(err.Error(), refused.why) || sent != "" {
