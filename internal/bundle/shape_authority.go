@@ -16,6 +16,7 @@ var reviewPackage = []field{
 	req("annotations", list(0, object(req("annotation", text), req("location", text), req("disposition", text)))),
 	req("unresolved_questions", list(0, text)),
 	req("proposed_release", phases),
+	opt("change_size_limit", object(req("net_lines", positive), req("files", positive))),
 }
 
 var phaseRelease = []field{
