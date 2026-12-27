@@ -28,10 +28,9 @@
 // daemon's log, DIR/serve.log, holds the database settings read back, one line for each of those requests with the
 // store's answer (gateway.record), and each step's use when it ended. The
 // extra verbs "build" (probe.sh), "serve DIR" (the run daemon) and "stop" (end every run daemon under
-// Q13_PROBE_STATE) are outside the runner contract. So are the group path's verbs (group.go), which save 1 to 16
-// commands together, until the runner calls them: after each command's artifact, "group RUN FIRST N[,N...]", "sync
-// RUN SEQ", "verify RUN SEQ TXID" and "publish RUN SEQ TXID", where SEQ is the group's last sequence, and
-// "audit RUN SEQ TXID SHA256", which restores a published position beside them.
+// Q13_PROBE_STATE) are outside the runner contract. The lane's verbs (group.go) save 1 to 16 commands together: after
+// each command's artifact, "group RUN FIRST N[,N...]", "sync RUN SEQ", "verify RUN SEQ TXID" and "publish RUN SEQ
+// TXID", where SEQ is the group's last sequence. "audit RUN SEQ TXID SHA256" restores a published position beside them.
 package main
 
 import (
@@ -80,7 +79,7 @@ const (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: probe declare|plan|fixture|artifact|commit|sync|restore|cas|group|verify|publish|audit ARGS... BYTES WRITES REQUESTS"))
+		fail(errors.New("usage: probe declare|plan|fixture|artifact|group|sync|verify|publish|audit ARGS... BYTES WRITES REQUESTS"))
 	}
 	verb, args := os.Args[1], os.Args[2:]
 	var out map[string]any
@@ -90,7 +89,7 @@ func main() {
 		out, err = declare(args)
 	case "plan":
 		out, err = plan(args)
-	case "fixture", "artifact", "commit", "sync", "restore", "cas", "group", "verify", "publish", "audit":
+	case "fixture", "artifact", "group", "sync", "verify", "publish", "audit":
 		out, err = metered(verb, args)
 	case "build":
 		return
@@ -304,7 +303,7 @@ func (s *stepConn) close() (b, w, r int64, err error) {
 
 // metered runs one remote step within the allowance on its last three arguments.
 func metered(verb string, args []string) (map[string]any, error) {
-	want := map[string]int{"fixture": 5, "artifact": 4, "commit": 3, "sync": 2, "restore": 3, "cas": 3, "group": 3, "verify": 3, "publish": 3, "audit": 4}[verb]
+	want := map[string]int{"fixture": 5, "artifact": 4, "group": 3, "sync": 2, "verify": 3, "publish": 3, "audit": 4}[verb]
 	if len(args) != want+3 {
 		return nil, fmt.Errorf("want %d arguments and the allowance BYTES WRITES REQUESTS", want)
 	}
@@ -338,8 +337,8 @@ func metered(verb string, args []string) (map[string]any, error) {
 	}
 	st.step = step.name
 	out, err := map[string]func(*runState, []string) (map[string]any, error){
-		"fixture": fixtureRemote, "artifact": artifact, "commit": commit, "sync": syncStep, "restore": restore, "cas": cas,
-		"group": group, "verify": verify, "publish": publish, "audit": auditStep,
+		"fixture": fixtureRemote, "artifact": artifact, "group": group, "sync": syncStep,
+		"verify": verify, "publish": publish, "audit": auditStep,
 	}[verb](st, args[1:])
 	b, w, r, cerr := step.close()
 	if err == nil {

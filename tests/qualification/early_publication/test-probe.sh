@@ -187,16 +187,22 @@ EOF
   # its own and a lane step's is at least its own.
   ok "an artifact inside its allowance succeeds and reports exactly its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes == 1048576 and .writes == 1 and .requests == 2'"
   no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
-  no "a commit out of sequence is refused" "$P" commit 7 2 1 $A
-  no "a commit for a command with no uploaded artifact is refused" "$P" commit 7 1 2 $A
+  no "a group out of sequence is refused" "$P" group 7 2 1 $A
+  no "a command with no uploaded artifact does not commit" "$P" group 7 1 2 $A
   ok "command 2's artifact is uploaded before command 1 commits" sh -c "'$P' artifact 7 2 finding-review 65536 $A >'$work/a2'"
-  ok "commit 1 then sync" sh -c "'$P' commit 7 1 1 $A >/dev/null && '$P' sync 7 1 $A >'$work/s7'"
+  ok "command 1 commits and syncs" sh -c "'$P' group 7 1 1 $A >/dev/null && '$P' sync 7 1 $A >'$work/s7'"
   tx=$(jq -r .txid "$work/s7")
-  no "a CAS skipping a sequence is refused" "$P" cas 7 2 "$tx" $A
-  no "a restore of a TXID that is not 16 hex digits is refused" "$P" restore 7 1 "${tx:1}" $A
-  ok "a restore of the synced TXID reads sequence 1 and its payload" sh -c "'$P' restore 7 1 $tx $A | jq -e '.restoredSeq == 1 and .integrity == \"ok\" and .restoreTxid == \"$tx\" and .restoredPayloadSha256 == \"$(jq -r .payloadSha256 "$work/a1")\"'"
-  ok "then command 2 commits with its own artifact, not command 1's" sh -c "'$P' commit 7 2 2 $A >/dev/null && '$P' sync 7 2 $A >'$work/s7' &&
-    '$P' restore 7 2 \$(jq -r .txid '$work/s7') $A | jq -se '.[0].restoredPayloadSha256 == .[1].payloadSha256 and .[0].restoredSeq == 2' - '$work/a2'"
+  no "a publication that skips a sequence is refused" "$P" publish 7 2 "$tx" $A
+  no "a verification at a TXID that is not 16 hex digits is refused" "$P" verify 7 1 "${tx:1}" $A
+  ok "a verification at the synced TXID reads sequence 1 and its payload, and is published" sh -c "'$P' verify 7 1 $tx $A | jq -e '.restoredSeq == 1 and .integrity == \"ok\" and .restoreTxid == \"$tx\" and .payloads == [\"$(jq -r .payloadSha256 "$work/a1")\"]' && '$P' publish 7 1 $tx $A"
+  ok "then command 2 commits with its own artifact, not command 1's" sh -c "'$P' group 7 2 2 $A >/dev/null && '$P' sync 7 2 $A >'$work/s7' &&
+    '$P' verify 7 2 \$(jq -r .txid '$work/s7') $A | jq -se '.[0].payloads == [.[1].payloadSha256] and .[0].restoredSeq == 2' - '$work/a2'"
+  # The one-command path's verbs are gone. Each would have opened a step, which the run daemon logs when it ends.
+  steps=$(grep -c ' step [a-z]*-[0-9]* ' "$work/run7/serve.log")
+  for v in "commit 7 3 0" "restore 7 1 $tx" "cas 7 3 $tx"; do
+    ok "${v%% *} is refused as an unknown verb" test "$("$P" $v $A 2>&1)" = "probe: ${v%% *}: unknown verb \"${v%% *}\""
+  done
+  ok "and opens no step, so it can send nothing" test "$steps" -gt 0 -a "$(grep -c ' step [a-z]*-[0-9]* ' "$work/run7/serve.log")" -eq "$steps"
   no "a plan for a payload over 128 MiB is refused" "$P" plan 7 attempt-result 134217729 0 0 0
   no "a plan for an unknown kind is refused" "$P" plan 7 bogus 1 0 0 0
   no "a fixture whose bucket reference is not the operator's is refused" "$P" fixture 8 bucket:other q13-refusals/run8/ 9216 "$work/run8" $A
@@ -298,8 +304,8 @@ fi
 
 if group fixture; then
   # The probe package's tests, the fixture tests included, without the race detector: P13 counts and states, the
-  # golden identity and size, the schema digest, the migration ledger row, every record against its schema, commit,
-  # restore and the commit-beside-another-writer case.
+  # golden identity and size, the schema digest, the migration ledger row, every record against its schema, commit
+  # and the commit-beside-another-writer case.
   set +e; (cd "$EARLY/probe" && go test -count=1 -v -skip 'TestImage.*Litestream' .) >"$work/gotest" 2>&1; rc=$?; set -e
   ok "the probe package's tests pass" test "$rc" -eq 0
   ok "and the fixture tests ran in them" grep -qx -- '--- PASS: TestFixtureIsTheP13WorkloadAndReproducible ([0-9.]*s)' "$work/gotest"

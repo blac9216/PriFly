@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -217,5 +219,172 @@ func TestAGroupsPlannedBoundHoldsASnapshotAndACompaction(t *testing.T) {
 			t.Errorf("at 65 MiB: status %d, then %d, charged %d bytes", a, b, before.usedB)
 		}
 		srv.Close()
+	}
+}
+
+// A connection holds one step. A second open on it is refused, whatever its kind, and the first step still ends with
+// the connection.
+func TestAConnectionOpensOneStepAtATime(t *testing.T) {
+	g, _, srv := testGateway(t)
+	defer srv.Close()
+	dir := t.TempDir()
+	serveControl(t, g, dir, t.Logf)
+	for _, second := range []string{lane, upload, audit} {
+		first := mustOpen(t, dir, upload, 1, 1, 1)
+		if line, err := first.say("open " + second + " 1 1 1"); err != nil || line != "err protocol" {
+			t.Errorf("a second open, of kind %s: %q %v, want it refused", second, line, err)
+		}
+		first.c.Close()
+		if !within(func() bool { g.meter.mu.Lock(); defer g.meter.mu.Unlock(); return len(g.meter.steps) == 0 }) {
+			t.Errorf("a step stayed open after its connection ended, with a refused open of kind %s", second)
+		}
+	}
+}
+
+// A step that ends while its write holds a slot gives the slot back: at once if its probe was killed, and otherwise,
+// as for Litestream, when the store has answered. The next write then goes ahead.
+func TestAWriteOfAnEndedStepGivesBackItsSlot(t *testing.T) {
+	for _, killed := range []bool{true, false} {
+		u, dir := newSlowUpstream(t), t.TempDir()
+		g := u.gateway(t, t.Logf)
+		serveControl(t, g, dir, t.Logf)
+		g.writes <- struct{}{} // the other slot
+		put := func(ctx context.Context, name string) chan int {
+			done := make(chan int, 1)
+			go func() {
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, inStep(name, httptest.NewRequest("PUT", "/b/p/a", strings.NewReader("hello"))).WithContext(ctx))
+				done <- w.Code
+			}()
+			return done
+		}
+		arrived := func(n int) {
+			t.Helper()
+			if !within(func() bool { puts, _ := u.count(); return puts == n }) {
+				t.Fatalf("killed %v: write %d did not reach the store", killed, n)
+			}
+		}
+		ctx, kill := context.WithCancel(context.Background())
+		defer kill()
+		s := mustOpen(t, dir, upload, 9, 9, 9)
+		first := put(ctx, s.name)
+		arrived(1)
+		next := put(context.Background(), laneName)
+		time.Sleep(200 * time.Millisecond) // it is waiting for the slot
+		if puts, _ := u.count(); puts != 1 {
+			t.Fatalf("killed %v: a write passed two that hold both slots", killed)
+		}
+		if s.c.Close(); killed {
+			kill()
+		}
+		if !within(func() bool { return g.meter.find(s.name) == nil }) {
+			t.Fatal("the step did not end")
+		}
+		if !killed {
+			u.release <- struct{}{}
+		}
+		recv(t, first)
+		arrived(2)
+		u.unblock()
+		if code := recv(t, next); code != 200 || len(g.writes) != 1 {
+			t.Errorf("killed %v: the next write got status %d, %d slots held", killed, code, len(g.writes))
+		}
+	}
+}
+
+// All the steps that may be open at once: each opens, and each one's request is sent.
+func TestSixteenUploadsRunBesideTheLaneAndAnAudit(t *testing.T) {
+	g, s, srv := testGateway(t)
+	defer srv.Close()
+	dir := t.TempDir()
+	serveControl(t, g, dir, t.Logf)
+	steps := []*stepConn{mustOpen(t, dir, lane, 1, 1, 1), mustOpen(t, dir, audit, 0, 0, 1)}
+	for range maxGroup {
+		steps = append(steps, mustOpen(t, dir, upload, 1, 1, 1))
+	}
+	var wg sync.WaitGroup
+	for i, c := range steps {
+		wg.Go(func() {
+			method, body := "PUT", "x"
+			if i == 1 {
+				method, body = "GET", ""
+			}
+			if code := send(g, c.name, method, body); code != 200 {
+				t.Errorf("step %s: status %d", c.name, code)
+			}
+		})
+	}
+	wg.Wait()
+	for _, c := range steps {
+		if _, _, r, err := c.close(); err != nil || r != 1 {
+			t.Errorf("step %s: %d requests, %v", c.name, r, err)
+		}
+	}
+	if len(s.reqs) != 18 {
+		t.Errorf("the store received %d requests, want 18", len(s.reqs))
+	}
+}
+
+// Litestream replicates whenever it likes, so a write of its own can arrive during each of the lane's steps. It is
+// accepted and charged to that step.
+func TestLitestreamMayWriteDuringEachLaneStep(t *testing.T) {
+	c := newChain(t)
+	defer func() { beforeBegin = func() {} }()
+	published, _ := groupSetup(t)
+	for _, x := range []struct {
+		verb, args string
+		st         *runState
+		writes     int64
+	}{
+		{"group", "1 0", miniRun(t), 1},
+		{"verify", fmt.Sprint(c.seq[doubtTo-1], " ", waitingTXID), c.waiting(t, c.stored(), nil, doubtAt, doubtTo), 1},
+		{"publish", "6 00000000000000aa", published, 2},
+	} {
+		port, _ := os.ReadFile(filepath.Join(x.st.Dir, "port"))
+		inner := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "127.0.0.1:" + string(port)})
+		var once sync.Once
+		code := 0
+		replicate := func() {
+			port, _ := os.ReadFile(filepath.Join(x.st.Dir, "port")) // the gateway's
+			r, _ := http.NewRequest("PUT", "http://127.0.0.1:"+string(port)+"/b/p/litestream", strings.NewReader("x"))
+			if resp, err := http.DefaultClient.Do(inStep(laneName, r)); err == nil {
+				code = resp.StatusCode
+				resp.Body.Close()
+			}
+		}
+		store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/b/p/litestream" {
+				return
+			}
+			once.Do(replicate) // during the step's first request
+			inner.ServeHTTP(w, r)
+		}))
+		defer store.Close()
+		if beforeBegin = func() {}; x.verb == "group" { // which sends no request of its own
+			beforeBegin = func() { once.Do(replicate) }
+		}
+		u, _ := url.Parse(store.URL)
+		serveRun(t, x.st, u)
+		if out, err := metered(x.verb, strings.Fields("1 "+x.args+" 99999 9 99")); err != nil || code != 200 || out["writes"] != x.writes {
+			t.Errorf("%s: %v %v; Litestream's write got status %d, want 200 and %d writes charged", x.verb, out, err, code, x.writes)
+		}
+	}
+}
+
+// The kind of step each verb opens, seen from outside: with a lane step or an audit open, the daemon refuses another.
+func TestEachVerbOpensItsKindOfStep(t *testing.T) {
+	st := miniRun(t)
+	u, _ := url.Parse("http://127.0.0.1:1")
+	serveRun(t, st, u)
+	for _, open := range []string{lane, upload, audit} {
+		held := mustOpen(t, st.Dir, open, 0, 0, 0)
+		for verb, c := range map[string][2]string{"artifact": {upload, "9 attempt-result 1"}, "group": {lane, "9 9"}, "sync": {lane, "9"},
+			"verify": {lane, "9 0000000000000007"}, "publish": {lane, "9 0000000000000007"}, "audit": {audit, "9 0000000000000007 x"}} {
+			_, err := metered(verb, strings.Fields("1 "+c[1]+" 0 0 0"))
+			if busy := err != nil && strings.Contains(err.Error(), "a step of kind "+open+" is already open"); err == nil || busy != (c[0] == open && open != upload) {
+				t.Errorf("%s with a step of kind %s open: %v", verb, open, err)
+			}
+		}
+		_, _, _, _ = held.close()
 	}
 }
