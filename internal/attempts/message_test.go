@@ -1,7 +1,10 @@
 package attempts
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +50,10 @@ func (a *attempt) send(raw, want string) Decision {
 		a.Errorf("%.300s\n got %+v\nwant %s", raw, d, want)
 	}
 	if m := d.Message; m != nil {
+		var sent Message
+		if json.Unmarshal([]byte(raw), &sent); !reflect.DeepEqual(*m, sent) || d.Digest != sha256.Sum256([]byte(raw)) {
+			a.Errorf("%.300s\nwas accepted as %+v", raw, d)
+		}
 		a.s.Progress = max(a.s.Progress, m.Number)
 		a.s.Earlier = append(a.s.Earlier, Answer{m.CommandID, m.Kind, d.Digest, d.Receipt})
 	}
@@ -55,22 +62,19 @@ func (a *attempt) send(raw, want string) Decision {
 
 func TestEachKind(t *testing.T) {
 	for _, k := range kinds {
-		a, want := start(t), "released"
-		if k == Result {
-			want = "unresolved"
-		}
+		a, want := start(t), map[bool]string{true: "unresolved", false: "released"}[k == Result]
 		d := a.send(message(k, "01"), want)
-		if m := d.Message; m == nil || m.Kind != k || m.Identity != who || string(m.Body) != body || d.Ends != (k == Result) {
+		if m := d.Message; m == nil || m.Kind != k || m.Identity != who || string(m.Body) != body || (m.Status == "completed") != (k == Result) || d.Ends != (k == Result) {
 			t.Fatalf("%s: got %+v", k, d)
 		}
 		if again := a.send(message(k, "01"), want); again.Message != nil || again.Ends {
 			t.Errorf("%s: a resend was accepted as new", k)
 		}
-		after := "released"
-		if k == Result {
-			after = "already_ended"
+		a.send(message(k, "01")+" ", "command_conflict")
+		a.send(message(kinds[(slices.Index(kinds, k)+1)%len(kinds)], "01"), "command_conflict") // another kind
+		if k != Result {
+			a.send(message(Blocker, "02"), "released") // nothing but a result ends the attempt
 		}
-		a.send(message(Blocker, "02"), after)
 		a.b.Allowed = []Kind{"other"}
 		a.send(message(k, "03"), "not_allowed")
 	}
@@ -138,19 +142,27 @@ func TestMalformed(t *testing.T) {
 func TestResendsAndSecondResults(t *testing.T) {
 	a, first := start(t), message(Result, "01")
 	a.send(first, "unresolved")
-	changed := strings.Replace(first, `"n": 1.50`, `"n": 1.5`, 1)
+	incomplete := strings.Replace(first, `"completed"`, `"incomplete"`, 1)
+	others := []string{incomplete, strings.Replace(first, `"n": 1.50`, `"n": 1.5`, 1), strings.Replace(first, ":", ": ", 1)}
+	every := func(want string) { // each kind, as a new message
+		for _, k := range kinds {
+			a.send(message(k, "02"), want)
+		}
+	}
 	for _, answer := range []string{"unresolved", "released"} {
 		a.s.Earlier[0].Receipt.Outcome = Outcome(answer)
 		a.s.Now, a.s.Running = expiry.Add(-1), true
 		a.send(first, answer)
-		a.send(changed, "command_conflict")
-		a.send(message(Result, "02"), "already_ended")
+		for _, other := range others {
+			a.send(other, "command_conflict")
+		}
+		every("already_ended")
 		a.s.Now = expiry
 		a.send(first, answer)
-		a.send(message(Result, "02"), "expired")
+		every("expired")
 		a.s.Now, a.s.Running = expiry.Add(-1), false
 		a.send(first, answer)
-		a.send(message(Result, "02"), "not_running")
+		every("not_running")
 	}
 	for _, current := range []int64{who.Generation + 1, who.Generation - 1} {
 		a.s.Generation = current
@@ -159,12 +171,12 @@ func TestResendsAndSecondResults(t *testing.T) {
 
 	a = start(t) // an earlier result that was itself rejected ends nothing
 	a.s.Earlier = []Answer{{"cmd_" + hexes("02"), Result, [32]byte{}, Receipt{Rejected, Expired}}}
-	a.send(first, "unresolved")
+	a.send(incomplete, "unresolved")
 	a.send(message(Result, "03"), "already_ended")
 	a.s.Earlier = append(a.s.Earlier, Answer{"cmd_" + hexes("04"), Progress, [32]byte{}, Receipt{Outcome: Released}})
 	a.send(message(Result, "03"), "already_ended") // whatever was accepted after the result
 	a.s.Earlier[1].Receipt = Receipt{Rejected, Expired}
-	a.send(first, "expired") // a remembered rejection is the answer too
+	a.send(incomplete, "expired") // a remembered rejection is the answer too
 }
 
 func TestProgressMustIncrease(t *testing.T) {
@@ -172,8 +184,5 @@ func TestProgressMustIncrease(t *testing.T) {
 	for i, want := range []string{"released", "released", "old_progress", "old_progress"} {
 		raw := message(Progress, string("1234"[i])+"0")
 		a.send(strings.Replace(raw, `"number":1`, `"number":`+string("1323"[i]), 1), want)
-	}
-	if a.s.Progress != 3 {
-		t.Errorf("kept number %d, want 3", a.s.Progress)
 	}
 }
