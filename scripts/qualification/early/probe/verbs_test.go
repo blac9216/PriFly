@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -29,7 +30,7 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 		ok    bool
 	}{
 		{"fixture", 0, true}, {"renewal", 0, true}, {"group", 0, true}, {"attempt-result", 1 << 20, true}, {"target-reconciliation", maxObject, true},
-		{"fixture", 1, false}, {"renewal", 5, false}, {"attempt-result", 0, false}, {"attempt-result", maxObject + 1, false}, {"other", 5, false},
+		{"fixture", 1, false}, {"renewal", 5, false}, {"audit", 5, false}, {"attempt-result", 0, false}, {"attempt-result", maxObject + 1, false}, {"other", 5, false},
 	} {
 		out, err := plan([]string{"1", c.what, fmt.Sprint(c.bytes), "0", "0", "0"})
 		if (err == nil) != c.ok {
@@ -41,8 +42,8 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 		}
 		b, w, r := out["planBytes"].(int64), out["planWrites"].(int), out["planRequests"].(int)
 		want := c.bytes + 65<<20
-		if c.what == "fixture" {
-			want = 129 << 20
+		if w, ok := map[string]int64{"fixture": 129, "group": 132, "renewal": 132}[c.what]; ok {
+			want = w << 20
 		}
 		if b != want || b > 256<<20 || w < 1 || w > 1024 || r < 1 || r > 8192 {
 			t.Errorf("plan %s: bound %d %d %d, want %d bytes within the 256 MiB/1,024/8,192 ticket", c.what, b, w, r, want)
@@ -54,11 +55,14 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 	// The fixture's own first file, a compaction of it inside the step, and the record after both: all fit, at the ceiling.
 	out, _ := plan([]string{"1", "fixture", "0", "0", "0", "0"})
 	m := &meter{}
-	_ = m.begin(out["planBytes"].(int64), int64(out["planWrites"].(int)), int64(out["planRequests"].(int)))
+	s, _ := m.begin(lane, out["planBytes"].(int64), int64(out["planWrites"].(int)), int64(out["planRequests"].(int)))
 	for _, body := range []int64{dbMaxBytes, dbMaxBytes, 1 << 20} {
-		if err := m.admit(true, body); err != nil {
+		if err := m.admit(s, true, body); err != nil {
 			t.Errorf("a fixture with a compaction inside it: %d bytes: %v", body, err)
 		}
+	}
+	if out, err := plan([]string{"1", "audit", "0", "0", "0", "0"}); err != nil || out["planBytes"] != int64(0) || out["planWrites"] != 0 || out["planRequests"] != planRequests {
+		t.Errorf("plan audit %v %v, want requests and no upload", out, err)
 	}
 	if out, err := declare(nil); err != nil || out["bytes"] != int64(0) || out["writes"] != int64(0) || out["requests"] != int64(0) {
 		t.Errorf("declare %v %v, want no use", out, err)
@@ -471,40 +475,55 @@ func TestSyncWaitsForTheRemoteAtTheCommittedSequence(t *testing.T) {
 }
 
 // fakeRestore makes the run's Litestream a stand-in whose "restore" copies the database in from to -o and prints the
-// TXID it was asked for.
+// TXID it was asked for, if it is given the step's name.
 func fakeRestore(t *testing.T, st *runState, from string) {
 	t.Helper()
 	db, _ := openDB(filepath.Join(from, "q13.db"))
 	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	db.Close()
-	st.Litestream = filepath.Join(st.Dir, "litestream")
-	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(from, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
+	st.Litestream, st.step = filepath.Join(st.Dir, "litestream"), "lane-7"
+	script := "#!/bin/sh\n[ \"$PROBE_STEP\" = lane-7 ] || exit 1\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(from, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
 	if err := os.WriteFile(st.Litestream, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
-	setup := func(txid, replicated uint64) (*runState, *objStore) {
-		st, o := objSetup(t)
-		miniDB(t, st.Dir)
-		// The writer's file moves on after the copy that the restore makes, so their digests differ.
-		copied := filepath.Join(st.Dir, "copied")
-		_ = os.Mkdir(copied, 0o700)
-		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
-		_, err := db.Exec("VACUUM INTO ?", filepath.Join(copied, "q13.db"))
-		if _, err2 := db.Exec("PRAGMA user_version = 1"); err != nil || err2 != nil {
-			t.Fatal(err, err2)
-		}
-		db.Close()
-		fakeRestore(t, st, copied)
-		_, seq, _, _ := localState(filepath.Join(st.Dir, "q13.db"))
-		st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq, st.Generator = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", seq, "g"
-		_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
-		fakeLitestream(t, st.Dir, txid, replicated)
-		return st, o
+// lineageSetup is a run whose source copy is finished, and whose writer's file then takes damage before the stand-in
+// for Litestream replicates it as the lineage's first file.
+func lineageSetup(t *testing.T, txid, replicated uint64, damage string) (*runState, *objStore) {
+	t.Helper()
+	st, o := objSetup(t)
+	miniDB(t, st.Dir)
+	// The writer's file moves on after the copy that the restore makes, so their digests differ.
+	copied := filepath.Join(st.Dir, "copied")
+	_ = os.Mkdir(copied, 0o700)
+	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+	db.SetMaxOpenConns(1)
+	_, err := db.Exec("VACUUM INTO ?", st.sourcePath())
+	_, err2 := db.Exec("PRAGMA foreign_keys = OFF;" + damage)
+	_, err3 := db.Exec("VACUUM INTO ?", filepath.Join(copied, "q13.db"))
+	_, err4 := db.Exec("PRAGMA user_version = 1")
+	if err := errors.Join(err, err2, err3, err4, db.Close()); err != nil {
+		t.Fatal(damage, err)
 	}
-	st, o := setup(1, 1)
+	st.SourceSHA256, _ = fileSHA256(st.sourcePath())
+	fakeRestore(t, st, copied)
+	serveCopied(t, st, o)
+	_, seq, _, _ := localState(filepath.Join(st.Dir, "q13.db"))
+	st.Lineage, st.Factory, st.BucketRef, st.FixtureSeq, st.Generator = testLineage, "fac_"+strings.Repeat("1", 32), "bucket:example", seq, "g"
+	_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
+	fakeLitestream(t, st.Dir, txid, replicated)
+	return st, o
+}
+
+// serveCopied stores the lineage's first file, which holds every page of the database that the restore copies.
+func serveCopied(t *testing.T, st *runState, o *objStore) {
+	b, _ := os.ReadFile(filepath.Join(st.Dir, "copied", "q13.db"))
+	o.objects["/b/p/"+level0Key(1)] = encode(t, 1, 1, nil, b)
+}
+
+func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
+	st, o := lineageSetup(t, 1, 1, "")
 	out, err := fixtureRemote(st, nil)
 	if err != nil || out["lineage"] != testLineage || out["litestream"] != litestreamVersion || out["seed"] != int64(9216) || out["generator"] != "g" {
 		t.Fatalf("fixture %v %v", out, err)
@@ -541,10 +560,11 @@ func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
 			if _, err := commit(&other, []string{"1", "0"}); err != nil {
 				t.Fatal(err)
 			}
+			serveCopied(t, st, o)
 		}, "ends at sequence 1, not 0"},
 		"a restore of another lineage": {1, 1, func(st *runState) { st.Lineage = strings.Repeat("f", 32) }, "replica lineage"},
 	} {
-		st, o = setup(c.txid, c.replicated)
+		st, o = lineageSetup(t, c.txid, c.replicated, "")
 		c.change(st)
 		if _, err := fixtureRemote(st, nil); err == nil || !strings.Contains(err.Error(), c.reason) || len(o.puts) != 0 {
 			t.Errorf("a fixture with %s: %v, %d PUTs", name, err, len(o.puts))
@@ -564,7 +584,7 @@ func TestFixtureRefusesABucketReferenceNotTheOperators(t *testing.T) {
 func TestLitestreamConfig(t *testing.T) {
 	c := litestreamConfig("/d", 4242, "bkt", "p/run1/")
 	for _, want := range []string{"retention:\n  enabled: false", "endpoint: http://127.0.0.1:4242", "bucket: bkt", "path: p/run1\n",
-		"part-size: 256MiB", "sign-payload: true", "concurrency: 2", "path: /d/q13.db", "path: /d/l.sock", "access-key-id: probe-gateway"} {
+		"part-size: 256MiB", "sign-payload: true", "concurrency: 2", "path: /d/q13.db", "path: /d/l.sock", "access-key-id: ${PROBE_STEP:-probe-gateway}"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("config lacks %q:\n%s", want, c)
 		}
@@ -588,7 +608,7 @@ func TestGeneratorRefusesADatabaseThatIsNotNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if _, _, err := generate(path, 9216, testLineage); err == nil || !strings.Contains(err.Error(), "must be new") {
+	if _, _, err := generate(path, 9216, testLineage, time.Now()); err == nil || !strings.Contains(err.Error(), "must be new") {
 		t.Fatalf("generating over a migrated database: %v", err)
 	}
 }

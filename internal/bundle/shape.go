@@ -35,15 +35,22 @@ type field struct {
 // that lists them. The content of a schema with no entry is not checked here.
 var shapes = map[string][]field{
 	// shape_authority.go
+	"ReviewPackage/v1": reviewPackage,
+	"PhaseRelease/v1":  phaseRelease,
 
 	// shape_baseline.go
+	"Baseline/v1": baseline,
 
 	// shape_checks.go
+	"ExecutionEnvelope/v1": executionEnvelope,
+	"QualityEvaluation/v1": qualityEvaluation,
 
 	// shape_plan.go
 	"Estimate/v1": estimate,
 
 	// shape_planning.go
+	"PlanningGraph/v1":    planningGraph,
+	"ValidationTarget/v1": validationTarget,
 
 	// shape_work.go
 	"WorkItem/v1": workItemFields,
