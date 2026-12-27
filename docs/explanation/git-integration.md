@@ -116,6 +116,23 @@ All publication is performed by Provider Broker under recorded identities. Model
 | PF-GIT-10 | Native reviews, checks, and ordinary comments have distinct identities/semantics; the configured representation must satisfy actual repository protections. |
 | PF-GIT-11 | A required native approval uses an eligible provider identity independent of the PR author; model role labels do not bypass provider restrictions. |
 
+### Integration Holds
+
+An **Integration Hold** stops new merges into one repository's target branch for a stated reason. A Validation Run already names its exact revision, so a hold is not needed merely because a run is in progress. It is used when something outside that revision depends on the target staying still, such as a costly run whose result would otherwise no longer describe the code to be released.
+
+Each hold records the repository and target branch, its reason and why an exact revision is not enough, who set it, when it was recorded and took effect, the observable condition that ends it, and a maximum duration. The owner can set one directly. Factory sets one when a released plan or an admitted run contract calls for it. Pilot can ask for one, which records nothing until the owner or such a plan supports it. Workers cannot set or lift one.
+
+From the moment a hold is recorded, Factory arms no further merge for that target. A merge already `SEND_ARMED` may still complete, so the hold is **in effect** only once every such merge is reconciled, and whatever relies on the hold waits for that. Implementation, review, checks, and work on other targets continue, and accepted candidates wait with the hold as their recorded blocker.
+
+Factory lifts the hold itself when it records that the end condition is met, and the waiting merges resume under their ordinary eligibility checks. The maximum duration runs from when the hold is recorded, so a hold that never takes effect also becomes overdue. If it passes before the end condition is met, the hold stays in place and an Attention Item asks the owner whether to extend or lift it. Only the owner lifts a hold early or extends it, whoever set it. Lifting one early marks the work that relied on it as no longer protected.
+
+A hold binds Factory. It does not prevent a person or another tool from merging at the provider. Factory records such a merge as external integration and reports it to the work that relied on the hold.
+
+| ID | Requirement |
+|---|---|
+| PF-GIT-12 | An Integration Hold names its target, reason, end condition, and maximum duration, and arms no further merge from the moment it is recorded, without stopping other work. |
+| PF-GIT-13 | Factory lifts a hold when its recorded end condition is met; an overdue hold stays in place and raises an Attention Item. Early lifting and extension are the owner's. |
+
 ### Initial non-bypassing App profile
 
 The initial candidate profile uses a repository-scoped GitHub App installation identity without effective ruleset bypass, squash merge, strict current code/docs checks with trusted producer and tested-subject identity, and every effective native-approval rule. Structured Factory review comments are not native approvals. A required distinct native reviewer must be qualified or integration blocks. API expected-head does not compare-and-swap the base; real provider races must establish the claimed strict freshness behavior before admission. Serialize unresolved merges per repository/target, refresh after each, and independently review every new head/base candidate. Observe actual merged SHA and target inclusion; no blind retry after possible send.
