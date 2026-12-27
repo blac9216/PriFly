@@ -12,7 +12,7 @@ A briefing should separate facts from analysis. “Three targets are pending” 
 
 ### Stable briefing format
 
-Default Markdown briefings should have predictable sections: requested scope and snapshot time/frontier; completed/integrated/validated work; active work and next eligible work; blockers and owner actions; validation demand; triage backlog/aging/batches; capacity/provider/recovery health; and relevant recommendations. Empty sections can be compact but must not be silently replaced with improvised narrative structure.
+Default Markdown briefings should have predictable sections: requested scope and snapshot time/frontier; completed/integrated/validated work; active work and next eligible work; blockers and owner actions; validation demand; triage backlog/aging/batches; capacity/provider/recovery health; and relevant recommendations. Empty sections can be compact but must not be silently replaced with improvised narrative structure. Owner actions come first, ordered by what they hold up, each with its age and in the layout of [How problems and questions reach the owner](pilot.md#how-problems-and-questions-reach-the-owner). Open progress alarms and Integration Holds appear with the blockers.
 
 The owner can ask to drill into any row. Pilot requests the appropriate query or bounded investigation; it does not scrape arbitrary terminal windows and invent a parallel project status.
 

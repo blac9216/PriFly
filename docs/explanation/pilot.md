@@ -79,7 +79,7 @@ sequenceDiagram
 
 ### Attention and confirmation
 
-An **Attention Item** records a need to inform or consult the owner. Its urgency is `BLOCKING`, `ACTION_REQUIRED`, `REVIEW_WHEN_CONVENIENT`, or `INFORMATIONAL`. Urgency does not itself confer approval authority. The item names its affected scope, why it exists, evidence, and state-dependent allowed actions.
+An **Attention Item** records a need to inform or consult the owner. Its urgency is `BLOCKING`, `ACTION_REQUIRED`, `REVIEW_WHEN_CONVENIENT`, or `INFORMATIONAL`. Urgency does not itself confer approval authority. The item names its affected scope, why it exists, evidence, and state-dependent allowed actions. An item that asks the owner for something also carries the question layout in [How problems and questions reach the owner](#how-problems-and-questions-reach-the-owner).
 
 Factory emits a small notification hint to registered clients. Pilot can wait for a natural conversation boundary to present nonurgent items. A critical item can be surfaced immediately, but silence never means approval or rejection. Factory retains whether an item was notified, presented, acknowledged, and resolved as separate facts. Lost notifications are recovered by querying the Attention Queue.
 
@@ -93,16 +93,18 @@ sequenceDiagram
     participant Pilot
     actor Owner
     participant Control as Owner-control CLI or GUI
-    Factory-->>Pilot: Attention Item with decision evidence and actions
-    Pilot-->>Owner: Explain options, recommendation, trade-offs
-    Owner->>Pilot: Express preferred direction
-    Pilot->>Factory: Draft requested Owner Action
-    Factory-->>Pilot: Frozen package ID, digest, revisions, consequences
-    Pilot-->>Owner: Present exact package
-    Owner->>Control: Confirm that package
+    Factory-->>Pilot: Attention Item with question layout and a frozen Owner Action for each option that needs one
+    Pilot-->>Owner: Explain question, options, recommendation, consequences, and exact packages
+    opt Owner wants another option or a clearer question
+        Owner->>Pilot: Ask, or describe the change
+        Pilot->>Factory: Request reworded question or new Owner Action
+        Factory-->>Pilot: Revised question or frozen package with its own digest
+        Pilot-->>Owner: Present what changed
+    end
+    Owner->>Control: Confirm the package of the chosen option
     Control->>Factory: Authenticated confirmation bound to digest and revisions
     alt Package remains current and authority is sufficient
-        Factory->>Factory: Publish authorized decision
+        Factory->>Factory: Publish authorized decision and withdraw the other options
         Factory-->>Pilot: Decision recorded and affected work unblocked
     else Package changed or expired
         Factory-->>Control: Reject stale confirmation, present current package
@@ -141,3 +143,47 @@ The proposed `prifly pilot` entry command attaches to or creates the owner-side 
 “Watch job” opens a PriFly-rendered view of HerdR's read-only observation stream. Typing, paste, and control keys in that view cannot reach the Worker. Writable control is a separate, explicitly authorized operation through Factory; normal inspection never uses takeover. Before intervention Factory binds the action to the exact attempt, manages automation and writer ownership, and records any effect on evidence or subsequent re-review. HerdR's separate observation/control streams are primitives for this interface, not a substitute for it [S38](../reference/source-register.md#source-s38).
 
 Managed Worker automatic agent resume is disabled using the qualified session configuration; the documented setting is `[session] resume_agents_on_restore = false` [S05](../reference/source-register.md#source-s05). After restart, Factory reconciles persisted attempts and resources before it resumes or redispatches any work. Names and tabs are navigational aids; socket permissions, capability scopes, and lifecycle controls enforce access. A lost or moved pane is resolved through recorded runtime identity rather than whichever terminal is currently active. [Section 13](execution-runtime.md#herdr-workspaces-and-worker-runtime) defines cancellation and workspace handoff.
+
+### How problems and questions reach the owner
+
+**Finding problems.** Workers do not message the owner, and Pilot does not search terminals or transcripts for trouble. A problem reaches the owner because one of these sources recorded it:
+
+| Source | What it reports | What Factory records |
+|---|---|---|
+| A Worker's result | A blocker, a Finding, or a disputed point. | The blocker or Finding. An Attention Item follows when only the owner can supply the authority or information, or when a limit is reached. |
+| Factory's own checks | An exhausted envelope, no progress, a failing recurring job, an overdue hold, or an unresolved provider outcome. | An Attention Item from a fixed template for that condition. |
+| An owner gate | A phase release, a planning change, or a disposition reserved to the owner. | An Attention Item with its Owner Action. |
+| The owner or Pilot | Something noticed in conversation or across query results. | An attributed Attention Item submitted through a typed command. Investigation needs its usual authority. |
+
+A problem that was only mentioned in conversation has not been reported. Pilot records it, or says that it did not. Pilot reads the Attention Queue at orientation and before each briefing, presents first what holds up the most, and presents items with one cause together.
+
+**The question layout.** Every Attention Item that asks the owner for something has these parts, in this order:
+
+| Part | Content | Written by |
+|---|---|---|
+| What I need from you | The one decision, action, or answer requested. | The author |
+| Background | What the owner must know to follow the rest, assuming no memory of earlier work. | The author |
+| What happened | The facts that led here, kept apart from interpretation. | The author, with references to evidence |
+| Why it matters | The outcome at stake, what is waiting now, what will wait next, and what happens without an answer. | The author for the outcome; Factory for the waiting work, from the blocking chain |
+| Your options | Each option with its consequences, and one recommendation with its reason. | The author |
+| Cost, and can it be undone | Money, capacity, and time for each option, and how it is reversed. An unknown is stated as unknown. | The author; Factory for recorded limits |
+| Timing | How long the question has waited, and when it starts to delay work if it does not already. | Factory |
+
+The **author** depends on where the question starts. For a condition that Factory detects, the author is a fixed template. For a phase release or another reviewed package, it is the role that produced the package, and the question is part of what is reviewed. In every other case, including a Worker's blocker or Finding, it is Pilot: the Worker has ended, and Factory cannot write an explanation. Pilot drafts only from records it can cite, within its own request budget, and submits the draft through a typed command. Its words are recorded as Pilot's, and its recommendation as a suggestion. When the records do not support an option or a cost, Pilot says so, or requests a bounded investigation under its usual authority.
+
+Until the draft exists, and whenever a part is missing, Factory shows the problem from a fixed template that says what is missing, so a problem is never hidden by an unwritten question. Once recorded, the parts are rendered as they are. Pilot may explain further and answer follow-up questions; a change to a recorded part is a new version with its author. An item that asks for nothing states what happened, why it matters, and that no answer is needed.
+
+**Plain words.** The question must be understandable without opening another record. An identifier, code, or internal term appears only beside a plain description of the thing it names. Factory can check that parts are present; it cannot check that they are clear. When the owner says a question is not clear, that reply is recorded, the question is reworded by its author, or by Pilot when a Worker wrote it, and its age keeps counting. Rewording changes only the explanation. The package, its options, and its limits stay as reviewed, and a change to any of them is a new package.
+
+**Asking early.** Factory raises a question as soon as the decision can be made, not when work stops. A decision that a plan already shows will be needed is raised no later than the owner lead time in [Deployment parameters](../reference/deployment-parameters.md) before the forecast end of the work that can proceed without it. When no forecast is supportable, it is raised at once. Later facts can revise or withdraw the question. When the exact package does not exist yet, an early question asks for a direction only. It says so, and says that one confirmation will follow when the package is ready.
+
+While a question waits, Factory reminds the owner at the reminder interval. A reminder is a new notice of the same item, not another item.
+
+**Asking once.** The authenticated confirmation is the only approval requested for a decision. Pilot does not ask for a yes in conversation and then again as a confirmation of the same package. Giving a direction early is not an approval, so the one confirmation after it is not a second ask. A preference expressed in conversation is still not a confirmation. One Owner Action may cover several named steps when each is listed with its scope and limits, and those steps are not asked about again while the package is unchanged. Each phase release, and each risk acceptance, no-action, or scope disposition reserved to the owner, keeps its own confirmation and is never combined with another. An action already covered by a delegation, a release, or an earlier confirmation proceeds without a question. When an outside service requires its own approval for the same step, the question says so in advance. The service may be configured so that the owner acts once, but never by removing a protection that the provider or an admitted profile requires. A changed package, exceeded limit, or expired confirmation is a new decision and is asked again.
+
+| ID | Requirement |
+|---|---|
+| PF-INT-12 | A problem from any source becomes a durable, attributed record before it is treated as reported to the owner. |
+| PF-INT-13 | Every item that asks the owner for something carries all parts of the question layout, each with a named author, in words that need no other record to understand. |
+| PF-INT-14 | A question states what it holds up and how long it has waited, and is raised as soon as the decision can be made. A foreseeable question is raised no later than the owner lead time before it would delay work. |
+| PF-INT-15 | The owner is asked for approval once for each decision, without combining confirmations that must stay separate or removing a required protection; asking again requires a changed package, an exceeded limit, an expired confirmation, or a request to reword. |

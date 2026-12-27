@@ -1,0 +1,131 @@
+//go:build linux
+
+// Package herdr talks to the private HerdR server, the terminal manager whose panes Workers run in.
+// HerdR takes one JSON request line on each connection, answers with one line, and closes.
+package herdr
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+const (
+	Version    = "0.9.5" // with Protocol, the only server the client uses (deployment parameter P2)
+	Protocol   = 22
+	callLimit  = 10 * time.Second
+	replyLimit = 1 << 20 // bytes
+)
+
+// Outcome says what is known about a call that did not succeed.
+type Outcome string
+
+const (
+	Refused Outcome = "refused" // it did nothing: it was not sent, HerdR answered with an error, or ping found another server
+	Unknown Outcome = "unknown" // no usable reply came in time: it may have worked, or may yet. Never repeat it.
+)
+
+// Error is every error this package returns.
+type Error struct {
+	Call           string // the HerdR method it stopped at, or "allowlist"
+	Outcome        Outcome
+	WorkspaceID    string // the new workspace, if its reply was usable
+	ShellMayRemain bool   // a workspace, perhaps unnamed, may still hold a shell running as the server's user
+	Err            error
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("herdr: %s %s (workspace %q, shell may remain: %t): %v", e.Call, e.Outcome, e.WorkspaceID, e.ShellMayRemain, e.Err)
+}
+
+// Client uses the server on one socket. It never starts, stops or configures that server.
+type Client struct {
+	socket                            string
+	dirOwner, socketOwner, serverUser uint32        // one user, held apart so that each check can be tested alone
+	limit                             time.Duration // for each call
+}
+
+// New returns a client for the server that user uid runs on socket. The checks are made at each call.
+func New(socket string, uid uint32) *Client { return &Client{socket, uid, uid, uid, callLimit} }
+
+type object = map[string]any // marshalled with its keys sorted, so a request's bytes are fixed
+
+// call sends one request, once. A reply that usable refuses is unknown, except to ping, which changes nothing.
+func (c *Client) call(ctx context.Context, method string, params object, result any, usable func() bool) *Error {
+	fail := func(o Outcome, err error) *Error { return &Error{Call: method, Outcome: o, Err: err} }
+	request, _ := json.Marshal(object{"id": method, "method": method, "params": params}) // strings and bools cannot fail
+	ctx, cancel := context.WithTimeout(ctx, c.limit)
+	defer cancel()
+	conn, err := c.connect(ctx)
+	if err != nil {
+		return fail(Refused, err)
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.SetDeadline(time.Unix(1, 0)) })()
+	if _, err := conn.Write(append(request, '\n')); err != nil {
+		return fail(Unknown, err)
+	}
+	line, err := bufio.NewReader(io.LimitReader(conn, replyLimit)).ReadBytes('\n')
+	if err != nil {
+		return fail(Unknown, fmt.Errorf("no whole reply within %v and %d bytes: %w", c.limit, replyLimit, err))
+	}
+	reply := struct {
+		ID     string
+		Result any
+		Error  *struct{ Code, Message string }
+	}{Result: result}
+	err = json.Unmarshal(line, &reply)
+	switch {
+	case err == nil && reply.ID == method && reply.Error != nil && reply.Error.Code != "timeout":
+		return fail(Refused, fmt.Errorf("%.50q: %.200q", reply.Error.Code, reply.Error.Message))
+	case err == nil && reply.ID == method && reply.Error == nil && usable():
+		return nil
+	case method == "ping":
+		return fail(Refused, fmt.Errorf("not HerdR %s, protocol %d: %.200q", Version, Protocol, line))
+	}
+	return fail(Unknown, fmt.Errorf("unusable reply of %d bytes", len(line))) // not quoted: it can repeat the arguments
+}
+
+// connect refuses a socket or directory that others can use, by its own mode and owner, and a server that
+// another user runs. A link fails too: its own type is not a socket's, and its own mode is 777.
+func (c *Client) connect(ctx context.Context) (net.Conn, error) {
+	path := c.socket
+	if filepath.Clean(path) != path { // its directory, as the system finds it, could be one not checked here
+		return nil, fmt.Errorf("%q is not a clean path", path)
+	}
+	dir, dirErr := os.Lstat(filepath.Dir(path))
+	sock, sockErr := os.Lstat(path)
+	if err := errors.Join(dirErr, sockErr); err != nil {
+		return nil, err
+	}
+	if dir.Mode().Perm()&0o077 != 0 || dir.Sys().(*syscall.Stat_t).Uid != c.dirOwner {
+		return nil, fmt.Errorf("%s is not a private directory of user %d", filepath.Dir(path), c.dirOwner)
+	}
+	if sock.Mode() != fs.ModeSocket|0o600 || sock.Sys().(*syscall.Stat_t).Uid != c.socketOwner {
+		return nil, fmt.Errorf("%s is not a private socket of user %d", path, c.socketOwner)
+	}
+	conn, err := new(net.Dialer).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	var peer *syscall.Ucred // stays nil if it cannot be read
+	if raw, err := conn.(*net.UnixConn).SyscallConn(); err == nil {
+		raw.Control(func(fd uintptr) {
+			peer, _ = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+		})
+	}
+	if peer == nil || peer.Uid != c.serverUser {
+		conn.Close()
+		return nil, fmt.Errorf("the server on %s is not run by user %d", path, c.serverUser)
+	}
+	return conn, nil
+}
