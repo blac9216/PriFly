@@ -40,7 +40,7 @@ func ownerQuestion(second, recommended, rest string) string {
 
 // TestQuestionContent pins the lines printed for a Review Package's question: none
 // in any phase, each part absent, Factory's parts present, and options that are
-// repeated or not offered.
+// repeated, next to each other or not, or not offered.
 func TestQuestionContent(t *testing.T) {
 	const absent, notPart = ": required field is absent", ": field is not part of ReviewPackage/v1"
 	inspect := func(phase, question string, want ...string) {
@@ -60,6 +60,10 @@ func TestQuestionContent(t *testing.T) {
 	inspect("ARCHITECTURE", `, "question": `+ownerQuestion("a", `caf\u00e9`, `, "confirms": "c"`),
 		`unresolved-option .question.confirms: the question offers no option "c"`, `duplicate-option .question.options[1].option: option "a" is already offered at options[0]`,
 		`unresolved-option .question.recommendation.option: the question offers no option "caf\u00e9"`)
+	const thenA = `b", "consequence": "c", "cost": "c", "undo": "u"}, {"option": "a` // options a, b and a
+	for _, pair := range [][2]string{{"b", "b"}, {"b", "a"}, {"a", "b"}} {           // any option may be recommended, and any confirmed
+		inspect("ARCHITECTURE", `, "question": `+ownerQuestion(thenA, pair[0], `, "confirms": "`+pair[1]+`"`), `duplicate-option .question.options[2].option: option "a" is already offered at options[0]`)
+	}
 	inspect("ARCHITECTURE", `, "question": `+ownerQuestion(`b", "confirms": "PACKAGE`, "a", `, "confirms": ["a", "b"]`), // a second option to confirm, said twice
 		"invalid-type .question.confirms: want string", "unknown-field .question.options[1].confirms"+notPart)
 	inspect("ARCHITECTURE", `, "question": `+ownerQuestion("", "c", `, "confirms": "b"`), "empty-text .question.options[1].option: want a non-empty string")
