@@ -164,7 +164,7 @@ if group overlap; then
   holds "a group that lacks room waits for a renewal, then takes every ready command up to 16" sixteen "$defs"' lane | .[0].ev == "grant" and (map(select(.members).members | length) == [16, 5]) and all(.[]; .outcome == "published")'
   PRIOR=91800 short stopped . ""  # after the fixture step P12a holds one renewal, but not an upload beside it
   holds "an upload that P12a has no room for is never sent, and its command and the lane fail" stopped "$defs"' (lane == []) and (cmds | map(.reason) == ["envelope", "lane-blocked"] and all(.[]; .upload == "none" and .requests == 0))'
-  short dead-upload "$tight" "slow@1:1 die@1:p2"
+  short dead-upload "$tight" "slow@1:1 die@1:p2" FAKE_SLOW=1.5 FAKE_GATE='p2|calls|^group 1 1 '
   holds "an upload killed beside a lane step keeps its whole reservation, and the group settles its own use" dead-upload "$defs"' cmds as $c | lane[0] as $g | $c[1].uploadEnd < $g.commitEnd and $c[1].uploadEnd > $g.commitStart
     and ($c[1] | .upload == "failed" and .reason == "artifact-exit137" and [.bytes, .writes, .requests] == [.reservedBytes, 1, 2]) and $g.outcome == "published" and $g.requests == 15 and $g.reservedRequests == 40'
   holds "after it no group forms and no upload starts" dead-upload "$defs"' (lane | length == 1) and (cmds[3] | .upload == "none" and .reason == "lane-blocked")'
@@ -172,16 +172,17 @@ if group overlap; then
   holds "a lane step killed beside an upload keeps its whole reservation, and the upload settles its own use" dead-lane "$defs"' cmds as $c | lane[0] as $g | $c[1].uploadEnd > ($g | .commitStart)
     and ($g | .outcome == "failed" and .reason == "group-exit137" and .last == .first - 1 and [.bytes, .writes, .requests] == [.reservedBytes, .reservedWrites, .reservedRequests])
     and ($c[1] | .upload == "verified" and .requests == 1 and .reservedRequests == 2 and .reason == "lane-blocked") and $c[0].reason == "group-exit137" and $c[0].seq == 0'
-  short blocked '.grant.ms = 40000 | .burst.count = 3' "slow@1:p2 slow@1:p3 slow@1:1 jump@1:1 slow@1:p4 die@1:p4 slow@1:renewal" FAKE_JUMP=12000 FAKE_SLOW=1.5
+  # Uploads 2 and 3 end after the first group's ticket. Upload 4 starts before the clock jumps, and dies once the renewal's plan call is sent.
+  short blocked '.grant.ms = 40000 | .burst.count = 3' "jump@1:1 die@1:p4" FAKE_JUMP=12000 FAKE_GATE='p2|calls|^group 1 1 ;p3|calls|^group 1 1 ;1|calls|^artifact 1 4 ;p4|calls|^plan 1 renewal '
   holds "an upload that fails beside a renewal: the renewal finishes, and no group forms after it" blocked "$defs"' cmds as $c | lane | map(.ev) == ["group", "grant"] and .[1].outcome == "published"
     and $c[3].reason == "artifact-exit137" and $c[3].uploadEnd > .[0].ack and $c[3].uploadEnd < .[1].ack and ($c[1:3] | all(.upload == "verified" and .reason == "lane-blocked"))'
-  short planned '.durationMs = 15000 | .burst.count = 1' "slow@1:group1 die@1:p2"
+  short planned '.durationMs = 15000 | .burst.count = 1' "slow@1:group1 die@1:p2" FAKE_SLOW=1.5 FAKE_GATE='p2|calls|^plan 1 group '
   holds "an upload that fails during a group's plan call: that group still publishes" planned "$defs"' (lane | length == 1 and .[0].members == [1] and .[0].outcome == "published" and .[0].ticket > 0) and cmds[1].reason == "artifact-exit137"'
   short waiting '.durationMs = 15000 | .burst.count = 3' "die@1:p2 slow@1:p3"
   holds "after a failed upload, a command that had arrived starts none" waiting "$defs"' cmds | .[1].reason == "artifact-exit137" and .[3].upload == "none" and .[3].reason == "lane-blocked"'
   short slots '.durationMs = 15000 | .burst.count = 5' "slow@1:p2 slow@1:p3 slow@1:p4 slow@1:p5"  # a coordination update has to wait for a slot
-  SLOW_AT=11 SHIM="$work/killer" short reported '.durationMs = 15000 | .burst.count = 2' "slow@1:p2"  # held up between the plan call and the ticket
-  holds "an upload that ended before the ticket's clock is in the group, though its end was not yet read" reported "$defs"' lane[0].members == [1, 2, 3]'
+  SLOW_AT=9 SHIM="$work/killer" short reported '.durationMs = 15000 | .burst.count = 1' "" FAKE_GATE='p2|calls|^plan 1 group '  # held up between the plan call and the ticket
+  holds "an upload that ended before the ticket's clock is in the group, though its end was not yet read" reported "$defs"' lane[0].members == [1, 2]'
   short requests '.ticket.requests = 40 | .control.requests = 100' ""
   holds "a grant short of requests alone is renewed" requests "$defs"' lane | map(.ev) == ["group", "grant", "group"] and all(.outcome == "published")'
   short writes '.ticket.writes = 8 | .control.writes = 20' ""
