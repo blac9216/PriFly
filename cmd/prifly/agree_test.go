@@ -126,3 +126,49 @@ func TestContentsAgreeWithManifest(t *testing.T) {
 		})
 	}
 }
+
+// TestJobsAgreeWithManifest pins the lines printed for a Work Item that asks for
+// jobs the manifest does not declare, one PriFly supports and two it does not
+// have, and that no job is compared while the manifest's jobs are not known.
+func TestJobsAgreeWithManifest(t *testing.T) {
+	const asked = `"capabilities": [{"job": "reviewer.implementation/v1", "route": "r"}, {"job": "validator.target-execution/v1", "route": "r"}, {"job": "nonsense job", "route": "r"}, ` +
+		`{"job": "caf\u00e9", "route": "r"}, {"route": "r"}, {"job": "", "route": "r"}, {"job": 7, "route": "r"}, 7]`
+	item := strings.Replace(slice(), `"capabilities": [{"job": "implementer.implementation/v1", "route": "fixture route"}]`, asked, 1)
+	const at = " $.artifacts[5].content.capabilities"
+	undeclared := func(i int, job string) string {
+		return fmt.Sprintf("undeclared-job%s[%d].job: the manifest declares no job %s", at, i, job)
+	}
+	validator, nonsense, cafe := undeclared(1, `"validator.target-execution/v1"`), undeclared(2, `"nonsense job"`), undeclared(3, `"caf\u00e9"`)
+	malformed := []string{"missing-field" + at + "[4].job: required field is absent", "empty-text" + at + "[5].job: want a non-empty string",
+		"invalid-type" + at + "[6].job: want string", "invalid-type" + at + "[7]: want object"}
+	for _, c := range []struct {
+		name, jobs string   // the manifest's jobs field
+		undeclared []string // reported before the malformed capabilities
+		manifest   string   // reported of the manifest after them, if anything
+	}{
+		{"declared", jobsField + ",", []string{validator, nonsense, cafe}, ""},
+		{"unsupported", `"jobs": ["implementer.implementation/v1", "reviewer.implementation/v1", "caf\u00e9"],`, []string{validator, nonsense},
+			`unsupported-job $.jobs[2]: job/version "caf\u00e9" is not supported`},
+		{"not a string", `"jobs": ["implementer.implementation/v1", 7],`, nil, "unsupported-job $.jobs[1]: job/version 7 is not supported"},
+		{"absent", "", nil, "missing-field $.jobs: required field is absent"},
+		{"empty", `"jobs": [],`, nil, "empty-set $.jobs: bundle declares no jobs; missing content is not admissible"},
+		{"mistyped", `"jobs": "implementer.implementation/v1",`, nil, "invalid-type $.jobs: want array"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := bundleCopy(t, "valid")
+			if err := errors.Join(addItems(dir, item), replaceIn(dir, jobsField+",", c.jobs)); err != nil {
+				t.Fatal(err)
+			}
+			lines := append(append([]string{}, c.undeclared...), malformed...)
+			if c.manifest != "" {
+				lines = append(lines, c.manifest)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"bundle", "inspect", dir}, &stdout, &stderr)
+			want := strings.Join(lines, "\n") + fmt.Sprintf("\nresult: invalid diagnostics=%d (nothing staged or started)\n", len(lines))
+			if code != 1 || stdout.String() != want || stderr.Len() > 0 {
+				t.Errorf("exit=%d stdout:\n%s\nstderr: %q; want exit 1:\n%s", code, stdout.String(), stderr.String(), want)
+			}
+		})
+	}
+}

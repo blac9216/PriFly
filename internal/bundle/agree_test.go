@@ -9,18 +9,20 @@ import (
 
 // TestAgreementScales bounds the bytes allocated and the time taken per item, for
 // a graph of n nodes and n edges of which half name no node, and for a Work Item
-// naming n profiles against a manifest declaring n: at 32,000 items to 2 and 8
-// times those at 2,000. A key searched for among the nodes, or a profile among
-// those declared, is quadratic.
+// naming n profiles and n jobs against a manifest declaring n of each: at 32,000
+// items to 2 and 8 times those at 2,000. A key searched for among the nodes, or a
+// profile or a job among those declared, is quadratic.
 func TestAgreementScales(t *testing.T) {
 	perItem := func(n int) (bytes uint64, taken time.Duration) {
-		nodes, edges, evaluations, top := make([]any, n), make([]any, n), make([]any, n), header{profiles: map[string]bool{}}
+		nodes, edges, evaluations, capabilities := make([]any, n), make([]any, n), make([]any, n), make([]any, n)
+		top := header{jobs: map[string]bool{}, profiles: map[string]bool{}}
 		for i := range n {
 			key := fmt.Sprint("k", i)
 			nodes[i], evaluations[i], top.profiles[key] = map[string]any{"key": key}, fmt.Sprint("k", 2*i), true
+			capabilities[i], top.jobs[key] = map[string]any{"job": evaluations[i]}, true
 			edges[i] = map[string]any{"upstream": key, "downstream": fmt.Sprint("k", 2*i)}
 		}
-		graph, item := map[string]any{"nodes": nodes, "edges": edges}, map[string]any{"evaluations": evaluations}
+		graph, item := map[string]any{"nodes": nodes, "edges": edges}, map[string]any{"evaluations": evaluations, "capabilities": capabilities}
 		for run := range 3 {
 			var c checker
 			var before, after runtime.MemStats

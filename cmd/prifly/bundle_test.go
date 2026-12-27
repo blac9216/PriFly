@@ -565,8 +565,10 @@ func TestBundleInspectFixtures(t *testing.T) {
 			`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_00000000000000000000000000000063"`},
 		"tampered-digest": {"digest-mismatch " + wi + `.sha256: declared "` + wiSHA + `", exact bytes hash to 6c4e470a277d195b11ed844588e81390ad58dab0bb6099dec07e31d858ab441e`},
 		"unsupported-version": {
+			"undeclared-job " + wi + `.content.capabilities[0].job: the manifest declares no job "implementer.implementation/v1"`,
 			"unresolved-baseline " + wi + `.content.outcomes[0].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
 			"unsupported-schema " + bsl + `.schema: artifact schema "Baseline/v2" is not supported`,
+			`undeclared-job $.artifacts[3].content.capabilities[0].job: the manifest declares no job "implementer.implementation/v1"`,
 			`unresolved-baseline $.artifacts[3].content.outcomes[0].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
 			`unsupported-job $.jobs[0]: job/version "implementer.implementation/v2" is not supported`},
 		"unsupported-bundle-schema": {`unsupported-schema $.schema: want "ExternalPlanningBundle/v1", got "ExternalPlanningBundle/v2\x1b[2K"`},
@@ -1622,7 +1624,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Sprintf", 21}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
+	}{{"fmt.Sprintf", 22}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s sites in %s = %d, want %d (at %v): give a new site a case above driving a printable "+

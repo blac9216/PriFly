@@ -1,8 +1,9 @@
 // Contents that are each well formed and still contradict themselves or the
 // manifest: a Planning Graph's nodes, concerns and edges, an Estimate's ranges,
-// and the Project, Initiative and profiles a Work Item or an evaluation names (schemas.md
-// "cross-record consistency"). A value that is absent or invalid is reported by
-// its shape and not compared. Time and memory are linear in the contents.
+// and the Project, Initiative, profiles and jobs a Work Item or an evaluation
+// names (schemas.md "cross-record consistency"). A value that is absent or
+// invalid is reported by its shape and not compared. Time and memory are linear
+// in the contents.
 
 package bundle
 
@@ -12,10 +13,11 @@ import (
 )
 
 // header is what bundle.json declares of the whole bundle: a component is ""
-// or nil when it is absent, invalid or, for profiles, empty, and then nothing is compared with it.
+// or nil when it is absent, invalid or, for jobs and profiles, empty, and then
+// nothing is compared with it.
 type header struct {
 	project, initiative string
-	profiles            map[string]bool
+	jobs, profiles      map[string]bool
 }
 
 // typed returns v when it is a valid ID of type prefix, else "".
@@ -83,7 +85,8 @@ func (c *checker) ranges(p string, m map[string]any) {
 func less(a, b string) bool { return len(a) < len(b) || len(a) == len(b) && a < b }
 
 // inScope rejects a Work Item content m at p whose Project or Initiative is not
-// the manifest's, or whose evaluations name a profile it does not declare.
+// the manifest's, or whose evaluations or capabilities name a profile or a job it
+// does not declare.
 func (c *checker) inScope(p string, m map[string]any, top header) {
 	for _, f := range [][3]string{{"project", "prj", top.project}, {"initiative", "ini", top.initiative}} {
 		if id := typed(m[f[0]], f[1]); id != "" && f[2] != "" && id != f[2] {
@@ -92,14 +95,19 @@ func (c *checker) inScope(p string, m map[string]any, top header) {
 	}
 	evaluations, _ := m["evaluations"].([]any)
 	for i, v := range evaluations {
-		c.profile(v, fmt.Sprintf("%s.content.evaluations[%d]", p, i), top)
+		c.undeclared("profile", v, fmt.Sprintf("%s.content.evaluations[%d]", p, i), top.profiles)
+	}
+	capabilities, _ := m["capabilities"].([]any)
+	for i, v := range capabilities {
+		o, _ := v.(map[string]any)
+		c.undeclared("job", o["job"], fmt.Sprintf("%s.content.capabilities[%d].job", p, i), top.jobs)
 	}
 }
 
-// profile rejects the profile v names at path when the manifest declares its
-// profiles and v is not one.
-func (c *checker) profile(v any, path string, top header) {
-	if s, _ := v.(string); s != "" && top.profiles != nil && !top.profiles[s] {
-		c.add(path, "undeclared-profile", "the manifest declares no profile %s", Quote(s))
+// undeclared rejects the profile or job, as noun says, that v names at path when
+// declared, the manifest's set of them, is known and does not hold it.
+func (c *checker) undeclared(noun string, v any, path string, declared map[string]bool) {
+	if s, _ := v.(string); s != "" && declared != nil && !declared[s] {
+		c.add(path, "undeclared-"+noun, "the manifest declares no %s %s", noun, Quote(s))
 	}
 }
