@@ -25,9 +25,11 @@ var promise = Promise{job, attempts.Subject{ID: "wi_" + hexes("c3"), Revision: 3
 
 func hexes(s string) string { return strings.Repeat(s, 16) }
 
-func example(t *testing.T) string {
+func example(t *testing.T) string { t.Helper(); return exampleOf(t, "result_body") }
+
+func exampleOf(t *testing.T, format string) string {
 	t.Helper()
-	raw, err := os.ReadFile("../../schemas/worker/examples/result_body.1.json")
+	raw, err := os.ReadFile("../../schemas/worker/examples/" + format + ".1.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +76,7 @@ func TestExampleIsAccepted(t *testing.T) {
 	if err := json.Compact(&compact, []byte(raw)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := read([]byte(`{"schema_version": 1, "artifacts": [], "evidence": [], "findings": [], "usage": {}, "limitations": [], "contents": {}}`)); err != nil {
+	if _, err := read[Body]([]byte(`{"schema_version": 1, "artifacts": [], "evidence": [], "findings": [], "usage": {}, "limitations": [], "contents": {}}`), bodySchema); err != nil {
 		t.Errorf("nothing to report: %v", err)
 	}
 	bodies := []string{raw, compact.String()}
@@ -133,11 +135,11 @@ func TestPromiseIsCompared(t *testing.T) {
 	}
 }
 
-// objects calls f with each object of the example, at any depth, and with a function that
+// objects calls f with each object of raw, at any depth, and with a function that
 // writes the whole body as it then is.
-func objects(t *testing.T, f func(o map[string]any, body func() string)) {
+func objects(t *testing.T, raw string, f func(o map[string]any, body func() string)) {
 	var root any
-	if err := json.Unmarshal([]byte(example(t)), &root); err != nil {
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
 		t.Fatal(err)
 	}
 	body := func() string { raw, _ := json.Marshal(root); return string(raw) }
@@ -158,32 +160,22 @@ func objects(t *testing.T, f func(o map[string]any, body func() string)) {
 	walk(root)
 }
 
-func TestMembers(t *testing.T) {
-	optional := []string{"observed_at", "input_tokens", "output_tokens"}
-	visited := 0
-	objects(t, func(o map[string]any, body func() string) {
+// changeMembers makes every change to a member of raw that must be refused, in each object
+// at any depth, and calls refused with the object, the body, and whether a member is
+// repeated in it. It returns the number of objects.
+func changeMembers(t *testing.T, raw string, optional []string, refused func(o map[string]any, body string, repeated bool)) (visited int) {
+	objects(t, raw, func(o map[string]any, body func() string) {
 		visited++
-		check := func(want ...Refusal) {
-			t.Helper()
-			refused(t, body(), want...)
-			if want == nil && valid(bodySchema, []byte(body())) { // the schema must refuse it by itself
-				t.Errorf("%s\nmeets the schema", body())
-			}
-		}
-		var want []Refusal
-		if _, ok := o["example"]; ok {
-			want = []Refusal{WrongContents}
-		}
-		for _, name := range []string{"factory_id", "attempt", "run", "generation", "role", "job", "subject", "scope", "permission", "provenance", "application_sequence", "status", "other"} {
+		for _, name := range []string{"factory_id", "attempt", "run", "generation", "role", "job", "subject", "scope", "permission", "provenance", "application_sequence", "status", "dispatch", "other"} {
 			o[name] = "x"
-			check(want...)
+			refused(o, body(), false)
 			delete(o, name)
 		}
 		for _, name := range slices.Collect(maps.Keys(o)) {
 			v := o[name]
 			delete(o, name)
 			if !slices.Contains(optional, name) {
-				check(want...)
+				refused(o, body(), false)
 			}
 			bad := []any{nil, ""}
 			if list, ok := v.([]any); ok {
@@ -193,12 +185,26 @@ func TestMembers(t *testing.T) {
 				}
 			}
 			for _, o[name] = range bad {
-				check(want...)
+				refused(o, body(), false)
 			}
 			o[name] = v
 			raw, _ := json.Marshal(map[string]any{name: v})
 			member := string(raw[1 : len(raw)-1])
-			refused(t, strings.Replace(body(), member, member+","+member, 1))
+			refused(o, strings.Replace(body(), member, member+","+member, 1), true)
+		}
+	})
+	return visited
+}
+
+func TestMembers(t *testing.T) {
+	visited := changeMembers(t, example(t), []string{"observed_at", "input_tokens", "output_tokens"}, func(o map[string]any, body string, repeated bool) {
+		if _, ok := o["example"]; (ok || strings.Contains(body, `"contents":{`+"}")) && !repeated {
+			refused(t, body, WrongContents)
+			return
+		}
+		refused(t, body)
+		if !repeated && valid(bodySchema, []byte(body)) { // the schema must refuse it by itself
+			t.Errorf("%s\nmeets the schema", body)
 		}
 	})
 	if visited != 10 {
@@ -322,6 +328,15 @@ func TestSharedDefinitions(t *testing.T) {
 	for _, name := range []string{"text", "revision", "digest", "timestamp", "artifact_ref"} {
 		if got, want := at(body, "$defs", name), at(common, "$defs", name); got == nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s is %v, but the stored records have %v", name, got, want)
+		}
+	}
+	request, blocker := read(worker.Files.ReadFile("context_request.1.json")), read(worker.Files.ReadFile("blocker.1.json"))
+	if s := at(request, "$defs", "source"); s == nil || !reflect.DeepEqual(s, at(blocker, "$defs", "source")) {
+		t.Error("the two reports define a source differently")
+	}
+	for _, report := range []map[string]any{request, blocker, read(worker.Files.ReadFile("contract_error.1.json"))} {
+		if !reflect.DeepEqual(at(report, "$defs", "text"), at(common, "$defs", "text")) {
+			t.Errorf("%v defines text differently", report["$id"])
 		}
 	}
 	finding, attempt := read(os.ReadFile(stored+"finding.1.json")), read(os.ReadFile(stored+"worker_attempt.1.json"))

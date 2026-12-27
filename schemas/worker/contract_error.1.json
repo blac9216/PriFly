@@ -1,0 +1,17 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_contract_error:1",
+ "description": "The body of a contract_error message: a part of the job context that is missing or invalid. It needs nothing else from that context.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema_version", "part", "problem"],
+ "properties": {
+  "schema_version": {"const": 1},
+  "part": {"description": "The part's name in job_context, such as io.result, or job_context for all of it.", "$ref": "#/$defs/text"},
+  "problem": {"enum": ["MISSING", "INVALID"]},
+  "found": {"description": "What was there instead. Required when the part is INVALID.", "$ref": "#/$defs/text"}
+ },
+ "if": {"properties": {"problem": {"const": "INVALID"}}}, "then": {"required": ["found"]},
+ "$defs": {
+  "text": {"type": "string", "minLength": 1}
+ }
+}
