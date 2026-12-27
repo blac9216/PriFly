@@ -103,6 +103,24 @@ Executable JSON Schemas and tests must exist when a real producer/consumer for t
 | PF-API-06 | Deterministic renderers own output structure; model prose does not become canonical merely because it looks like a template. |
 | PF-API-07 | Schema/operation compatibility is explicit; unsupported combinations fail admission. |
 
+## Worker messages
+
+A Worker sends each message with its attempt's secret. [`message.1.json`](../../schemas/worker/message.1.json) defines the message, which carries `schema_version` 1 and is at most 64 KiB. It repeats what the secret is bound to: attempt, run, Factory generation, role, job, exact subject, and the digests of the prompt, tool and output manifests. Each must equal the bound value. The secret's expiry and allowed kinds are Factory's alone, and a message naming them is refused.
+
+| Kind | Meaning |
+|---|---|
+| `result` | The only kind that can end an attempt. `status` is `completed` or `incomplete`: the Worker's own claim, which decides nothing. |
+| `progress` | Carries a `number` that must increase. Only the latest is kept. It is not saved, and a controller restart loses it. |
+| `context_request`, `blocker`, `contract_error` | Provisional, like `progress`: they satisfy no gate and end nothing. |
+
+| Receipt | Meaning |
+|---|---|
+| `released` | The right attempt delivered the message. It is never evidence that the content is right. |
+| `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended` and `old_progress`. |
+| `unresolved` | A result was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
+
+Factory remembers accepted messages, not rejected ones. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.
+
 ## Initial execution profile bindings
 
 Bundle inspection/import stages an immutable proposal, checks complete references/evaluations/authority and never directly launches work. The owner transport authenticates local peer identity and binds confirmation to exact package/source/rendered digest, permitted phase, scope and envelope. Pilot/Worker transports cannot confirm those operations. Attempt results bind current generation, run, role/job, subject/revisions, prompt/tool/schema manifests and immutable evidence; replay, wrong head and late results fail.
