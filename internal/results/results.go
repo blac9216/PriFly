@@ -43,14 +43,14 @@ func read(raw []byte) (Body, error) {
 }
 
 // plain reads one value of valid JSON and reports whether no object in it, at any depth,
-// repeats a member name, and every number in it is an integer of at most 64 bits, the only
-// form a record holds.
+// repeats a member name, and every number in it is an integer of at most 64 bits and not
+// written "-0": the only form a record holds.
 func plain(d *json.Decoder) bool {
 	token, _ := d.Token()
 	switch v := token.(type) {
 	case json.Number:
 		_, err := v.Int64()
-		return err == nil
+		return err == nil && v != "-0"
 	case json.Delim:
 		for seen := map[any]bool{}; d.More(); {
 			if v == '{' {

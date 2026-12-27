@@ -48,6 +48,9 @@ func TestExampleIsAccepted(t *testing.T) {
 	if err := json.Compact(&compact, []byte(raw)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := read([]byte(`{"schema_version": 1, "artifacts": [], "evidence": [], "findings": [], "usage": {}, "limitations": [], "contents": {}}`)); err != nil {
+		t.Errorf("nothing to report: %v", err)
+	}
 	bodies := []string{raw, compact.String()}
 	for _, e := range [][2]string{{"READ", "SUPPLIED"}, {"READ", "INFERRED"}, {"READ", "ASSUMED"}, {"FOLLOW_UP", "CURRENT_CORRECTION"}, {"FOLLOW_UP", "PLANNING_CHANGE"}, {`"REQUIRED"`, `"OPTIONAL"`},
 		{`1200`, `0`}, {`"input_tokens": 1200, "output_tokens": 340`, ``}, {`"observed_at": "2027-01-01T12:00:00Z", `, ``}, {`["example/name.go"]`, `[]`},
@@ -140,7 +143,8 @@ func TestMalformedValues(t *testing.T) {
 		{`"id": "test-log"`, `"id": "Test"`}, {`"id": "e2"`, `"id": "e_2"`}, {`"FOLLOW_UP"`, `"RESOLVED"`}, {`"READ"`, `"PROVEN"`}, {`["e1", "e2"]`, `[]`},
 		{`[{"id": "req_00000000000000000000000000000001", "revision": 2}]`, `[]`}, {`"revision": 2`, `"revision": 0`}, {`"req_0`, `"req-0`},
 		{`"size": 2048`, `"size": -1`}, {`1200`, `-1`}, {`1200`, `1200.0`}, {`1200`, `null`}, {`1200`, `"UNKNOWN"`},
-		{`{"example": true}`, `{"example": true, "n": 1e999999999}`}, {`true`, `1.0`}, {`true`, `1e0`}, {`true`, `9223372036854775808`}, {`{"example": true}`, `{"example": [{"a": 1, "\u0061": 1}]}`}} {
+		{`{"example": true}`, `{"example": true, "n": 1e999999999}`}, {`true`, `-0`}, {`1200`, `-0`}, {`true`, `1.0`}, {`true`, `1e0`}, {`true`, `9223372036854775808`}, {`{"example": true}`, `{"example": [{"a": 1, "\u0061": 1}]}`},
+		{`{"example": true}`, `{"a": 1, "b": 1, "a": 1}`}, {`{"example": true}`, `{"example": true}, "limitations": []`}} { // repeats that are not next to each other
 		refused(t, edit(t, raw, e[0], e[1]))
 	}
 	for _, body := range []string{"", "null", "[]", raw + "{}"} {
