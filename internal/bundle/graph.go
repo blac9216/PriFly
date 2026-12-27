@@ -82,6 +82,7 @@ type workItems struct {
 	envelopes []identity
 	baselines []workItem
 	declared  []map[string]bool // see declaredKeys
+	top       header            // what the contents must agree with
 	unknown   bool
 	left      int
 	values    int        // the JSON values counted so far, past MaxValues once a content is refused
@@ -114,12 +115,18 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 	switch schema {
 	case "WorkItem/v1":
 		b, w.bodies = len(w.bodies), append(w.bodies, c.body(p, m))
+		c.inScope(p, m, w.top)
 	case "Baseline/v1":
 		b, w.declared = len(w.declared), append(w.declared, declaredKeys(m))
+	case "Estimate/v1":
+		c.ranges(p, m)
+	case "PlanningGraph/v1":
+		c.planning(p, m)
 	case "ExecutionEnvelope/v1":
 		c.envelope(p, m)
 	case "QualityEvaluation/v1":
 		w.refs = append(w.refs, c.evaluation(p, m, w.trusted)...)
+		c.profile(m["profile"], p+".content.profile", w.top)
 	}
 	w.digest[schema+" "+digest] = b
 	return b

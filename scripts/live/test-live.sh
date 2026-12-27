@@ -4,7 +4,7 @@
 # pin, the R2 key sets r2-mint.sh signs (#429), the Q13 probe's host wiring (#400) and age-install.sh through a curl shim (#410), each on local files;
 # the three probe-host deletion lines as live-probe.yml, probe-reaper.yml and run-live.sh write them, with the
 # deletion steps' env: entries and the launching step's region and group (#410), and teardown.sh through an aws
-# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437, #439); the host setup's apt-get calls, through a shim (#444, #448); the ledger after each exit of a stub publication.sh in rehearse.sh (#448); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
+# shim (#401); the Codex sign-in's expiry, through run-live.sh (#433); run-live.sh whole, on shims for aws, ssh, curl and git (#437, #439); the paid run's P12a ledger, full and corrected, up to the runner's first ticket (#457); the host setup's apt-get calls, through a shim (#444, #448); the ledger after each exit of a stub publication.sh in rehearse.sh (#448); then one whole rehearsal (rehearse.sh) with the fake launcher and fake probe. No AWS, Cloudflare,
 # R2, GitHub API, harness or credential is used. Each case asserts an exit code and a whole output line, or an exact file.
 # Needs: pinned go first on PATH, jq, age and age-keygen, ssh and ssh-keygen, python3, setsid, timeout, unprivileged user and mount
 # namespaces (the fake launcher's probes; see go-checks.yml), and a reaping init (on a container whose PID 1
@@ -535,13 +535,14 @@ probe="$2" out="$4"; mkdir -p "$out"
 creds=none; [[ ! -e ~/prifly/secrets.env ]] || creds="$(sed -n 's/^R2_PREFIX=//p' ~/prifly/secrets.env)"
 echo "host-run $probe, ledger $(cat "$FAKE/r2/prifly-ledger/p12a.json"), credentials $creds" >>"$FAKE/log"
 echo "from $probe" >"$out/$probe.txt"
+mkdir -p "$out/logs/run3"; echo "log of $probe" >"$out/logs/run3/serve.log"
 [[ "$probe" != q13 ]] || jq -c '{bytes: (.bytes + 40), requests: (.requests + 50)}' ~/prifly/ledger.json >"$out/ledger-final.json"
 [[ "$probe" != q12 || "$FAKE_RUN" == 255 ]] || echo '{"seconds":9}' >"$out/harness-time.json"
 [[ "$probe" == *-setup ]] && exit "$FAKE_SETUP"; exit "$FAKE_RUN"
 A
-WL() {  # name, want exit, want job-log line, probe, prior requests, list exit, setup exit, run exit [, the number of the put R2 refuses]
+WL() {  # name, want exit, want job-log line, probe, prior requests (after 5 bytes) or a whole prior ledger, list exit, setup exit, run exit [, the number of the put R2 refuses]
   export FAKE="$work/rlf"; rm -rf "$FAKE" "$work/rlw" "$work/rlo"; mkdir -p "$FAKE/r2/prifly-ledger" "$FAKE/host"; : >"$FAKE/log"
-  echo "{\"bytes\":5,\"requests\":$5}" >"$FAKE/r2/prifly-ledger/p12a.json"; echo '{"seconds":100}' >"$FAKE/r2/prifly-ledger/harness.json"
+  [[ "$5" == "{"* ]] && echo "$5" >"$FAKE/r2/prifly-ledger/p12a.json" || echo "{\"bytes\":5,\"requests\":$5}" >"$FAKE/r2/prifly-ledger/p12a.json"; echo '{"seconds":100}' >"$FAKE/r2/prifly-ledger/harness.json"
   set +e; env -i PATH="$work/rlbin:$PATH" HOME="$work" FAKE="$FAKE" FAKE_LIST="$6" FAKE_SETUP="$7" FAKE_RUN="$8" FAKE_PUT="${9:-0}" GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 \
     BUDGET_ATTEMPT=1 LIVE_LAUNCHER=scripts/live/budget.sh LIVE_PROBE=scripts/live/budget.sh AWS_REGION=r AWS_ROLE_ARN=a PROBE_AMI_PARAMETER=p \
     PROBE_SECURITY_GROUP=g INSTANCE_TYPE=t STEP_DEADLINE_MS=10000 R2_ACCOUNT_ID=acct R2_BUCKET=b R2_PARENT_TOKEN=tok R2_PARENT_ACCESS_KEY_ID=kid \
@@ -557,7 +558,7 @@ WLOG() { same "run-live whole: $1" "$2" "$(paste -sd'|' "$FAKE/log")"; }  # name
 WL "a q13 run that passes" 0 "host-run exit: 0" q13 7 0 0 0
 WLOG "q13 charges its list before sending it, sets the host up with no credential, charges the envelope, then sends the credentials; each of its 5 requests is counted once" \
   "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
-same "run-live whole: the bundle has both host calls' results" "from q13-setup from q13" "$(cat "$work/rlo/host/q13-setup.txt" "$work/rlo/host/q13.txt" | paste -sd' ')"
+same "run-live whole: the bundle has both host calls' results" "from q13-setup from q13 log of q13" "$(cat "$work/rlo/host/q13-setup.txt" "$work/rlo/host/q13.txt" "$work/rlo/host/logs/run3/serve.log" | paste -sd' ')"
 same "run-live whole: the credentials file on the host is mode 600" 600 "$(stat -c %a "$FAKE/host/prifly/secrets.env")"
 WL "a q13 run whose verdict is a rejection" 1 "ended at step: run on the host (exit 1)" q13 7 0 0 1
 WLOG "exit 1 is settled too" "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
@@ -587,6 +588,22 @@ WLOG "no credential is sent, and the runner is not called" "$ready|put $p $k $E"
 WL "a ledger the check would bring to the envelope" 20 "REFUSED: P12a ledger" q13 99997 0 0 0
 WLOG "nothing is written or listed, and no host is created" "get $p $k"
 WL "a ledger one request short of that" 0 "host-run exit: 0" q13 99996 0 0 0
+# The paid run (#458) and the first run's charge of the whole envelope (#457): refused as it stands. With the owner's inventory in
+# its place, the run gets the inventory plus its 3 requests as the prior use, and the real runner admits its first ticket on that.
+WL "a ledger that holds the whole envelope" 20 "REFUSED: P12a ledger" q13 "$E" 0 0 0
+WLOG "nothing is written or listed, and no host is created" "get $p $k"
+RT() {  # name, want line, ledger file, want fixture call (bound and ledger): publication.sh, with a fake probe that ends it after its first ticket
+  local t="$work/rt"; rm -rf "$t"; mkdir -p "$t/state"; cp "$3" "$t/ledger.json"
+  set +e; FAKE_STATE="$t/state" FAKE_MODE="no-lineage@1:0" bash "$HERE/../qualification/early/publication.sh" --manifest "$HERE/../../tests/qualification/early_publication/manifest.json" \
+    --probe "$HERE/../../tests/qualification/early_publication/fake-probe.sh" --ledger "$t/ledger.json" --work "$t/work" >"$work/out" 2>/dev/null; rc=$?; set -e
+  same "first ticket: $1" "$2|$4" "$(grep -E '^(REFUSED|ABORTED)' "$work/out")|$(sed -n 's/^fixture .*run1 //p' "$t/state/calls" 2>/dev/null)"
+}
+RT "the whole envelope is refused before any probe call" "REFUSED: prior P12a use of 8589934592 bytes and 100000 requests is at the 8589934592-byte or 100000-request envelope; no probe step ran" "$FAKE/r2/$p" ""
+WL "the ledger after the owner's inventory" 0 "host-run exit: 0" q13 '{"bytes":753208723,"requests":21000}' 0 0 0
+same "run-live whole: the runner is given the inventory plus the run's 3 requests, and the next run starts from the sum" \
+  '{"bytes":753208723,"requests":21003}|{"bytes":753208763,"requests":21055}' "$(cat "$FAKE/host/prifly/ledger.json" "$FAKE/r2/$p" | paste -sd'|')"
+RT "the inventory admits the fixture step, charged before it is sent" "ABORTED: run 1 fixture reported no lineage; no verdict" "$FAKE/host/prifly/ledger.json" \
+  '52494336 2 9 {"bytes":805703059,"requests":21013}'
 hl=prifly-ledger/harness.json L7='{"bytes":5,"requests":7}'
 q12ready="get $hl $k|host created|host-run q12-setup, ledger $L7, credentials none"
 q12ran="$q12ready|put $hl $k {\"seconds\":3742}|credentials sent, ledger $L7|host-run q12, ledger $L7, credentials prifly-229-7/"
@@ -833,6 +850,12 @@ WORKS='for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestre
 same "host-run q13: and each run's logs are copied, never a database" \
   "run1/litestream.log:1 litestream.log|run1/litestream.yml:1 litestream.yml|run1/serve.log:1 serve.log|run3/litestream.yml:3 litestream.yml|run3/serve.log:3 serve.log" \
   "$(cd "$work/hr/out/logs" && grep -r . | LC_ALL=C sort | paste -sd'|')"
+# A finished D4 run (#457): its trace, GRANT lines and STEP lines, each whole, beside the logs of all three runs.
+v2='{"ev":"group","run":1,"members":[1,2]}|{"ev":"audit","run":1,"outcome":"passed"}'
+WORKS='tr "|" "\n" <<<'"'$v2'"' >"$HOME/ws/trace.jsonl"; echo "GRANT run 1 grant 0"; echo "STEP audit 1" >&2; for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestream.log litestream.yml; do echo "$n $f" >"$HOME/ws/run$n/$f"; done; done' \
+  HR "a finished run that missed a limit" 3 "runner exit: 3" 0 0 3
+same "host-run q13: and its groups, audits, grants and steps are in the results with nine log files" "$v2|GRANT run 1 grant 0|STEP audit 1|9" \
+  "$(cat "$work/hr/out/publication-trace.jsonl" "$work/hr/out/publication.out" "$work/hr/out/publication.err" | paste -sd'|')|$(grep -r . "$work/hr/out/logs" | wc -l)"
 mv "$work/hr/bin/sudo" "$work/hr/sudo"; printf '#!/bin/sh\nexit 1\n' >"$work/hr/bin/sudo"; chmod +x "$work/hr/bin/sudo"; rm "$work/hr/out/host-run.out"
 set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >"$work/out" 2>&1; rc=$?; set -e; mv "$work/hr/sudo" "$work/hr/bin/sudo"
 check "host-run q13: a scope that does not start refuses, not the runner's exit 1" 20 "$rc" "REFUSED: host-run: the scope did not start" "$work/out"
@@ -1228,16 +1251,19 @@ for x in 0 1 3 2 20 21; do
   same "rehearsal: the p12a ledger after publication.sh exits $x" "$want" "$(cat "$rs/o$x/p12a-after.json")"
 done
 
-# --- rehearse.sh: the whole free path. It fails until #456: no audit runs yet, so publication.sh exits 1 for that alone ---
-set +e; PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e
-check "rehearsal: fails, because publication.sh exits 1" 1 "$rc" "publication.sh (fake probe, virtual clock): exit 1" "$work/out"
+# --- rehearse.sh: the whole free path ---
+# Every client the live scripts reach AWS, R2 or a host with is a shim here that records its call and fails (#457).
+mkdir "$work/rhbin"; for c in aws curl ssh; do printf '#!/usr/bin/env bash\necho "%s $*" >>%q\nexit 9\n' "$c" "$work/rh-remote" >"$work/rhbin/$c"; done; chmod +x "$work"/rhbin/*
+set +e; PATH="$work/rhbin:$PATH" PROBE_CANARY=canary-rh-51c2 bash "$LIVE/rehearse.sh" --work "$work/rh" --out "$work/rho" >"$work/out" 2>&1; rc=$?; set -e
+check "rehearsal: green" 0 "$rc" "publication.sh (fake probe, virtual clock): exit 0" "$work/out"
 same "rehearsal: every step and exit, in order" \
-  "preflight: exit 0|harness ledger pre-charge: exit 0|harness.sh (fake launcher): exit 0|harness ledger settle: exit 0|p12a ledger pre-charge: exit 0|publication.sh (fake probe, virtual clock): exit 1|p12a ledger settle: exit 0" \
+  "preflight: exit 0|harness ledger pre-charge: exit 0|harness.sh (fake launcher): exit 0|harness ledger settle: exit 0|p12a ledger pre-charge: exit 0|publication.sh (fake probe, virtual clock): exit 0|p12a ledger settle: exit 0" \
   "$(paste -sd'|' "$work/out")"
+same "rehearsal: no call to aws, curl or ssh" "" "$(cat "$work/rh-remote" 2>/dev/null)"
+same "rehearsal: the bundled trace has published groups and passed audits in each run" "true true true" \
+  "$(jq -rs '[range(1; 4) as $r | map(select(.run == $r)) | any(.ev == "group" and .outcome == "published") and any(.ev == "audit" and .outcome == "passed")] | join(" ")' "$work/rho/publication-trace.jsonl")"
 same "rehearsal: harness verdict" "VERDICT: expected observations for both candidates (local trace only; not a live PASS)" "$(tail -n1 "$work/rho/harness.out")"
-same "rehearsal: publication verdict" "VERDICT: trace v2: a due audit has no record, which is not a pass and not shown to be a miss" "$(tail -n1 "$work/rho/publication.out")"
-same "rehearsal: every publication finding is a missing or overdue audit, in each run" "run 1|run 2|run 3" \
-  "$(sed -nE 's/^REJECT (AUDIT-MISSING|AUDIT-OVERDUE) (run [123]) .*/\2/p; t; s/^REJECT .*/other/p' "$work/rho/publication.out" | sort -u | paste -sd'|')"
+same "rehearsal: publication verdict" "VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS" "$(tail -n1 "$work/rho/publication.out")"
 same "rehearsal: the harness ledger settled at the measured time" "$(jq -c '{seconds}' "$work/rho/harness-time.json")" "$(cat "$work/rho/harness-after.json")"
 same "rehearsal: the p12a ledger settled at publication.sh's final ledger" "$(cat "$work/rh/p/ledger.json")" "$(cat "$work/rho/p12a-after.json")"
 same "rehearsal: the p12a ledger is below the envelope again" 1 "$(jq '.bytes < 8589934592 and .requests < 100000 and .requests > 0 | if . then 1 else 0 end' "$work/rho/p12a-after.json")"

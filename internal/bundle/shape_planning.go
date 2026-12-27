@@ -27,6 +27,7 @@ var planningGraph = []field{
 		req("concern", text),
 		req("applicability", applicability),
 		req("disposition", text),
+		opt("responsible", text), // agree.go requires it of an UNKNOWN concern
 	))),
 }
 

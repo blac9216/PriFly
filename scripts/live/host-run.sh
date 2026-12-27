@@ -19,6 +19,7 @@
 # credential (and with TMPDIR unset both times, the runner's probe calls find the binary it built). q13:
 # publication.sh --ledger ~/prifly/ledger.json, through q13-probe-env.sh, which maps MF_BUCKET_REF and the
 # host's R2_* key set to the probe's Q13_* names, with Q13_PROBE_STATE under the work root, for that call only.
+# The run for Q20 (#458) is this same q13.
 # The final ledger is copied to DIR/ledger-final.json, and after every exit of publication.sh each run's serve.log,
 # litestream.log and litestream.yml go to DIR/logs/run1..3 (never a database). This script's own output is DIR/host-run.out, or
 # DIR/host-setup.out for a setup.
