@@ -28,6 +28,8 @@ func (e edge) path(p string) string {
 		return fmt.Sprintf("%s.content.consumers[%d]", p, e.k)
 	case "outcomes":
 		return fmt.Sprintf("%s.content.outcomes[%d].baseline", p, e.k)
+	case "planned":
+		return fmt.Sprintf("%s.content.predicted_size.basis.planned[%d]", p, e.k)
 	case "execution_envelope", "estimate":
 		return p + ".content." + e.list
 	case "validation_targets":
@@ -36,22 +38,23 @@ func (e edge) path(p string) string {
 	return fmt.Sprintf("%s.content.dependencies[%d].work_item", p, e.k)
 }
 
-// resolves maps an edge list naming a non-Work-Item artifact to that artifact's
-// schema and the code reported when no entry of that schema has the ID.
+// resolves maps an edge list whose IDs are looked up by schema to that schema
+// and the code reported when no entry of that schema has the ID.
 var resolves = map[string][2]string{"outcomes": {"Baseline/v1", "unresolved-baseline"},
-	"execution_envelope": {"ExecutionEnvelope/v1", "unresolved-envelope"},
-	"estimate":           {"Estimate/v1", "unresolved-estimate"}, "validation_targets": {"ValidationTarget/v1", "unresolved-target"}}
+	"execution_envelope": {"ExecutionEnvelope/v1", "unresolved-envelope"}, "planned": {"WorkItem/v1", "unresolved-work-item"},
+	"estimate": {"Estimate/v1", "unresolved-estimate"}, "validation_targets": {"ValidationTarget/v1", "unresolved-target"}}
 
 // body is the references read from one distinct content, reported at path, the
 // first Work Item entry naming those bytes; slice is whether its kind is SLICE;
 // envelope and estimate are the valid IDs of those names, and known is whether the
-// content is an object naming an envelope.
+// content is an object naming an envelope; size is nil when it is not an object.
 type body struct {
 	path                   string
 	envelope, estimate     string
 	deps, users, artifacts []edge
 	slice, known           bool
 	claims                 []claim
+	size                   *predicted
 }
 
 // claim is an outcome's edge to its Baseline and the obligation, a non-empty
@@ -86,6 +89,7 @@ type workItems struct {
 	envelopes []identity
 	baselines []workItem
 	estimated []workItem
+	packages  []sizeLimit // of the packages proposed for execution
 	declared  []declaration
 	top       header // what the contents must agree with
 	unknown   bool
@@ -126,7 +130,11 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 		b, w.declared = len(w.declared), append(w.declared, declaration{kind, declaredKeys(m)})
 	case "Estimate/v1":
 		b, w.declared = len(w.declared), append(w.declared, declaration{names: estimated(m)})
-		c.ranges(p, m)
+		c.ranges(p+".content.", m, "active_minutes", "review_minutes", "setup_minutes", "tokens")
+	case "ReviewPackage/v1":
+		if m["proposed_release"] == "EXECUTION" {
+			w.packages = append(w.packages, limited(p, m))
+		}
 	case "PlanningGraph/v1":
 		c.planning(p, m)
 	case "ExecutionEnvelope/v1":
@@ -206,6 +214,7 @@ func (c *checker) body(p string, m map[string]any) body {
 			b.artifacts = append(b.artifacts, edge{"validation_targets", k, id})
 		}
 	}
+	c.sized(&b, m)
 	b.slice = m["kind"] == "SLICE"
 	users := c.list(m, cp, "consumers")
 	for k, u := range users {
@@ -229,8 +238,9 @@ func (c *checker) body(p string, m map[string]any) body {
 
 // graph rejects a dependency or consumer naming no Work Item in the bundle, a
 // consumer naming a Work Item whose content is read but is not a SLICE, and an
-// outcome, execution_envelope, estimate or validation target naming no entry of
-// its schema, and an ExecutionEnvelope/v1 artifact named by several Work Item entries or by none;
+// outcome, execution_envelope, estimate, planned Work Item or validation target
+// naming no entry of its schema, and an ExecutionEnvelope/v1 artifact named by
+// several Work Item entries or by none;
 // cycles then names one cycle in every cyclic component of the dependencies (C1
 // "acyclic dependencies"). A body is a node every entry naming it depends on,
 // so shared bytes' edges are held once. Time and memory are linear in the Work
