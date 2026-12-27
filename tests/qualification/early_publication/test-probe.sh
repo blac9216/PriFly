@@ -94,15 +94,20 @@ if group accept; then
     --probe "$P" --ledger "$d/ledger.json" --work "$d/work" 2>&1 >"$d/out" | stamp >"$d/err"; echo "${PIPESTATUS[0]}" >"$d/rc"
   set -e
   t="$d/work/trace.jsonl"
-  ok "the runner's trace with the probe is accepted (exit 0)" grep -qx 0 "$d/rc"
-  ok "the verdict is feasibility evidence, never a Q13 PASS" grep -qxF "VERDICT: every run meets the fixed publication thresholds; feasibility evidence only, not a Q13 PASS" "$d/out"
-  ok "every command of all three runs published" jq -se 'map(select(.ev == "cmd")) | length == 450 and all(.[]; .outcome == "published")' "$t"
+  # No audit runs until #456, so the evaluator refuses the trace for its missing audits, and for nothing else.
+  ok "the runner's trace with the probe is refused (exit 1)" grep -qx 1 "$d/rc"
+  ok "the verdict is a missing audit record" grep -qxF "VERDICT: trace v2: a due audit has no record, which is not a pass and not shown to be a miss" "$d/out"
+  ok "every finding is a missing or overdue audit, and each run has one" \
+    test "$(sed -nE 's/^REJECT (AUDIT-MISSING|AUDIT-OVERDUE) (run [123]) .*/\2/p; t; s/^REJECT .*/other/p' "$d/out" | sort -u | paste -sd' ')" = "run 1 run 2 run 3"
+  ok "no command failed and every run meets every P13 limit" test "$(grep -cE '^LIMITS run [123] failed commands 0 |^RUN [123] .* failures 0 .* meets true$' "$d/out")" = 6
+  ok "every command of all three runs published, the burst in groups" jq -se 'map(select(.ev == "cmd")) as $c | ($c | length == 450 and all(.[]; .outcome == "published"))
+    and (map(select(.ev == "group")) | group_by(.run) | all(map(.members | length) | max > 2))' "$t"
   ok "the trace binds the probe wrapper's SHA-256" jq -se --arg s "$(sha256sum "$P" | cut -c1-64)" '.[0].probeSha256 == $s' "$t"
   ok "three fresh lineages and prefixes from one generator at 48-52 MiB" jq -se 'map(select(.ev == "run")) | length == 3 and (map(.lineage) | unique | length == 3)
     and (map(.prefix) | unique | length == 3) and (map(.generator) | unique | length == 1) and all(.[]; .dbBytes >= 50331648 and .dbBytes <= 54525952 and .seed == 9216)' "$t"
   # The stand-in's log is what arrived; the trace is what the probe reported. Plan calls report no use, so the
-  # fixture, command and renewal lines must account every request, every PUT and every uploaded byte.
-  sum='map(select(.ev == "run" or .ev == "cmd" or .ev == "grant" or .ev == "plan") | {b: (.bytes // 0), w: (.writes // 0), r: (.requests // 0)})
+  # fixture, upload, group and renewal lines must account every request, every PUT and every uploaded byte.
+  sum='map(select(.ev == "run" or .ev == "cmd" or .ev == "group" or .ev == "grant" or .ev == "plan") | {b: (.bytes // 0), w: (.writes // 0), r: (.requests // 0)})
     | {b: (map(.b) | add), w: (map(.w) | add), r: (map(.r) | add)}'
   arrived="$(awk '{r++} $1 == "PUT" {w++; b += $4} END {printf "{\"b\":%d,\"w\":%d,\"r\":%d}", b, w, r}' "$log")"
   ok "trace use equals what the stand-in received: requests, PUTs, uploaded bytes" jq -se --argjson a "$arrived" "$sum == \$a" "$t"
@@ -121,7 +126,7 @@ if group accept; then
   ok "every key and listing that reached the stand-in is under a run's prefix" awk -v p="$(jq -r '.r2.prefix' "$HERE/manifest.json")" \
     'NF != 4 || index($2, p) != 1 {exit 1} END {exit NR < 1000}' "$log"
   ok "every run renewed its grant through a published renewal" jq -se 'map(select(.ev == "grant" and .ticket)) | group_by(.run) | length == 3 and all(.[]; any(.[]; .outcome == "published"))' "$t"
-  ok "each run's frontier ends at its last sequence" jq -se 'map(select(.ev == "cmd" or .ticket)) | group_by(.run) | all(map(.casSeq) | max == length)' "$t"
+  ok "each run's frontier ends at its last sequence" jq -se 'group_by(.run) | map(select(.[0].run)) | length == 3 and all((map(.casSeq // 0) | max) == (map(select(.ev == "cmd" or (.ev == "grant" and .ticket))) | length))' "$t"
   ok "the ledger file is the prior use plus every charge" jq -se --slurpfile l "$d/ledger.json" '$l[0] == {bytes: (map(.bytes // 0) | add), requests: (map(.requests // 0) | add)}' "$t"
   # P13: the database stays at or under 64 MiB through each whole run, with the JSON record bytes every command writes.
   ok "every command left its run's database at or under 64 MiB" jq -se 'map(select(.ev == "cmd")) | length == 450 and all(.[]; .dbBytes >= 50331648 and .dbBytes <= 67108864)' "$t"
@@ -135,14 +140,14 @@ if group accept; then
       p=$(jq -r --argjson r "$r" 'select(.ev == "run" and .run == $r) | .prefix' "$t")
       f="$work/s3/objects/$(printf '%s' "${p}coordination.json" | od -An -tx1 | tr -d ' \n')"
       jq -se --slurpfile c "$f" --argjson r "$r" '
-        (map(select(.run == $r and (.ev == "cmd" or .ticket) and .outcome == "published")) | max_by(.casSeq)) as $last
+        (map(select(.run == $r and .ticket and .outcome == "published")) | max_by(.casSeq)) as $last
         | (map(select(.ev == "run" and .run == $r))[0]) as $run
-        | $c[0] | (keys == ["factory", "generation", "kind", "lifecycle_state", "predecessor", "published_application_sequence", "replica",
-            "restore_position", "schema_version", "unknown"]) and .kind == "coordination_record" and .schema_version == 1
+        | $c[0] | (keys == ["factory", "generation", "kind", "lifecycle_state", "predecessor", "published_application_sequence", "receipt",
+            "replica", "restore_position", "schema_version", "unknown"]) and .kind == "coordination_record" and .schema_version == 1
           and .factory.scope == "QUALIFICATION_RUN" and .generation == "UNKNOWN" and .lifecycle_state == "UNKNOWN"
           and (.unknown | keys) == ["generation", "lifecycle_state"] and .predecessor == null
           and .replica.lineage == $run.lineage and .replica.prefix == $run.prefix and .replica.adapter == "litestream 0.5.20"
-          and .restore_position.txid == $last.casTxid and .published_application_sequence == 6830 + $last.casSeq' "$t" >/dev/null || return 1
+          and .restore_position.txid == $last.casTxid and .receipt.kind == "INCREMENTAL" and .receipt.image_sha256 == $last.casImage and .published_application_sequence == 6830 + $last.casSeq' "$t" >/dev/null || return 1
     done
   }
   ok "each run's coordination record: PRD 23.4's fields, generation and lifecycle UNKNOWN with reasons, its last frontier" coordination
