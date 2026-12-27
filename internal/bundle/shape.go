@@ -39,6 +39,7 @@ var shapes = map[string][]field{
 	"PhaseRelease/v1":  phaseRelease,
 
 	// shape_baseline.go
+	"Baseline/v1": baseline,
 
 	// shape_checks.go
 
