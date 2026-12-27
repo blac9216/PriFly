@@ -322,7 +322,7 @@ func change(st *runState, w *writer, kind string, n int64, sum string, size, pub
 // syncStep RUN SEQ: sync and wait for the remote, after checking the database is at SEQ. The replica may be
 // ahead of the local TXID the sync reports, because Litestream writes to the database too (_litestream_seq) and
 // can replicate its own transaction before the sync answers; it may not be behind. The TXID reported is the
-// local one, which holds SEQ, and the restore step reads it back.
+// local one, which holds SEQ, and verify proves the image there.
 func syncStep(st *runState, a []string) (map[string]any, error) {
 	v, err := counts(a)
 	if err != nil {

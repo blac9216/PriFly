@@ -82,13 +82,14 @@ func commit(st *runState, a []string) (map[string]any, error) {
 // fakeStore is the gateway as publish sees it: one coordination record with an ETag, and a hook between a GET and
 // the next PUT.
 type fakeStore struct {
-	mu       sync.Mutex
-	body     []byte
-	version  int
-	ifMatch  []string
-	noETag   bool
-	afterGet func(*fakeStore)
-	afterPut func(*fakeStore)
+	mu        sync.Mutex
+	body      []byte
+	version   int
+	ifMatch   []string
+	noETag    bool
+	putStatus int // the answer to a PUT that was applied; 0 is 200
+	afterGet  func(*fakeStore)
+	afterPut  func(*fakeStore)
 }
 
 func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +114,9 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.body, _ = io.ReadAll(r.Body)
 		f.version++
+		if f.putStatus != 0 {
+			w.WriteHeader(f.putStatus)
+		}
 		if f.afterPut != nil {
 			f.afterPut(f)
 			f.afterPut = nil
