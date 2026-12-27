@@ -13,7 +13,8 @@
 # Any of N at group, pN at command N's upload and these plan keys take slow (FAKE_SLOW s of real time, 0.6 unless set),
 # jump (0.3 s, then moves the virtual clock FAKE_JUMP ms, 700 s unless set) and die (0.3 s, then is killed). Such an
 # upload uses 1 request, not 2. put-over, put-twice and put-thrice@RUN:pN use a byte, a write
-# or a request past the reservation of N's upload.
+# or a request past the reservation of N's upload. FAKE_GATE lists KEY|FILE|REGEX, split by ";": the call
+# KEY (one of the keys that take slow) first waits until a line of $FAKE_STATE/FILE matches.
 # plan-writes@0:declare and bigplan@0:declare declare a plan write, or 200 MiB of plan use; heavy@RUN:K declares
 # 110 MiB of plan use and spends it on that run's first K plans; bulk@RUN:K gives its first K groups FAKE_BULK bytes, 200 MiB
 # unless set, and until then plans a renewal as large.
@@ -23,7 +24,14 @@ echo "$* $(tr -d '\n' 2>/dev/null <"$st/../ledger.json")" >>"$st/calls"
 use() { printf '"bytes":%d,"writes":%d,"requests":%d}\n' "$@"; [[ $verb == declare ]] || echo "$1 $3" >>"$st/received"; }
 hit() { [[ "$mode" == *" $1@$run:$2 "* ]]; }
 alt() { if hit "$1" "$2"; then echo "$3"; else echo "$4"; fi; }  # MODE KEY FAULTY NORMAL
-timing() {  # KEY: the faults of time and death
+gate() {  # KEY: the waits of FAKE_GATE
+  local g
+  while read -r -d ';' g; do
+    [[ $g != "$1|"* ]] || { g="${g#*|}"; until grep -qE "${g#*|}" "$st/${g%%|*}" 2>/dev/null; do command -p sleep 0.05; done; command -p sleep 0.2; }
+  done <<<"${FAKE_GATE:-};"
+}
+timing() {  # KEY: its gate, then the faults of time and death
+  gate "$1"
   hit slow "$1" || hit jump "$1" || hit die "$1" || return 0
   gets=1; command -p sleep "$(hit slow "$1" && echo "${FAKE_SLOW:-0.6}" || echo 0.3)"
   ! hit jump "$1" || echo $(($(cat "$VCLOCK") + ${FAKE_JUMP:-700000})) >"$VCLOCK"
