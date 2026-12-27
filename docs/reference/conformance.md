@@ -44,6 +44,7 @@ Canonical rules: [Provider integration](../explanation/providers.md), [Provider 
 | Base-race safety matches the admitted GitHub profile | Race a target/base update with the merge request under the exact configured checks/protection/merge method. | The admitted profile establishes the required current-base/check behavior or admission fails. Expected-head protection is never reported as expected-base CAS. A pre-send read alone is insufficient. |
 | An ambiguous merge is reconciled | Let merge succeed, lose the reply and make read-back temporarily unavailable. | The operation remains UNKNOWN with its conflict scope reserved; no duplicate conflicting mutation is sent. Later native evidence records the actual merge SHA, not an assumed candidate SHA. |
 | Native review identity is real | Require native approval but offer only the PR author's identity or a comment projection. | Merge eligibility is blocked; a comment is not counted as native approval and no identity is fabricated. |
+| An Integration Hold covers possible sends | Record a hold while one merge is `SEND_ARMED` with its reply lost, and accept further candidates before and after it is reconciled. End the held run, and separately let the maximum duration pass with no end recorded. | The hold is not reported in effect until the armed merge is reconciled. No further merge is armed from the moment the hold is recorded. It lifts only on the recorded end condition; the overdue hold stays and raises Attention. |
 
 Canonical rules: [Git integration](../explanation/git-integration.md), [Acceptance contract](acceptance-contract.md), [Provider operation profiles](provider-operation-profiles.md), ADR-0023, ADR-0013 as amended by ADR-0024.
 
@@ -64,6 +65,8 @@ Canonical rules: [Review](../explanation/review.md), [Acceptance contract](accep
 | Pilot/Worker cannot mint consequential owner consent | Attempt consequential owner confirmation through Pilot and Worker credentials/capabilities. | Authentication/authorization denies the call. Only the separately protected owner-control capability can confirm the exact immutable Owner Action package. |
 | Engineering success cannot mint a phase release | Pass an engineering gate without the matching owner confirmation; then change the package after confirmation. | Neither case permits next-phase work. Release checks exact package identity, scope and envelope. |
 | AI proposal cannot waive its own mandatory planning gate | Remove the applicable policy rule/detector coverage or return UNKNOWN for a protected trigger while a producer proposes `NOT_APPLICABLE`. | Effective applicability remains UNKNOWN/blocking. A reviewed assertion alone cannot establish N/A. |
+| A stopped Project is reported | Leave released work unfinished with each cause in turn: waiting for the owner, no capacity, a hold, and a fault. Keep attempts heartbeating or failing. | One Attention Item names the cause after the idle limit. It is not repeated, and it closes when an item advances. |
+| A failing recurring job is reported | Make a registered job fail, stop running, and become unobservable, in turn. | Each raises one Attention Item at the job's limit and closes after an observed success. |
 
 Canonical rules: [Pilot](../explanation/pilot.md), [Planning policy](planning-policy.md), [API contract](api-contract.md), ADR-0008, ADR-0010.
 

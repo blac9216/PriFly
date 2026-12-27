@@ -7,6 +7,7 @@ Kind: reference
 **Audience:** the owner, independent design reviewers, implementation planners, and future contributors\
 **Status:** Accepted\
 **Accepted by:** Justin Black, product owner, on 16 September 2026\
+**Later additions:** Sections 8.7, 11.7, 12.7, 17.7 and 18.8 with their requirements, scenarios and parameters, by the [owner's approval](https://github.com/blac9216/PriFly/issues/38#issuecomment-8125730612) of change package L1; [traceability](traceability.md) marks each one\
 **Authority:** canonical product requirements baseline; not implementation certification, delivery-planning release, execution release, or blanket repository-mutation authority
 
 > **Big orchestration system, small cognitive jobs. Owner-controlled phase releases.**
@@ -652,7 +653,7 @@ sequenceDiagram
 
 ### 8.4 Attention and confirmation
 
-An **Attention Item** records a need to inform or consult the owner. Its urgency is `BLOCKING`, `ACTION_REQUIRED`, `REVIEW_WHEN_CONVENIENT`, or `INFORMATIONAL`. Urgency does not itself confer approval authority. The item names its affected scope, why it exists, evidence, and state-dependent allowed actions.
+An **Attention Item** records a need to inform or consult the owner. Its urgency is `BLOCKING`, `ACTION_REQUIRED`, `REVIEW_WHEN_CONVENIENT`, or `INFORMATIONAL`. Urgency does not itself confer approval authority. The item names its affected scope, why it exists, evidence, and state-dependent allowed actions. An item that asks the owner for something also carries the question layout in Section 8.7.
 
 Factory emits a small notification hint to registered clients. Pilot can wait for a natural conversation boundary to present nonurgent items. A critical item can be surfaced immediately, but silence never means approval or rejection. Factory retains whether an item was notified, presented, acknowledged, and resolved as separate facts. Lost notifications are recovered by querying the Attention Queue.
 
@@ -667,16 +668,18 @@ sequenceDiagram
     participant Pilot
     actor Owner
     participant Control as Owner-control CLI or GUI
-    Factory-->>Pilot: Attention Item with decision evidence and actions
-    Pilot-->>Owner: Explain options, recommendation, trade-offs
-    Owner->>Pilot: Express preferred direction
-    Pilot->>Factory: Draft requested Owner Action
-    Factory-->>Pilot: Frozen package ID, digest, revisions, consequences
-    Pilot-->>Owner: Present exact package
-    Owner->>Control: Confirm that package
+    Factory-->>Pilot: Attention Item with question layout and a frozen Owner Action for each option that needs one
+    Pilot-->>Owner: Explain question, options, recommendation, consequences, and exact packages
+    opt Owner wants another option or a clearer question
+        Owner->>Pilot: Ask, or describe the change
+        Pilot->>Factory: Request reworded question or new Owner Action
+        Factory-->>Pilot: Revised question or frozen package with its own digest
+        Pilot-->>Owner: Present what changed
+    end
+    Owner->>Control: Confirm the package of the chosen option
     Control->>Factory: Authenticated confirmation bound to digest and revisions
     alt Package remains current and authority is sufficient
-        Factory->>Factory: Publish authorized decision
+        Factory->>Factory: Publish authorized decision and withdraw the other options
         Factory-->>Pilot: Decision recorded and affected work unblocked
     else Package changed or expired
         Factory-->>Control: Reject stale confirmation, present current package
@@ -715,6 +718,50 @@ The proposed `prifly pilot` entry command attaches to or creates the owner-side 
 “Watch job” opens a PriFly-rendered view of HerdR's read-only observation stream. Typing, paste, and control keys in that view cannot reach the Worker. Writable control is a separate, explicitly authorized operation through Factory; normal inspection never uses takeover. Before intervention Factory binds the action to the exact attempt, manages automation and writer ownership, and records any effect on evidence or subsequent re-review. HerdR's separate observation/control streams are primitives for this interface, not a substitute for it [S38](#source-s38).
 
 Managed Worker automatic agent resume is disabled using the qualified session configuration; the documented setting is `[session] resume_agents_on_restore = false` [S05](#source-s05). After restart, Factory reconciles persisted attempts and resources before it resumes or redispatches any work. Names and tabs are navigational aids; socket permissions, capability scopes, and lifecycle controls enforce access. A lost or moved pane is resolved through recorded runtime identity rather than whichever terminal is currently active. Section 13 defines cancellation and workspace handoff.
+
+### 8.7 How problems and questions reach the owner
+
+**Finding problems.** Workers do not message the owner, and Pilot does not search terminals or transcripts for trouble. A problem reaches the owner because one of these sources recorded it:
+
+| Source | What it reports | What Factory records |
+|---|---|---|
+| A Worker's result | A blocker, a Finding, or a disputed point. | The blocker or Finding. An Attention Item follows when only the owner can supply the authority or information, or when a limit is reached. |
+| Factory's own checks | An exhausted envelope, no progress, a failing recurring job, an overdue hold, or an unresolved provider outcome. | An Attention Item from a fixed template for that condition. |
+| An owner gate | A phase release, a planning change, or a disposition reserved to the owner. | An Attention Item with its Owner Action. |
+| The owner or Pilot | Something noticed in conversation or across query results. | An attributed Attention Item submitted through a typed command. Investigation needs its usual authority. |
+
+A problem that was only mentioned in conversation has not been reported. Pilot records it, or says that it did not. Pilot reads the Attention Queue at orientation and before each briefing, presents first what holds up the most, and presents items with one cause together.
+
+**The question layout.** Every Attention Item that asks the owner for something has these parts, in this order:
+
+| Part | Content | Written by |
+|---|---|---|
+| What I need from you | The one decision, action, or answer requested. | The author |
+| Background | What the owner must know to follow the rest, assuming no memory of earlier work. | The author |
+| What happened | The facts that led here, kept apart from interpretation. | The author, with references to evidence |
+| Why it matters | The outcome at stake, what is waiting now, what will wait next, and what happens without an answer. | The author for the outcome; Factory for the waiting work, from the blocking chain |
+| Your options | Each option with its consequences, and one recommendation with its reason. | The author |
+| Cost, and can it be undone | Money, capacity, and time for each option, and how it is reversed. An unknown is stated as unknown. | The author; Factory for recorded limits |
+| Timing | How long the question has waited, and when it starts to delay work if it does not already. | Factory |
+
+The **author** depends on where the question starts. For a condition that Factory detects, the author is a fixed template. For a phase release or another reviewed package, it is the role that produced the package, and the question is part of what is reviewed. In every other case, including a Worker's blocker or Finding, it is Pilot: the Worker has ended, and Factory cannot write an explanation. Pilot drafts only from records it can cite, within its own request budget, and submits the draft through a typed command. Its words are recorded as Pilot's, and its recommendation as a suggestion. When the records do not support an option or a cost, Pilot says so, or requests a bounded investigation under its usual authority.
+
+Until the draft exists, and whenever a part is missing, Factory shows the problem from a fixed template that says what is missing, so a problem is never hidden by an unwritten question. Once recorded, the parts are rendered as they are. Pilot may explain further and answer follow-up questions; a change to a recorded part is a new version with its author. An item that asks for nothing states what happened, why it matters, and that no answer is needed.
+
+**Plain words.** The question must be understandable without opening another record. An identifier, code, or internal term appears only beside a plain description of the thing it names. Factory can check that parts are present; it cannot check that they are clear. When the owner says a question is not clear, that reply is recorded, the question is reworded by its author, or by Pilot when a Worker wrote it, and its age keeps counting. Rewording changes only the explanation. The package, its options, and its limits stay as reviewed, and a change to any of them is a new package.
+
+**Asking early.** Factory raises a question as soon as the decision can be made, not when work stops. A decision that a plan already shows will be needed is raised no later than the owner lead time in Section 31 before the forecast end of the work that can proceed without it. When no forecast is supportable, it is raised at once. Later facts can revise or withdraw the question. When the exact package does not exist yet, an early question asks for a direction only. It says so, and says that one confirmation will follow when the package is ready.
+
+While a question waits, Factory reminds the owner at the reminder interval. A reminder is a new notice of the same item, not another item.
+
+**Asking once.** The authenticated confirmation is the only approval requested for a decision. Pilot does not ask for a yes in conversation and then again as a confirmation of the same package. Giving a direction early is not an approval, so the one confirmation after it is not a second ask. A preference expressed in conversation is still not a confirmation. One Owner Action may cover several named steps when each is listed with its scope and limits, and those steps are not asked about again while the package is unchanged. Each phase release, and each risk acceptance, no-action, or scope disposition reserved to the owner, keeps its own confirmation and is never combined with another. An action already covered by a delegation, a release, or an earlier confirmation proceeds without a question. When an outside service requires its own approval for the same step, the question says so in advance. The service may be configured so that the owner acts once, but never by removing a protection that the provider or an admitted profile requires. A changed package, exceeded limit, or expired confirmation is a new decision and is asked again.
+
+| ID | Requirement |
+|---|---|
+| PF-INT-12 | A problem from any source becomes a durable, attributed record before it is treated as reported to the owner. |
+| PF-INT-13 | Every item that asks the owner for something carries all parts of the question layout, each with a named author, in words that need no other record to understand. |
+| PF-INT-14 | A question states what it holds up and how long it has waited, and is raised as soon as the decision can be made. A foreseeable question is raised no later than the owner lead time before it would delay work. |
+| PF-INT-15 | The owner is asked for approval once for each decision, without combining confirmations that must stay separate or removing a required protection; asking again requires a changed package, an exceeded limit, an expired confirmation, or a request to reword. |
 
 ---
 
@@ -1069,7 +1116,7 @@ Lanes group work for useful concurrency. Planned area/file overlap is a conserva
 
 ### 11.5 Gate 2 — Delivery Readiness
 
-Factory performs structural checks for complete requirement/design coverage, no unexplained orphan work, valid dependencies, named enabler consumers, explicit verification, authorized scope, and selected quality profiles. A fresh Reviewer then evaluates plan quality, baseline fidelity, sequencing, scope size, evidence plans, estimates, negative paths, and early integrated value.
+Factory performs structural checks for complete requirement/design coverage, no unexplained orphan work, valid dependencies, named enabler consumers, explicit verification, authorized scope, and selected quality profiles. They fail a package that has any Work Item without a supported size or over the change size limit in Section 11.7. A fresh Reviewer then evaluates plan quality, baseline fidelity, sequencing, scope size, evidence plans, estimates, negative paths, and early integrated value.
 
 A plan is not ready merely because every row has a title and a size. It is ready when an Implementer can know what to do, why, what it must not change, and how completion will be assessed, without making a hidden architecture decision.
 
@@ -1134,6 +1181,22 @@ After Delivery Readiness and owner execution release, Factory publishes the Deli
 | PF-PLAN-08 | Proposed-plan objects may be published only within owner-authorized delivery planning and do not make Work Items execution-ready. |
 | PF-PLAN-09 | The delivery package includes work contracts, estimates, dependencies, concurrency/forecast assumptions, validation coverage, review results, and provider synchronization status. |
 | PF-PLAN-10 | Delivery Readiness plus owner confirmation of the same exact package is required to publish execution eligibility. |
+
+### 11.7 The change size limit
+
+A change that is too large to review well is found cheaply in planning and expensively in review. Each delivery package therefore names a **change size limit** before decomposition: the most net lines and files that one Work Item's code PR may change, including its tests and fixtures. Net lines are lines added minus lines removed. A PR that changes only documentation is planned and reviewed by section instead. Section 31 holds the initial values.
+
+Each Work Item records its predicted size and the basis for it. A supported basis names the existing code the prediction was read against, or states that the code does not exist yet and which planned item will create it. A prediction whose upper end is over the limit counts as over the limit.
+
+A plan is reviewed before most of its code exists, so passing the gate is not enough. The first implementation attempt reads the current code and states the expected net lines and files in a progress message before it changes any. Factory saves that statement against the attempt and the item before acknowledging it, and the attempt changes no code until it has the acknowledgement. If the attempt ends without a saved statement, the next one starts the same way. If the expected size is over the limit, and the release does not name the item as an exception, it stops there with a blocker and an incomplete result, and the item returns to planning. Factory accepts no candidate from an item without that saved statement, or with a code checkpoint older than it. An Implementer who finds later that the limit will be exceeded also stops and reports it. These attempts count against the item's envelope like any other.
+
+A split keeps every Required Outcome, Constraint, and verification of the original item, names which piece owns each one, and shares the original item's remaining Execution Envelope. The execution release may state this as a **split rule**. Pieces that meet a stated split rule and pass independent plan review are then within that release. Without a stated rule, a split needs a new release. A split that needs a larger envelope, or that adds, drops, or changes an outcome, always returns to the owner. A change that cannot be split safely may exceed the limit only when the released package names that item, its size, and the reason.
+
+| ID | Requirement |
+|---|---|
+| PF-PLAN-11 | Delivery Readiness fails while any Work Item is over the change size limit or lacks a supported size, unless the released package names it as an exception. |
+| PF-PLAN-12 | The first implementation attempt records the expected size against current code before writing any, and an oversized item returns to planning. |
+| PF-PLAN-13 | A split proceeds without a new owner release only under a split rule stated in the execution release, and only when it preserves every outcome and verification and shares the original envelope. |
 
 ---
 
@@ -1208,6 +1271,29 @@ An exhausted envelope creates a durable Attention Item with consumed effort, fai
 | PF-SCH-05 | Repeated retries and corrections consume the same cumulative scope budget. |
 | PF-SCH-06 | Every blocked admission has an inspectable reason and a condition that would unblock it. |
 | PF-SCH-07 | Maintenance/security updates are not held indefinitely for better performance on an obsolete harness. |
+
+### 12.7 Progress alarms
+
+Nothing in a set of individually correct states shows that the whole has stopped. Factory therefore checks its own published records on a schedule and raises an Attention Item for each of these conditions:
+
+| Condition | Meaning |
+|---|---|
+| No progress in a Project | Released, unfinished work exists, and for longer than the idle limit no Work Item, review, Validation Target, or integration has advanced. |
+| No progress on an item | One item has stayed in an active state beyond the bound for that state. |
+| A failing recurring job | A registered job has failed, or not run when due, more times in a row than its limit. |
+
+Heartbeats, retries, and repeated failures are activity, not progress. The reason for a stop does not suppress the first condition: waiting for the owner, for subscription capacity, or for an Integration Hold still counts, and the item names which of them applies. It is not raised for a scope that the owner paused, or while a Validation Run or qualification is still inside its own recorded maximum duration.
+
+A **recurring job** is any repeated background task that PriFly depends on, including cleanup, audits, backups, reconciliation, and jobs that run at an outside service. Each is registered with its schedule, its limit, how its outcome is observed, and what is at risk when it fails. An outcome that cannot be observed counts as a missed run.
+
+Each condition has one open item, which is updated rather than repeated and closes when Factory observes that the condition has ended. An alarm changes no workflow state and grants no authority. Section 31 holds the limits.
+
+These checks run inside Factory, so they cannot report that Factory itself has stopped, and notices go only to registered clients. How the owner is reached in those cases is an open parameter in Section 31.
+
+| ID | Requirement |
+|---|---|
+| PF-SCH-08 | A Project with released, unfinished work that makes no progress within the idle limit raises an Attention Item that names the cause, whatever the cause is, except for the paused scopes and running tests named above. |
+| PF-SCH-09 | Every recurring job PriFly depends on is registered and observed; consecutive failures or missed runs beyond its limit raise an Attention Item. |
 
 ---
 
@@ -1892,6 +1978,23 @@ All publication is performed by Provider Broker under recorded identities. Model
 | PF-GIT-10 | Native reviews, checks, and ordinary comments have distinct identities/semantics; the configured representation must satisfy actual repository protections. |
 | PF-GIT-11 | A required native approval uses an eligible provider identity independent of the PR author; model role labels do not bypass provider restrictions. |
 
+### 17.7 Integration Holds
+
+An **Integration Hold** stops new merges into one repository's target branch for a stated reason. A Validation Run already names its exact revision, so a hold is not needed merely because a run is in progress. It is used when something outside that revision depends on the target staying still, such as a costly run whose result would otherwise no longer describe the code to be released.
+
+Each hold records the repository and target branch, its reason and why an exact revision is not enough, who set it, when it was recorded and took effect, the observable condition that ends it, and a maximum duration. The owner can set one directly. Factory sets one when a released plan or an admitted run contract calls for it. Pilot can ask for one, which records nothing until the owner or such a plan supports it. Workers cannot set or lift one.
+
+From the moment a hold is recorded, Factory arms no further merge for that target. A merge already `SEND_ARMED` may still complete, so the hold is **in effect** only once every such merge is reconciled, and whatever relies on the hold waits for that. Implementation, review, checks, and work on other targets continue, and accepted candidates wait with the hold as their recorded blocker.
+
+Factory lifts the hold itself when it records that the end condition is met, and the waiting merges resume under their ordinary eligibility checks. The maximum duration runs from when the hold is recorded, so a hold that never takes effect also becomes overdue. If it passes before the end condition is met, the hold stays in place and an Attention Item asks the owner whether to extend or lift it. Only the owner lifts a hold early or extends it, whoever set it. Lifting one early marks the work that relied on it as no longer protected.
+
+A hold binds Factory. It does not prevent a person or another tool from merging at the provider. Factory records such a merge as external integration and reports it to the work that relied on the hold.
+
+| ID | Requirement |
+|---|---|
+| PF-GIT-12 | An Integration Hold names its target, reason, end condition, and maximum duration, and arms no further merge from the moment it is recorded, without stopping other work. |
+| PF-GIT-13 | Factory lifts a hold when its recorded end condition is met; an overdue hold stays in place and raises an Attention Item. Early lifting and extension are the owner's. |
+
 ---
 
 <a id="section-18"></a>
@@ -2028,6 +2131,21 @@ A multi-target run produces results per target/scenario. One successful path can
 | PF-VAL-08 | Incomplete or infrastructure-failed runs do not establish product success or automatically establish product defect. |
 | PF-VAL-09 | Late results cannot clear a newer target revision or an unexecuted target. |
 | PF-VAL-10 | Passing validation uses supported operator behavior without improvised workarounds. |
+
+### 18.8 Rehearsal before a costly run
+
+A **costly run** is a Validation Run or qualification that spends money, draws on an allowance granted specifically for that run or qualification, or cannot be repeated freely. Ordinary use of a subscription, or of a Work Item's or Validation Target's Execution Envelope, does not make a run costly. Its Run contract names a **rehearsal** that must pass first.
+
+The rehearsal runs the same procedure with the real programs at the same versions and configuration. Only what makes the run costly may be replaced, and each replacement is named together with what it leaves unproven. A rehearsal made only of substitutes does not count.
+
+The rehearsal also checks the evidence. For every pass criterion, the contract names the recorded observation that decides it. The evaluator that will judge the costly run then judges the rehearsal's output, and every criterion must be decidable from what was recorded. A criterion whose observation only the costly run can produce is listed in advance, with proof that the run will record that observation and that the evaluator can judge a sample of it.
+
+A costly run is not admitted until a rehearsal passes for its exact procedure, program versions, and evaluator. A relevant change to any of them requires another rehearsal. The owner's question for the costly run states the rehearsal result, the replacements, what remains unproven, and the maximum cost. If no useful rehearsal is possible, the question says why, and the owner decides with that known. A rehearsal is not evidence that the costly run would pass.
+
+| ID | Requirement |
+|---|---|
+| PF-VAL-11 | A costly run is admitted only after a rehearsal with the real programs passes for the same procedure, versions, and evaluator, or the owner accepts a stated reason why none is possible. |
+| PF-VAL-12 | Before a costly run, every pass criterion is shown to be decidable: from the rehearsal's own record, or, for a criterion listed in advance, from a sample of the observation the run will record. |
 
 ---
 
@@ -2279,7 +2397,8 @@ The following are semantic operations the product must expose, not a frozen list
 | Triage | list findings; submit assessment; hold; group; release to planning; record disposition | Triage proposal and Factory/owner policy |
 | Validation | request run; reserve targets; submit run result; recompute target status | Owner/Pilot request, Validator evidence, Factory policy |
 | Release/closeout | request readiness; record decision; publish release; close scope | Factory and required owner authority |
-| Attention | list; defer attention; discuss; prepare Owner Action; confirm exact package | Pilot for discussion/delegation; owner-control for consequential confirmation |
+| Attention | list; submit observation; defer attention; discuss; request rewording; prepare Owner Action; confirm exact package | Pilot for discussion/delegation; owner-control for consequential confirmation |
+| Integration Hold | request; set; inspect; extend; lift | Owner; Factory sets under a released plan or run contract and lifts at the recorded end; Pilot may only request |
 | Provider | prepare, arm, observe, reconcile obligation | Provider Broker and Factory internal authority |
 | Runtime/recovery | inspect; drain; diagnose; recover; rotate access; activate generation | Runtime subsystem or restricted recovery operator |
 | Measurement | query metrics; propose experiment; record assignment; recommend policy change | Factory measurement, bounded Auditor, required policy authority |
@@ -2992,7 +3111,7 @@ A briefing should separate facts from analysis. “Three targets are pending” 
 
 ### 28.2 Stable briefing format
 
-Default Markdown briefings should have predictable sections: requested scope and snapshot time/frontier; completed/integrated/validated work; active work and next eligible work; blockers and owner actions; validation demand; triage backlog/aging/batches; capacity/provider/recovery health; and relevant recommendations. Empty sections can be compact but must not be silently replaced with improvised narrative structure.
+Default Markdown briefings should have predictable sections: requested scope and snapshot time/frontier; completed/integrated/validated work; active work and next eligible work; blockers and owner actions; validation demand; triage backlog/aging/batches; capacity/provider/recovery health; and relevant recommendations. Empty sections can be compact but must not be silently replaced with improvised narrative structure. Owner actions come first, ordered by what they hold up, each with its age and in the layout of Section 8.7. Open progress alarms and Integration Holds appear with the blockers.
 
 The owner can ask to drill into any row. Pilot requests the appropriate query or bounded investigation; it does not scrape arbitrary terminal windows and invent a parallel project status.
 
@@ -3200,6 +3319,13 @@ These scenarios define observable product behaviors. They are not claims that te
 | AT-78 | The PRD/design package is rendered for owner review. | Every Mermaid block parses and renders in the qualified renderer, and routing/sequence labels remain readable rather than overlapping or failing. |
 | AT-79 | Owner registers a repository without authorizing inventory or architecture. | Registration records identity and configuration only; project Worker dispatch still waits for bounded investigation or phase release. |
 | AT-80 | A provider comment requests changed scope or an external issue is closed. | The interaction remains attributed input and follows admission/authority checks; neither text nor closure silently changes requirements, releases a phase, or satisfies canonical closeout. |
+| AT-81 | A question for the owner is missing its background, or shows only a code for the work it concerns. | The problem stays visible with the missing part named until its author supplies it. A blocker from a Worker that has ended gets its question from Pilot, marked as such. An owner reply that the question is unclear returns it for rewording without resolving it or resetting its age. |
+| AT-82 | All released work comes to wait on one owner decision that the plan had already shown would be needed. | The question was raised no later than the owner lead time before the other work ran out, named the work it would hold up, and an idle alarm names it as the cause once the idle limit passes. |
+| AT-83 | A scheduled cleanup job at an outside service fails repeatedly while every Work Item looks healthy. | One Attention Item appears at the job's limit, is updated rather than repeated, and closes after an observed success. |
+| AT-84 | A run requires the target branch to stay still while an accepted candidate is ready and another merge is already armed. | No further merge is armed once the hold is recorded. The armed merge is reconciled before the hold takes effect, the ready candidate waits with the hold as its reason, other work continues, and the hold lifts when the run's end is recorded. An overdue hold raises an Attention Item and stays. |
+| AT-85 | A plan contains an oversized Work Item, and another item grows past the limit once earlier code exists. | Delivery Readiness fails for the first. The second is caught by its first attempt before any code is written and returns to planning. Its pieces share one envelope, and proceed without a new release only if the execution release states a split rule. |
+| AT-86 | A paid run is requested after a rehearsal that used only substitute programs, or whose output cannot decide one criterion. | The run is not admitted, and the missing proof is named. An ordinary validation starts without a rehearsal. |
+| AT-87 | The owner confirms one option, and the same unchanged step is reached again. | The step proceeds without another question. A changed package is asked about again. |
 
 ### 29.3 Testing layers for PriFly
 
@@ -3237,7 +3363,7 @@ Durability cannot be deferred until Increment 5 while earlier increments claim h
 
 ### 30.2 Qualification before broad autonomy
 
-Each newly supported harness, runtime mode, repository integration profile, persistence configuration, and validation environment is admitted only after the controls it relies on are tested. Early increments can use a smaller admitted matrix without claiming arbitrary compatibility.
+Each newly supported harness, runtime mode, repository integration profile, persistence configuration, and validation environment is admitted only after the controls it relies on are tested. A costly qualification follows the rehearsal rule in Section 18.8. Early increments can use a smaller admitted matrix without claiming arbitrary compatibility.
 
 The owner can operate narrowly scoped real work while some later product capabilities remain unavailable. Unsupported operations return explicit unsupported/not-ready status. The product must not let a partially implemented gate silently become an unconditional pass.
 
@@ -3274,13 +3400,16 @@ A parameter is not permission to postpone an acceptance requirement indefinitely
 | RP-14 | Standards source access | Pinned official sources; no invented clauses or false certification. | Licensed full text where necessary, source-locator completeness, reviewed normalization and mapping coverage. |
 | RP-15 | Conditional standards | WCAG/ASVS/SLSA activate only for relevant scope and chosen targets. | Exact level/track/requirement selection per managed Project; no universal assumed level. |
 | RP-16 | v1 code intelligence | Exact Git facts plus Serena semantic navigation/editing through a replaceable capability boundary. | Admitted Serena/backend versions, language coverage, licensing/telemetry settings, measured benefit, runtime setup. |
-| RP-17 | Owner interface details | Pilot disposable; separate consequential confirmation; durable attention. | CLI command spelling, trusted confirmation transport, default briefing formatting, Bridge timing. |
+| RP-17 | Owner interface details | Pilot disposable; separate consequential confirmation; durable attention. | CLI command spelling, trusted confirmation transport, default briefing formatting outside the question layout, Bridge timing. |
 | RP-18 | Artifact/record representations | Versioned JSON semantics and immutable/mutable separation. | Executable schema layout, ID encoding, Go types/packages, SQL normalization, pagination encoding. |
 | RP-19 | Finding closure governance | No held or planned-only obligations hidden at closeout. | Exact owner delegation for no-action/risk/scope-change decisions and application to imported legacy findings. |
 | RP-20 | Release providers | Named version sets and admitted publication profiles with partial-outcome handling. | Initial artifact registry/distribution destinations and their native idempotency/retention behavior. |
 | RP-21 | Phase releases and review packages | Three exact-package owner releases; independent engineering gates; foundation versus feature packages; annotation provenance. | Project-specific budgets, package rendering/annotation controls, and material-change policies within those boundaries. |
 | RP-22 | Provider projection profile | GitHub milestone maps to Initiative; optional planning representations; structured review history; separate mandatory PR controls. | Enabled views/fields/labels per Project, issue summary versus mirror settings, native review identities, drift/backfill and inspection-readiness policies. |
 | RP-23 | Initial prompt and attack profiles | Appendix F defines role/job seed wording and Section 15 defines attack techniques; every admitted dispatch pins its contract. | Executable schema IDs, reviewed prompt revisions, role/job fixtures, and risk-specific mandatory probe selections before admission. |
+| RP-24 | Attention and progress limits | Early questions, progress alarms, one item per condition, and overdue Integration Holds as Sections 8.7, 12.7, and 17.7 define them. | Owner lead time, reminder interval, idle limit, per-state bounds, recurring-job limits, and maximum hold duration. |
+| RP-25 | Reaching an absent owner | Notices to registered clients; durable Attention Queue; silence is never approval. | Whether notices also leave the machine, by which channel, with what content, and how the owner learns that Factory itself has stopped. |
+| RP-26 | Change size limit | A limit named before decomposition, checked at Delivery Readiness and by the first implementation attempt before it writes code. | Maximum net lines and files per Project, and what is excluded from the count. |
 
 ### 31.2 Main risks and treatment
 
@@ -3295,6 +3424,7 @@ A parameter is not permission to postpone an acceptance requirement indefinitely
 | Reused workspace contains hidden state | Fix appears green locally but fails in fresh review/product validation. | Preserve state for efficiency, but record material configuration and use independent reviewed subjects and representative validation. |
 | Validation defects are treated as ordinary low-priority cleanup | Product stays broken while nominal throughput appears high. | Explicit target-blocking links and scheduling contribution, visible failed/pending age, release/closeout gates. |
 | General “UNKNOWN” spreads without actionable routing | Workflow stops with no clear next step. | Typed reason, evidence gap, responsible role, permitted action, and attention/timeout policy for every unresolved condition. |
+| Work stops while every individual state looks valid | Weeks pass before anyone notices. | Progress alarms on idle Projects, items, and recurring jobs; reminders of unanswered questions; questions raised before the work they hold runs out. |
 | Reviewer's test execution recursively spawns more reviewers | Unbounded cost and no final verdict. | Same-review evidence gathering; fresh reviewer only for a changed artifact or a separately justified job. |
 
 ### 31.3 Limits of what is known
@@ -3882,6 +4012,10 @@ Terms are defined in their owning sections first. This glossary provides a singl
 | Provider outcome UNKNOWN | An external operation may have happened but its terminal result is unproven. |
 | Attention Item | Durable information/action/blocker for the owner, independent of notification delivery. |
 | Owner Action | Immutable consequential package confirmed through owner-control authority, bound to exact scope and revisions. |
+| Integration Hold | Recorded, bounded pause of new merges into one target branch, with a reason and an end condition. |
+| Progress Alarm | Attention Item that Factory raises when released work or a recurring job has stopped advancing beyond its limit. |
+| Change Size Limit | Most net lines and files one Work Item's code PR may change, named before decomposition. |
+| Rehearsal | Free run of a costly run's exact procedure with the real programs, which also shows that every criterion can be judged. |
 | Delegation | Explicit bounded authority for routine decisions/actions without repeated owner confirmation. |
 | Provider Broker | Privileged Factory subsystem performing admitted external operations and reconciliation. |
 | Provider Projection | External representation of Factory state for visibility; not the canonical workflow record. |
@@ -4178,17 +4312,17 @@ The following primary/maintainer sources were consulted on **16 September 2026**
 
 | Namespace | IDs | Owning section |
 |---|---|---|
-| `PF-INT` | `PF-INT-01`–`PF-INT-11` (11) | [Open](#section-8) |
+| `PF-INT` | `PF-INT-01`–`PF-INT-15` (15) | [Open](#section-8) |
 | `PF-PLN` | `PF-PLN-01`–`PF-PLN-11` (11) | [Open](#section-9) |
 | `PF-QUAL` | `PF-QUAL-01`–`PF-QUAL-08` (8) | [Open](#section-10) |
-| `PF-PLAN` | `PF-PLAN-01`–`PF-PLAN-10` (10) | [Open](#section-11) |
-| `PF-SCH` | `PF-SCH-01`–`PF-SCH-07` (7) | [Open](#section-12) |
+| `PF-PLAN` | `PF-PLAN-01`–`PF-PLAN-13` (13) | [Open](#section-11) |
+| `PF-SCH` | `PF-SCH-01`–`PF-SCH-09` (9) | [Open](#section-12) |
 | `PF-RUN` | `PF-RUN-01`–`PF-RUN-13` (13) | [Open](#section-13) |
 | `PF-IMP` | `PF-IMP-01`–`PF-IMP-08` (8) | [Open](#section-14) |
 | `PF-REV` | `PF-REV-01`–`PF-REV-15` (15) | [Open](#section-15) |
 | `PF-FND` | `PF-FND-01`–`PF-FND-10` (10) | [Open](#section-16) |
-| `PF-GIT` | `PF-GIT-01`–`PF-GIT-11` (11) | [Open](#section-17) |
-| `PF-VAL` | `PF-VAL-01`–`PF-VAL-10` (10) | [Open](#section-18) |
+| `PF-GIT` | `PF-GIT-01`–`PF-GIT-13` (13) | [Open](#section-17) |
+| `PF-VAL` | `PF-VAL-01`–`PF-VAL-12` (12) | [Open](#section-18) |
 | `PF-CHG` | `PF-CHG-01`–`PF-CHG-06` (6) | [Open](#section-19) |
 | `PF-REL` | `PF-REL-01`–`PF-REL-08` (8) | [Open](#section-20) |
 | `PF-API` | `PF-API-01`–`PF-API-07` (7) | [Open](#section-21) |
@@ -4200,7 +4334,7 @@ The following primary/maintainer sources were consulted on **16 September 2026**
 | `PF-SEC` | `PF-SEC-01`–`PF-SEC-06` (6) | [Open](#section-27) |
 | `PF-UX` | `PF-UX-01`–`PF-UX-08` (8) | [Open](#section-28) |
 | `NFR` | `NFR-01`–`NFR-12` (12) | [Open](#section-29) |
-| `AT` | `AT-01`–`AT-80` (80) | [Open](#section-29) |
+| `AT` | `AT-01`–`AT-87` (87) | [Open](#section-29) |
 
 The `PF-*` and `NFR-*` identifiers locate requirements in this PRD. The `AT-*` identifiers locate observable acceptance scenarios. The Appendix A IDs locate normalized general quality criteria. They are different namespaces and must not be interpreted as equivalent types of authority.
 

@@ -32,7 +32,7 @@ All blocking applicable concerns must have disposition; required fresh independe
 
 The gate applies plan-quality, verification-plan-quality, estimate-quality and risk-record-quality, plus applicable security/documentation and project overlays. Work Item outcomes and constraints inherit relevant requirement-quality criteria. Validation plans receive their own applicable profile rather than being conflated with verification.
 
-Coverage must connect baseline obligations to delivery and verification without orphan work. Dependencies must be valid and acyclic; Work Items and cumulative execution envelopes bounded; predicted footprints, collision lanes and estimates coherent; Verification and the plan independently challenged; no blocking Finding/`UNKNOWN` outstanding. Walking skeletons and `SLICE`-first decomposition are PriFly policy, not invented industry standards. An exceptional `ENABLER` requires its declared justification and downstream use.
+Coverage must connect baseline obligations to delivery and verification without orphan work. Dependencies must be valid and acyclic; Work Items within the [change size limit](../explanation/delivery-planning.md#the-change-size-limit) on a supported basis, and cumulative execution envelopes bounded; predicted footprints, collision lanes and estimates coherent; Verification and the plan independently challenged; no blocking Finding/`UNKNOWN` outstanding. Walking skeletons and `SLICE`-first decomposition are PriFly policy, not invented industry standards. An exceptional `ENABLER` requires its declared justification and downstream use.
 
 ## Thresholds, versions and unresolved parameters
 

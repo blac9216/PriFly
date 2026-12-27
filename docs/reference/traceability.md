@@ -12,7 +12,7 @@ The supplied pre-acceptance file was `PriFly-PRD-Candidate-v2.1.md`, SHA-256
 Its complete content is now maintained in the accepted PRD, with acceptance metadata, current
 baseline framing and canonical navigation replacing candidate-only packaging. The hash identifies
 the original input, not the edited accepted file. **Source line** values below refer to that original
-input; stable section/requirement/figure IDs navigate the accepted baseline after line shifts.
+input, and "none (added)" marks a requirement added after acceptance; stable section/requirement/figure IDs navigate the accepted baseline after line shifts.
 Requirement, criterion, role/job and diagram identities are retained.
 
 ## Source sections
@@ -109,6 +109,10 @@ Requirement, criterion, role/job and diagram identities are retained.
 | PF-INT-09 | [pilot](../explanation/pilot.md#required-interface-behavior) | 696 |
 | PF-INT-10 | [pilot](../explanation/pilot.md#required-interface-behavior) | 697 |
 | PF-INT-11 | [pilot](../explanation/pilot.md#required-interface-behavior) | 698 |
+| PF-INT-12 | [pilot](../explanation/pilot.md#how-problems-and-questions-reach-the-owner) | none (added) |
+| PF-INT-13 | [pilot](../explanation/pilot.md#how-problems-and-questions-reach-the-owner) | none (added) |
+| PF-INT-14 | [pilot](../explanation/pilot.md#how-problems-and-questions-reach-the-owner) | none (added) |
+| PF-INT-15 | [pilot](../explanation/pilot.md#how-problems-and-questions-reach-the-owner) | none (added) |
 | PF-PLN-01 | [planning](../explanation/planning.md#figure-11-design-review-and-release) | 844 |
 | PF-PLN-02 | [planning](../explanation/planning.md#figure-11-design-review-and-release) | 844 |
 | PF-PLN-03 | [planning](../explanation/planning.md#figure-11-design-review-and-release) | 844 |
@@ -138,6 +142,9 @@ Requirement, criterion, role/job and diagram identities are retained.
 | PF-PLAN-08 | [delivery-planning](../explanation/delivery-planning.md#materialize-the-plan-through-the-configured-provider-projection) | 1130 |
 | PF-PLAN-09 | [delivery-planning](../explanation/delivery-planning.md#materialize-the-plan-through-the-configured-provider-projection) | 1131 |
 | PF-PLAN-10 | [delivery-planning](../explanation/delivery-planning.md#materialize-the-plan-through-the-configured-provider-projection) | 1132 |
+| PF-PLAN-11 | [delivery-planning](../explanation/delivery-planning.md#the-change-size-limit) | none (added) |
+| PF-PLAN-12 | [delivery-planning](../explanation/delivery-planning.md#the-change-size-limit) | none (added) |
+| PF-PLAN-13 | [delivery-planning](../explanation/delivery-planning.md#the-change-size-limit) | none (added) |
 | PF-SCH-01 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1200 |
 | PF-SCH-02 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1201 |
 | PF-SCH-03 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1202 |
@@ -145,6 +152,8 @@ Requirement, criterion, role/job and diagram identities are retained.
 | PF-SCH-05 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1204 |
 | PF-SCH-06 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1205 |
 | PF-SCH-07 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1206 |
+| PF-SCH-08 | [routing-and-capacity](../explanation/routing-and-capacity.md#progress-alarms) | none (added) |
+| PF-SCH-09 | [routing-and-capacity](../explanation/routing-and-capacity.md#progress-alarms) | none (added) |
 | PF-RUN-01 | [execution-runtime](../explanation/execution-runtime.md#cancellation-and-ambiguous-launch) | 1317 |
 | PF-RUN-02 | [execution-runtime](../explanation/execution-runtime.md#cancellation-and-ambiguous-launch) | 1318 |
 | PF-RUN-03 | [execution-runtime](../explanation/execution-runtime.md#cancellation-and-ambiguous-launch) | 1319 |
@@ -210,6 +219,8 @@ Requirement, criterion, role/job and diagram identities are retained.
 | PF-GIT-09 | [git-integration](../explanation/git-integration.md#review-publication-and-provider-identity) | 1887 |
 | PF-GIT-10 | [git-integration](../explanation/git-integration.md#review-publication-and-provider-identity) | 1888 |
 | PF-GIT-11 | [git-integration](../explanation/git-integration.md#review-publication-and-provider-identity) | 1889 |
+| PF-GIT-12 | [git-integration](../explanation/git-integration.md#integration-holds) | none (added) |
+| PF-GIT-13 | [git-integration](../explanation/git-integration.md#integration-holds) | none (added) |
 | PF-VAL-01 | [validation](../explanation/validation.md#failure-attribution-and-freshness) | 2017 |
 | PF-VAL-02 | [validation](../explanation/validation.md#failure-attribution-and-freshness) | 2018 |
 | PF-VAL-03 | [validation](../explanation/validation.md#failure-attribution-and-freshness) | 2019 |
@@ -220,6 +231,8 @@ Requirement, criterion, role/job and diagram identities are retained.
 | PF-VAL-08 | [validation](../explanation/validation.md#failure-attribution-and-freshness) | 2024 |
 | PF-VAL-09 | [validation](../explanation/validation.md#failure-attribution-and-freshness) | 2025 |
 | PF-VAL-10 | [validation](../explanation/validation.md#failure-attribution-and-freshness) | 2026 |
+| PF-VAL-11 | [validation](../explanation/validation.md#rehearsal-before-a-costly-run) | none (added) |
+| PF-VAL-12 | [validation](../explanation/validation.md#rehearsal-before-a-costly-run) | none (added) |
 | PF-CHG-01 | [change-control](../explanation/change-control.md#change-after-a-provider-request-is-armed) | 2096 |
 | PF-CHG-02 | [change-control](../explanation/change-control.md#change-after-a-provider-request-is-armed) | 2097 |
 | PF-CHG-03 | [change-control](../explanation/change-control.md#change-after-a-provider-request-is-armed) | 2098 |
@@ -396,6 +409,13 @@ Requirement, criterion, role/job and diagram identities are retained.
 | AT-78 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | 3196 |
 | AT-79 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | 3197 |
 | AT-80 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | 3198 |
+| AT-81 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-82 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-83 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-84 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-85 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-86 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-87 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
 | RP-01 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3257 |
 | RP-02 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3258 |
 | RP-03 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3259 |
@@ -419,6 +439,9 @@ Requirement, criterion, role/job and diagram identities are retained.
 | RP-21 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3277 |
 | RP-22 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3278 |
 | RP-23 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3279 |
+| RP-24 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | none (added) |
+| RP-25 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | none (added) |
+| RP-26 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | none (added) |
 
 ## Diagrams
 
@@ -482,4 +505,4 @@ Implementation traces and executable test results are added with their actual pr
 
 ## Initial execution-handover refinements
 
-[ADR-0029](../adr/0029-admit-external-reviewed-execution-packages.md) refines PF-PLN/PF-PLAN/PF-API authority and artifact ingestion without changing their engineering gates. [ADR-0030](../adr/0030-own-attempts-behind-herdr-launcher.md) refines PF-RUN/PF-SEC/PF-SCH process, socket, Docker and workspace ownership. [ADR-0031](../adr/0031-verify-remote-state-before-publication.md) refines PF-DUR/PF-REC/PF-UPG mapping, retention and lineage guarantees. [ADR-0033](../adr/0033-publish-in-groups-with-incremental-verification.md) refines how PF-DUR-02, PF-DUR-03 and PF-DUR-05 are met: grouped publication, incremental verification and the full-restore audit. Their subsystem homes own the detailed semantics; [deployment parameters](deployment-parameters.md) owns selected initial bounds, and [conformance](conformance.md) the required observations. These proposals do not certify implementation or automatically accept the earlier Proposed amendments.
+[ADR-0029](../adr/0029-admit-external-reviewed-execution-packages.md) refines PF-PLN/PF-PLAN/PF-API authority and artifact ingestion without changing their engineering gates. [ADR-0030](../adr/0030-own-attempts-behind-herdr-launcher.md) refines PF-RUN/PF-SEC/PF-SCH process, socket, Docker and workspace ownership. [ADR-0031](../adr/0031-verify-remote-state-before-publication.md) refines PF-DUR/PF-REC/PF-UPG mapping, retention and lineage guarantees. [ADR-0033](../adr/0033-publish-in-groups-with-incremental-verification.md) refines how PF-DUR-02, PF-DUR-03 and PF-DUR-05 are met: grouped publication, incremental verification and the full-restore audit. [ADR-0034](../adr/0034-hold-integration-with-a-factory-record.md) selects how PF-GIT-12 and PF-GIT-13 are met. Their subsystem homes own the detailed semantics; [deployment parameters](deployment-parameters.md) owns selected initial bounds, and [conformance](conformance.md) the required observations. These proposals do not certify implementation or automatically accept the earlier Proposed amendments.

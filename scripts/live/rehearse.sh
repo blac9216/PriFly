@@ -86,6 +86,7 @@ if ((lp == 0)); then
 fi
 set -e
 cp "$store/p12a.json" "$OUT/p12a-after.json"; cp "$store/harness.json" "$OUT/harness-after.json"
-# The canary: a GitHub environment secret that grants nothing, read into the bundle and nowhere else.
+# The canary: a random value the workflow makes for this rehearsal, that grants nothing, read into the bundle and
+# nowhere else.
 [[ -z "${PROBE_CANARY:-}" ]] || printf '%s\n' "$PROBE_CANARY" >"$OUT/canary.txt"
 ((hr == 0 && pr == 0))

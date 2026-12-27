@@ -21,7 +21,7 @@ Durability cannot be deferred until Increment 5 while earlier increments claim h
 
 ### Qualification before broad autonomy
 
-Each newly supported harness, runtime mode, repository integration profile, persistence configuration, and validation environment is admitted only after the controls it relies on are tested. Early increments can use a smaller admitted matrix without claiming arbitrary compatibility.
+Each newly supported harness, runtime mode, repository integration profile, persistence configuration, and validation environment is admitted only after the controls it relies on are tested. A costly qualification follows the rehearsal rule in [Rehearsal before a costly run](validation.md#rehearsal-before-a-costly-run). Early increments can use a smaller admitted matrix without claiming arbitrary compatibility.
 
 The owner can operate narrowly scoped real work while some later product capabilities remain unavailable. Unsupported operations return explicit unsupported/not-ready status. The product must not let a partially implemented gate silently become an unconditional pass.
 

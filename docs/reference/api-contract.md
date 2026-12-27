@@ -70,7 +70,8 @@ The following are semantic operations the product must expose, not a frozen list
 | Triage | list findings; submit assessment; hold; group; release to planning; record disposition | Triage proposal and Factory/owner policy |
 | Validation | request run; reserve targets; submit run result; recompute target status | Owner/Pilot request, Validator evidence, Factory policy |
 | Release/closeout | request readiness; record decision; publish release; close scope | Factory and required owner authority |
-| Attention | list; defer attention; discuss; prepare Owner Action; confirm exact package | Pilot for discussion/delegation; owner-control for consequential confirmation |
+| Attention | list; submit observation; defer attention; discuss; request rewording; prepare Owner Action; confirm exact package | Pilot for discussion/delegation; owner-control for consequential confirmation |
+| Integration Hold | request; set; inspect; extend; lift | Owner; Factory sets under a released plan or run contract and lifts at the recorded end; Pilot may only request |
 | Provider | prepare, arm, observe, reconcile obligation | Provider Broker and Factory internal authority |
 | Runtime/recovery | inspect; drain; diagnose; recover; rotate access; activate generation | Runtime subsystem or restricted recovery operator |
 | Measurement | query metrics; propose experiment; record assignment; recommend policy change | Factory measurement, bounded Auditor, required policy authority |
