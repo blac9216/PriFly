@@ -235,7 +235,7 @@ func TestPublishedSchemaAgrees(t *testing.T) {
 	for _, prefix := range []string{"wi", "bsl", "xen", "zz"} {
 		more = append(more, prefix+"_"+hex32)
 	}
-	cannotSay := []string{"untrusted-binding", "duplicate-node", "unresolved-node", "unordered-range"}
+	cannotSay := []string{"untrusted-binding", "duplicate-node", "unresolved-node", "unordered-range", "missing-question", "duplicate-option", "unresolved-option"}
 	agree := func(schema, name string, doc any) {
 		edits(doc, func(path, _, edit string, _ any) {
 			content, _ := json.Marshal(doc)
@@ -286,8 +286,8 @@ func TestPublishedSchemaAgrees(t *testing.T) {
 	}
 }
 
-// TestPublishedSchemaCannotSay names nine rules that bundle inspect enforces and
-// the published schema cannot. They are examples, not every such rule: it accepts
+// TestPublishedSchemaCannotSay names twelve rules that bundle inspect enforces and
+// the published schema does not. They are examples, not every such rule: it accepts
 // each of these files, and the checker reports the code.
 func TestPublishedSchemaCannotSay(t *testing.T) {
 	accepts := published(t)
@@ -299,6 +299,9 @@ func TestPublishedSchemaCannotSay(t *testing.T) {
 		{"a graph's node keys differ", "PlanningGraph/v1", "pgr.json", `"key": "D1"`, `"key": "G1"`, "duplicate-node"},
 		{"an edge names a node of its graph", "PlanningGraph/v1", "pgr.json", `"upstream": "G1"`, `"upstream": "G2"`, "unresolved-node"},
 		{"a range is in order", "Estimate/v1", "est.json", `"low": 30,`, `"low": 300,`, "unordered-range"},
+		{"a package that proposes a release asks a question", "ReviewPackage/v1", "rpk.json", `, "question": {"needed": "fixture decision", "background": "fixture background", "what_happened": {"facts": "fixture facts", "evidence": ["fixture/plan.md"]}, "why_it_matters": "fixture outcome", "options": [{"option": "fixture release", "consequence": "fixture work starts", "cost": "fixture cost", "undo": "fixture undo"}, {"option": "fixture wait", "consequence": "fixture work waits", "cost": "unknown", "undo": "fixture undo"}], "recommendation": {"option": "fixture release", "reason": "fixture reason"}, "confirms": "fixture release"}`, "", "missing-question"},
+		{"a question's options differ", "ReviewPackage/v1", "rpk.json", `"option": "fixture wait"`, `"option": "fixture release"`, "duplicate-option"},
+		{"a recommendation names an option", "ReviewPackage/v1", "rpk.json", `"recommendation": {"option": "fixture release"`, `"recommendation": {"option": "another"`, "unresolved-option"},
 		{"a whole number is written in plain digits", "ExecutionEnvelope/v1", "xen.json", `"attempts": 1`, `"attempts": 1.0`, "invalid-count"},
 		{"no key is repeated", "ExecutionEnvelope/v1", "xen.json", `{"bounds"`, `{"scope": "a", "bounds"`, "invalid-content"},
 	} {

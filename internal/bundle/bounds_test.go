@@ -44,7 +44,7 @@ func evaluation(n, file int, content string) string {
 
 // inspected is Inspect's diagnostics as lines, the manifest digest dropped.
 func inspected(dir string) (lines []string) {
-	diags, _ := Inspect(dir, nil)
+	diags, _, _ := Inspect(dir, nil)
 	for _, d := range diags {
 		lines = append(lines, d.String())
 	}
@@ -224,7 +224,7 @@ func TestValueMemory(t *testing.T) {
 func TestInspectMemory(t *testing.T) {
 	const dirVar, fieldVar = "PRIFLY_TEST_INSPECT_DIR", "PRIFLY_TEST_INSPECT_FIELD"
 	if dir := os.Getenv(dirVar); dir != "" {
-		diags, _ := Inspect(dir, nil)
+		diags, _, _ := Inspect(dir, nil)
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		found := 0

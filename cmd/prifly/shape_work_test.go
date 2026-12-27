@@ -30,3 +30,20 @@ func TestWorkItemContent(t *testing.T) {
 		`invalid-id .consumers[0]: want wi_<32 lowercase hex>, got "`+xenID+`"`, "invalid-type .consumers[1]: want string")
 	inspectContent(t, "wi", "WorkItem/v1", strings.Replace(with(`"SLICE"`, `"ENABLER", "consumers": ["`+wiN(-1)+`"]`), `"justification": "fixture justification", `, "", 1), "missing-field .justification"+absent)
 }
+
+// TestSizeContent does so for a Work Item's predicted size and for a Review
+// Package's limit on it, each stated with values a looser rule would take.
+func TestSizeContent(t *testing.T) {
+	const absent, notPart = ": required field is absent", ": field is not part of "
+	inspectContent(t, "wi", "WorkItem/v1", strings.Replace(slice(), `"SLICE"`, `"SLICE", "predicted_size": {"net_lines": {"low": -1, "expected": 0, "high": 1.5}, "files": {"low": 0, "expected": 0},
+		"basis": {"code": [{"path": "", "commit": "main"}, {"commit": "`+strings.Repeat("5", 40)+`", "read": true}], "planned": ["`+xenID+`"], "note": "n"}, "exception": "", "approved": true}`, 1),
+		"unknown-field .predicted_size.approved"+notPart+"WorkItem/v1", `invalid-commit .predicted_size.basis.code[0].commit: want 40 or 64 lowercase hex, got "main"`,
+		"empty-text .predicted_size.basis.code[0].path: want a non-empty string", "missing-field .predicted_size.basis.code[1].path"+absent,
+		"unknown-field .predicted_size.basis.code[1].read"+notPart+"WorkItem/v1", "unknown-field .predicted_size.basis.note"+notPart+"WorkItem/v1",
+		`invalid-id .predicted_size.basis.planned[0]: want wi_<32 lowercase hex>, got "`+xenID+`"`, "empty-text .predicted_size.exception: want a non-empty string",
+		"missing-field .predicted_size.files.high"+absent, "invalid-count .predicted_size.net_lines.high: want integer >= 0, got 1.5", "invalid-count .predicted_size.net_lines.low: want integer >= 0, got -1")
+	inspectContent(t, "rpk", "ReviewPackage/v1", `{"package_kind": "FEATURE", "inputs": [], "baseline_commits": [], "manifest": [], "required_reviews": [], "annotations": [], "unresolved_questions": [],
+		"proposed_release": "DELIVERY_PLANNING", "change_size_limit": {"net_lines": 0, "files": 0, "tokens": 1}}`,
+		"empty-list .baseline_commits: want 1 or more items", "invalid-count .change_size_limit.files: want integer >= 1, got 0", "invalid-count .change_size_limit.net_lines: want integer >= 1, got 0",
+		"unknown-field .change_size_limit.tokens"+notPart+"ReviewPackage/v1", "empty-list .inputs: want 1 or more items", "empty-list .manifest: want 1 or more items", noQuestion, "empty-list .required_reviews: want 1 or more items")
+}

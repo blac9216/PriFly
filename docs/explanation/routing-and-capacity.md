@@ -72,6 +72,29 @@ An exhausted envelope creates a durable Attention Item with consumed effort, fai
 | PF-SCH-06 | Every blocked admission has an inspectable reason and a condition that would unblock it. |
 | PF-SCH-07 | Maintenance/security updates are not held indefinitely for better performance on an obsolete harness. |
 
+### Progress alarms
+
+Nothing in a set of individually correct states shows that the whole has stopped. Factory therefore checks its own published records on a schedule and raises an Attention Item for each of these conditions:
+
+| Condition | Meaning |
+|---|---|
+| No progress in a Project | Released, unfinished work exists, and for longer than the idle limit no Work Item, review, Validation Target, or integration has advanced. |
+| No progress on an item | One item has stayed in an active state beyond the bound for that state. |
+| A failing recurring job | A registered job has failed, or not run when due, more times in a row than its limit. |
+
+Heartbeats, retries, and repeated failures are activity, not progress. The reason for a stop does not suppress the first condition: waiting for the owner, for subscription capacity, or for an Integration Hold still counts, and the item names which of them applies. It is not raised for a scope that the owner paused, or while a Validation Run or qualification is still inside its own recorded maximum duration.
+
+A **recurring job** is any repeated background task that PriFly depends on, including cleanup, audits, backups, reconciliation, and jobs that run at an outside service. Each is registered with its schedule, its limit, how its outcome is observed, and what is at risk when it fails. An outcome that cannot be observed counts as a missed run.
+
+Each condition has one open item, which is updated rather than repeated and closes when Factory observes that the condition has ended. An alarm changes no workflow state and grants no authority. [Deployment parameters](../reference/deployment-parameters.md) holds the limits.
+
+These checks run inside Factory, so they cannot report that Factory itself has stopped, and notices go only to registered clients. How the owner is reached in those cases is an open parameter in [Deployment parameters](../reference/deployment-parameters.md).
+
+| ID | Requirement |
+|---|---|
+| PF-SCH-08 | A Project with released, unfinished work that makes no progress within the idle limit raises an Attention Item that names the cause, whatever the cause is, except for the paused scopes and running tests named above. |
+| PF-SCH-09 | Every recurring job PriFly depends on is registered and observed; consecutive failures or missed runs beyond its limit raise an Attention Item. |
+
 ### Initial subscription-only execution profile
 
 Initial Routes use ordinary interactive Codex and Claude Code through qualified HerdR/launcher manifests. Each pins model, effort, account reference, auth mode, tool/prompt/schema versions and actual capacity observations. Paid API fallback is not eligible. Exhaustion waits or uses an explicitly authorized subscription Route; unknown quota/reset/token/billing observations remain separate and unknown. Pilot usage is accounted for as well. Auth refresh concurrency and overage settings are qualification requirements, not assumptions from installed binaries.

@@ -81,9 +81,11 @@ func shorten(s string, limit int) (head, mark string) {
 // the path budget of Faults, MaxArtifactBytes or, in an artifact, MaxValues.
 var incomplete = Diagnostic{"$", "incomplete-diagnostics", "list is incomplete: inspect stopped at a bound and diagnostics past it are not listed"}
 
-// Incomplete reports whether d is the diagnostic ending a list that stopped at
-// a bound.
-func (d Diagnostic) Incomplete() bool { return d == incomplete }
+// incompleteNotices ends a list of notices cut at MaxDiagnostics.
+var incompleteNotices = Diagnostic{"$", "incomplete-notices", "more notices were found than are listed"}
+
+// Incomplete reports whether d is the entry ending a list that was cut short.
+func (d Diagnostic) Incomplete() bool { return d == incomplete || d == incompleteNotices }
 
 // ReadRegular reads name through root, so the name cannot resolve outside the
 // root by "..", an absolute path or a symlink. The file must be a regular file,
