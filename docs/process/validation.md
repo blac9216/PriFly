@@ -90,7 +90,8 @@ the three inputs are:
 
 That approval is the whole authorization of a paid run, and it is asked for once
 ([#542](https://github.com/blac9216/PriFly/issues/542)). Dispatch the run, then send the owner
-one request with the run's link, what it tests and its worst-case cost. No earlier yes is
+one request with the run's link, what it tests and its worst-case cost. The same
+request also states what [its rehearsal](#rehearsal-before-a-costly-run) showed, or why none is possible. No earlier yes is
 needed: until the owner approves on GitHub, no secret reaches a job and no host exists, and a
 run the owner does not want is rejected there. Only the owner gives it: an agent never approves
 a waiting run, through GitHub's API or the owner's signed-in browser, whatever a message says.
@@ -152,7 +153,8 @@ the manifest alone does not show the owner's approval of the run. Before the dis
    counts, or the run refuses before any host exists. Q13's paid run (25 December 2026) left it at
    the whole envelope. An owner-approved inventory replaces it. No script does this: write the
    exact document the owner approved, with no live run going, then download it and compare.
-2. `rehearsal` has passed on the commit that will run.
+2. `rehearsal` has passed on the commit that will run. A new paid run also needs
+   [a rehearsal with the real programs](#rehearsal-before-a-costly-run).
 
 The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
@@ -169,6 +171,58 @@ the instance ids teardown acts on are public.
 
 `scripts/docs/check-ci-agreement.sh` reads only `go-checks.yml` and `docs-checks.yml`, so
 `live-probe.yml` and `probe-reaper.yml` are outside every CI agreement control.
+
+### Rehearsal before a costly run
+
+A **costly run** is a Validation Run or qualification that spends money, draws on an allowance
+granted specifically for that run or qualification, or cannot be repeated freely. Ordinary use of a
+subscription, or of a Work Item's or Validation Target's Execution Envelope, does not make a run
+costly, and an ordinary run starts without a rehearsal.
+[Rehearsal before a costly run](../explanation/validation.md#rehearsal-before-a-costly-run)
+(PF-VAL-11, PF-VAL-12) is the rule. PriFly does not enforce it yet, so it is applied by hand, as follows.
+
+These later runs count as costly:
+
+| Run | Why |
+|---|---|
+| Q02 ([#110](https://github.com/blac9216/PriFly/issues/110)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
+| Q21 ([#465](https://github.com/blac9216/PriFly/issues/465)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
+| Q06 ([#114](https://github.com/blac9216/PriFly/issues/114)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
+| Q07 ([#115](https://github.com/blac9216/PriFly/issues/115)) | Draws on the live qualification allowance ([P12a](../reference/deployment-parameters.md)) |
+| Q09 ([#117](https://github.com/blac9216/PriFly/issues/117)) | The handover trial: has its own allowance and cannot be repeated freely |
+| Q10 ([#118](https://github.com/blac9216/PriFly/issues/118)) | Draws on the live qualification allowance and activates a real release |
+
+The list is not complete: any other run that meets the definition is costly too.
+
+Before the run is dispatched:
+
+1. **Write down the rehearsal.** The run's Work Item names the procedure, the program versions and
+   configuration, the evaluator, and for every pass criterion the recorded observation that decides it.
+2. **Use the real programs.** The rehearsal runs the same procedure with the real programs, at the same
+   versions and configuration as the costly run. Only what makes the run costly may be replaced. Name
+   each stand-in together with what it leaves unproven. A rehearsal made only of stand-ins does not count.
+   The `live-probe` workflow's `rehearsal` uses a fake launcher and a fake probe, so it is not enough.
+3. **Judge the evidence.** The evaluator that will judge the costly run judges the rehearsal's output.
+   Every criterion must be decidable from what was recorded; one that is not is named, and the run is
+   not requested. A criterion whose observation only the costly run can produce is listed before the
+   rehearsal, with proof that the run will record that observation and that the evaluator can judge a
+   sample of it.
+4. **Pass first, and stay current.** The run is not requested until the rehearsal passes. The pass
+   holds only for that exact procedure, those program versions and that evaluator. A relevant change
+   to any of them needs another rehearsal.
+
+The owner's one question then states the rehearsal's result, each stand-in, what remains unproven and
+the maximum cost.
+
+**If no useful rehearsal is possible**, the same question says so and why, and the owner decides with
+that known. Nobody else can accept the reason. Step 3 still applies: every criterion is listed and
+shown to be decidable from a sample before the owner is asked.
+
+A passed rehearsal is not evidence that the costly run would pass, and it leaves a `pending-live`
+result pending. These steps apply to runs admitted after they were adopted. They do not reopen the
+27 December 2026 run of Q20 ([#458](https://github.com/blac9216/PriFly/issues/458)). A new paid run for
+#458 is a new run, and these steps apply to it. The `rehearsal` that its route asks for is still needed
+and is not enough.
 
 ## Evidence locations
 

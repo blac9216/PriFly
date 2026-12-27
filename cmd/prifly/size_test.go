@@ -27,10 +27,11 @@ func TestPredictedSizes(t *testing.T) {
 	}
 	const long = "1844674407370955161600000"
 	fits, planned := size("400", "15", read), func(id string) string { return `"basis": {"planned": ["` + id + `"]}` }
+	waits := ownerQuestion("b", "b", `, "confirms": "a"`) // recommends another option than the one that confirming chooses
 	pkg := func(phase, limit string) string {
 		return `{"package_kind": "FEATURE", "inputs": [{"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}],
 			"baseline_commits": [{"repository": "r", "commit": "5555555555555555555555555555555555555555"}], "manifest": [{"path": "p", "kind": "k", "form": "SOURCE", "sha256": "` + wiSHA + `"}],
-			"required_reviews": ["plan-quality/v1"], "annotations": [], "unresolved_questions": [], "proposed_release": "` + phase + `"` + limit + `}`
+			"required_reviews": ["plan-quality/v1"], "annotations": [], "unresolved_questions": [], "proposed_release": "` + phase + `", "question": ` + waits + limit + `}`
 	}
 	execution := []string{pkg("EXECUTION", limit)}
 	at := func(n int, code, rest string) string {
@@ -60,6 +61,7 @@ func TestPredictedSizes(t *testing.T) {
 		{"an earlier phase", size("401", "16", read), "", []string{pkg("ARCHITECTURE", ""), pkg("DELIVERY_PLANNING", limit)}, false, nil},
 		{"at the limit", fits, size("0", "0", planned(wiN(-1))), execution, false, nil},
 		{"no size", "", "", execution, false, []string{noSize(0, wiN(-1)), noSize(2, enabler)}},
+		{"no question", fits, fits, []string{strings.Replace(execution[0], `"question": `+waits+", ", "", 1)}, false, []string{strings.Replace(noQuestion, " ", " $.artifacts[5].content", 1)}},
 		{"no limit", fits, size("9999", "99", read), []string{pkg("EXECUTION", "")}, false, []string{noLimit(5)}},
 		{"no limit, released", fits, fits, []string{pkg("EXECUTION", "")}, true, []string{noLimit(5)}},
 		{"over", size("401", "16", read), fits, execution, false, []string{over("files", "16", "files", "15"), over("net_lines", "401", "net lines", "400")}},
@@ -137,7 +139,7 @@ func TestSizesOfFaultyItems(t *testing.T) {
 	dir := bundleCopy(t, "valid")
 	err := errors.Join(insertIn(dir, "work-item.json", size), insertIn(dir, "enabler.json", size),
 		addItems(dir, `[]`, strings.Replace(slice(), "{", "{"+size, 1), strings.Replace(slice(), "{", "{ "+size, 1)),
-		addArtifacts(dir, "rpk", "ReviewPackage/v1", `{"proposed_release": "EXECUTION", "change_size_limit": {"net_lines": 4, "files": 1}}`),
+		addArtifacts(dir, "rpk", "ReviewPackage/v1", `{"proposed_release": "EXECUTION", "question": `+ownerQuestion("b", "a", "")+`, "change_size_limit": {"net_lines": 4, "files": 1}}`),
 		os.Remove(dir+"/artifacts/wi2.json"), replaceIn(dir, `"`+wiN(1)+`"`, `"caf\u00e9"`), estimated(dir))
 	if err != nil {
 		t.Fatal(err)

@@ -45,5 +45,5 @@ func TestSizeContent(t *testing.T) {
 	inspectContent(t, "rpk", "ReviewPackage/v1", `{"package_kind": "FEATURE", "inputs": [], "baseline_commits": [], "manifest": [], "required_reviews": [], "annotations": [], "unresolved_questions": [],
 		"proposed_release": "DELIVERY_PLANNING", "change_size_limit": {"net_lines": 0, "files": 0, "tokens": 1}}`,
 		"empty-list .baseline_commits: want 1 or more items", "invalid-count .change_size_limit.files: want integer >= 1, got 0", "invalid-count .change_size_limit.net_lines: want integer >= 1, got 0",
-		"unknown-field .change_size_limit.tokens"+notPart+"ReviewPackage/v1", "empty-list .inputs: want 1 or more items", "empty-list .manifest: want 1 or more items", "empty-list .required_reviews: want 1 or more items")
+		"unknown-field .change_size_limit.tokens"+notPart+"ReviewPackage/v1", "empty-list .inputs: want 1 or more items", "empty-list .manifest: want 1 or more items", noQuestion, "empty-list .required_reviews: want 1 or more items")
 }
