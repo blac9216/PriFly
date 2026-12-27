@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const material = "source material with ${x} and {{x}}\n"
+var material = strings.Repeat("source material with ${x} and {{x}}\n", 2000)
 
 var commit = strings.Repeat("a1", 20)
 
@@ -38,10 +38,10 @@ type attempt struct{}
 // that reader was asked. The reader answers only in the attempt's context.
 func resolve(r Reference, c Content) (got Resolved, why Reason, asked bool) {
 	readers := map[string]Reader{"none": nil, "records": func(ctx context.Context, args map[string]string) Content {
-		if asked = true; ctx.Value(attempt{}) == nil || args["id"] != "a work item" {
+		if asked = true; ctx.Value(attempt{}) == nil || args["id"] != r.Args["id"] {
 			return Content{Unavailable: true}
 		}
-		args["id"] = "changed by the reader"
+		clear(args)
 		return c
 	}}
 	got, why = r.resolve(context.WithValue(context.Background(), attempt{}, true), readers)
@@ -60,7 +60,9 @@ func refused(t *testing.T, r Reference, c Content, want Reason) {
 }
 
 func TestExactContentIsAccepted(t *testing.T) {
-	for how, r := range map[string]Reference{"attached": attached(), "read": read()} {
+	bare := read()
+	bare.Args = nil
+	for how, r := range map[string]Reference{"attached": attached(), "read": read(), "read without arguments": bare} {
 		for _, id := range []struct{ revision, commit, digest string }{
 			{"3", "", digestOf(material)}, {"9223372036854775807", "", digestOf(material)},
 			{"", commit, digestOf(material)}, {"", commit, ""}, {"", digestOf("a commit"), ""},
@@ -82,7 +84,7 @@ func TestExactContentIsAccepted(t *testing.T) {
 
 // TestOrdinaryInputIsAccepted holds inputs that a rule could refuse by being too strict.
 func TestOrdinaryInputIsAccepted(t *testing.T) {
-	const odd = "größe\n$HOME {x} }} $ {" // no placeholder
+	odd := strings.Repeat("größe\n$HOME {x} }} $ {", 200) // no placeholder
 	r := attached()
 	r.Kind, r.ID, r.Source, r.Scope = odd, odd, odd, odd
 	for name, content := range map[string]string{"text": odd, "empty": "", "NUL": "a\x00b"} {
@@ -110,23 +112,23 @@ func TestOrdinaryInputIsAccepted(t *testing.T) {
 
 // TestOtherContentIsRefused changes what a reader returned or what was attached.
 func TestOtherContentIsRefused(t *testing.T) {
+	says := func(revision string) func(*Content) { return func(c *Content) { c.Revision = revision } }
 	for name, c := range map[string]struct {
 		want  Reason
 		spoil func(*Content)
 	}{
-		"one byte short":                {Truncated, func(c *Content) { c.Bytes = c.Bytes[:len(c.Bytes)-1] }},
-		"no bytes":                      {Truncated, func(c *Content) { c.Bytes = nil }},
-		"no digest":                     {Truncated, func(c *Content) { c.Digest = "" }},
-		"digest in capitals":            {Truncated, func(c *Content) { c.Digest = strings.ToUpper(c.Digest) }},
-		"other content":                 {WrongDigest, func(c *Content) { c.Bytes, c.Digest = []byte("other"), digestOf("other") }},
-		"short, with its own digest":    {WrongDigest, func(c *Content) { c.Bytes, c.Digest = c.Bytes[:9], digestOf(material[:9]) }},
-		"empty, with its own digest":    {WrongDigest, func(c *Content) { c.Bytes, c.Digest = nil, digestOf("") }},
-		"a later revision":              {WrongRevision, func(c *Content) { c.Revision = "4" }},
-		"an earlier revision":           {WrongRevision, func(c *Content) { c.Revision = "2" }},
-		"no revision":                   {WrongRevision, func(c *Content) { c.Revision = "" }},
-		"unavailable":                   {Unavailable, func(c *Content) { *c = Content{Unavailable: true} }},
-		"unavailable, with the content": {Unavailable, func(c *Content) { c.Unavailable = true }},
-		"nothing said":                  {WrongRevision, func(c *Content) { *c = Content{} }},
+		"one byte short":             {"truncated", func(c *Content) { c.Bytes = c.Bytes[:len(c.Bytes)-1] }},
+		"no bytes":                   {"truncated", func(c *Content) { c.Bytes = nil }},
+		"no digest":                  {"truncated", func(c *Content) { c.Digest = "" }},
+		"digest in capitals":         {"truncated", func(c *Content) { c.Digest = strings.ToUpper(c.Digest) }},
+		"other content":              {"wrong_digest", func(c *Content) { c.Bytes, c.Digest = []byte("other"), digestOf("other") }},
+		"short, with its own digest": {"wrong_digest", func(c *Content) { c.Bytes, c.Digest = c.Bytes[:9], digestOf(material[:9]) }},
+		"empty, with its own digest": {"wrong_digest", func(c *Content) { c.Bytes, c.Digest = nil, digestOf("") }},
+		"no revision":                {"wrong_revision", says("")}, "a later one": {"wrong_revision", says("30")}, "an earlier one": {"wrong_revision", says("2")},
+		"a space after it": {"wrong_revision", says("3 ")}, "a zero before it": {"wrong_revision", says("03")},
+		"unavailable":                   {"unavailable", func(c *Content) { *c = Content{Unavailable: true} }},
+		"unavailable, with the content": {"unavailable", func(c *Content) { c.Unavailable = true }},
+		"nothing said":                  {"wrong_revision", func(c *Content) { *c = Content{} }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spoiled := whole("3")
@@ -139,12 +141,12 @@ func TestOtherContentIsRefused(t *testing.T) {
 	}
 	r := read()
 	r.Revision, r.Commit, r.Digest = "", commit, ""
-	short := whole(commit)
-	short.Bytes = short.Bytes[1:]
-	refused(t, r, short, Truncated)
-	refused(t, r, whole(strings.Repeat("b2", 20)), WrongRevision)
+	refused(t, r, Content{Bytes: []byte(material[1:]), Digest: digestOf(material), Revision: commit}, "truncated")
+	for _, other := range []string{strings.Repeat("b2", 20), strings.ToUpper(commit), commit + "0", commit[:39], " " + commit} {
+		refused(t, r, whole(other), "wrong_revision")
+	}
 	r.Digest = digestOf("other")
-	refused(t, r, whole(commit), WrongDigest)
+	refused(t, r, whole(commit), "wrong_digest")
 }
 
 func TestMalformedReferences(t *testing.T) {
@@ -153,19 +155,19 @@ func TestMalformedReferences(t *testing.T) {
 		from   func() Reference
 		change func(*Reference)
 	}{
-		"attached and a reader": {Malformed, attached, func(r *Reference) { r.Reader = "records" }},
-		"attached with args":    {Malformed, attached, func(r *Reference) { r.Args = read().Args }},
-		"neither":               {Malformed, attached, func(r *Reference) { r.Attached = nil }},
-		"unknown reader":        {Unresolved, read, func(r *Reference) { r.Reader = "record" }},
-		"nil reader":            {Unresolved, read, func(r *Reference) { r.Reader = "none" }},
-		"other authority":       {Malformed, attached, func(r *Reference) { r.Authority = "Governing" }},
-		"no identity":           {Malformed, attached, func(r *Reference) { r.Revision, r.Attached.Revision = "", "" }},
-		"no digest":             {Malformed, attached, func(r *Reference) { r.Digest = "" }},
-		"short digest":          {Malformed, attached, func(r *Reference) { r.Digest = r.Digest[1:] }},
-		"digest in capitals":    {Malformed, attached, func(r *Reference) { r.Digest = strings.ToUpper(r.Digest) }},
-		"long digest":           {Malformed, attached, func(r *Reference) { r.Digest += "0" }},
-		"both identities":       {Malformed, attached, func(r *Reference) { r.Commit, r.Attached.Revision = commit, commit }},
-		"not UTF-8": {NotText, attached, func(r *Reference) {
+		"attached and a reader": {"malformed", attached, func(r *Reference) { r.Reader = "records" }},
+		"attached with args":    {"malformed", attached, func(r *Reference) { r.Args = read().Args }},
+		"neither":               {"malformed", attached, func(r *Reference) { r.Attached = nil }},
+		"unknown reader":        {"unresolved", read, func(r *Reference) { r.Reader = "record" }},
+		"nil reader":            {"unresolved", read, func(r *Reference) { r.Reader = "none" }},
+		"other authority":       {"malformed", attached, func(r *Reference) { r.Authority = "Governing" }},
+		"no identity":           {"malformed", attached, func(r *Reference) { r.Revision, r.Attached.Revision = "", "" }},
+		"no digest":             {"malformed", attached, func(r *Reference) { r.Digest = "" }},
+		"short digest":          {"malformed", attached, func(r *Reference) { r.Digest = r.Digest[1:] }},
+		"digest in capitals":    {"malformed", attached, func(r *Reference) { r.Digest = strings.ToUpper(r.Digest) }},
+		"long digest":           {"malformed", attached, func(r *Reference) { r.Digest += "0" }},
+		"both identities":       {"malformed", attached, func(r *Reference) { r.Commit, r.Attached.Revision = commit, commit }},
+		"not UTF-8": {"not_text", attached, func(r *Reference) {
 			*r.Attached = Content{[]byte{0xff}, digestOf("\xff"), "3", false}
 			r.Digest = digestOf("\xff")
 		}},
@@ -179,12 +181,12 @@ func TestMalformedReferences(t *testing.T) {
 	for _, moving := range []string{"latest", "0", "03", "-3", "3.0", "3 ", "+3", "9223372036854775808", "main", commit} {
 		r, c := read(), whole(moving)
 		r.Revision = moving
-		refused(t, r, c, Malformed)
+		refused(t, r, c, "malformed")
 	}
 	for _, moving := range []string{"HEAD", "main", commit[1:], commit + "0", strings.ToUpper(commit)} {
 		r, c := read(), whole(moving)
 		r.Revision, r.Commit = "", moving
-		refused(t, r, c, Malformed)
+		refused(t, r, c, "malformed")
 	}
 }
 
@@ -199,8 +201,8 @@ func TestEveryTextIsChecked(t *testing.T) {
 		"argument name": func(r *Reference, v string) { r.Args[v] = "x" },
 	}
 	for name, put := range texts {
-		for value, want := range map[string]Reason{"a ${b} c": Placeholder, "${b": Placeholder, "{{b}}": Placeholder,
-			"\xff": NotText, " \n": Malformed, "": Malformed} {
+		for value, want := range map[string]Reason{"a ${b} c": "placeholder", "${b": "placeholder", "{{b}}": "placeholder",
+			"\xff": "not_text", " \n": "malformed", "": "malformed"} {
 			if value == "" && name == "commit" {
 				continue // a reference by revision has none
 			}
