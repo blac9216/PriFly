@@ -327,7 +327,7 @@ func (c *checker) declared(top map[string]any) (parents []identity, declared hea
 			}
 		}
 	}
-	c.supported(top, "jobs", "job", jobs)
+	declared.jobs = c.supported(top, "jobs", "job", jobs)
 	declared.profiles = c.supported(top, "profiles", "profile", profiles)
 	return parents, declared
 }
