@@ -69,7 +69,7 @@ func edits(doc any, each func(path, name, edit string, was any), more ...any) {
 // checkShape makes every edit of the all-schemas artifact file, and
 // asserts that each edit is reported at the path of what it changed. The file is
 // the statement of the shape, so a field dropped from the table is unknown here
-// and a check removed is silent here: free names the members that may be absent,
+// and a check removed is silent here: free names the members that may be absent, or one by its path,
 // and empty the lists that may hold nothing. Every member of the shape must be in
 // the file, and every list must hold an item. A looser check can pass, such as text
 // for a digest, exact for ref or an added enum value: exact-output cases must pin those.
@@ -85,7 +85,7 @@ func checkShape(t *testing.T, schema, file string, free, empty []string) {
 		if l, isList := was.([]any); isList && len(l) == 0 && edit == "emptied" {
 			t.Errorf("%s holds no item in %s, so the rule on its items is not tested", path, file)
 		}
-		silent := edit == "unedited" || edit == "absent" && slices.Contains(free, name) || edit == "emptied" && slices.Contains(empty, name)
+		silent := edit == "unedited" || edit == "absent" && (slices.Contains(free, name) || slices.Contains(free, path)) || edit == "emptied" && slices.Contains(empty, name)
 		at := slices.ContainsFunc(c, func(d Diagnostic) bool { return d.Path == "$.content"+path })
 		if silent && len(c) > 0 || !silent && !at {
 			t.Errorf("%s %s: got %v, want silent=%v", path, edit, c, silent)

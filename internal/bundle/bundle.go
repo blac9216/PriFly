@@ -306,12 +306,13 @@ func (c *checker) ref(v any, path, schema, prefix string) []identity {
 
 // declared checks what the manifest top says of the bundle as a whole: its
 // scope, its package kind (C1: FEATURE for this slice) and the jobs and
-// profiles it needs. It returns the parent baselines, which closure resolves.
-func (c *checker) declared(top map[string]any) (parents []identity) {
+// profiles it needs. It returns the parent baselines, which closure resolves, and
+// what the contents must agree with.
+func (c *checker) declared(top map[string]any) (parents []identity, declared header) {
 	if v, present := top["scope"]; present {
 		scope := c.object(v, "$.scope", Schema, "project", "initiative")
-		c.id(scope, "$.scope", "project", "prj")
-		c.id(scope, "$.scope", "initiative", "ini")
+		declared.project = c.id(scope, "$.scope", "project", "prj")
+		declared.initiative = c.id(scope, "$.scope", "initiative", "ini")
 	}
 	if kind, ok := c.str(top, "$", "package_kind"); ok && kind != "FEATURE" {
 		c.add("$.package_kind", "unsupported-package-kind", `want "FEATURE", got %s`, Quote(kind))
@@ -325,17 +326,25 @@ func (c *checker) declared(top map[string]any) (parents []identity) {
 		}
 	}
 	c.supported(top, "jobs", "job", jobs)
-	c.supported(top, "profiles", "profile", profiles)
-	return parents
+	declared.profiles = c.supported(top, "profiles", "profile", profiles)
+	return parents, declared
 }
 
-// supported reports each value of the set at $.key that is not in allowed.
-func (c *checker) supported(top map[string]any, key, noun string, allowed []string) {
+// supported reports each value of the set at $.key that is not in allowed. It
+// returns the set, or nil when it is absent, empty or holds a value that is not a
+// string, so what it declares is not known.
+func (c *checker) supported(top map[string]any, key, noun string, allowed []string) map[string]bool {
+	declared, known := map[string]bool{}, true
 	for i, v := range c.set(top, key) {
-		if s, _ := v.(string); !slices.Contains(allowed, s) {
+		s, isString := v.(string)
+		if declared[s], known = true, known && isString; !slices.Contains(allowed, s) {
 			c.add(fmt.Sprintf("$.%s[%d]", key, i), "unsupported-"+noun, "%s/version %s is not supported", noun, Quote(v))
 		}
 	}
+	if !known || len(declared) == 0 {
+		return nil
+	}
+	return declared
 }
 
 // set is list for a manifest set that must not be empty (C1: missing content
@@ -426,7 +435,8 @@ func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 st
 	top := c.object(doc, "$", Schema, "schema", "bundle_id", "revision", "scope", "package_kind", "parents", "jobs", "profiles", "artifacts")
 	c.id(top, "$", "bundle_id", "bnd")
 	c.revision(top, "$", "revision")
-	parents := c.declared(top)
+	parents, declared := c.declared(top)
+	w.top = declared
 	artifacts, refs := c.entries(root, c.set(top, "artifacts"), &w)
 	c.closure(artifacts, slices.Concat(refs, w.refs, parents))
 	c.graph(w)
