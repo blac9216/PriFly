@@ -408,8 +408,8 @@ const bound = named + `, ` + described
 
 // named is an execution_envelope field naming the content's own envelope.
 // described is every other field a Work Item must hold, and stated every other
-// field of an outcome, that inspect does not read; a helper's content carries
-// both, so a check of them would not turn red a case about something else.
+// field of an outcome; a helper's content carries both, so a case about something
+// else does not list them as missing.
 const (
 	named     = `"execution_envelope": "` + own + `"`
 	described = `"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", "epic": "epc_55555555555555555555555555555555", "goal": "fixture goal", "justification": "fixture justification", "requirements": ["fixture requirement"], "design": ["fixture design section"], "constraints": [], "repository": "fixture/repository", "base": "5555555555555555555555555555555555555555", "target": "main", "implementation_envelope": ["internal/fixture/"], "predicted_footprint": ["internal/fixture/"], "collision_keys": [], "capabilities": [{"job": "implementer.implementation/v1", "route": "fixture route"}], "evaluations": ["implementation-quality/v1"], "probes": [], "estimate": "est_66666666666666666666666666666666", "validation_targets": [], "validation_basis": "fixture validation basis", "projection": []`
@@ -679,6 +679,7 @@ func TestBundleInspectFixtures(t *testing.T) {
 			shared(at(3, ""), 2, ownXen(badOutcomes)),
 			"invalid-type " + at(3, ".outcomes[0]: want object"),
 			"orphan-outcome " + at(3, ".outcomes[1].baseline: "+orphan),
+			"missing-field " + at(3, ".outcomes[1].evidence"+missing), "missing-field " + at(3, ".outcomes[1].statement"+missing), "missing-field " + at(3, ".outcomes[1].verification"+missing),
 			"unresolved-baseline " + at(3, `.outcomes[2].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_`+fmt.Sprintf("%032x", 99)+`"`),
 			"orphan-outcome " + at(3, ".outcomes[2].obligation: "+orphan),
 			"invalid-id " + at(3, `.outcomes[3].baseline: want bsl_<32 lowercase hex>, got "`+wiN(-1)+`"`),

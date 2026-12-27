@@ -53,6 +53,7 @@ var shapes = map[string][]field{
 	"ValidationTarget/v1": validationTarget,
 
 	// shape_work.go
+	"WorkItem/v1": workItemFields,
 }
 
 var (
