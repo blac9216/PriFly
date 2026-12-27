@@ -61,6 +61,13 @@ var alsoByHand = map[string]jsonObject{
 	"QualityEvaluation/v1.results[]": {
 		"if":   jsonObject{"properties": jsonObject{"result": jsonObject{"const": "NOT_APPLICABLE"}}},
 		"then": jsonObject{"required": []string{"applicability"}, "properties": jsonObject{"applicability": toDef("text")}}},
+	"PlanningGraph/v1.concerns[]": {
+		"if":   jsonObject{"properties": jsonObject{"applicability": jsonObject{"const": "UNKNOWN"}}},
+		"then": jsonObject{"required": []string{"responsible"}}},
+	"PlanningGraph/v1.nodes[]": {
+		"if": jsonObject{"anyOf": []any{jsonObject{"properties": jsonObject{"kind": jsonObject{"enum": []string{"QUESTION", "DECISION"}}}},
+			jsonObject{"properties": jsonObject{"applicability": jsonObject{"const": "UNKNOWN"}}}}},
+		"then": jsonObject{"required": []string{"responsible"}}},
 	"WorkItem/v1": {
 		"if":   jsonObject{"properties": jsonObject{"kind": jsonObject{"const": "ENABLER"}}},
 		"then": jsonObject{"required": []string{"consumers", "justification"}, "properties": jsonObject{"consumers": jsonObject{"minItems": 1}}}},
@@ -215,9 +222,10 @@ func published(t *testing.T) func(kind string, content []byte) bool {
 	}
 }
 
-// TestPublishedSchemaAgrees makes every edit of every all-schemas file, and of
-// one Work Item as an ENABLER, and asserts that the published schema refuses
-// exactly what the checker reports, except who may review (see
+// TestPublishedSchemaAgrees makes every edit of every all-schemas file, of one
+// Work Item as an ENABLER and of a graph with each thing that must name somebody
+// responsible, and asserts that the published schema refuses exactly what the
+// checker reports, except who may review and how values compare (see
 // TestPublishedSchemaCannotSay). It adds to the walker's edits values that a
 // looser rule would take.
 func TestPublishedSchemaAgrees(t *testing.T) {
@@ -227,11 +235,12 @@ func TestPublishedSchemaAgrees(t *testing.T) {
 	for _, prefix := range []string{"wi", "bsl", "xen", "zz"} {
 		more = append(more, prefix+"_"+hex32)
 	}
+	cannotSay := []string{"untrusted-binding", "duplicate-node", "unresolved-node", "unordered-range"}
 	agree := func(schema, name string, doc any) {
 		edits(doc, func(path, _, edit string, _ any) {
 			content, _ := json.Marshal(doc)
 			c, _ := readShape(schema, content)
-			c = slices.DeleteFunc(c, func(d Diagnostic) bool { return d.Code == "untrusted-binding" })
+			c = slices.DeleteFunc(c, func(d Diagnostic) bool { return slices.Contains(cannotSay, d.Code) })
 			ok := accepts(schema, content)
 			if ok != (len(c) == 0) {
 				t.Errorf("%s%s %s: the schema accepts it: %v, the checker reports %v", name, path, edit, ok, c)
@@ -262,6 +271,13 @@ func TestPublishedSchemaAgrees(t *testing.T) {
 		}
 		seen[a.Schema] = true
 	}
+	node := func(key, kind, applicability string) string {
+		return `{"key": "` + key + `", "kind": "` + kind + `", "statement": "s", "applicability": "` + applicability + `", "provenance": "p", "responsible": "r"}`
+	}
+	graph, _ := DecodeJSON([]byte(`{"planning_record": {"id": "plr_` + hex32 + `", "revision": 1}, "phase": "INTAKE", "need": "n", "scope": "s", "edges": [], "nodes": [` +
+		node("Q", "QUESTION", "APPLICABLE") + `, ` + node("D", "DECISION", "APPLICABLE") + `, ` + node("U", "CLAIM", "UNKNOWN") + `, ` + node("G", "GOAL", "APPLICABLE") +
+		`], "concerns": [{"concern": "c", "applicability": "UNKNOWN", "disposition": "d", "responsible": "r"}, {"concern": "c", "applicability": "APPLICABLE", "disposition": "d", "responsible": "r"}]}`))
+	agree("PlanningGraph/v1", "a graph naming who is responsible", graph)
 	if len(seen) != len(artifactSchemas) {
 		t.Errorf("all-schemas holds %d kinds, want %d", len(seen), len(artifactSchemas))
 	}
@@ -270,7 +286,7 @@ func TestPublishedSchemaAgrees(t *testing.T) {
 	}
 }
 
-// TestPublishedSchemaCannotSay names six rules that bundle inspect enforces and
+// TestPublishedSchemaCannotSay names nine rules that bundle inspect enforces and
 // the published schema cannot. They are examples, not every such rule: it accepts
 // each of these files, and the checker reports the code.
 func TestPublishedSchemaCannotSay(t *testing.T) {
@@ -280,6 +296,9 @@ func TestPublishedSchemaCannotSay(t *testing.T) {
 		{"a SLICE's envelope is a file of the bundle", "WorkItem/v1", "wi.json", "", "", "unresolved-envelope"},
 		{"a producer does not review its own work", "QualityEvaluation/v1", "qev.json", "fixture reviewer session", "fixture producer session", "self-review"},
 		{"the trust profile names the pair", "QualityEvaluation/v1", "qev.json", "fixture reviewer session", "another session", "untrusted-binding"},
+		{"a graph's node keys differ", "PlanningGraph/v1", "pgr.json", `"key": "D1"`, `"key": "G1"`, "duplicate-node"},
+		{"an edge names a node of its graph", "PlanningGraph/v1", "pgr.json", `"upstream": "G1"`, `"upstream": "G2"`, "unresolved-node"},
+		{"a range is in order", "Estimate/v1", "est.json", `"low": 30,`, `"low": 300,`, "unordered-range"},
 		{"a whole number is written in plain digits", "ExecutionEnvelope/v1", "xen.json", `"attempts": 1`, `"attempts": 1.0`, "invalid-count"},
 		{"no key is repeated", "ExecutionEnvelope/v1", "xen.json", `{"bounds"`, `{"scope": "a", "bounds"`, "invalid-content"},
 	} {

@@ -1523,7 +1523,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 37}, {"Member", 2}} {
+	}{{"Quote", 45}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+
@@ -1579,7 +1579,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Sprintf", 16}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
+	}{{"fmt.Sprintf", 21}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s sites in %s = %d, want %d (at %v): give a new site a case above driving a printable "+
