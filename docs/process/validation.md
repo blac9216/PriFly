@@ -26,19 +26,21 @@ inferred from a green merge-time suite.
 
 ## Named gates observed in the DP4 delivery index
 
-Two exact-item live gates are named in the current DP4 delivery package (governing
-comments on [issue #38](https://github.com/blac9216/PriFly/issues/38)):
+Two exact-item live gates are named in the DP4 delivery package and the DP5 release that
+amends it (governing comments on [issue #38](https://github.com/blac9216/PriFly/issues/38)):
 
 - **Q12** ([#120](https://github.com/blac9216/PriFly/issues/120)) gates broad
   implementation on **R01** ([#74](https://github.com/blac9216/PriFly/issues/74)). R01's
   dependency edge reads "PR integrated AND independent real E1/E4 PASS for both exact
   harness tuples; otherwise broad runtime implementation remains held."
-- **Q13** ([#121](https://github.com/blac9216/PriFly/issues/121)) gates broad
+- **Q20** ([#458](https://github.com/blac9216/PriFly/issues/458)) gates broad
   implementation on **D01** ([#65](https://github.com/blac9216/PriFly/issues/65)). D01's
-  dependency edge reads "PR integrated AND independent early real remote-publication
-  PASS at fixed D3 thresholds; otherwise broad durability implementation remains held."
+  amended dependency edge asks for a Q20 PASS: "V12a against D4 on real R2". It replaces the
+  PASS of Q13 ([#121](https://github.com/blac9216/PriFly/issues/121)), whose paid run was
+  [valid and did not pass](https://github.com/blac9216/PriFly/issues/121#issuecomment-8076750807).
+  The limits are the same.
 
-Merging or closing #120 or #121 alone does **not** satisfy either gate. Each also needs a
+Merging or closing #120 or #458 alone does **not** satisfy either gate. Each also needs a
 real, measured, independently observed PASS record. Without one, R01 and D01 stay held,
 and the gate evidence stays `pending-live`/`UNKNOWN`. The
 [DP4 operating contract](https://github.com/blac9216/PriFly/issues/38#issuecomment-5702104540)
@@ -71,7 +73,7 @@ dependent run waits"; "Unsupported prerequisites are blocked/UNKNOWN, never PASS
 ([#109](https://github.com/blac9216/PriFly/issues/109)) owns the executable preflight
 that will replace this manual reading.
 
-### Workflow route for the Q12 and Q13 live probes
+### Workflow route for the Q12, Q13 and Q20 live probes
 
 The Q12 ([#221](https://github.com/blac9216/PriFly/issues/221)) and Q13
 ([#229](https://github.com/blac9216/PriFly/issues/229)) live probes run through the gated
@@ -129,6 +131,17 @@ The bundle holds the "measured resource enforcement" P1a asks for
   hardware is the CPU limit. The root volume is the disk limit, and it is not filled to show it. If a
   process in the scope was killed for memory, or one of the three programs was never seen or was seen outside it, a passing
   exit becomes 1. `host/logs/` has each run's gateway and Litestream logs.
+
+**Q20** ([#458](https://github.com/blac9216/PriFly/issues/458)) takes this route as probe `q13`,
+with 3 hours and issue 458. Before the dispatch:
+
+1. The owner's yes to this one paid run is recorded on #458. The manifest still links the #38
+   authorization, on which P1a rests, so the manifest alone does not show that yes.
+2. The P12a ledger, `prifly-ledger/p12a.json` in the bucket, must be below the envelope on both
+   counts, or the run refuses before any host exists. Q13's paid run (25 December 2026) left it at
+   the whole envelope. An owner-approved inventory replaces it. No script does this: write the
+   exact document the owner approved, with no live run going, then download it and compare.
+3. `rehearsal` has passed on the commit that will run.
 
 The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
