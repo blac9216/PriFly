@@ -1,0 +1,10 @@
+{
+ "schema_version": 1,
+ "blocked": "Example with made-up identities: the check of a project's name.",
+ "causes": [
+  {"sort": "INPUT", "problem": "CONFLICTING", "source": {"name": "req_00000000000000000000000000000001", "revision": "2"}},
+  {"sort": "AUTHORITY", "problem": "CONFLICTING", "source": {"name": "authority.protected_surfaces", "revision": "UNKNOWN"}}
+ ],
+ "tried": ["Example: read both for an order between them."],
+ "still_valid": ["Example: the tests for a name that is too long."]
+}
