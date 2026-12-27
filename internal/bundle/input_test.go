@@ -545,11 +545,15 @@ func TestFaultsMemory(t *testing.T) {
 
 // TestGraphMemory bounds the bytes allocated per Work Item by reading bodies and
 // running graph at the larger size to twice those at the smaller: for a ring of
-// 1,000 and of 16,000 Work Items (the longest cycle; a cycle name or walk copied
-// per step is quadratic), and for 200 and 800 entries naming one content that
-// lists 2n IDs, n unresolved (bytes parsed, edges held or diagnostics reported
-// per entry sharing it are quadratic).
+// 500 and of 8,000 Work Items (one cycle through them all, inside MaxValues; a
+// cycle name or walk copied per step is quadratic), and for 200 and 800 entries
+// naming one content that lists 2n IDs, n unresolved (bytes parsed, edges held or
+// diagnostics reported per entry sharing it are quadratic).
 func TestGraphMemory(t *testing.T) {
+	item, err := os.ReadFile("../../tests/fixtures/bundles/valid/artifacts/work-item.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	wi := func(i int) string { return fmt.Sprintf(`{"work_item": "wi_%032x", "condition": "c"}`, i) }
 	perItem := func(n int, shared bool) uint64 {
 		contents, keys, want := make([][]byte, n), make([]string, n), n+1 // each Work Item is reported naming the shared envelope
@@ -561,7 +565,7 @@ func TestGraphMemory(t *testing.T) {
 					deps = append(deps, wi(j))
 				}
 			}
-			contents[i] = []byte(`{"kind": "SLICE", "dependencies": [` + strings.Join(deps, ", ") + `], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "o"}], "execution_envelope": "xen_dd00d1cf54fb4ef059011c2dc206e701"}`)
+			contents[i] = []byte(strings.Replace(string(item), `"dependencies": []`, `"dependencies": [`+strings.Join(deps, ", ")+`]`, 1))
 		}
 		var c checker
 		var before, after runtime.MemStats
@@ -581,7 +585,7 @@ func TestGraphMemory(t *testing.T) {
 	for _, s := range []struct {
 		small, large int
 		shared       bool
-	}{{1000, 16000, false}, {200, 800, true}} {
+	}{{500, 8000, false}, {200, 800, true}} {
 		if small, large := perItem(s.small, s.shared), perItem(s.large, s.shared); large > 2*small {
 			t.Errorf("shared %v: %d bytes per Work Item for %d, %d for %d (limit 2x)", s.shared, large, s.large, small, s.small)
 		}

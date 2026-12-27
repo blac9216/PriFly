@@ -2,8 +2,8 @@
 // from each WorkItem/v1 artifact's bytes, and the dependency graph over them (C1
 // "acyclic dependencies"; "SLICE or justified ENABLER with named consumers";
 // "explicit dependency conditions"; "coverage of all outcomes"; "finite
-// envelopes"), and one Work Item per execution envelope. Only these fields are
-// read; the rest of each artifact is not validated structurally here.
+// envelopes"), and one Work Item per execution envelope. The table in
+// shape_work.go checks the other fields.
 
 package bundle
 
@@ -125,9 +125,11 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 	return b
 }
 
-// body reads kind, dependencies, outcomes, execution_envelope and, for an
-// ENABLER, consumers from the artifact content at path p (reported as
-// p.content). A Work Item names exactly one ExecutionEnvelope/v1 artifact by ID.
+// body reads kind, dependencies, outcomes, execution_envelope and consumers from
+// the artifact content at path p (reported as p.content), and whether an ENABLER
+// has a justification. consumers must be Work Item IDs on every kind, but only an
+// ENABLER's are resolved. A Work Item names exactly one ExecutionEnvelope/v1
+// artifact by ID.
 func (c *checker) body(p string, m map[string]any) body {
 	b, cp := body{path: p}, p+".content"
 	if m == nil {
@@ -145,6 +147,7 @@ func (c *checker) body(p string, m map[string]any) body {
 			c.add(dp, "invalid-type", "want object")
 			continue
 		}
+		c.members(o, dp, "WorkItem/v1", dependencyFields)
 		if _, present := o["work_item"]; !present { // its condition is checked once it names one
 			c.add(dp+".work_item", "missing-field", "required field is absent")
 			continue
@@ -163,6 +166,7 @@ func (c *checker) body(p string, m map[string]any) body {
 			c.add(op, "invalid-type", "want object")
 			continue
 		}
+		c.members(om, op, "WorkItem/v1", outcomeFields)
 		if _, present := om["baseline"]; !present { // its obligation is checked once it names one
 			c.add(op+".baseline", "orphan-outcome", "outcome names no baseline obligation")
 			continue
@@ -180,14 +184,19 @@ func (c *checker) body(p string, m map[string]any) body {
 		b.artifacts, b.known = append(b.artifacts, edge{"execution_envelope", 0, b.envelope}), b.envelope != ""
 	}
 	b.slice = m["kind"] == "SLICE"
+	users := c.list(m, cp, "consumers")
+	for k, u := range users {
+		if id := c.idValue(u, fmt.Sprintf("%s.consumers[%d]", cp, k), "wi"); m["kind"] == "ENABLER" {
+			b.users = append(b.users, edge{"consumers", k, id})
+		}
+	}
 	switch kind, present := m["kind"]; {
 	case kind == "ENABLER":
-		users := c.list(m, cp, "consumers")
 		if len(users) == 0 {
 			c.add(cp+".consumers", "unnamed-consumer", "ENABLER names no consuming Work Item")
 		}
-		for k, u := range users {
-			b.users = append(b.users, edge{"consumers", k, c.idValue(u, fmt.Sprintf("%s.consumers[%d]", cp, k), "wi")})
+		if _, present := m["justification"]; !present {
+			c.add(cp+".justification", "missing-field", "required field is absent")
 		}
 	case present && kind != "SLICE":
 		c.add(cp+".kind", "invalid-kind", `want "SLICE" or "ENABLER", got %s`, Quote(kind))
