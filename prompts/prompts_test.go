@@ -109,8 +109,8 @@ func TestJobsMatchDocument(t *testing.T) {
 		if row == nil {
 			t.Fatalf("the document has no row for %s", want[1])
 		}
-		equal(t, name+" inputs", "`"+strings.Join(j.Inputs, "`, `")+"`", row[1])
-		equal(t, name+" tools", strings.Join(j.Tools, "; "), row[2])
+		equal(t, name+" inputs", j.Inputs, strings.Split(strings.Trim(row[1], "`"), "`, `"))
+		equal(t, name+" tools", j.Tools, strings.Split(row[2], "; "))
 		equal(t, name+" job text", j.Module.Body, row[3]+"\n")
 	}
 }
