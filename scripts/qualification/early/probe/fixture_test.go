@@ -11,6 +11,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,8 +20,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,8 +286,232 @@ func fixtureRun(t *testing.T) *runState {
 
 func stagePayload(st *runState, n int64, kind string, size int64) string {
 	sum := sha256.Sum256(payload(st.Seed, int(n), kind, int(size)))
-	st.Pending = &pending{N: n, Kind: kind, PayloadSha256: hex.EncodeToString(sum[:]), PayloadBytes: size}
-	return st.Pending.PayloadSha256
+	_ = st.stage(&pending{N: n, Kind: kind, PayloadSha256: hex.EncodeToString(sum[:]), PayloadBytes: size})
+	return hex.EncodeToString(sum[:])
+}
+
+// P13's attempt results in schedule order, 20 published one by one and then the burst's three in every grouping: none
+// fails, no more than two attempts are ever unfinished, and no attempt moves twice in one group.
+func TestGroupKeepsTwoUnfinishedAttemptsAndNeverStartsAPendingOne(t *testing.T) {
+	for _, burst := range [][]int{{3}, {1, 2}, {2, 1}, {1, 1, 1}} {
+		st := fixtureRun(t)
+		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+		st.Published = &position{}
+		n := int64(2)
+		for _, size := range append(slices.Repeat([]int{1}, 20), burst...) {
+			var ns []string
+			for range size {
+				stagePayload(st, n, "attempt-result", 1<<20)
+				ns, n = append(ns, fmt.Sprint(n)), n+4
+			}
+			first := st.Published.Seq + 1
+			if out, err := group(st, []string{fmt.Sprint(first), strings.Join(ns, ",")}); err != nil || len(st.Members) != size {
+				t.Fatalf("burst %v, commands %v: %v %v", burst, ns, out, err)
+			}
+			if got := query(t, db, "SELECT count(*) FROM worker_attempt WHERE state <> 'TERMINATED'"); got > 2 {
+				t.Fatalf("burst %v, commands %v: %d unfinished attempts", burst, ns, got)
+			}
+			if got := query(t, db, `SELECT count(*) - count(DISTINCT record_id) FROM record_revision WHERE kind = 'worker_attempt'
+				AND application_sequence >= ?`, 6830+first); got != 0 {
+				t.Fatalf("burst %v, commands %v: %d attempts moved twice", burst, ns, got)
+			}
+			st.Published, st.Members = &position{Seq: first + int64(size) - 1}, nil
+		}
+		db.Close()
+	}
+}
+
+// A second attempt starts on a Work Item of its own: command 50 would pick command 1's again if that were still a
+// candidate, and command 49 needs the last candidate that is left.
+func TestGroupStartsEachAttemptOnItsOwnWorkItem(t *testing.T) {
+	for _, n := range []int64{50, 49} {
+		st := fixtureRun(t)
+		st.Published = &position{}
+		stagePayload(st, 1, "attempt-result", 1<<20)
+		stagePayload(st, n, "attempt-result", 1<<20)
+		out, err := group(st, []string{"1", fmt.Sprintf("1,%d", n)})
+		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+		if got := query(t, db, "SELECT count(DISTINCT work_item_id) FROM worker_attempt WHERE state <> 'TERMINATED'"); err != nil || len(st.Members) != 2 || got != 2 {
+			t.Errorf("commands 1 and %d: %v %v, on %d Work Items", n, out, err, got)
+		}
+		db.Close()
+	}
+}
+
+// Two uploads and a lane step that finish together, each through its own verb: every upload's result and the lane's saved
+// state are kept, and the two commands then commit in one group, each with its own artifact. In odd rounds the uploads
+// finish just after the lane has saved, having read the state from before it.
+func TestUploadsBesideALaneStep(t *testing.T) {
+	st, root := fixtureRun(t), t.TempDir()
+	st.Bucket, st.Published = "b", &position{}
+	t.Setenv("Q13_PROBE_STATE", root)
+	var waiting atomic.Int32 // uploads held at their read-back until gate closes
+	var gate chan struct{}
+	var objects sync.Map
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			objects.Store(r.URL.Path, b)
+			return
+		}
+		waiting.Add(1)
+		<-gate
+		b, _ := objects.Load(r.URL.Path)
+		_, _ = w.Write(b.([]byte))
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	g := newGateway(&meter{}, upstream{endpoint: u, region: "auto", keyID: "KID", secret: "SECRET"}, "b", "p/", up.Client(), t.Logf)
+	srv := serveGateway(g)
+	defer srv.Close()
+	serveControl(t, g, st.Dir, t.Logf)
+	if err := errors.Join(st.save(), os.WriteFile(filepath.Join(root, "run1"), []byte(st.Dir), 0o600),
+		os.WriteFile(filepath.Join(st.Dir, "port"), []byte(srv.URL[strings.LastIndex(srv.URL, ":")+1:]), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	step := func(verb, args string) map[string]any {
+		out, err := metered(verb, strings.Fields("1 "+args+" 1000000 9 9"))
+		if err != nil {
+			t.Errorf("%s %s: %v", verb, args, err)
+		}
+		return out
+	}
+	settle := func(members int) { // the lane's saved state holds its members; publish them, as the later verbs do
+		got, err := loadState(st.Dir)
+		if err != nil || len(got.Members) != members {
+			t.Fatalf("saved state %+v (%v), want %d members", got, err, members)
+		}
+		got.Published, got.Members = &position{Seq: got.Published.Seq + int64(members)}, nil
+		_ = got.save()
+	}
+	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+	defer db.Close()
+	defer func() { commitTx = (*sql.Tx).Commit }()
+	for i := range int64(8) {
+		waiting.Store(0)
+		gate = make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		seq, n := 3*i+1, 2*i+1
+		var wg sync.WaitGroup
+		var outs [2]map[string]any
+		wg.Go(func() { outs[0] = step("artifact", fmt.Sprint(n, " package-revision 65536")) })
+		wg.Go(func() { outs[1] = step("artifact", fmt.Sprint(n+1, " finding-review 16384")) })
+		if !within(func() bool { return waiting.Load() == 2 }) {
+			t.Error("the uploads did not reach their read-back")
+		}
+		commitTx = func(tx *sql.Tx) error {
+			if i%2 == 0 {
+				release()
+			}
+			return tx.Commit()
+		}
+		lane := step("group", fmt.Sprint(seq, " 0"))
+		release()
+		wg.Wait()
+		settle(1)
+		step("group", fmt.Sprintf("%d %d,%d", seq+1, n, n+1))
+		settle(2)
+		for k, o := range outs {
+			if o["bytes"] != []int64{65536, 16384}[k] || o["requests"] != int64(2) || lane["requests"] != int64(0) {
+				t.Errorf("round %d: upload %d reports %v beside a lane step's %v", i, k, o, lane)
+			}
+			if got, err := payloadAt(db, 6831+seq+int64(k)); err != nil || got != o["payloadSha256"] {
+				t.Errorf("round %d: command %d recorded artifact %s (%v), want its own %v", i, n+int64(k), got, err, o["payloadSha256"])
+			}
+		}
+	}
+}
+
+// The members, their sequences and the receipt follow the order given. A later commit whose result is unclear fails
+// the step and stops the run, though the members before it have committed.
+func TestGroupFollowsTheGivenOrderAndStopsAfterEarlierMembers(t *testing.T) {
+	defer func() { commitTx = (*sql.Tx).Commit }()
+	for _, unclear := range []bool{false, true} {
+		st := fixtureRun(t)
+		st.Published = &position{}
+		_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
+		sums := map[int64]string{}
+		for n, kind := range map[int64]string{1: "package-revision", 2: "finding-review", 3: "target-reconciliation"} {
+			sums[n] = stagePayload(st, n, kind, 16384)
+		}
+		commits := 0
+		commitTx = func(tx *sql.Tx) error {
+			if commits++; unclear && commits == 3 {
+				return errors.Join(errors.New("I/O"), tx.Commit())
+			}
+			return tx.Commit()
+		}
+		out, err := group(st, []string{"1", "3,1,2"})
+		if unclear {
+			if !errors.Is(err, errUnclear) || out != nil || len(st.Members) != 2 {
+				t.Errorf("an unclear third commit: %v %v, %d members", out, err, len(st.Members))
+			}
+			refusesLaterSteps(t, st, errUnclear)
+			continue
+		}
+		if err != nil || len(st.Members) != 3 {
+			t.Fatalf("group: %v %v, %d members", out, err, len(st.Members))
+		}
+		r, err := receipt(st, &position{Seq: 3}, st.Members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+		defer db.Close()
+		for i, n := range []int64{3, 1, 2} {
+			seq := st.FixtureSeq + int64(i) + 1
+			sum, _ := payloadAt(db, seq)
+			result, _ := resultAt(db, seq)
+			c, m := out["commands"].([]any)[i].(map[string]any), r["members"].([]any)[i].(map[string]any)
+			if sum != sums[n] || c["n"] != n || c["seq"] != int64(i+1) || result == "" || m["result_sha256"] != result {
+				t.Errorf("place %d: %v, receipt %v, want command %d with result %s", i+1, c, m, n, result)
+			}
+		}
+	}
+}
+
+// Each kind in publication.json has one recorded rule, and the group path follows it. Here no record counts as
+// published, and two Worker Attempts are unfinished: a kind that needs a published record must find none to move, and
+// any other must commit twice, the second time on what the first left.
+func TestPredecessorRulesAreWhatTheGroupPathDoes(t *testing.T) {
+	var proc struct{ Mix []struct{ Kind string } }
+	b, err := os.ReadFile("../publication.json")
+	if err := errors.Join(err, json.Unmarshal(b, &proc)); err != nil {
+		t.Fatal(err)
+	}
+	if len(proc.Mix) != 4 || len(predecessors) != 4 {
+		t.Fatalf("%d kinds, %d rules", len(proc.Mix), len(predecessors))
+	}
+	st, seq := fixtureRun(t), int64(1)
+	do := func(kind string, n int64) error {
+		stagePayload(st, n, kind, 16384)
+		_, _, err := apply(st, seq, n, 0)
+		if err == nil {
+			seq++
+		}
+		return err
+	}
+	if err := errors.Join(do("attempt-result", 1), do("attempt-result", 2)); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range proc.Mix {
+		rule, ok := predecessors[m.Kind]
+		if !ok || rule.Rule == "" {
+			t.Errorf("%s has no rule", m.Kind)
+		}
+		for _, n := range []int64{3, 3 + annotations} { // package-revision: the same annotation both times
+			if err := do(m.Kind, n); rule.Published != errors.Is(err, errNoCandidate) || !rule.Published && err != nil {
+				t.Errorf("%s, command %d: %v; its rule: %+v", m.Kind, n, err, rule)
+			}
+		}
+	}
+	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
+	defer db.Close()
+	for kind, want := range map[string]int64{"package_annotation": 1, "finding": 2, "validation_target": 2} {
+		if got := query(t, db, "SELECT count(DISTINCT record_id) FROM record_revision WHERE kind = ? AND application_sequence > ?", kind, st.FixtureSeq); got != want {
+			t.Errorf("%d records of %s moved, want %d", got, kind, want)
+		}
+	}
 }
 
 func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
@@ -307,14 +535,17 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 	}
 	var results []map[string]any
 	sums := map[int64]string{}
-	for seq, c := range []struct {
+	commands := []struct {
 		n    int64
 		kind string
 		size int64
-	}{{1, "package-revision", 262144}, {0, "", 0}, {2, "attempt-result", 1 << 20}, {3, "finding-review", 65536}, {4, "target-reconciliation", 16384}, {5, "attempt-result", 1 << 20}} {
+	}{{1, "package-revision", 262144}, {0, "", 0}, {2, "attempt-result", 1 << 20}, {3, "finding-review", 65536}, {4, "target-reconciliation", 16384}, {5, "attempt-result", 1 << 20}}
+	for seq, c := range commands { // every artifact is staged before the first commit; each command records its own
 		if c.n > 0 {
 			sums[int64(seq+1)] = stagePayload(st, c.n, c.kind, c.size)
 		}
+	}
+	for seq, c := range commands {
 		out, err := commit(st, []string{fmt.Sprint(seq + 1), fmt.Sprint(c.n)})
 		if err != nil {
 			t.Fatalf("sequence %d: %v", seq+1, err)
@@ -470,16 +701,7 @@ func TestRestoreReadsTheRestoredDatabase(t *testing.T) {
 	if _, err := commit(st, []string{"2", "0"}); err != nil {
 		t.Fatal(err)
 	}
-	db, _ := openDB(filepath.Join(st.Dir, "q13.db"))
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	db.Close()
-	// A stand-in for "litestream restore": copies the database to -o and prints the TXID it was asked for.
-	fake := filepath.Join(st.Dir, "litestream")
-	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done\ncp " + filepath.Join(st.Dir, "q13.db") + " \"$o\" && printf '{\"txid\":\"%s\"}' \"$t\"\n"
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	st.Litestream = fake
+	fakeRestore(t, st, st.Dir)
 	good, _ := store.Canonical(coordinationRecord(st, 6831, "000000000000000b"))
 	coordinationServer(t, st, good)
 	out, err := restore(st, []string{"2", "000000000000000b"})
@@ -488,16 +710,12 @@ func TestRestoreReadsTheRestoredDatabase(t *testing.T) {
 	}
 	// The restored database at sequence 1: its command's artifact digest.
 	other := fixtureRun(t)
-	other.Factory, other.Litestream = st.Factory, fake
+	other.Factory = st.Factory
 	stagePayload(other, 1, "attempt-result", 1<<20)
 	if _, err := commit(other, []string{"1", "1"}); err != nil {
 		t.Fatal(err)
 	}
-	db, _ = openDB(filepath.Join(other.Dir, "q13.db"))
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	db.Close()
-	script = strings.Replace(script, filepath.Join(st.Dir, "q13.db"), filepath.Join(other.Dir, "q13.db"), 1)
-	_ = os.WriteFile(fake, []byte(script), 0o700)
+	fakeRestore(t, st, other.Dir)
 	if out, err := restore(st, []string{"1", "000000000000000b"}); err != nil || out["restoredSeq"] != int64(1) || out["restoredPayloadSha256"] != sum || out["integrity"] != "ok" {
 		t.Fatalf("restore of command 1 %v %v", out, err)
 	}

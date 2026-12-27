@@ -1,1 +1,1 @@
-{"bounds": {"attempts": 3, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 360}}
+{"bounds": {"attempts": 3, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 360}, "scope": "fixture scope", "reserves": {"attempts": 0, "worker_minutes": 0}, "usage": "UNKNOWN: fixture route reports no usage", "storage": "fixture storage limit", "exhaustion": "fixture exhaustion", "extension_authority": "fixture authority"}

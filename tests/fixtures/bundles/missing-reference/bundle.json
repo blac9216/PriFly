@@ -4,15 +4,19 @@
   "revision": 1,
   "jobs": ["implementer.implementation/v1", "reviewer.implementation/v1"],
   "artifacts": [
-    {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "schema": "WorkItem/v1", "path": "artifacts/work-item.json", "sha256": "e75149f5b53460eacd7e4bdb6af989a3903fb87754a129c906cb038f396646b3", "refs": [
-      {"id": "wi_b171b88de6c22604fb5f583cc13b1fbe", "revision": 1, "sha256": "e75149f5b53460eacd7e4bdb6af989a3903fb87754a129c906cb038f396646b3"},
-      {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34"},
-      {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "e75149f5b53460eacd7e4bdb6af989a3903fb87754a129c906cb038f396646b3"},
+    {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "schema": "WorkItem/v1", "path": "artifacts/work-item.json", "sha256": "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3", "refs": [
+      {"id": "wi_b171b88de6c22604fb5f583cc13b1fbe", "revision": 1, "sha256": "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3"},
+      {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"},
+      {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3"},
       {"id": "bsl_6E73c229223db574a3c8fa28dd5a1a5a", "revision": 0, "sha256": "70E2A30E1B5A5D53B311FAF4E2EB50ACAED9C4BE464FDCA8F8EB72C6416EFE34", "dispatch_eligible": true}
     ]},
-    {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34", "refs": [
-      {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 3, "sha256": "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34"}
+    {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce", "refs": [
+      {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 3, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"}
     ]},
-    {"id": "xen_dd00d1cf54fb4ef059011c2dc206e701", "revision": 1, "schema": "ExecutionEnvelope/v1", "path": "artifacts/envelope.json", "sha256": "926292edd0e04fef4e8208bec6d1bc8ef899e12183b8942de1e0fc12802f03e9", "refs": []}
-  ]
+    {"id": "xen_dd00d1cf54fb4ef059011c2dc206e701", "revision": 1, "schema": "ExecutionEnvelope/v1", "path": "artifacts/envelope.json", "sha256": "0996c62e438bb8751c29374b6d05f76b5e3acdb0b068992edd5544225057fd39", "refs": []}
+  ],
+  "scope": {"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"},
+  "package_kind": "FEATURE",
+  "parents": {"product": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"}, "design": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"}},
+  "profiles": ["implementation-quality/v1", "review-inspection-quality/v1"]
 }

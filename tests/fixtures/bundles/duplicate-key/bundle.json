@@ -6,9 +6,9 @@
   "jobs": ["implementer.implementation/v1", "reviewer.implementation/v1"],
   "x\u001b[2K\u00e9": 1, "x\u001b[2K\u00e9": 2,
   "artifacts": [
-    {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "schema": "WorkItem/v1", "path": "artifacts/work-item.json", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "sha256": "e75149f5b53460eacd7e4bdb6af989a3903fb87754a129c906cb038f396646b3", "refs": [
-      {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34", "\u0069d": "bsl_6e73c229223db574a3c8fa28dd5a1a5a"}
+    {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "schema": "WorkItem/v1", "path": "artifacts/work-item.json", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "sha256": "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3", "refs": [
+      {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce", "\u0069d": "bsl_6e73c229223db574a3c8fa28dd5a1a5a"}
     ]},
-    {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34", "refs": [], "refs": {}}
+    {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/baseline.json", "sha256": "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce", "refs": [], "refs": {}}
   ]
 }

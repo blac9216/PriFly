@@ -73,7 +73,8 @@ var hostile = map[string]func(dir string) error{
 	// Printable non-ASCII, which strconv.Quote would print raw and QuoteToASCII escapes,
 	// in every diagnostic detail a bundle can reach: a bundle ID, a revision, a digest, a
 	// job, an artifact path, an artifact schema and an unknown key; and, needing its own
-	// bundle because inspect stops at it, the manifest schema. The details whose value is
+	// bundle because inspect stops at it, the manifest schema. The package kind's detail is
+	// reached by empty-declarations. The details whose value is
 	// validated to a fixed ASCII shape before it is rendered are unreachable this way and
 	// are pinned by TestBundleDiagnosticsRenderASCII instead.
 	"printable-non-ascii": func(dir string) error {
@@ -85,6 +86,32 @@ var hostile = map[string]func(dir string) error{
 	},
 	"non-ascii-bundle-schema": func(dir string) error {
 		return replaceIn(dir, `"ExternalPlanningBundle/v1"`, `"ExternalPlanningBundle/v2\u00e9"`)
+	},
+	"missing-declarations": func(dir string) error {
+		return replaceIn(dir, ",\n  "+scopeField+"\n  \"package_kind\": \"FEATURE\",\n  "+parentsField+"\n  "+profilesField, "")
+	},
+	"mistyped-declarations": func(dir string) error {
+		return errors.Join(replaceIn(dir, scopeField, `"scope": [],`), replaceIn(dir, `"FEATURE"`, `7`), replaceIn(dir, parentsField, `"parents": "x",`), replaceIn(dir, profilesField, `"profiles": {}`))
+	},
+	"empty-declarations": func(dir string) error { // package_kind carries printable non-ASCII
+		return errors.Join(replaceIn(dir, scopeField, `"scope": {},`), replaceIn(dir, `"FEATURE"`, `"FEATURE\u00e9"`), replaceIn(dir, parentsField, `"parents": {},`), replaceIn(dir, profilesField, `"profiles": []`),
+			replaceIn(dir, jobsField, `"jobs": []`))
+	},
+	"null-declarations": func(dir string) error {
+		return errors.Join(replaceIn(dir, scopeField, `"scope": null,`), replaceIn(dir, `"FEATURE"`, `null`), replaceIn(dir, parentsField, `"parents": null,`), replaceIn(dir, profilesField, `"profiles": null`),
+			replaceIn(dir, jobsField, `"jobs": null`))
+	},
+	"mistyped-artifacts": withArtifacts(`{}`),
+	"null-artifacts":     withArtifacts(`null`),
+	"empty-artifacts":    withArtifacts(`[]`),
+	"incomplete-parents": func(dir string) error {
+		return replaceIn(dir, parentsField, `"parents": {"product": {}, "design": null},`)
+	},
+	"unknown-parent-field": func(dir string) error { // beside FEATURE in another letter case
+		return errors.Join(replaceIn(dir, parentsField, `"parents": {"product": [], "design": `+strings.TrimSuffix(bslRef, "}")+`, "note": 1}},`), replaceIn(dir, `"FEATURE"`, `"feature"`))
+	},
+	"unresolved-parents": func(dir string) error {
+		return replaceIn(dir, parentsField, `"parents": {"product": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}, "design": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+wiSHA+`"}},`)
 	},
 	"id-prefix":        func(dir string) error { return replaceIn(dir, `"bnd_`, `"wi_`) },
 	"id-length":        func(dir string) error { return replaceIn(dir, `12c12"`, `12c120"`) },
@@ -151,9 +178,9 @@ var hostile = map[string]func(dir string) error{
 		return errors.Join(err, os.Remove(dir+"/artifacts/wi1.json")) // an unreadable Work Item is still one a consumer can name, and may name its own envelope
 	},
 	// wi3's kind carries printable non-ASCII: it is the only case reaching the invalid-kind detail.
-	"invalid-content": func(dir string) error { // wi1's own envelope is named only by content that cannot be read, so it is not reported
-		return addItems(dir, `[]`, `{"kind": "SLICE", "kind": "SLICE", "dependencies": [], `+traced+`}`, `{"dependencies": [], `+traced+`}`, // the last has item0's bytes: reported once
-			`{"kind": "slice\u001b[2K\u00e9", "dependencies": [], `+traced+`}`, `{"kind": "SLICE", `+traced+`}`, `{"kind": "SLICE", "dependencies": {}, `+traced+`}`, `{"kind": 7, "dependencies": [], `+traced+`}`, `[]`)
+	"invalid-content": func(dir string) error { // wi1's own envelope is named only by content that cannot be read, so it is not reported; qev0 repeats wi0's bytes under another schema: still checked
+		return errors.Join(addItems(dir, `[]`, `{"kind": "SLICE", "kind": "SLICE", "dependencies": [], `+traced+`}`, `{"dependencies": [], `+traced+`}`, // the last has item0's bytes: reported once
+			`{"kind": "slice\u001b[2K\u00e9", "dependencies": [], `+traced+`}`, `{"kind": "SLICE", `+traced+`}`, `{"kind": "SLICE", "dependencies": {}, `+traced+`}`, `{"kind": 7, "dependencies": [], `+traced+`}`, `[]`), addArtifacts(dir, "qev", "QualityEvaluation/v1", `[]`))
 	},
 	"orphan-outcome": func(dir string) error { // the last content repeats the one before: reported once; bsl_0 is a Baseline/v2 entry
 		return errors.Join(addItems(dir, `{"kind": "SLICE", "dependencies": [], `+bound+`}`, `{"kind": "SLICE", "dependencies": [], "outcomes": [], `+bound+`}`,
@@ -170,17 +197,17 @@ var hostile = map[string]func(dir string) error{
 	},
 	// worker_minutes carries printable non-ASCII: it is the only case reaching the invalid-bound detail.
 	"invalid-bound": func(dir string) error { // xen6 repeats xen2's bytes: reported once
-		bad := `{"bounds": {"attempts": 0, "repairs_per_attempt": -1, "attempt_minutes": 1.5, "worker_minutes": "36\u00e9", "tokens\u001b[2K": 1}}`
+		bad := `{"bounds": {"attempts": 0, "repairs_per_attempt": -1, "attempt_minutes": 1.5, "worker_minutes": "36\u00e9", "tokens\u001b[2K": 1}, ` + limits + `}`
 		items := []string{}
 		for n := range 7 {
 			items = append(items, naming(fmt.Sprintf("xen_%032x", n), slice()))
 		}
-		return errors.Join(addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{}`, `{"bounds": []}`, bad, `{"bounds": {"attempts": 1e3, "repairs_per_attempt": null, "attempt_minutes": 90.0}}`, `[]`, `{"bounds": {"attempts": true, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 360}}`, bad), addItems(dir, items...))
+		return errors.Join(addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{`+limits+`}`, `{"bounds": [], `+limits+`}`, bad, `{"bounds": {"attempts": 1e3, "repairs_per_attempt": null, "attempt_minutes": 90.0}, `+limits+`}`, `[]`, `{"bounds": {"attempts": true, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 360}, `+limits+`}`, bad), addItems(dir, items...))
 	},
 	// results[4] carries printable non-ASCII: it is the only case reaching the invalid-result detail.
-	"blocking-result": func(dir string) error { // qev4 repeats qev0's bytes: reported once; qev5 repeats a Work Item's bytes: still checked
-		item, results := `{"kind": "SLICE", "dependencies": [], `+traced+`, `+attested+`, "results": [{`+cited+`, "result": "FAIL"}]}`, `{`+attested+`, "results": [{`+cited+`, "result": "PASS"}, {`+cited+`, "result": "FAIL"}, {`+cited+`, "result": "NOT_APPLICABLE"}, {`+cited+`, "result": "UNKNOWN"}, {`+cited+`, "result": "fail\u001b[2K\u00e9"}, {`+cited+`}, 7, {`+cited+`, "result": null}, {`+cited+`, "result": "NOT_APPLICABLE", "applicability": ""}, {`+cited+`, "result": "NOT_APPLICABLE", "applicability": 7}]}`
-		return errors.Join(addItems(dir, item), addArtifacts(dir, "qev", "QualityEvaluation/v1", results, `{`+attested+`}`, `{`+attested+`, "results": {}}`, `[]`, results, item, `{`+attested+`, "results": []}`))
+	"blocking-result": func(dir string) error { // qev4 repeats qev0's bytes: reported once; qev5 holds a Work Item's fields
+		foreign, results := `{"kind": "SLICE", "dependencies": [], "outcomes": [], "execution_envelope": "`+xenID+`", `+attested+`, "results": [{`+cited+`, "result": "FAIL"}]}`, `{`+attested+`, "results": [{`+cited+`, "result": "PASS"}, {`+cited+`, "result": "FAIL"}, {`+cited+`, "result": "NOT_APPLICABLE"}, {`+cited+`, "result": "UNKNOWN"}, {`+cited+`, "result": "fail\u001b[2K\u00e9"}, {`+cited+`}, 7, {`+cited+`, "result": null}, {`+cited+`, "result": "NOT_APPLICABLE", "applicability": ""}, {`+cited+`, "result": "NOT_APPLICABLE", "applicability": 7}]}`
+		return errors.Join(addItems(dir, slice()), addArtifacts(dir, "qev", "QualityEvaluation/v1", results, `{`+attested+`}`, `{`+attested+`, "results": {}}`, `[]`, results, foreign, `{`+attested+`, "results": []}`))
 	},
 	// Every rule of an evaluation's provenance; qev0's identity carries the printable non-ASCII that reaches its details.
 	"provenance": func(dir string) error {
@@ -196,17 +223,17 @@ var hostile = map[string]func(dir string) error{
 	},
 	"covered-bounded-passing": func(dir string) error {
 		bsl := `{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": `
-		return errors.Join(addItems(dir, slice(-1), `{"kind": "ENABLER", "consumers": ["`+wiN(0)+`", "`+wiN(-1)+`"], "dependencies": [{"work_item": "`+wiN(-1)+`", "condition": " "}], "outcomes": [`+bsl+`"a"}, `+bsl+`"b"}], `+naming(fmt.Sprintf("xen_%032x", 0), bound)+`}`),
-			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{"bounds": {"attempts": 8, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 123456789012345678901234567890}, "note": "x"}`),
+		return errors.Join(addItems(dir, slice(-1), `{"kind": "ENABLER", "consumers": ["`+wiN(0)+`", "`+wiN(-1)+`"], "dependencies": [{"work_item": "`+wiN(-1)+`", "condition": " "}], "outcomes": [`+bsl+`"a"`+stated+`}, `+bsl+`"b"`+stated+`}], `+naming(fmt.Sprintf("xen_%032x", 0), bound)+`}`),
+			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{"bounds": {"attempts": 8, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 123456789012345678901234567890}, `+limits+`}`),
 			addArtifacts(dir, "qev", "QualityEvaluation/v1", `{`+attested+`, "results": [{"result": "PASS", `+cited+`}, {"result": "NOT_APPLICABLE", "applicability": " ", `+cited+`}]}`))
 	},
 	"unbound-work-item": func(dir string) error { // wi6 repeats wi0's bytes: reported once; wi7 is an unbound ENABLER, wi8 unbound with no outcomes; xen0 is an ExecutionEnvelope/v2 entry
 		item := func(envelope string) string {
-			return `{"kind": "SLICE", "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"}]` + envelope + `}`
+			return `{"kind": "SLICE", "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"` + stated + `}]` + envelope + `, ` + described + `}`
 		}
 		return errors.Join(addItems(dir, item(""), item(`, "execution_envelope": ["`+xenID+`", "`+xenID+`"]`), item(`, "execution_envelope": "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`),
 			item(`, "execution_envelope": "xen_\u001b[2K"`), item(`, "execution_envelope": "xen_`+fmt.Sprintf("%032x", 99)+`"`), item(`, "execution_envelope": "xen_`+fmt.Sprintf("%032x", 0)+`"`), item(""),
-			`{"kind": "ENABLER", "consumers": ["`+wiN(0)+`"], "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"}]}`, `{"kind": "SLICE", "dependencies": []}`),
+			`{"kind": "ENABLER", "consumers": ["`+wiN(0)+`"], "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"`+stated+`}], `+described+`}`, `{"kind": "SLICE", "dependencies": [], `+described+`}`),
 			addArtifacts(dir, "xen", "ExecutionEnvelope/v2", `{}`))
 	},
 	"shared-envelope": func(dir string) error { return addItems(dir, naming(xen2ID, slice())) }, // with the valid ENABLER
@@ -215,11 +242,11 @@ var hostile = map[string]func(dir string) error{
 	},
 	"orphan-envelope": func(dir string) error { // wi0 and wi1 repeat the valid SLICE's ID: wi0 alone names xen1, wi1 names xen4 before wi2; xen2 repeats xen0's ID; xen3's ID is invalid
 		return errors.Join(addItems(dir, naming(fmt.Sprintf("xen_%032x", 1), slice()), naming(fmt.Sprintf("xen_%032x", 4), slice()), naming(fmt.Sprintf("xen_%032x", 4), slice(-1))),
-			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{}`, envelope, envelope, envelope, envelope), replaceIn(dir, `"`+wiN(0)+`"`, `"`+wiN(-1)+`"`), replaceIn(dir, `"`+wiN(1)+`"`, `"`+wiN(-1)+`"`),
+			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{`+limits+`}`, envelope, envelope, envelope, envelope), replaceIn(dir, `"`+wiN(0)+`"`, `"`+wiN(-1)+`"`), replaceIn(dir, `"`+wiN(1)+`"`, `"`+wiN(-1)+`"`),
 			replaceIn(dir, fmt.Sprintf(`"xen_%032x"`, 2), fmt.Sprintf(`"xen_%032x"`, 0)), replaceIn(dir, fmt.Sprintf(`"xen_%032x"`, 3), `"xen_\u001b[2K"`))
 	},
 	// Each unknown-binding bundle holds one Work Item whose binding is unknown beside an unnamed envelope.
-	"unknown-binding-missing":     unknownBinding(strings.Replace(slice(), ", "+bound, "", 1)),
+	"unknown-binding-missing":     unknownBinding(strings.Replace(slice(), ", "+named, "", 1)),
 	"unknown-binding-type":        unknownBinding(strings.Replace(slice(), `"`+own+`"`, "7", 1)),
 	"unknown-binding-id":          unknownBinding(naming(`xen_\u001b[2K`, slice())),
 	"unknown-binding-unresolved":  unknownBinding(naming(fmt.Sprintf("xen_%032x", 99), slice())),
@@ -262,23 +289,47 @@ const (
 	cited    = `"criterion": "c", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
 )
 
+// The valid manifest's bundle-level declarations, for cases that edit them.
+const (
+	scopeField    = `"scope": {"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"},`
+	bslRef        = `{"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
+	parentsField  = `"parents": {"product": ` + bslRef + `, "design": ` + bslRef + `},`
+	jobsField     = `"jobs": ["implementer.implementation/v1", "reviewer.implementation/v1"]`
+	profilesField = `"profiles": ["implementation-quality/v1", "review-inspection-quality/v1"]`
+)
+
+// withArtifacts replaces the valid manifest's artifacts value with v.
+func withArtifacts(v string) func(dir string) error {
+	return func(dir string) error {
+		b, err := os.ReadFile(dir + "/bundle.json")
+		before, rest, _ := strings.Cut(string(b), `"artifacts": [`)
+		_, after, found := strings.Cut(rest, "\n  ]")
+		if err != nil || !found {
+			return fmt.Errorf("no artifacts array in bundle.json: %v", err)
+		}
+		return os.WriteFile(dir+"/bundle.json", []byte(before+`"artifacts": `+v+after), 0o644)
+	}
+}
+
 // incomplete is the diagnostic ending a list that stopped at a bound.
 const incomplete = "incomplete-diagnostics $: list is incomplete: inspect stopped at a bound and diagnostics past it are not listed"
 
 const (
 	bundleID = "bnd_8d0e1c6f026fef7621a0c7b017f12c12"
-	bslSHA   = "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34"
-	wiSHA    = "e75149f5b53460eacd7e4bdb6af989a3903fb87754a129c906cb038f396646b3"
+	bslSHA   = "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"
+	wiSHA    = "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3"
 	xenID    = "xen_dd00d1cf54fb4ef059011c2dc206e701"
 	xen2ID   = "xen_e2fdb6cef203d6f22cd9815948d7665f"
-	xenSHA   = "926292edd0e04fef4e8208bec6d1bc8ef899e12183b8942de1e0fc12802f03e9"
+	xenSHA   = "0996c62e438bb8751c29374b6d05f76b5e3acdb0b068992edd5544225057fd39"
 	own      = "xen_<own>" // replaced by ownXen of the content naming it
 	// absoluteFile is the artifact-level absolute-path case's name: a real file
 	// outside the bundle copy. It is fixed, not a per-run temporary path, because
 	// this test compares exact output; its setup reads the file and fails when the
 	// bytes do not come back, so the case cannot pass vacuously.
 	absoluteFile = "/etc/hostname"
-	envelope     = `{"bounds": {"attempts": 3, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 360}}`
+	envelope     = `{"bounds": {"attempts": 3, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 360}, ` + limits + `}`
+	// limits is every field an Execution Envelope must hold besides its bounds.
+	limits = `"scope": "fixture scope", "reserves": {"attempts": 0, "worker_minutes": 0}, "usage": "UNKNOWN: fixture route reports no usage", "storage": "fixture storage limit", "exhaustion": "fixture exhaustion", "extension_authority": "fixture authority"`
 )
 
 // nested writes bundle.json as d objects, each nesting the next under a 10-byte
@@ -327,7 +378,7 @@ func naming(id, content string) string { return strings.ReplaceAll(content, own,
 var consumerEnabler = `{"kind": "ENABLER", "consumers": ["` + wiN(1) + `", "` + wiN(2) + `", "` + wiN(-1) + `", "` + wiN(3) + `", "` + wiN(0) + `", "` + wiN(5) + `"], "dependencies": [], ` + traced + `}`
 
 // badOutcomes is Work Item content whose outcomes are each faulty.
-var badOutcomes = `{"kind": "SLICE", "dependencies": [], "outcomes": [7, {}, {"baseline": "bsl_` + fmt.Sprintf("%032x", 99) + `", "obligation": ""}, {"baseline": "` + wiN(-1) + `", "obligation": 7}, {"baseline": "bsl_\u001b[2K", "obligation": "x"}, {"baseline": "bsl_` + fmt.Sprintf("%032x", 0) + `", "obligation": "x"}, {"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a"}], ` + bound + `}`
+var badOutcomes = `{"kind": "SLICE", "dependencies": [], "outcomes": [7, {}, {"baseline": "bsl_` + fmt.Sprintf("%032x", 99) + `", "obligation": ""` + stated + `}, {"baseline": "` + wiN(-1) + `", "obligation": 7` + stated + `}, {"baseline": "bsl_\u001b[2K", "obligation": "x"` + stated + `}, {"baseline": "bsl_` + fmt.Sprintf("%032x", 0) + `", "obligation": "x"` + stated + `}, {"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a"` + stated + `}], ` + bound + `}`
 
 // wiN is the Work Item ID addItems gives its n-th content; -1 is the valid fixture's work item.
 func wiN(n int) string {
@@ -348,10 +399,20 @@ func slice(ns ...int) string {
 
 // traced is an outcomes field tracing one outcome to the valid fixture's
 // baseline, then bound.
-const traced = `"outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "AT-08"}], ` + bound
+const traced = `"outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "AT-08"` + stated + `}], ` + bound
 
-// bound is an execution_envelope field naming the content's own envelope.
-const bound = `"execution_envelope": "` + own + `"`
+// bound is named, then described.
+const bound = named + `, ` + described
+
+// named is an execution_envelope field naming the content's own envelope.
+// described is every other field a Work Item must hold, and stated every other
+// field of an outcome, that inspect does not read; a helper's content carries
+// both, so a check of them would not turn red a case about something else.
+const (
+	named     = `"execution_envelope": "` + own + `"`
+	described = `"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", "epic": "epc_55555555555555555555555555555555", "goal": "fixture goal", "justification": "fixture justification", "requirements": ["fixture requirement"], "design": ["fixture design section"], "constraints": [], "repository": "fixture/repository", "base": "5555555555555555555555555555555555555555", "target": "main", "implementation_envelope": ["internal/fixture/"], "predicted_footprint": ["internal/fixture/"], "collision_keys": [], "capabilities": [{"job": "implementer.implementation/v1", "route": "fixture route"}], "evaluations": ["implementation-quality/v1"], "probes": [], "estimate": "est_66666666666666666666666666666666", "validation_targets": [], "validation_basis": "fixture validation basis", "projection": []`
+	stated    = `, "statement": "fixture statement", "verification": "fixture verification", "evidence": "fixture evidence"`
+)
 
 // addItems writes each content to artifacts/wi<n>.json and declares it, by
 // its exact-bytes digest, as Work Item wiN(n) after the valid fixture's artifacts.
@@ -413,9 +474,52 @@ func TestBundleInspectFixtures(t *testing.T) {
 	shared := func(content string, count int, id string) string {
 		return fmt.Sprintf(`shared-envelope %s.execution_envelope: ExecutionEnvelope/v1 artifact "%s" is named by %d Work Items`, content, id, count)
 	}
+	noParents := []string{ // the valid manifest's parents, when it carries no artifacts
+		`unresolved-reference $.parents.design.id: no artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
+		`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`}
 	for variant, want := range map[string][]string{
-		"valid":           {"result: ok manifest_sha256=c5efab12f090dbd316f2e3f200316bb4f5f8d43d05c41ec31f08d0647177f563 (nothing staged or started)"},
-		"tampered-digest": {"digest-mismatch " + wi + `.sha256: declared "` + wiSHA + `", exact bytes hash to fd7e08ca1eb7efa6a194db6a76b3cc19d5c4c7fd56f3c4e1b4285411e1e894a8`},
+		"valid": {"result: ok manifest_sha256=e5e7b9857ed5ebcb8b0032481d03172ea7fe55c09f5588a617c39ec3b3bfc5dd (nothing staged or started)"},
+		"missing-declarations": {
+			`missing-field $.package_kind: required field is absent`,
+			`missing-field $.parents: required field is absent`,
+			`missing-field $.profiles: required field is absent`,
+			`missing-field $.scope: required field is absent`},
+		"mistyped-declarations": {
+			`invalid-type $.package_kind: want string`,
+			`invalid-type $.parents: want object`,
+			`invalid-type $.profiles: want array`,
+			`invalid-type $.scope: want object`},
+		"empty-declarations": {
+			`empty-set $.jobs: bundle declares no jobs; missing content is not admissible`,
+			`unsupported-package-kind $.package_kind: want "FEATURE", got "FEATURE\u00e9"`,
+			`missing-field $.parents.design: required field is absent`,
+			`missing-field $.parents.product: required field is absent`,
+			`empty-set $.profiles: bundle declares no profiles; missing content is not admissible`,
+			`missing-field $.scope.initiative: required field is absent`,
+			`missing-field $.scope.project: required field is absent`},
+		"null-declarations": {
+			`invalid-type $.jobs: want array`,
+			`invalid-type $.package_kind: want string`,
+			`invalid-type $.parents: want object`,
+			`invalid-type $.profiles: want array`,
+			`invalid-type $.scope: want object`},
+		"mistyped-artifacts": append([]string{`invalid-type $.artifacts: want array`}, noParents...),
+		"null-artifacts":     append([]string{`invalid-type $.artifacts: want array`}, noParents...),
+		"empty-artifacts":    append([]string{`empty-set $.artifacts: bundle declares no artifacts; missing content is not admissible`}, noParents...),
+		"incomplete-parents": {
+			`invalid-type $.parents.design: want object`,
+			`missing-field $.parents.product.id: required field is absent`,
+			`missing-field $.parents.product.revision: required field is absent`,
+			`missing-field $.parents.product.sha256: required field is absent`},
+		"unknown-parent-field": {
+			`unsupported-package-kind $.package_kind: want "FEATURE", got "feature"`,
+			`unknown-field $.parents.design.note: field is not part of ExternalPlanningBundle/v1`,
+			`invalid-type $.parents.product: want object`},
+		"unresolved-parents": {
+			`reference-revision-mismatch $.parents.design.revision: reference names 2, artifact $.artifacts[1] has revision 1`,
+			`reference-digest-mismatch $.parents.design.sha256: reference names "0a582f3804d790b5fc468ede00291f3f0e062d5c12b8ac4a37e8887526d022a3", artifact $.artifacts[1] declares "af806caee6db341d1fc1d7e9ec96545434ac849218b538ffa69c49a56dd606ce"`,
+			`unresolved-reference $.parents.product.id: no artifact in this bundle has ID "bsl_00000000000000000000000000000063"`},
+		"tampered-digest": {"digest-mismatch " + wi + `.sha256: declared "` + wiSHA + `", exact bytes hash to 6c4e470a277d195b11ed844588e81390ad58dab0bb6099dec07e31d858ab441e`},
 		"unsupported-version": {
 			"unresolved-baseline " + wi + `.content.outcomes[0].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`,
 			"unsupported-schema " + bsl + `.schema: artifact schema "Baseline/v2" is not supported`,
@@ -439,7 +543,19 @@ func TestBundleInspectFixtures(t *testing.T) {
 			"invalid-type $.artifacts[2]: want object",
 			`invalid-id $.bundle_id: want bnd_<32 lowercase hex>, got "id: ` + bundleID + `"`,
 			"invalid-type $.jobs: want array",
-			"invalid-revision $.revision: want integer >= 1, got 0"},
+			`unsupported-package-kind $.package_kind: want "FEATURE", got "FOUNDATION"`,
+			`unknown-field $.parents.delivery: field is not part of ExternalPlanningBundle/v1`,
+			`missing-field $.parents.design: required field is absent`,
+			`invalid-id $.parents.product.id: want bsl_<32 lowercase hex>, got "wi_8887ffc730f707abb82bb7cb7068e914"`,
+			`invalid-revision $.parents.product.revision: want integer >= 1, got 0`,
+			`invalid-digest $.parents.product.sha256: want 64 lowercase hex SHA-256, got "70E2"`,
+			`unsupported-profile $.profiles[0]: profile/version "implementation-quality/v2" is not supported`,
+			`unsupported-profile $.profiles[1]: profile/version "ai-code-traps/v1" is not supported`,
+			`unsupported-profile $.profiles[2]: profile/version 7 is not supported`,
+			"invalid-revision $.revision: want integer >= 1, got 0",
+			`unknown-field $.scope.epic: field is not part of ExternalPlanningBundle/v1`,
+			`invalid-id $.scope.initiative: want ini_<32 lowercase hex>, got "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a"`,
+			`invalid-id $.scope.project: want prj_<32 lowercase hex>, got "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"`},
 		"missing-reference": {
 			"unresolved-reference " + wi + `.refs[0].id: no artifact in this bundle has ID "wi_b171b88de6c22604fb5f583cc13b1fbe"`,
 			"reference-revision-mismatch " + wi + ".refs[1].revision: reference names 2, artifact " + bsl + " has revision 1",
@@ -679,6 +795,7 @@ func TestBundleInspectFixtures(t *testing.T) {
 		"invalid-content": {
 			"invalid-type " + at(5, ".dependencies: want array"),
 			"invalid-kind " + at(6, `.kind: want "SLICE" or "ENABLER", got 7`),
+			"invalid-content " + at(8, ": want one JSON object with unique keys and exact strings"),
 			"invalid-content " + at(0, ": want one JSON object with unique keys and exact strings"),
 			"invalid-content " + at(1, ": want one JSON object with unique keys and exact strings"),
 			"missing-field " + at(2, ".kind"+missing),
@@ -784,7 +901,7 @@ func TestBundleInspectJSON(t *testing.T) {
 		want  string
 	}{
 		{"valid", func(string) error { return nil }, 0,
-			`{"schema":"BundleInspection/v1","result":"ok","effect":"none","manifest_sha256":"c5efab12f090dbd316f2e3f200316bb4f5f8d43d05c41ec31f08d0647177f563","complete":true,"diagnostics":[]}`},
+			`{"schema":"BundleInspection/v1","result":"ok","effect":"none","manifest_sha256":"e5e7b9857ed5ebcb8b0032481d03172ea7fe55c09f5588a617c39ec3b3bfc5dd","complete":true,"diagnostics":[]}`},
 		{"invalid", func(dir string) error { return replaceIn(dir, "bnd_", `<\u00e9>`) }, 1,
 			invalid + `true,"diagnostics":[{"path":"$.bundle_id","code":"invalid-id","detail":"want bnd_<32 lowercase hex>, got \"<\\u00e9>` + strings.TrimPrefix(bundleID, "bnd_") + `\""}]}`},
 	} {
@@ -802,16 +919,19 @@ func TestBundleInspectJSON(t *testing.T) {
 	}
 }
 
-// zeroArtifacts writes each file of sizes as that many zero bytes and adds a
-// Baseline/v1 entry for each of names, declaring the digest of sizes[name] zero
-// bytes, after the valid bundle's five entries (764 bytes of artifacts).
-func zeroArtifacts(dir string, sizes map[string]int, names ...string) error {
-	errs, entries := []error{}, ""
+// paddedArtifacts writes each file of sizes as the valid Baseline padded with
+// spaces to that many bytes and adds a Baseline/v1 entry for each of names,
+// declaring the digest of that file, or of no bytes for a name not in sizes,
+// after the valid bundle's five entries (3,767 bytes of artifacts).
+func paddedArtifacts(dir string, sizes map[string]int, names ...string) error {
+	baseline, err := os.ReadFile(dir + "/artifacts/baseline.json")
+	errs, entries, padded := []error{err}, "", map[string][]byte{}
 	for name, n := range sizes {
-		errs = append(errs, os.WriteFile(dir+"/artifacts/"+name+".json", make([]byte, n), 0o644))
+		padded[name] = append(bytes.Clone(baseline), bytes.Repeat([]byte(" "), n-len(baseline))...)
+		errs = append(errs, os.WriteFile(dir+"/artifacts/"+name+".json", padded[name], 0o644))
 	}
 	for i, name := range names {
-		entries += fmt.Sprintf(`, {"id": "bsl_%032x", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/%s.json", "sha256": "%x", "refs": []}`, i, name, sha256.Sum256(make([]byte, sizes[name])))
+		entries += fmt.Sprintf(`, {"id": "bsl_%032x", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/%s.json", "sha256": "%x", "refs": []}`, i, name, sha256.Sum256(padded[name]))
 	}
 	return errors.Join(append(errs, replaceIn(dir, "}\n  ", "}"+entries+"\n  "))...)
 }
@@ -822,7 +942,7 @@ func zeroArtifacts(dir string, sizes map[string]int, names ...string) error {
 // bytes, one past MaxArtifactBytes once it is passed, plus under 1,024 bytes of
 // other reads by the process, which vary between runs, so a read limit 1,024
 // bytes too high fails. TestArtifactReadLimit pins each read's limit exactly.
-//   - over-cap: $.artifacts[12], 16 MiB, is reached with 8 MiB - 702 B left, and
+//   - over-cap: $.artifacts[12], 16 MiB, is reached with 8 MiB - 2,986 B left, and
 //     [13] is not read.
 //   - at-cap: the artifacts total exactly MaxArtifactBytes, which is not passed.
 //   - past-cap: at-cap, then an 8-byte artifact with a wrong digest, which gets
@@ -834,7 +954,7 @@ func TestArtifactBytesCap(t *testing.T) {
 	// of the artifact name is pinned here: this is the only case that reaches it, since
 	// TestBundleInspectFixtures never passes MaxArtifactBytes.
 	const tampered = "tamper\u00e9d"
-	zeros, fill := map[string]int{"zero": 16 << 20, "rest": 16<<20 - 764}, []string{"rest", "zero", "zero", "zero", "zero", "zero", "zero", "zero"}
+	sizes, fill := map[string]int{"full": 16 << 20, "rest": 16<<20 - 3767}, []string{"rest", "full", "full", "full", "full", "full", "full", "full"}
 	for _, c := range []struct {
 		name  string
 		setup func(dir string) error
@@ -842,12 +962,12 @@ func TestArtifactBytesCap(t *testing.T) {
 		want  string
 	}{
 		{"over-cap", func(dir string) error {
-			return zeroArtifacts(dir, map[string]int{"half": 8 << 20, "baseline": 16 << 20}, "half", "baseline", "baseline", "baseline", "baseline", "baseline", "baseline", "baseline", "missing")
-		}, bundle.MaxArtifactBytes + 1, `unreadable-artifact $.artifacts[12].path: "artifacts/baseline.json"` + over + `digest-mismatch $.artifacts[1].sha256: declared "` + bslSHA + `", exact bytes hash to 080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e
+			return paddedArtifacts(dir, map[string]int{"half": 8 << 20, "baseline": 16 << 20}, "half", "baseline", "baseline", "baseline", "baseline", "baseline", "baseline", "baseline", "missing")
+		}, bundle.MaxArtifactBytes + 1, `unreadable-artifact $.artifacts[12].path: "artifacts/baseline.json"` + over + `digest-mismatch $.artifacts[1].sha256: declared "` + bslSHA + `", exact bytes hash to c5732e3bab1aba70a5e031eb594958ad364efa9d9e8faeddc31abf240ce4dac9
 ` + incomplete + "\nresult: invalid diagnostics-listed=3 (list incomplete; nothing staged or started)\n"},
-		{"at-cap", func(dir string) error { return zeroArtifacts(dir, zeros, fill...) }, bundle.MaxArtifactBytes, "result: ok"},
+		{"at-cap", func(dir string) error { return paddedArtifacts(dir, sizes, fill...) }, bundle.MaxArtifactBytes, "result: ok"},
 		{"past-cap", func(dir string) error {
-			return errors.Join(os.WriteFile(dir+"/artifacts/"+tampered+".json", []byte("tampered"), 0o644), zeroArtifacts(dir, zeros, append(fill, tampered, "missing")...))
+			return errors.Join(os.WriteFile(dir+"/artifacts/"+tampered+".json", []byte("tampered"), 0o644), paddedArtifacts(dir, sizes, append(fill, tampered, "missing")...))
 		}, bundle.MaxArtifactBytes + 1, `unreadable-artifact $.artifacts[13].path: "artifacts/tamper\u00e9d.json"` + over + incomplete + "\nresult: invalid diagnostics-listed=2 (list incomplete; nothing staged or started)\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1199,18 +1319,18 @@ func declaredNames(fset *token.FileSet, f *ast.File) map[string][]token.Position
 // the number of fmt calls that render the package's text.
 //
 // It is the negative control for the call sites no bundle can reach. Fourteen of
-// the 28 Quote call sites render a value the checker has already validated into a
+// the 29 Quote call sites render a value the checker has already validated into a
 // fixed ASCII shape before the call — a typed ID (idRE), a decimal revision
 // (revisionRE), a 64-hex digest (digestRE), or the literal "FAIL"/"UNKNOWN" — so
 // strconv.Quote and strconv.QuoteToASCII return the same bytes there and no
-// fixture can separate them. The other 14 and both Member call sites are driven
+// fixture can separate them. The other 15 and both Member call sites are driven
 // end to end with a printable non-ASCII character by the cases above.
 //
 // The call-site counts are asserted so the enumeration stays by occurrence and
 // not by line: two lines of bundle.go carry two Quote calls each. A name given
 // Quote and called through it is not counted, measured: that count reads an
 // identifier in call position, so a binding and three calls through it leave it
-// at 28 and green. What the omission costs is nothing this count is for, since
+// at 29 and green. What the omission costs is nothing this count is for, since
 // each of those calls still renders through Quote, and giving a name Quote in
 // place of a real call lowers the number and is red. The fmt spellings that
 // render this package's text are counted by occurrence too, and for a reason
@@ -1400,7 +1520,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 28}, {"Member", 2}} {
+	}{{"Quote", 35}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+
@@ -1456,7 +1576,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Sprintf", 14}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
+	}{{"fmt.Sprintf", 15}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s sites in %s = %d, want %d (at %v): give a new site a case above driving a printable "+

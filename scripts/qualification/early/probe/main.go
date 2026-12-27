@@ -21,12 +21,16 @@
 //	Q13_PROBE_STATE     a directory where fixture records each run's directory for the later verbs
 //
 // Verbs other than declare and plan account their use at the run daemon's gateway: the step opens its
-// allowance there, and every remote request of the run, Litestream's included, is charged against it before
-// it is sent, or refused. So a step never exceeds its argv allowance, and the use it reports is what the
-// gateway forwarded during it, whichever process sent it. The daemon's log, DIR/serve.log, holds the database
-// settings read back and one line for each of those requests with the store's answer (gateway.record). The
+// allowance there, and every remote request of the run, Litestream's included, is charged against the step it
+// names before it is sent, or refused. So a step never exceeds its argv allowance, and the use it reports is what the
+// gateway forwarded in its name, whichever process sent it. An artifact is an upload, which may overlap other uploads
+// and one step of any other verb, the lane; Litestream's replication is charged to the lane alone. The daemon's log,
+// DIR/serve.log, holds the database settings read back, one line for each of those requests with the store's answer
+// (gateway.record), and each step's use when it ended. The
 // extra verbs "build" (probe.sh), "serve DIR" (the run daemon) and "stop" (end every run daemon under
-// Q13_PROBE_STATE) are outside the runner contract.
+// Q13_PROBE_STATE) are outside the runner contract. So are the group path's verbs (group.go), which save 1 to 16
+// commands together, until the runner calls them: after each command's artifact, "group RUN FIRST N[,N...]", "sync
+// RUN SEQ", "verify RUN SEQ TXID" and "publish RUN SEQ TXID", where SEQ is the group's last sequence.
 package main
 
 import (
@@ -34,7 +38,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -60,16 +63,20 @@ const (
 	litestreamSHA256 = "0ca229bea9eded73f715375a2785041e4a5d588860a12c44dd5a0901bcfe5e8c"
 	// Plan bounds. Bytes: the payload, plus a whole-database LTX file (a snapshot or compaction Litestream may
 	// write inside any entry) at the 64 MiB database ceiling, plus 1 MiB for LTX framing and the frontier
-	// coordination record. Writes and requests are caps, not measurements: the gateway enforces them, and an entry that
-	// needs more fails at the gateway rather than exceeding them. All are within the P12b ticket maxima.
+	// coordination record. The fixture uploads the whole database itself, so its bound has a second such file. A
+	// group or a renewal may meet both a snapshot and a compaction, and a full group's own changes are about 2 MiB, so
+	// its bound is two such files and 4 MiB. Writes
+	// and requests are caps, not measurements: the gateway enforces them, and an entry that needs more fails at the
+	// gateway rather than exceeding them. All are within the P12b ticket maxima.
 	planSlackBytes = dbMaxBytes + 1<<20
+	planGroupBytes = 2*dbMaxBytes + 4<<20
 	planWrites     = 64
 	planRequests   = 2048
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: probe declare|plan|fixture|artifact|commit|sync|restore|cas ARGS... BYTES WRITES REQUESTS"))
+		fail(errors.New("usage: probe declare|plan|fixture|artifact|commit|sync|restore|cas|group|verify|publish ARGS... BYTES WRITES REQUESTS"))
 	}
 	verb, args := os.Args[1], os.Args[2:]
 	var out map[string]any
@@ -79,7 +86,7 @@ func main() {
 		out, err = declare(args)
 	case "plan":
 		out, err = plan(args)
-	case "fixture", "artifact", "commit", "sync", "restore", "cas":
+	case "fixture", "artifact", "commit", "sync", "restore", "cas", "group", "verify", "publish":
 		out, err = metered(verb, args)
 	case "build":
 		return
@@ -133,27 +140,30 @@ func declare(args []string) (map[string]any, error) {
 	return use(map[string]any{}, 0, 0, 0), nil
 }
 
-// plan RUN fixture|renewal|KIND PAYLOAD_BYTES B W R: the entry's finite bound, with no remote request.
+// plan RUN fixture|renewal|group|KIND PAYLOAD_BYTES B W R: the entry's finite bound, with no remote request.
 func plan(args []string) (map[string]any, error) {
 	if len(args) != 6 {
-		return nil, errors.New("usage: plan RUN fixture|renewal|KIND PAYLOAD_BYTES BYTES WRITES REQUESTS")
+		return nil, errors.New("usage: plan RUN fixture|renewal|group|KIND PAYLOAD_BYTES BYTES WRITES REQUESTS")
 	}
 	v, err := counts([]string{args[0], args[2], args[3], args[4], args[5]})
 	if err != nil {
 		return nil, err
 	}
-	what, size := args[1], v[1]
+	what, size, slack := args[1], v[1], int64(planSlackBytes)
 	switch {
-	case what == "fixture" || what == "renewal":
+	case what == "fixture" || what == "renewal" || what == "group": // a group's artifacts are uploaded before its ticket
 		if size != 0 {
 			return nil, fmt.Errorf("%s carries no payload", what)
+		}
+		if slack = planGroupBytes; what == "fixture" {
+			slack = planSlackBytes + dbMaxBytes
 		}
 	case !contains(validKinds, what):
 		return nil, fmt.Errorf("unknown entry %q", what)
 	case size < 1 || size > maxObject:
 		return nil, fmt.Errorf("payload of %d bytes is outside 1..%d", size, maxObject)
 	}
-	return use(map[string]any{"planBytes": size + planSlackBytes, "planWrites": planWrites, "planRequests": planRequests}, 0, 0, 0), nil
+	return use(map[string]any{"planBytes": size + slack, "planWrites": planWrites, "planRequests": planRequests}, 0, 0, 0), nil
 }
 
 func contains(s []string, x string) bool {
@@ -172,7 +182,12 @@ type runState struct {
 	Seed                                                                    int64
 	// FixtureSeq is the application sequence the fixture ends at; the runner's SEQ n is FixtureSeq + n.
 	FixtureSeq int64
-	Pending    *pending `json:",omitempty"`
+	// The group path's state: the published frontier with the image's digest there, the committed members that wait
+	// to be published, and the frontier verify has proved for them.
+	Published, Proven *position `json:",omitempty"`
+	Members           []member  `json:",omitempty"`
+	Stopped           string    `json:",omitempty"` // why no later step of the run may start
+	step              string    // the name of this process's open step, never saved
 }
 
 // pending is the artifact a command's commit records.
@@ -188,7 +203,10 @@ func loadState(dir string) (*runState, error) {
 		return nil, err
 	}
 	var st runState
-	return &st, json.Unmarshal(b, &st)
+	if err := json.Unmarshal(b, &st); err != nil || st.Stopped != "" {
+		return nil, fmt.Errorf("run state (%v) %s", err, st.Stopped)
+	}
+	return &st, nil
 }
 
 func (st *runState) save() error {
@@ -239,17 +257,20 @@ func upstreamFromEnv() (upstream, error) {
 
 // stepConn is a step's open allowance on the run daemon's control socket.
 type stepConn struct {
-	c net.Conn
-	r *bufio.Reader
+	c    net.Conn
+	r    *bufio.Reader
+	name string
 }
 
-func openStep(dir string, a []int64) (*stepConn, error) {
+func openStep(dir, kind string, a []int64) (*stepConn, error) {
 	c, err := net.Dial("unix", filepath.Join(dir, "m.sock"))
 	if err != nil {
 		return nil, fmt.Errorf("run daemon: %w", err)
 	}
 	s := &stepConn{c: c, r: bufio.NewReader(c)}
-	if line, err := s.say(fmt.Sprintf("open %d %d %d", a[0], a[1], a[2])); err != nil || line != "ok" {
+	line, err := s.say(fmt.Sprintf("open %s %d %d %d", kind, a[0], a[1], a[2]))
+	var ok bool
+	if s.name, ok = strings.CutPrefix(line, "ok "); err != nil || !ok {
 		c.Close()
 		return nil, fmt.Errorf("run daemon refused the step: %q %v", line, err)
 	}
@@ -275,7 +296,7 @@ func (s *stepConn) close() (b, w, r int64, err error) {
 
 // metered runs one remote step within the allowance on its last three arguments.
 func metered(verb string, args []string) (map[string]any, error) {
-	want := map[string]int{"fixture": 5, "artifact": 4, "commit": 3, "sync": 2, "restore": 3, "cas": 3}[verb]
+	want := map[string]int{"fixture": 5, "artifact": 4, "commit": 3, "sync": 2, "restore": 3, "cas": 3, "group": 3, "verify": 3, "publish": 3}[verb]
 	if len(args) != want+3 {
 		return nil, fmt.Errorf("want %d arguments and the allowance BYTES WRITES REQUESTS", want)
 	}
@@ -302,12 +323,18 @@ func metered(verb string, args []string) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	step, err := openStep(st.Dir, allow)
+	kind := lane
+	if verb == "artifact" {
+		kind = upload
+	}
+	step, err := openStep(st.Dir, kind, allow)
 	if err != nil {
 		return nil, err
 	}
+	st.step = step.name
 	out, err := map[string]func(*runState, []string) (map[string]any, error){
 		"fixture": fixtureRemote, "artifact": artifact, "commit": commit, "sync": syncStep, "restore": restore, "cas": cas,
+		"group": group, "verify": verify, "publish": publish,
 	}[verb](st, args[1:])
 	b, w, r, cerr := step.close()
 	if err == nil {
@@ -384,16 +411,11 @@ func checkLitestream(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("Q13_LITESTREAM must be an absolute path")
 	}
-	f, err := os.Open(path)
+	got, err := fileSHA256(path)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != litestreamSHA256 {
+	if got != litestreamSHA256 {
 		return "", fmt.Errorf("Litestream executable SHA-256 %s is not the pinned %s release", got, litestreamVersion)
 	}
 	v, err := exec.Command(path, "version").Output()
@@ -457,21 +479,27 @@ func stopAll() error {
 	return nil
 }
 
-// objects is the probe's own client for the run's objects, through the gateway (which signs).
-type objects struct{ base string }
+// objects is the probe's own client for the run's objects, through the gateway (which signs), in the name of step.
+type objects struct{ base, step string }
 
 func (st *runState) objects() (objects, error) {
 	p, err := os.ReadFile(filepath.Join(st.Dir, "port"))
 	if err != nil {
 		return objects{}, errors.New("run daemon is not running")
 	}
-	return objects{base: "http://127.0.0.1:" + string(p) + "/" + st.Bucket + "/" + st.Prefix}, nil
+	return objects{base: "http://127.0.0.1:" + string(p) + "/" + st.Bucket + "/" + st.Prefix, step: st.step}, nil
 }
 
 var gatewayClient = &http.Client{Transport: &http.Transport{Proxy: nil, DisableCompression: true}, Timeout: 60 * time.Second}
 
+func (o objects) request(method, key string, body []byte) *http.Request {
+	req, _ := http.NewRequest(method, o.base+key, bytes.NewReader(body))
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+o.step+"/")
+	return req
+}
+
 func (o objects) put(key string, body []byte, hdr map[string]string) (int, error) {
-	req, _ := http.NewRequest(http.MethodPut, o.base+key, bytes.NewReader(body))
+	req := o.request(http.MethodPut, key, body)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -485,7 +513,7 @@ func (o objects) put(key string, body []byte, hdr map[string]string) (int, error
 }
 
 func (o objects) get(key string) (body []byte, etag string, err error) {
-	resp, err := gatewayClient.Get(o.base + key)
+	resp, err := gatewayClient.Do(o.request(http.MethodGet, key, nil))
 	if err != nil {
 		return nil, "", err
 	}

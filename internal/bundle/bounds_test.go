@@ -26,10 +26,15 @@ func writeBundle(t *testing.T, manifest string, contents ...string) string {
 	return dir
 }
 
-// manifest is a bundle.json valid but for its artifacts, given as JSON.
+// manifest is a bundle.json valid but for its artifacts, given as JSON, and its
+// parents, which it lacks: Inspect lists noParents for it.
 func manifest(artifacts ...string) string {
-	return fmt.Sprintf(`{"schema": %q, "bundle_id": "bnd_%032x", "revision": 1, "jobs": [], "artifacts": [%s]}`, Schema, 0, strings.Join(artifacts, ", "))
+	id := strings.Repeat("0", 32)
+	return `{"schema": "` + Schema + `", "bundle_id": "bnd_` + id + `", "revision": 1, "scope": {"project": "prj_` + id + `", "initiative": "ini_` + id + `"},
+		"package_kind": "FEATURE", "jobs": ["implementer.implementation/v1"], "profiles": ["plan-quality/v1"], "artifacts": [` + strings.Join(artifacts, ", ") + `]}`
 }
+
+const noParents = "missing-field $.parents: required field is absent"
 
 // evaluation is the artifacts[] entry of QualityEvaluation/v1 n, whose bytes
 // are content, in file f<file>.
@@ -52,17 +57,22 @@ func inspected(dir string) (lines []string) {
 func TestInspectShortensText(t *testing.T) {
 	k := strings.Repeat("k", 256)
 	want := []string{
+		"empty-set $.artifacts: bundle declares no artifacts; missing content is not admissible",
 		`invalid-id $.bundle_id: want bnd_<32 lowercase hex>, got "` + k[1:] + `"...(shortened)`,
 		`unsupported-job $.jobs[0]: job/version "` + k + `" is not supported`,
 		`unsupported-job $.jobs[1]: job/version "` + k + `"...(shortened) is not supported`,
 		`unsupported-job $.jobs[2]: job/version "x...(shortened)" is not supported`,
 		"unknown-field $." + k + ": field is not part of ExternalPlanningBundle/v1",
 		"unknown-field $." + k + "...(shortened): field is not part of ExternalPlanningBundle/v1",
+		`unsupported-package-kind $.package_kind: want "FEATURE", got "` + k + `"...(shortened)`,
+		noParents,
+		`unsupported-profile $.profiles[0]: profile/version "` + k + `"...(shortened) is not supported`,
 		"invalid-revision $.revision: want integer >= 1, got -" + strings.Repeat("7", 255) + "...(shortened)",
+		"missing-field $.scope: required field is absent",
 		`unknown-field $["-` + k[1:] + `"...(shortened)]: field is not part of ExternalPlanningBundle/v1`,
 	}
 	dir := writeBundle(t, `{"schema": "ExternalPlanningBundle/v1", "bundle_id": "`+k[1:]+"\u00e9"+`", "revision": -`+strings.Repeat("7", 256)+`,
-		"jobs": ["`+k+`", "`+k+`k", "x...(shortened)"], "artifacts": [], "`+k+`": 1, "`+k+`-": 1, "-`+k+`": 1}`)
+		"jobs": ["`+k+`", "`+k+`k", "x...(shortened)"], "package_kind": "`+k+`k", "profiles": ["`+k+`k"], "artifacts": [], "`+k+`": 1, "`+k+`-": 1, "-`+k+`": 1}`)
 	if got := inspected(dir); !slices.Equal(got, want) {
 		t.Errorf("Inspect listed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -151,15 +161,15 @@ func TestValuesCap(t *testing.T) {
 		}
 	}
 	for over, want := range [][]string{
-		{"invalid-content $.artifacts[0]" + notObject, "invalid-content $.artifacts[2]" + notObject},
-		{"invalid-content $.artifacts[0]" + notObject, "too-many-values $.artifacts[2].content: content takes the bundle past 524288 JSON values", incomplete.String()},
+		{"invalid-content $.artifacts[0]" + notObject, "invalid-content $.artifacts[2]" + notObject, noParents},
+		{"invalid-content $.artifacts[0]" + notObject, "too-many-values $.artifacts[2].content: content takes the bundle past 524288 JSON values", noParents, incomplete.String()},
 	} {
 		t.Run(fmt.Sprintf("bundle-%d-past-cap", over), func(t *testing.T) {
 			first := zeros(200000)
-			// The manifest's own values: its object, 4 commas, 2 arrays and,
-			// for each entry, an object, its 5 commas, its refs and, but for
-			// the first, the comma before it.
-			own := 7 + 8*(3+over) - 1
+			// The manifest's own values: its object, 7 commas, its scope and
+			// the comma in it, 3 arrays and, for each entry, an object, its 5
+			// commas, its refs and, but for the first, the comma before it.
+			own := 13 + 8*(3+over) - 1
 			second := zeros(524288 - own - 200000 + over)
 			entries := []string{evaluation(0, 0, first), evaluation(1, 0, first), evaluation(2, 1, second), evaluation(3, 2, "[]")}
 			if got := inspected(writeBundle(t, manifest(entries[:3+over]...), first, second, "[]")); !slices.Equal(got, want) {

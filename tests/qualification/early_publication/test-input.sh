@@ -113,6 +113,25 @@ edit "command without payload hash" 5 "$(line 5 'del(.payloadSha256)')"
 edit "command without its reservation" 5 "$(line 5 'del(.reservedBytes)')"
 edit "failed command without its reservation" 6 "$(line 6 'del(.reservedRequests)')"
 edit "failed command without database size" 6 "$(line 6 'del(.dbBytes)')"
+# Trace v2: the header's schema picks the key table; lines 5 to 8 are a group, its command, a failed command and an audit
+good2="$work/good2.jsonl"
+jq -sc '("b" * 64) as $i | {verification: "INCREMENTAL", image: $i, casImage: $i} as $receipt
+  | (.[4] | {run, outcome, reason, bytes, writes, requests, reservedBytes, reservedWrites, reservedRequests}) as $use
+  | (["n", "kind", "arrival", "submit", "payloadSha256", "payloadBytes", "before", "after", "dbBytes", "restoredPayloadSha256"]) as $own
+  | ($own + ["ev", "run", "outcome", "reason", "bytes", "writes", "requests", "reservedBytes", "reservedWrites", "reservedRequests", "ack"]) as $cmd
+  | (.[0] | .schema |= sub("v1$"; "v2")), (.[1] + {txid: "t0", verification: "FULL", image: $i}), .[2], (.[3] + $receipt),
+    (.[4] | delpaths($own | map([.])) + $receipt + {ev: "group", first: 1, last: 1, members: [1]}),
+    (.[4] | with_entries(select(.key | IN($cmd[]))) + {upload: "verified", uploadStart: 1000000, uploadEnd: 1000000, group: 1, seq: 1}),
+    (.[5] | with_entries(select(.key | IN($cmd[]))) + {upload: "failed", uploadStart: 1015000, uploadEnd: 1015100, group: 0, seq: 0}),
+    ($use + {ev: "audit", t: 1002000, end: 1003000, seq: 1, txid: "t1", image: $i, outcome: "passed"})' "$good" >"$good2"
+feed "valid v2 trace" 1 "REJECT IDENTITY run 2 n 0: run missing, reused prefix/lineage, or fixture identity/size differs from the procedure" cat "$good2"
+for c in '1|.schema = "v1"|v2 run line under another header|2' '2|del(.image)|v2 run without its image' '4|del(.casImage)|v2 renewal without its digest' '5|del(.members)|group without members' \
+  '5|.members = 1|group members not a list' '5|.members = ["1"]|group member not a number' '5|.members = null|null group members' '5|.image = ""|published group with an empty digest' \
+  '5|.outcome = "passed"|group that passed' '5|.note = 1|group with an extra key' '6|del(.ack)|v2 command without its release' '6|.ticket = 1|v2 command with a ticket' \
+  '6|.upload = ""|v2 command with an empty upload state' '8|.outcome = "published"|audit that published' '8|del(.end)|audit without its end' '8|.image = ""|passed audit without a digest'; do
+  IFS='|' read -r n f name bad <<<"$c"; feed "$name" 2 "fixture: malformed trace line ${bad:-$n}" jq -c "$(line "$n" "$f") | .[]" -s "$good2"
+done
+text "group line in a v1 trace" 7 '$a {"ev":"group"}'
 # Values: unsigned integers in 0..2^53-1, typed, UTF-8, no lone surrogate, non-empty strings, outcome and reason
 edit "null value" 5 "$(line 5 '.casEnd = null')"
 edit "string for integer" 5 "$(line 5 '.ack = "1001100"')"

@@ -3,9 +3,11 @@
 # S3-compatible stand-in that checks SigV4: no R2, no credential, and never a Q13 PASS. Group "accept" runs
 # publication.sh over the fixed procedure with the real probe, the pinned Litestream daemon and the runner's
 # date and sleep on the virtual clock of test-publication.sh, and compares the trace with what the stand-in
-# received. Group "refusals" calls the probe and its gateway directly. Group "fixture" runs the probe package's Go
+# received. Group "refusals" calls the probe and its gateway directly. Group "group" saves groups of commands
+# through the probe's group verbs. Group "fixture" runs the probe package's Go
 # tests without the race detector, the only place the fixture tests run: they generate the 50 MiB P13 fixture
-# several times, which takes minutes under -race, so "go test -race ./..." leaves them out. Litestream: LITESTREAM names the 0.5.20
+# several times, which takes minutes under -race, so "go test -race ./..." leaves them out. Group "image" runs the
+# package's tests of the verifier image on files that Litestream writes to the stand-in. Litestream: LITESTREAM names the 0.5.20
 # executable, or scripts/live/litestream-install.sh downloads the pinned release archive and checks it against
 # the digest pinned there before extracting it. EARLY may name a scratch copy of
 # scripts/qualification/early (mutant pass), in a tree that also holds the repository's go.mod, go.sum and
@@ -150,25 +152,37 @@ fi
 
 if group refusals; then
   A="300000000 64 2048"
-  # A fixture of its own, so the cases below run against a live run daemon without a runner.
-  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" 100000000 16 256 >"$work/f7" 2>&1
-  ok "a direct fixture step reports its identity and use" jq -e '.lineage != "" and .writes == 2 and .dbBytes >= 50331648' "$work/f7"
+  # A fixture of its own, so the cases below run against a live run daemon without a runner. Its allowance is the
+  # plan's bound, as the runner's is. It writes its first file and the record; Litestream compacts on every 30 s of
+  # the clock, and when that falls inside the step its upload is a third write.
+  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" $("$P" plan 7 fixture 0 0 0 0 | jq -r '"\(.planBytes) \(.planWrites) \(.planRequests)"') >"$work/f7" 2>&1
+  ok "a direct fixture step reports its identity and use" jq -e '.lineage != "" and .writes >= 2 and .dbBytes >= 50331648' "$work/f7"
+  ok "its record has the FULL receipt of the image restored from the store, at the fixture's sequence and TXID" jq -se --arg d "$(sha256sum "$work/run7/image.db" | cut -c1-64)" \
+    '.[0] as $f | .[1] | .receipt as $r | $r.kind == "FULL" and $r.members == [] and $r.first_sequence == 6830 and $r.last_sequence == 6830 and .published_application_sequence == 6830
+    and $r.txid == $f.txid and .restore_position.txid == $f.txid and $r.lineage == $f.lineage and $r.image_sha256 == $d and $f.image == $d' \
+    "$work/f7" "$work/s3/objects/$(printf 'q13-refusals/run7/coordination.json' | od -An -tx1 | tr -d ' \n')"
   before=$(wc -l <"$log")
   no "an artifact past its byte allowance fails" "$P" artifact 7 1 attempt-result 1048576 1048575 64 2048
-  ok "and sends nothing: a refused upload never reaches the store" test "$(grep -c '^PUT ' <(tail -n +"$((before + 1))" "$log"))" -eq 0
+  # Litestream's own upload from the fixture step may still be arriving, so only a PUT of an artifact counts.
+  sent="$(tail -n +"$((before + 1))" "$log" | grep '^PUT ' || :)"
+  no "and sends nothing: a refused upload never reaches the store" grep -q '^PUT q13-refusals/run7/artifacts/' <<<"$sent"
+  [[ $sent != *"PUT q13-refusals/run7/artifacts/"* ]] || printf 'PUTs logged since the refused upload began:\n%s\n' "$sent"
   no "an artifact past its request allowance fails" "$P" artifact 7 2 attempt-result 1048576 2000000 64 1
   no "an artifact past its write allowance fails" "$P" artifact 7 3 attempt-result 1048576 2000000 0 2048
-  # Litestream's own background requests (listings, compaction) share whichever step is open, so a step's
-  # use is at least, not exactly, its own.
-  ok "an artifact inside its allowance succeeds and reports its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | jq -e '.bytes >= 1048576 and .writes >= 1 and .requests >= 2'"
+  # Litestream's own background requests (listings, compaction) are charged to the lane, so an upload's use is exactly
+  # its own and a lane step's is at least its own.
+  ok "an artifact inside its allowance succeeds and reports exactly its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes == 1048576 and .writes == 1 and .requests == 2'"
   no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
   no "a commit out of sequence is refused" "$P" commit 7 2 1 $A
   no "a commit for a command with no uploaded artifact is refused" "$P" commit 7 1 2 $A
+  ok "command 2's artifact is uploaded before command 1 commits" sh -c "'$P' artifact 7 2 finding-review 65536 $A >'$work/a2'"
   ok "commit 1 then sync" sh -c "'$P' commit 7 1 1 $A >/dev/null && '$P' sync 7 1 $A >'$work/s7'"
   tx=$(jq -r .txid "$work/s7")
   no "a CAS skipping a sequence is refused" "$P" cas 7 2 "$tx" $A
   no "a restore of a TXID that is not 16 hex digits is refused" "$P" restore 7 1 "${tx:1}" $A
-  ok "a restore of the synced TXID reads sequence 1 and its payload" sh -c "'$P' restore 7 1 $tx $A | jq -e '.restoredSeq == 1 and .integrity == \"ok\" and .restoreTxid == \"$tx\"'"
+  ok "a restore of the synced TXID reads sequence 1 and its payload" sh -c "'$P' restore 7 1 $tx $A | jq -e '.restoredSeq == 1 and .integrity == \"ok\" and .restoreTxid == \"$tx\" and .restoredPayloadSha256 == \"$(jq -r .payloadSha256 "$work/a1")\"'"
+  ok "then command 2 commits with its own artifact, not command 1's" sh -c "'$P' commit 7 2 2 $A >/dev/null && '$P' sync 7 2 $A >'$work/s7' &&
+    '$P' restore 7 2 \$(jq -r .txid '$work/s7') $A | jq -se '.[0].restoredPayloadSha256 == .[1].payloadSha256 and .[0].restoredSeq == 2' - '$work/a2'"
   no "a plan for a payload over 128 MiB is refused" "$P" plan 7 attempt-result 134217729 0 0 0
   no "a plan for an unknown kind is refused" "$P" plan 7 bogus 1 0 0 0
   no "a fixture whose bucket reference is not the operator's is refused" "$P" fixture 8 bucket:other q13-refusals/run8/ 9216 "$work/run8" $A
@@ -180,13 +194,13 @@ if group refusals; then
   ok "Litestream runs with no operator variable in its environment" sh -c "test -n '$lpid' && ! tr '\\0' '\\n' </proc/$lpid/environ | grep -q '^Q13_'"
   ok "the probe binary is built with CGO_ENABLED=0" sh -c "go version -m '$TMPDIR/prifly-q13-probe-$(sed -n 's/^SOURCES=//p' "$P")' | grep -q 'CGO_ENABLED=0'"
   # The gateway itself, with a step open on its control socket and a request a probe step would never send.
-  # Litestream's background requests may share the step, so what is pinned here is the refusal and that the
+  # Litestream's background requests share the lane step, so what is pinned here is the refusal and that the
   # refused key never arrived; the charging rule is pinned in probe/gateway_test.go.
   port=$(cat "$work/run7/port")
   gw() { python3 - "$work/run7/m.sock" "$port" "$@" <<'EOF'
 import socket, sys, urllib.request
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
-f.write("open 1000000 10 10\n"); f.flush(); assert f.readline().strip() == "ok"
+f.write("open lane 1000000 10 10\n"); f.flush(); assert f.readline().startswith("ok lane-")
 req = urllib.request.Request("http://127.0.0.1:%s%s" % (sys.argv[2], sys.argv[4]), method=sys.argv[3], data=(b"x" if sys.argv[3] in ("PUT", "POST") else None))
 try: code = urllib.request.urlopen(req).status
 except urllib.error.HTTPError as e: code = e.code
@@ -203,6 +217,23 @@ EOF
   ok "the gateway refuses a PUT with a query it does not name" gw PUT "/q13-bucket/q13-refusals/run7/x?partNumber=1"
   ok "the gateway refuses a listing outside the run prefix" gw GET "/q13-bucket?list-type=2&prefix=q13-refusals/"
   no "none of the refused requests reached the store" grep -qE '(run6|other-bucket|run7/x|^DELETE|^POST)' <(tail -n +"$((before + 1))" "$log")
+  # A stock restore in an audit's name, beside a lane step that has no room: only the name tells the two apart.
+  audit() { python3 - "$work/run7" "$LITESTREAM" "$tx" "$1" <<'EOF'
+import os, socket, subprocess, sys
+d, litestream, txid, named = sys.argv[1:]
+def opened(kind, allow):
+    s = socket.socket(socket.AF_UNIX); s.connect(d + "/m.sock"); f = s.makefile("rw")
+    f.write("open %s %s\n" % (kind, allow)); f.flush(); return s, f, f.readline().split()[1]
+lane, audit = opened("lane", "0 0 0"), opened("audit", "0 0 2048")
+rc = subprocess.run([litestream, "restore", "-config", d + "/litestream.yml", "-txid", txid, "-o", d + "/audit.db", d + "/q13.db"],
+    env={"PATH": "/usr/bin:/bin", "PROBE_STEP": audit[2] if named == "named" else ""}).returncode
+used = []
+for s, f, _ in (lane, audit): f.write("close\n"); f.flush(); used.append(int(f.readline().split()[3]))
+sys.exit(rc or used[0] or used[1] < 2)
+EOF
+  }
+  no "a stock restore that names no step is the lane's, and refused with it" audit unnamed
+  ok "a stock restore in an audit's name runs beside a lane step and is charged to the audit alone" audit named
   "$P" stop
   ok "stop ends the run daemon and its Litestream" test ! -e "$work/run7/port"
   # A scratch tree holding exactly what probe.sh binds: a copy runs (control), and an edit to any part refuses.
@@ -218,14 +249,64 @@ EOF
   ok "probe.sh refuses an edited coordination record schema (exit 3)" test "$(declared scripts/qualification/early/probe/coordination/coordination_record.1.json ' ')" -eq 3
 fi
 
+if group group; then
+  # Groups through the probe's own verbs, against the stand-in. From a fresh fixture the rule of at most two unfinished
+  # attempts lets one group take two attempt results, never a third, so the third below must fail alone, and the
+  # mix of the sizes that follow is capped at two. The schedule's own order has three in 11 commands and four in 16.
+  A="300000000 64 2048" next=1 seq=0
+  "$P" fixture 5 bucket:example q13-group/run5/ 9216 "$work/run5" $A >"$work/f5"
+  tx=$(jq -r .txid "$work/f5") rec="$work/s3/objects/$(printf 'q13-group/run5/coordination.json' | od -An -tx1 | tr -d ' \n')"
+  save() {  # MEMBERS KIND...: publish a group of these commands, of which MEMBERS commit; its outputs are $work/g.VERB
+    local want=$1 ns="" sums="" base=$next k v; shift
+    for k in "$@"; do
+      [[ $k != renewal ]] || { ns=0 sums=none base=0; break; }
+      "$P" artifact 5 "$next" "$k" 65536 $A >"$work/g.artifact" || return 1
+      ns+=",$next" sums+="$(jq -r .payloadSha256 "$work/g.artifact") " next=$((next + 1))
+    done
+    before=$(wc -l <"$log") from=$tx
+    "$P" group 5 $((seq + 1)) "${ns#,}" $A >"$work/g.group" || return 1
+    seq=$((seq + want))
+    "$P" sync 5 "$seq" $A >"$work/g.sync" && tx=$(jq -r .txid "$work/g.sync") || return 1
+    for v in verify publish; do "$P" "$v" 5 "$seq" "$tx" $A >"$work/g.$v" || return 1; done
+    jq -se --argjson w "$want" --argjson s "$seq" --arg t "$tx" --arg sums "$sums" --argjson n "$base" '.[0].commands as $c | .[1] as $v | .[2] as $p | .[3] as $r
+      | ($c | map(select(.seq)) | map(.seq) == [range($s - $w + 1; $s + 1)]) and $v.payloads == ($sums | split(" ") as $x | $c | map(select(.seq) | $x[.n - $n]))
+      and $p.casSeq == $s and $p.casTxid == $t and $p.casImage == $v.image and $r.receipt.image_sha256 == $v.image and ($r.receipt.members | length) == $w
+      and $r.receipt.last_sequence == $r.published_application_sequence' "$work"/g.{group,verify,publish} "$rec" >/dev/null || return 1
+    # Once each: one update of the record, and one read of each new level-0 file.
+    tail -n +"$((before + 1))" "$log" >"$work/g.log"
+    [[ $(grep -c '^PUT .*/coordination.json ' "$work/g.log") -eq 1 && $(grep -c '^GET .*/0000/[^ ]*[.]ltx ' "$work/g.log") -eq $((16#$tx - 16#$from)) ]]
+  }
+  mix() { local i; for ((i = 0; i < $1; i++)); do case $i in 0 | 7) echo attempt-result ;; *) printf '%s\n' package-revision finding-review target-reconciliation | sed -n "$((i % 3 + 1))p" ;; esac; done; }
+  ok "a third attempt result from a fresh fixture fails alone: the other three are published together" save 3 attempt-result attempt-result attempt-result package-revision
+  ok "its entry says why, with no sequence, and the command after it takes the next one" jq -e '.commands | map(.seq) == [1, 2, null, 3] and (.[2].error | test("no record left"))' "$work/g.group"
+  for size in 1 2 11 16; do ok "a group of $size: one sync, verification and update, every result present" save $size $(mix $size); done
+  no "a command that has committed can't be in another group" "$P" group 5 $((seq + 1)) $((next - 1)) $A
+  no "a group whose predecessor is not the published frontier is refused" "$P" group 5 "$seq" 0 $A
+  ok "a renewal is a group of its own" save 1 renewal
+  no "nothing but the image beside the image" sh -c "ls '$work/run5' | grep '^image.db.'"
+  "$P" stop
+fi
+
 if group fixture; then
   # The probe package's tests, the fixture tests included, without the race detector: P13 counts and states, the
   # golden identity and size, the schema digest, the migration ledger row, every record against its schema, commit,
   # restore and the commit-beside-another-writer case.
-  set +e; (cd "$EARLY/probe" && go test -count=1 -v .) >"$work/gotest" 2>&1; rc=$?; set -e
+  set +e; (cd "$EARLY/probe" && go test -count=1 -v -skip 'TestImage.*Litestream' .) >"$work/gotest" 2>&1; rc=$?; set -e
   ok "the probe package's tests pass" test "$rc" -eq 0
   ok "and the fixture tests ran in them" grep -qx -- '--- PASS: TestFixtureIsTheP13WorkloadAndReproducible ([0-9.]*s)' "$work/gotest"
   ((rc == 0)) || tail -n 40 "$work/gotest"
+fi
+
+if group image; then
+  # V03c, V03d and V03g (#480): the image against a stock restore at 500 positions and against the writer's database,
+  # and each fault in a file that Litestream wrote. Without the variables exported above these tests skip.
+  set +e; (cd "$EARLY/probe" && go test -count=1 -v -run 'TestImage.*Litestream' .) >"$work/imagetest" 2>&1; rc=$?; set -e
+  ok "the image tests on Litestream's files pass" test "$rc" -eq 0
+  ok "the image equalled a stock restore at each position" grep -q -- '^--- PASS: TestImageEqualsAStockRestoreAtEachLitestreamPosition ' "$work/imagetest"
+  ok "each fault in a file that Litestream wrote was refused" grep -q -- '^--- PASS: TestImageRefusesDamageToLitestreamFiles ' "$work/imagetest"
+  ok "the whole-database file that Litestream writes after a VACUUM was refused" grep -q -- '^--- PASS: TestImageRefusesLitestreamsWholeDatabaseFile ' "$work/imagetest"
+  grep -E 'files end inside the run|positions equal' "$work/imagetest" || :
+  ((rc == 0)) || tail -n 40 "$work/imagetest"
 fi
 echo "$fails failed"
 ((fails == 0))

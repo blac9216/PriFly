@@ -74,13 +74,14 @@ type workItems struct {
 	left      int
 	values    int        // the JSON values counted so far, past MaxValues once a content is refused
 	trusted   Profile    // the external producer/reviewer pairs trusted
-	refs      []identity // evaluation subjects and evidence, which closure resolves
+	refs      []identity // the references contents hold that closure resolves
 }
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
 // only the first time that schema and those bytes are seen. It returns the
 // index of a Work Item's body, else -1, as it does for a content past MaxValues,
-// which it does not decode.
+// which it does not decode. What it decodes is decoded once, here, for the
+// table in shapes and the checks below.
 func (w *workItems) read(c *checker, p, schema, digest string, content []byte) int {
 	if b, seen := w.digest[schema+" "+digest]; seen {
 		return b
@@ -94,13 +95,17 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 	if w.values > MaxValues {
 		return b
 	}
+	m := c.content(p, content)
+	if fields := shapes[schema]; fields != nil && m != nil {
+		w.refs = append(w.refs, c.members(m, p+".content", schema, fields)...)
+	}
 	switch schema {
 	case "WorkItem/v1":
-		b, w.bodies = len(w.bodies), append(w.bodies, c.body(p, content))
+		b, w.bodies = len(w.bodies), append(w.bodies, c.body(p, m))
 	case "ExecutionEnvelope/v1":
-		c.envelope(p, content)
+		c.envelope(p, m)
 	case "QualityEvaluation/v1":
-		w.refs = append(w.refs, c.evaluation(p, content, w.trusted)...)
+		w.refs = append(w.refs, c.evaluation(p, m, w.trusted)...)
 	}
 	w.digest[schema+" "+digest] = b
 	return b
@@ -109,8 +114,8 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 // body reads kind, dependencies, outcomes, execution_envelope and, for an
 // ENABLER, consumers from the artifact content at path p (reported as
 // p.content). A Work Item names exactly one ExecutionEnvelope/v1 artifact by ID.
-func (c *checker) body(p string, content []byte) body {
-	b, cp, m := body{path: p}, p+".content", c.content(p, content)
+func (c *checker) body(p string, m map[string]any) body {
+	b, cp := body{path: p}, p+".content"
 	if m == nil {
 		return b
 	}

@@ -120,7 +120,7 @@ flip() { tr '0-9a-f' '1-9a-f0' <<<"$1"; }   # another value of the same shape
 bump() { sed -E 's/[0-9]+$/9&/' <<<"$1"; }    # another version of the same shape
 Z40="$(printf '1%.0s' {1..40})"
 
-check_case 'unmodified copies agree' 0 'check-register-pins: 35 restated pins match'
+check_case 'unmodified copies agree' 0 'check-register-pins: 37 restated pins match'
 check_case 'unmodified copies name the rows that state no h1:' 0 'not checked, the row states no h1: github.com/google/pprof'
 check_case 'unmodified copies check every Action' 0 '`actions/download-artifact` row commit matches 1 uses: line(s)'
 
@@ -139,23 +139,23 @@ reset_fixture; sub "$reg" "$LS_S" "$(flip "$LS_S")" '| Litestream (separate repl
 check_case 'Litestream row archive SHA-256 changed' 1 "$m Litestream row archive SHA-256 $(flip "$LS_S") != scripts/live/litestream-install.sh SHA256"
 reset_fixture; sub "$reg" "$LS_X" "$(flip "$LS_X")" '| Litestream (separate replication daemon; run by'
 check_case 'Litestream row executable SHA-256 changed' 1 "$m Litestream row executable SHA-256 $(flip "$LS_X") != scripts/qualification/early/probe/main.go litestreamSHA256"
-reset_fixture; sub "$reg" "| HerdR (\`go\` job: \`test-launcher.sh\` through \`host.sh\`) | $HD_V," "| HerdR (\`go\` job: \`test-launcher.sh\` through \`host.sh\`) | $(bump "$HD_V"),"
+reset_fixture; sub "$reg" "| HerdR (\`go-suite\` job: \`test-launcher.sh\` through \`host.sh\`) | $HD_V," "| HerdR (\`go-suite\` job: \`test-launcher.sh\` through \`host.sh\`) | $(bump "$HD_V"),"
 check_case 'HerdR row version changed' 1 "$m HerdR row version $(bump "$HD_V") != scripts/qualification/early/launcher/env.sh HERDR_VERSION"
-reset_fixture; sub "$reg" "protocol $HD_P;" "protocol $(bump "$HD_P");" '| HerdR (`go` job'
+reset_fixture; sub "$reg" "protocol $HD_P;" "protocol $(bump "$HD_P");" '| HerdR (`go-suite` job'
 check_case 'HerdR row protocol changed' 1 "$m HerdR row protocol $(bump "$HD_P") != scripts/qualification/early/launcher/env.sh HERDR_PROTOCOL"
-reset_fixture; sub "$reg" "$HD_S" "$(flip "$HD_S")" '| HerdR (`go` job'
+reset_fixture; sub "$reg" "$HD_S" "$(flip "$HD_S")" '| HerdR (`go-suite` job'
 check_case 'HerdR row SHA-256 changed' 1 "$m HerdR row SHA-256 $(flip "$HD_S") != scripts/qualification/early/launcher/env.sh HERDR_SHA256"
 reset_fixture; sub "$reg" "\`$BASE_N\`" "\`${BASE_N}x\`" '| The attempt base image ('
 check_case 'attempt base row image name changed' 1 "$m attempt base image row image name ${BASE_N}x != scripts/qualification/early/launcher/env.sh ATTEMPT_BASE"
 reset_fixture; sub "$reg" "$BASE_D" "$(flip "$BASE_D")" '| The attempt base image ('
 check_case 'attempt base row index digest changed' 1 "$m attempt base image row index digest $(flip "$BASE_D") != scripts/qualification/early/launcher/env.sh ATTEMPT_BASE"
-reset_fixture; sub "$reg" "\`@openai/codex@$CX_V\`" "\`@openai/codex@$(bump "$CX_V")\`" '| Codex CLI (`go` job'
+reset_fixture; sub "$reg" "\`@openai/codex@$CX_V\`" "\`@openai/codex@$(bump "$CX_V")\`" '| Codex CLI (`go-suite` job'
 check_case 'Codex CLI row version changed' 1 "$m Codex CLI row @openai/codex version $(bump "$CX_V") != scripts/qualification/early/launcher/npm/codex-cli/package.json dependencies $CX_V"
-reset_fixture; sub "$reg" "\`@openai/codex@$CX_V-linux-x64\`" "\`@openai/codex@$(bump "$CX_V")-linux-x64\`" '| Codex CLI (`go` job'
+reset_fixture; sub "$reg" "\`@openai/codex@$CX_V-linux-x64\`" "\`@openai/codex@$(bump "$CX_V")-linux-x64\`" '| Codex CLI (`go-suite` job'
 check_case 'Codex CLI row platform version changed' 1 "$m Codex CLI row names \`@openai/codex@$(bump "$CX_V")-linux-x64\`, not version $CX_V"
-reset_fixture; sub "$reg" "\`@anthropic-ai/claude-code@$CC_V\`" "\`@anthropic-ai/claude-code@$(bump "$CC_V")\`" '| Claude Code (`go` job'
+reset_fixture; sub "$reg" "\`@anthropic-ai/claude-code@$CC_V\`" "\`@anthropic-ai/claude-code@$(bump "$CC_V")\`" '| Claude Code (`go-suite` job'
 check_case 'Claude Code row version changed' 1 "$m Claude Code row @anthropic-ai/claude-code version $(bump "$CC_V") != scripts/qualification/early/launcher/npm/claude-code/package.json dependencies $CC_V"
-reset_fixture; sub "$reg" "\`@anthropic-ai/claude-code-linux-x64-musl@$CC_V\`" "\`@anthropic-ai/claude-code-linux-x64-musl@$(bump "$CC_V")\`" '| Claude Code (`go` job'
+reset_fixture; sub "$reg" "\`@anthropic-ai/claude-code-linux-x64-musl@$CC_V\`" "\`@anthropic-ai/claude-code-linux-x64-musl@$(bump "$CC_V")\`" '| Claude Code (`go-suite` job'
 check_case 'Claude Code row musl package version changed' 1 "$m Claude Code row names \`@anthropic-ai/claude-code-linux-x64-musl@$(bump "$CC_V")\`, not version $CC_V"
 for a in checkout:CO cache:CA upload-artifact:UP download-artifact:DN; do
   n="${a%%:*}"; cv="${a##*:}"; c="${!cv}"
@@ -206,8 +206,16 @@ check_case "probe-reaper.yml's checkout moved" 1 "$m .github/workflows/probe-rea
 grep -qF "uses actions/checkout@$Z40, but the \`actions/checkout\` row names commit $CO" "$F/output" &&
   { echo "PASS: probe-reaper.yml's checkout moved names both commits"; passed=$((passed + 1)); } ||
   { echo "FAIL: probe-reaper.yml's checkout moved names both commits" >&2; failed=$((failed + 1)); }
-reset_fixture; sub "$wfd/go-checks.yml" "actions/cache@$CA" "actions/cache@$Z40"
-check_case "go-checks.yml's cache moved" 1 "uses actions/cache@$Z40, but the \`actions/cache\` row names commit $CA"
+reset_fixture; sub "$wfd/go-checks.yml" "actions/cache@$CA # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-\${{ runner.os }}-\${{ hashFiles('go.sum') }}
+      - name: Record" "actions/cache@$Z40 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-\${{ runner.os }}-\${{ hashFiles('go.sum') }}
+      - name: Record"
+check_case "one of go-checks.yml's two cache lines moved" 1 "uses actions/cache@$Z40, but the \`actions/cache\` row names commit $CA"
 reset_fixture; sub "$wfd/live-probe.yml" "actions/upload-artifact@$UP # v7.0.2
         with:
           name: derive-record" "actions/upload-artifact@$Z40 # v7.0.2
@@ -236,12 +244,12 @@ check_case 'repeated Action row fails' 1 "$m more than one \`actions/cache\` row
 reset_fixture; sub "$wfd/probe-reaper.yml" "uses: actions/checkout@$CO" "uses: actions/checkout@v7"
 check_case 'a uses: line at a tag fails' 1 "probe-reaper.yml:40: uses: line is not 'uses: owner/repo@<40-hex commit>'"
 reset_fixture; sub "$wfd/probe-reaper.yml" "uses: actions/checkout@$CO # v7.0.1" "uses: \"actions/checkout@$CO\" # v7.0.1"
-check_case 'a quoted uses: value is read' 0 '`actions/checkout` row commit matches 8 uses: line(s)'
+check_case 'a quoted uses: value is read' 0 '`actions/checkout` row commit matches 9 uses: line(s)'
 reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        { uses: actions/checkout@$Z40 }"
 check_case 'a flow-style uses: is refused, not skipped' 1 "probe-reaper.yml:40: uses: line is not 'uses: owner/repo@<40-hex commit>'"
 reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        uses: actions/checkout@$CO # v7.0.1
         # uses: actions/checkout@$Z40"
-check_case 'a commented-out uses: line is ignored' 0 '`actions/checkout` row commit matches 8 uses: line(s)'
+check_case 'a commented-out uses: line is ignored' 0 '`actions/checkout` row commit matches 9 uses: line(s)'
 reset_fixture; sub "$reg" "Commit \`$CA\`" "Commit \`$(tr 'a-f' 'A-F' <<<"$CA")\`" '| `actions/cache` ('
 check_case 'malformed row commit fails' 1 "$m commit in the \`actions/cache\` row is malformed"
 reset_fixture; rm -r -- "$wfd"
@@ -250,7 +258,7 @@ check_case 'no workflow files fails' 1 "$m no workflow files in"
 # --- fail closed: rows ---
 reset_fixture; dup "$reg" '| age CLI ('
 check_case 'repeated age CLI row fails' 1 "$m more than one age CLI row in docs/reference/source-register.md"
-reset_fixture; del "$reg" '| HerdR (`go` job'
+reset_fixture; del "$reg" '| HerdR (`go-suite` job'
 check_case 'missing HerdR row fails' 1 "$m no HerdR row in docs/reference/source-register.md"
 reset_fixture; sub "$reg" '### Current dependency inventory' '### Dependency inventory'
 check_case 'missing inventory heading fails' 1 "$m 0 '### Current dependency inventory' headings"
@@ -258,11 +266,11 @@ reset_fixture; sub "$reg" " | MIT ([S65](#source-s65)) | " " | MIT ([S65](#sourc
 check_case 'a row with a sixth cell fails' 1 "$m table line with 6 cells, not 5"
 reset_fixture; sub "$reg" "SHA-256 \`$AGE_S\`" "SHA-256 \`$AGE_S\` and SHA-256 \`$(flip "$AGE_S")\`" '| age CLI ('
 check_case 'second SHA-256 in the age CLI row fails' 1 "$m 2 SHA-256 values in the age CLI row, not 1"
-reset_fixture; sub "$reg" "SHA-256 \`$HD_S\`" "SHA-256 \`$(tr 'a-f' 'A-F' <<<"$HD_S")\`" '| HerdR (`go` job'
+reset_fixture; sub "$reg" "SHA-256 \`$HD_S\`" "SHA-256 \`$(tr 'a-f' 'A-F' <<<"$HD_S")\`" '| HerdR (`go-suite` job'
 check_case 'malformed row SHA-256 fails' 1 "$m SHA-256 in the HerdR row is malformed"
 reset_fixture; sub "$reg" "\`$BASE_N\`, index digest" "\`$BASE_N\` index digest" '| The attempt base image ('
 check_case 'an attempt base row in another shape fails' 1 "$m no leading '\`<image>\`, index digest \`sha256:<hex>\`' in the attempt base image row"
-reset_fixture; sub "$reg" "\`@openai/codex@$CX_V\`" "\`@openai/codex@$CX_V\` and \`@openai/codex@$CX_V\`" '| Codex CLI (`go` job'
+reset_fixture; sub "$reg" "\`@openai/codex@$CX_V\`" "\`@openai/codex@$CX_V\` and \`@openai/codex@$CX_V\`" '| Codex CLI (`go-suite` job'
 check_case 'a repeated package version in a row fails' 1 "$m more than one \`@openai/codex@<version>\` in the Codex CLI row"
 
 # --- fail closed: pins ---
@@ -313,7 +321,7 @@ reset_fixture; del "$reg" '| Tool | Exact identity (observed) |'
 check_case 'a missing table header fails' 1 "$m 1 table headers under '### Current dependency inventory', not 2"
 reset_fixture; sub "$reg" '| `actions/cache` (CI module cache only; not in the build output) |' '|`actions/cache` (CI module cache only; not in the build output) |'
 check_case 'an unreadable table line fails' 1 "$m unreadable table line in docs/reference/source-register.md: |\`actions/cache\`"
-reset_fixture; sub "$reg" "SHA-256 \`$HD_S\`" "SHA-256 \`$HD_S\`, SHA-256 \`$(flip "$HD_S")\`" '| HerdR (`go` job'
+reset_fixture; sub "$reg" "SHA-256 \`$HD_S\`" "SHA-256 \`$HD_S\`, SHA-256 \`$(flip "$HD_S")\`" '| HerdR (`go-suite` job'
 check_case 'second SHA-256 in the HerdR row fails' 1 "$m 2 SHA-256 values in the HerdR row, not 1"
 reset_fixture; sub "$reg" "SHA-256 \`$LS_X\`" "SHA-256 \`$LS_X\` (once SHA-256 \`$(flip "$LS_X")\`)" '| Litestream (separate replication daemon; run by'
 check_case 'third SHA-256 in the Litestream row fails' 1 "$m 3 SHA-256 values in the Litestream row, not 2"
@@ -352,7 +360,7 @@ check_case 'a trailing # inside quotes does not hide a reset' 1 "$m scripts/live
 reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
 echo \"\$VERSION \${SHA256}\" '\$VERSION'
 NOTE=plain   # reads VERSION and SHA256 only"
-check_case 'reads, and a plain assignment comment naming a pin, are not refused' 0 'check-register-pins: 35 restated pins match'
+check_case 'reads, and a plain assignment comment naming a pin, are not refused' 0 'check-register-pins: 37 restated pins match'
 reset_fixture; sub "$probe" "$F1L" "$F1L
 	var litestreamSHA256 string = \"$(flip "$LS_X")\""
 check_case 'litestreamSHA256 shadowed by var fails' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256 string"
@@ -364,7 +372,7 @@ check_case 'litestreamSHA256 shadowed by a parameter fails' 1 "declares or assig
 reset_fixture; printf '%s\n' 'package main' '' 'func init() { _ = 0 }' 'var litestreamSHA256x = 0' 'func shadow() { var litestreamSHA256 = "x"; _ = litestreamSHA256 }' >"$(dirname "$probe")/zz_shadow.go"
 check_case 'a shadow in another file of the package fails' 1 "scripts/qualification/early/probe/zz_shadow.go:5: declares or assigns litestreamSHA256"
 reset_fixture; printf '%s\n' 'package main' 'func shadow() { var litestreamSHA256 = "x"; _ = litestreamSHA256 }' >"$(dirname "$probe")/zz_shadow_test.go"
-check_case 'a test file of the package is not read' 0 'check-register-pins: 35 restated pins match'
+check_case 'a test file of the package is not read' 0 'check-register-pins: 37 restated pins match'
 reset_fixture; sub "$probe" 'litestreamVersion = "'"$LS_V"'"' 'litestreamVersion = "'"$(bump "$LS_V")"'"'
 check_case 'litestreamVersion moved' 1 "$m Litestream row archive version $LS_V != scripts/qualification/early/probe/main.go litestreamVersion $(bump "$LS_V")"
 
@@ -433,7 +441,7 @@ reset_fixture; sub "$age" "SHA256=$AGE_S" "SHA256=$AGE_S
 echo \$\"VERSION\""
 check_case "a \$\"...\" string in a pin file fails" 1 "$m scripts/live/age-install.sh:13: a \$' or \$\" string is not read in a pin file"
 reset_fixture; sub "$probe" "got != litestreamSHA256 {" "func(litestreamSHA256, _ string) bool { return got != litestreamSHA256 }(\"$(flip "$LS_X")\", \"\") {"
-check_case 'a parameter list naming litestreamSHA256 before a type fails (G4)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'if got := hex.EncodeToString(h.Sum(nil)); func(litestreamSHA256, _ string)"
+check_case 'a parameter list naming litestreamSHA256 before a type fails (G4)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'if func(litestreamSHA256, _ string)"
 reset_fixture; sub "$probe" "$F1L" "$F1L
 	var litestreamSHA256, _ string"
 check_case 'a var list naming litestreamSHA256 before a type fails (G6)' 1 "declares or assigns litestreamSHA256 outside its one definition: 'var litestreamSHA256, _ string'"
