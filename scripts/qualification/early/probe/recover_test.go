@@ -29,15 +29,16 @@ func recordOf(t *testing.T, st *runState, p position) []byte {
 }
 
 // doubted is a run whose group waits, with its record in files. Its Litestream is a stand-in that restores what stock
-// holds under a position, once as many restores as together have started, and restored lists the positions asked for.
+// holds under a position, once as many restores as together have started, each to a file of its own. restored lists the
+// positions asked for.
 func (c *chain) doubted(t *testing.T, files, once map[string][]byte, together int) (st *runState, stock string, restored func() string) {
 	t.Helper()
 	st, stock = c.waiting(t, files, once, doubtAt, doubtTo), t.TempDir()
 	st.Litestream = filepath.Join(stock, "litestream")
 	script := fmt.Sprintf(`#!/bin/sh
 cd %s; while [ $# -gt 1 ]; do case $1 in -txid) t=$2;; -o) o=$2;; esac; shift; done
-[ ! -e "$o" ] || exit 8; echo $t >>log; i=0; while [ $(wc -l <log) -lt %d ]; do i=$((i + 1)); [ $i -lt 500 ] || exit 9; sleep 0.01; done
-cp $t "$o" && printf '{"txid":"%%s"}' $t
+n=${o##*/}; [ ! -e "$o" ] && mkdir "$n" || exit 8; echo $t >>log; i=0; while [ $(wc -l <log) -lt %d ]; do i=$((i + 1)); [ $i -lt 500 ] || exit 9; sleep 0.01; done
+rmdir "$n"; cp $t "$o" && printf '{"txid":"%%s"}' $t
 `, stock, together)
 	err := os.WriteFile(st.Litestream, []byte(script), 0o700)
 	for i, b := range c.db {
@@ -179,7 +180,7 @@ func TestReseedAndAuditTakeOnlyThePublishedImage(t *testing.T) {
 		_ = os.Remove(st.imagePath())
 		out, err = verify(st, []string{fmt.Sprint(c.seq[doubtTo-1]), waitingTXID})
 		refused("verify", out, err, x.reseed)
-		if left, _ := filepath.Glob(filepath.Join(st.Dir, "*.db")); (st.Stopped != "") != errors.Is(err, errMismatch) || (st.Proven == nil) != (err != nil) || err != nil && len(left) != 0 {
+		if left, _ := filepath.Glob(filepath.Join(st.Dir, "*.db")); (st.Stopped != "") != strings.HasPrefix(x.reseed, "restores as") || (st.Proven == nil) != (err != nil) || err != nil && len(left) != 0 {
 			t.Errorf("%s: stopped %q, proven %v, left %v", x.name, st.Stopped, st.Proven, left)
 		}
 		if st.Stopped != "" {

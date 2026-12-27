@@ -58,10 +58,10 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(s[:]), err
 }
 
-// errWholeDatabase refuses a file that holds every page of the database (ADR-0033; persistence-and-durability.md,
-// "Incremental remote verification"). Litestream writes one from the local database when it can't prove continuity,
-// so it may carry local damage that every other check here agrees with. Only a comparison of rows with the previous
-// image could accept it, and the probe has none.
+// errWholeDatabase refuses a file, after the lineage's first, that holds every page of the database (ADR-0033;
+// persistence-and-durability.md, "Incremental remote verification"). Litestream writes one from the local database
+// when it can't prove continuity, so it may carry local damage that every other check here agrees with. Only a
+// comparison of rows with the previous image could accept it, and the probe has none.
 var errWholeDatabase = errors.New("a later file holds every page of the database")
 
 func level0Key(txid uint64) string { return fmt.Sprintf("0000/%016x-%016x.ltx", txid, txid) }
@@ -82,7 +82,7 @@ func (im *image) apply(o objects, to uint64) error {
 		if uint64(d.MinTXID) != txid || uint64(d.MaxTXID) != txid {
 			return fmt.Errorf("%s holds positions %s to %s", level0Key(txid), d.MinTXID, d.MaxTXID)
 		}
-		if len(d.pages) >= int(d.Commit) {
+		if txid > 1 && len(d.pages) >= int(d.Commit) { // the lineage's first file always does
 			return fmt.Errorf("%s: %w (%d)", level0Key(txid), errWholeDatabase, d.Commit)
 		}
 		files = append(files, d)

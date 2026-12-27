@@ -8,7 +8,7 @@ import (
 )
 
 // The two stock restores of a published position (ADR-0033): the reseed that verify makes after a doubt, and the
-// audit. Each has a file of its own in DIR, and both require the digest that the coordination record holds.
+// audit. Each has a file of its own in DIR, and requires the digest that the record gave that publication.
 
 // errMismatch is a restored position that is not the image which was published there.
 var errMismatch = errors.New("audit mismatch: a restored published position has another digest")

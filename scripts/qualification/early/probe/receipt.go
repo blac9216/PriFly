@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime/debug"
@@ -23,21 +22,6 @@ type member struct {
 }
 
 func (st *runState) imagePath() string { return filepath.Join(st.Dir, "image.db") }
-
-// seed makes the verifier image a stock restore of the fixture's position. No digest vouches for it, because the
-// new-lineage check does not exist yet, so its FULL receipt records what was restored and proves nothing more.
-func seed(st *runState, txid uint64) error {
-	want := fmt.Sprintf("%016x", txid)
-	if got, err := stockRestore(st, want, st.imagePath()); err != nil || got != want {
-		return fmt.Errorf("litestream restored TXID %q, want %s (%v)", got, want, err)
-	}
-	if err := checkImage(st.imagePath(), st.Lineage, 1, nil); err != nil {
-		return err
-	}
-	sum, err := fileSHA256(st.imagePath())
-	st.Published = &position{0, txid, sum}
-	return errors.Join(err, st.save())
-}
 
 // receipt is the verification receipt of a position: FULL for the fixture's, which has no members, and
 // INCREMENTAL for a group's.
