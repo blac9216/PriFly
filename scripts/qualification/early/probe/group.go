@@ -74,7 +74,9 @@ func group(st *runState, a []string) (map[string]any, error) {
 }
 
 // verify RUN SEQ TXID: advance the image from the published position to TXID and check it there, for a group that
-// ends at SEQ (image.verify). It reports each member's artifact digest as the image holds it.
+// ends at SEQ (image.verify). After any doubt it reseeds the image and applies the new files once more; if that fails
+// too, the group stays unresolved and verify may be called again. A file that holds every page, or a reseed with
+// another digest, stops the run. It reports each member's artifact digest as the image holds it, and why it reseeded.
 func verify(st *runState, a []string) (map[string]any, error) {
 	seq, txid, err := frontier(a)
 	if err != nil {
@@ -92,7 +94,17 @@ func verify(st *runState, a []string) (map[string]any, error) {
 	for i, m := range st.Members {
 		results[i] = m.Result
 	}
-	if err := im.verify(o, st, txid, first, results); errors.Is(err, errWholeDatabase) {
+	doubt := ""
+	if err = im.verify(o, st, txid, first, results); err != nil && !errors.Is(err, errWholeDatabase) {
+		doubt = err.Error()
+		if im, err = reseed(st); err == nil {
+			err = im.verify(o, st, txid, first, results)
+		}
+		if err != nil {
+			err = fmt.Errorf("%w (reseeding because: %s)", err, doubt)
+		}
+	}
+	if errors.Is(err, errWholeDatabase) || errors.Is(err, errMismatch) {
 		return nil, st.stop(err)
 	} else if err != nil {
 		return nil, err
@@ -110,7 +122,7 @@ func verify(st *runState, a []string) (map[string]any, error) {
 	}
 	st.Proven = &position{seq, im.at, im.sha256}
 	return map[string]any{"restoreTxid": a[1], "restoredSeq": seq, "integrity": "ok", "verification": "INCREMENTAL", "image": im.sha256,
-		"payloads": payloads}, st.save()
+		"reseeded": doubt, "payloads": payloads}, st.save()
 }
 
 // publish RUN SEQ TXID: the group's one conditional update, from the published sequence to SEQ, with the receipt

@@ -23,19 +23,21 @@
 // Verbs other than declare and plan account their use at the run daemon's gateway: the step opens its
 // allowance there, and every remote request of the run, Litestream's included, is charged against the step it
 // names before it is sent, or refused. So a step never exceeds its argv allowance, and the use it reports is what the
-// gateway forwarded in its name, whichever process sent it. An artifact is an upload, which may overlap other uploads
-// and one step of any other verb, the lane; Litestream's replication is charged to the lane alone. The daemon's log,
-// DIR/serve.log, holds the database settings read back, one line for each of those requests with the store's answer
-// (gateway.record), and each step's use when it ended. The
+// gateway forwarded in its name, whichever process sent it. An artifact is an upload, which may overlap other uploads,
+// one audit and one step of any other verb, the lane; Litestream's replication is charged to the lane alone. The
+// daemon's log, DIR/serve.log, holds the database settings read back, one line for each of those requests with the
+// store's answer (gateway.record), and each step's use when it ended. The
 // extra verbs "build" (probe.sh), "serve DIR" (the run daemon) and "stop" (end every run daemon under
 // Q13_PROBE_STATE) are outside the runner contract. So are the group path's verbs (group.go), which save 1 to 16
 // commands together, until the runner calls them: after each command's artifact, "group RUN FIRST N[,N...]", "sync
-// RUN SEQ", "verify RUN SEQ TXID" and "publish RUN SEQ TXID", where SEQ is the group's last sequence.
+// RUN SEQ", "verify RUN SEQ TXID" and "publish RUN SEQ TXID", where SEQ is the group's last sequence, and
+// "audit RUN SEQ TXID SHA256", which restores a published position beside them.
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -78,7 +80,7 @@ const (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: probe declare|plan|fixture|artifact|commit|sync|restore|cas|group|verify|publish ARGS... BYTES WRITES REQUESTS"))
+		fail(errors.New("usage: probe declare|plan|fixture|artifact|commit|sync|restore|cas|group|verify|publish|audit ARGS... BYTES WRITES REQUESTS"))
 	}
 	verb, args := os.Args[1], os.Args[2:]
 	var out map[string]any
@@ -88,7 +90,7 @@ func main() {
 		out, err = declare(args)
 	case "plan":
 		out, err = plan(args)
-	case "fixture", "artifact", "commit", "sync", "restore", "cas", "group", "verify", "publish":
+	case "fixture", "artifact", "commit", "sync", "restore", "cas", "group", "verify", "publish", "audit":
 		out, err = metered(verb, args)
 	case "build":
 		return
@@ -142,10 +144,10 @@ func declare(args []string) (map[string]any, error) {
 	return use(map[string]any{}, 0, 0, 0), nil
 }
 
-// plan RUN fixture|renewal|group|KIND PAYLOAD_BYTES B W R: the entry's finite bound, with no remote request.
+// plan RUN fixture|renewal|group|audit|KIND PAYLOAD_BYTES B W R: the entry's finite bound, with no remote request.
 func plan(args []string) (map[string]any, error) {
 	if len(args) != 6 {
-		return nil, errors.New("usage: plan RUN fixture|renewal|group|KIND PAYLOAD_BYTES BYTES WRITES REQUESTS")
+		return nil, errors.New("usage: plan RUN fixture|renewal|group|audit|KIND PAYLOAD_BYTES BYTES WRITES REQUESTS")
 	}
 	v, err := counts([]string{args[0], args[2], args[3], args[4], args[5]})
 	if err != nil {
@@ -153,9 +155,12 @@ func plan(args []string) (map[string]any, error) {
 	}
 	what, size, slack := args[1], v[1], int64(planSlackBytes)
 	switch {
-	case what == "fixture" || what == "renewal" || what == "group": // a group's artifacts are uploaded before its ticket
+	case what == "fixture" || what == "renewal" || what == "group" || what == "audit": // a group's artifacts are uploaded before its ticket
 		if size != 0 {
 			return nil, fmt.Errorf("%s carries no payload", what)
+		}
+		if what == "audit" { // it only reads
+			return use(map[string]any{"planBytes": int64(0), "planWrites": 0, "planRequests": planRequests}, 0, 0, 0), nil
 		}
 		if slack = planGroupBytes; what == "fixture" {
 			slack = planSlackBytes + dbMaxBytes
@@ -299,7 +304,7 @@ func (s *stepConn) close() (b, w, r int64, err error) {
 
 // metered runs one remote step within the allowance on its last three arguments.
 func metered(verb string, args []string) (map[string]any, error) {
-	want := map[string]int{"fixture": 5, "artifact": 4, "commit": 3, "sync": 2, "restore": 3, "cas": 3, "group": 3, "verify": 3, "publish": 3}[verb]
+	want := map[string]int{"fixture": 5, "artifact": 4, "commit": 3, "sync": 2, "restore": 3, "cas": 3, "group": 3, "verify": 3, "publish": 3, "audit": 4}[verb]
 	if len(args) != want+3 {
 		return nil, fmt.Errorf("want %d arguments and the allowance BYTES WRITES REQUESTS", want)
 	}
@@ -326,10 +331,7 @@ func metered(verb string, args []string) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	kind := lane
-	if verb == "artifact" {
-		kind = upload
-	}
+	kind := cmp.Or(map[string]string{"artifact": upload, "audit": audit}[verb], lane)
 	step, err := openStep(st.Dir, kind, allow)
 	if err != nil {
 		return nil, err
@@ -337,7 +339,7 @@ func metered(verb string, args []string) (map[string]any, error) {
 	st.step = step.name
 	out, err := map[string]func(*runState, []string) (map[string]any, error){
 		"fixture": fixtureRemote, "artifact": artifact, "commit": commit, "sync": syncStep, "restore": restore, "cas": cas,
-		"group": group, "verify": verify, "publish": publish,
+		"group": group, "verify": verify, "publish": publish, "audit": auditStep,
 	}[verb](st, args[1:])
 	b, w, r, cerr := step.close()
 	if err == nil {

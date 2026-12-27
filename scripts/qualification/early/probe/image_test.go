@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/superfly/ltx"
@@ -117,10 +118,15 @@ func (c *chain) changed(t *testing.T, txid uint64, change string) []byte {
 	return next
 }
 
-// serveFiles is a store holding files, where nil is a missing one.
-func serveFiles(t *testing.T, files map[string][]byte) objects {
+// serveFiles is a store holding files, where nil is a missing one. A first read gets the version in once, if there is one.
+func serveFiles(t *testing.T, files, once map[string][]byte) objects {
+	var read sync.Map
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b := files[strings.TrimPrefix(r.URL.Path, "/")]
+		key := strings.TrimPrefix(r.URL.Path, "/")
+		b, ok := once[key]
+		if _, again := read.LoadOrStore(key, true); again || !ok {
+			b = files[key]
+		}
 		if b == nil {
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -132,7 +138,7 @@ func serveFiles(t *testing.T, files map[string][]byte) objects {
 
 func TestImageEqualsTheDatabaseAtEachPosition(t *testing.T) {
 	c := newChain(t)
-	o := serveFiles(t, c.files)
+	o := serveFiles(t, c.files, nil)
 	for _, step := range []int{1, 2, 7} { // one position at a time, two, and all at once
 		im := c.seeded(t, 1, c.db[0])
 		for at := 1; at+step <= len(c.db); at += step {
@@ -208,7 +214,7 @@ func refusesDamage(t *testing.T, c *chain) {
 			if err := os.Link(im.path, kept); err != nil {
 				t.Fatal(err)
 			}
-			err := im.verify(serveFiles(t, files), &runState{Dir: c.dir, Lineage: x.lineage}, x.to, first, x.results)
+			err := im.verify(serveFiles(t, files, nil), &runState{Dir: c.dir, Lineage: x.lineage}, x.to, first, x.results)
 			left, _ := os.ReadFile(kept)
 			if err == nil || !strings.Contains(err.Error(), x.reason+x.after) {
 				t.Fatalf("got %v, want a refusal naming %q", err, x.reason+x.after)
@@ -245,7 +251,7 @@ func TestImageAcceptsEveryPageButOne(t *testing.T) {
 	}{{other, nil}, {nil, errWholeDatabase}} {
 		im := c.seeded(t, to-1, last)
 		c.files[level0Key(to)] = encode(t, to, to, x.prev, next)
-		err := im.verify(serveFiles(t, c.files), &runState{Dir: c.dir, Lineage: testLineage}, to, c.seq[to-2]+1, c.results[c.seq[to-2]:])
+		err := im.verify(serveFiles(t, c.files, nil), &runState{Dir: c.dir, Lineage: testLineage}, to, c.seq[to-2]+1, c.results[c.seq[to-2]:])
 		if !errors.Is(err, x.want) {
 			t.Fatalf("without page %d: %v, want %v", kept/4096+1, err, x.want)
 		}
