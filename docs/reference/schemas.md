@@ -85,6 +85,8 @@ The new records use versioned JSON with JSON Schemas, closed semantic fields/enu
 | Provider Projection Profile | Provider/capability version, project/repository scope, per-representation enablement/mapping, field ownership, relationships, conversation destinations, required versus optional publication, synchronization/retirement policy. |
 | Projection Mapping | Canonical subject and representation slot, profile version, repository/provider identity, desired and observed revisions, operation/correlation IDs, synchronized content digest, lag/drift/unknown state. |
 
+[`internal/bundle/schemas/bundle.1.json`](../../internal/bundle/schemas/bundle.1.json) is the JSON Schema of the files in an external planning bundle, with one definition for each artifact kind, named as the bundle's manifest names it. A test prints it from the tables `prifly bundle inspect` checks, so the two cannot drift. It describes bundle files, not the records Factory stores, whose schemas are in `internal/store/schemas/`. Passing it is not admission: `bundle inspect` also checks what a schema cannot say, such as whether a referenced file is in the bundle, and admission is Factory's.
+
 A valid schema is necessary but insufficient. Factory also validates that a correction addresses the named reviewed candidate, findings belong to the appropriate scope, a verdict has complete mandatory evaluations/probes, and the owner's release still matches its package. Conversation sequence comes from the canonical Ledger, not provider timestamps or comment order. Actual provider IDs are populated only from admitted observations; a Worker cannot invent them in its output.
 
 ## Initial execution-profile representations
