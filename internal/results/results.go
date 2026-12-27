@@ -118,10 +118,11 @@ type contents struct {
 }
 
 // Register sets the contents schema of job, once. A test schema stands in until the job's
-// own schema exists. The schema must be closed: it states a type, fixed values or a
-// definition for every value, and every object refuses members it doesn't name. "number" is
-// no such type, because only whole numbers are read. Register every schema before the
-// first Parse.
+// own schema exists. The schema is read as draft 2020-12, reaches no other file, and must
+// have the closed form: each value has one type, fixed values, or a $ref to
+// "#/$defs/<name>" with no "%" or "/" in the name; each object has additionalProperties
+// false; each array has items. "number", patternProperties and prefixItems are not in that
+// form. A refused schema changes nothing. Register every schema before the first Parse.
 func (r *Registry) Register(job string, schema []byte, test bool) error {
 	if _, ok := r.jobs[job]; ok {
 		return fmt.Errorf("job %+q already has a contents schema", job)
@@ -131,7 +132,7 @@ func (r *Registry) Register(job string, schema []byte, test bool) error {
 		return fmt.Errorf("contents schema of job %+q: %w", job, err)
 	}
 	if !closed(doc) {
-		return fmt.Errorf("contents schema of job %+q admits members or values that it doesn't describe", job)
+		return fmt.Errorf("contents schema of job %+q is not in the closed form that Register describes", job)
 	}
 	s, err := compile(doc)
 	if err != nil {
@@ -144,13 +145,17 @@ func (r *Registry) Register(job string, schema []byte, test bool) error {
 	return nil
 }
 
-var localRef = regexp.MustCompile(`^#/\$defs/[a-z_]+$`)
+// A "%" could hide a "/", and so a place that closed doesn't look at.
+var localRef = regexp.MustCompile(`^#/\$defs/[^/%]+$`)
 
 // closed reports whether the schema node, and every schema below it that describes a
-// member, an item or a definition, states what it admits.
+// member, an item or a definition, has the form that Register describes. It passes over
+// the other keywords, such as allOf and if, because they can only refuse more. An older
+// draft would ignore some of these keywords, so none of these schemas may name one.
 func closed(node any) bool {
 	s, _ := node.(map[string]any) // true and false describe nothing, and fail below
-	if s["patternProperties"] != nil || s["prefixItems"] != nil {
+	draft, named := s["$schema"]
+	if named && draft != "https://json-schema.org/draft/2020-12/schema" || s["patternProperties"] != nil || s["prefixItems"] != nil {
 		return false
 	}
 	for _, key := range []string{"properties", "$defs"} {
@@ -166,11 +171,12 @@ func closed(node any) bool {
 		return s["additionalProperties"] == false
 	case "array":
 		return closed(s["items"])
-	case "string", "integer", "boolean":
+	case "string", "integer", "boolean", "null":
 		return true
 	}
 	ref, _ := s["$ref"].(string)
-	return localRef.MatchString(ref) || s["const"] != nil || s["enum"] != nil
+	_, fixed := s["const"] // it may be null
+	return localRef.MatchString(ref) || fixed || s["enum"] != nil
 }
 
 // Parse reads the body of m, a message that attempts.Decide accepted, as the result that
@@ -278,24 +284,18 @@ func valid(s *jsonschema.Schema, raw []byte) bool {
 
 func compile(doc any) (*jsonschema.Schema, error) {
 	c := jsonschema.NewCompiler()
+	c.UseLoader(jsonschema.SchemeURLLoader{}) // it loads nothing: no file, no network
 	if err := c.AddResource("schema.json", doc); err != nil {
 		return nil, err
 	}
 	return c.Compile("schema.json")
 }
 
-var bodySchema = func() *jsonschema.Schema {
-	file, err := worker.Files.ReadFile("result_body.1.json")
+func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
 	}
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(file))
-	if err != nil {
-		panic(err)
-	}
-	s, err := compile(doc)
-	if err != nil {
-		panic(err)
-	}
-	return s
-}()
+	return v
+}
+
+var bodySchema = must(compile(must(jsonschema.UnmarshalJSON(bytes.NewReader(must(worker.Files.ReadFile("result_body.1.json")))))))

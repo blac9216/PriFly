@@ -130,7 +130,7 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 - **Items.** Artifacts, evidence and proposed Findings have local IDs. No two items share one, and every reference from evidence to an artifact, or from a Finding to evidence, resolves. References inside `contents` are not checked here. A record ID for a new item is refused, and so are Factory's `provenance` and any member the schema doesn't name. A Worker's account of where evidence comes from is its `basis` and `source`.
 - **Usage.** A count left out is UNKNOWN, never zero.
 - **Numbers.** Every number is a whole one of at most 64 bits, and none is written `-0`, in `contents` too.
-- **Contents.** `contents` is checked against the schema registered for the job, and a job with none is refused. Such a schema must be closed: it names every member it admits, so it also decides which names are refused there. The reader reports when it is only a test schema.
+- **Contents.** `contents` is checked against the schema registered for the job, and a job with none is refused. Such a schema must be closed: it names every member it admits, so it also decides which names are refused there. It is written in JSON Schema draft 2020-12 and refers to no other file. Each value has one type, which can't be `number`, or fixed values, or a `$ref` to `#/$defs/<name>`, where the name has no `/` or `%`. Every object has `additionalProperties: false`, every array has `items`, and `patternProperties` and `prefixItems` are not used. The reader reports when it is only a test schema.
 
 ## Initial execution profile bindings
 

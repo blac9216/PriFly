@@ -116,8 +116,9 @@ func TestExampleIsAccepted(t *testing.T) {
 
 func TestPromiseIsCompared(t *testing.T) {
 	for want, changes := range map[Refusal][]func(*attempts.Message){
-		NotResult: {func(m *attempts.Message) { m.Kind = attempts.Blocker }},
-		WrongJob:  {func(m *attempts.Message) { m.Job = "a job/v2" }},
+		NotResult: {func(m *attempts.Message) { m.Kind = attempts.Progress }, func(m *attempts.Message) { m.Kind = attempts.ContextRequest },
+			func(m *attempts.Message) { m.Kind = attempts.Blocker }, func(m *attempts.Message) { m.Kind = attempts.ContractError }},
+		WrongJob: {func(m *attempts.Message) { m.Job = "a job/v2" }},
 		WrongSubject: {func(m *attempts.Message) { m.Subject.ID = "wi_" + hexes("c4") }, func(m *attempts.Message) { m.Subject.Revision++ },
 			func(m *attempts.Message) { m.Subject.Digest = hexes("d4d5") }},
 		WrongOutput: {func(m *attempts.Message) { m.Manifests.Output = hexes("0708") }},
@@ -221,9 +222,22 @@ func TestMalformedValues(t *testing.T) {
 }
 
 func TestLocalIDs(t *testing.T) {
-	raw, extra := example(t), `{"id": "a1", "artifact": {"digest": "`+hexes("0707")+`", "size": 0, "media_type": "m", "location": "l", "access": "a", "requirement": "OPTIONAL", "retention": "r"}},`
-	for _, e := range [][2]string{{"\"artifacts\": [\n", `"artifacts": [` + extra + strings.Replace(extra, `"size": 0`, `"size": 1`, 1)}, {`"id": "e2"`, `"id": "e1"`}, {`"id": "f1"`, `"id": "e1"`}, {`"id": "f1"`, `"id": "test-log"`}, {`"id": "e2"`, `"id": "test-log"`},
-		{`["test-log"]`, `["no-log"]`}, {`["test-log"]`, `["e1"]`}, {`["test-log"]`, `["e2"]`}, {`["e1", "e2"]`, `["e1", "e3"]`}, {`["e1", "e2"]`, `["f1"]`}, {`["e1", "e2"]`, `["test-log", "e1"]`}} {
+	raw := example(t)
+	for next, item := range map[string]string{ // two more items before the next member, which break no reference
+		"evidence": `{"id": "ID", "artifact": {"digest": "` + hexes("0707") + `", "size": 0, "media_type": "m", "location": "l", "access": "a", "requirement": "OPTIONAL", "retention": "r"}}`,
+		"findings": `{"id": "ID", "statement": "s", "basis": "READ", "source": "s", "artifacts": []}`,
+		"usage":    `{"id": "ID", "proposal": "FOLLOW_UP", "claim": "c", "violated": [{"id": "req_` + hexes("02") + `", "revision": 1}], "scenario": "s", "evidence": ["e2"], "severity": {"assessment": "a", "reason": "r"}, "impact": "i", "affected": ["a"]}`,
+	} {
+		end := "\n ],\n \"" + next
+		body := edit(t, raw, end, ","+item+","+strings.Replace(item, "ID", "last", 1)+end)
+		for _, id := range []string{"test-log", "e1", "e2", "f1"} {
+			refused(t, strings.Replace(body, `"ID"`, `"`+id+`"`, 1), BadLocalID)
+		}
+		if _, err := registry(t, false).Parse(promise, message(strings.Replace(body, `"ID"`, `"new"`, 1))); err != nil {
+			t.Errorf("a new ID before %s: %v", next, err)
+		}
+	}
+	for _, e := range [][2]string{{`["test-log"]`, `["no-log"]`}, {`["test-log"]`, `["e1"]`}, {`["test-log"]`, `["e2"]`}, {`["e1", "e2"]`, `["e1", "e3"]`}, {`["e1", "e2"]`, `["f1"]`}, {`["e1", "e2"]`, `["test-log", "e1"]`}} {
 		refused(t, edit(t, raw, e[0], e[1]), BadLocalID)
 	}
 }
@@ -243,42 +257,47 @@ func TestUnobservedUsageIsUnknown(t *testing.T) {
 	}
 }
 
-func TestContentsSchemas(t *testing.T) {
-	m := message(example(t))
-	other := new(Registry)
-	if err := other.Register("another job/v1", []byte(schema), false); err != nil {
-		t.Fatal(err)
+func TestJobsAreSeparate(t *testing.T) {
+	r, second := new(Registry), strings.ReplaceAll(schema, "example", "other")
+	add := func(job, schema string, test bool) bool { return r.Register(job, []byte(schema), test) == nil }
+	if !add(job, schema, true) || !add("job 2", second, false) {
+		t.Fatal("a job was refused")
 	}
-	for _, r := range []*Registry{new(Registry), other} {
-		if _, err := r.Parse(promise, m); err != error(NoContents) {
-			t.Errorf("no schema for the job: %v", err)
+	if add(job, second, false) || add("job 2", schema, true) || add("job 3", `{}`, true) || add("job 3", `{"$ref": "#/$defs/none"}`, true) {
+		t.Error("a second schema for a job, or a bad one, was registered")
+	}
+	for c, want := range map[[2]string]error{{job, "example"}: nil, {job, "other"}: WrongContents, {"job 2", "other"}: nil, {"job 2", "example"}: WrongContents, {"job 3", "example"}: NoContents} {
+		p, m := promise, message(edit(t, example(t), `{"example"`, `{"`+c[1]+`"`))
+		p.Job, m.Job = c[0], c[0]
+		if got, err := r.Parse(p, m); err != want || got.Test != (want == nil && c[0] == job) {
+			t.Errorf("%s: test %v, %v", c, got.Test, err)
 		}
 	}
-	r := registry(t, true)
-	if got, err := r.Parse(promise, m); err != nil || !got.Test {
-		t.Errorf("test schema: %+v, %v", got, err)
-	}
-	refused(t, edit(t, string(m.Body), `{"example": true}`, `{"example": 1}`), WrongContents)
-	if r.Register(job, []byte(schema), false) == nil {
-		t.Error("a second schema for one job was registered")
-	}
+}
+
+func TestContentsSchemas(t *testing.T) {
 	in := func(property string) string {
 		return `{"type": "object", "additionalProperties": false, "properties": {"p": ` + property + `}}`
 	}
 	message1, _ := worker.Files.ReadFile("message.1.json")
-	for _, ok := range []string{in(schema), in(`{"type": "array", "items": {"type": "string"}}`), in(`{"enum": ["A"]}`), in(`{"const": 1}`),
-		in(`{"$ref": "#/$defs/d"}, "q": {"type": "integer"}}, "$defs": {"d": {"type": "string"}`),
+	for _, ok := range []string{in(schema), in(`{"type": "array", "items": {"type": "string"}}`), in(`{"enum": ["A"]}`), in(`{"const": null}`), in(`{"type": "null"}`),
+		in(`{"$ref": "#/$defs/sha256"}, "q": {"$ref": "#/$defs/a-B"}}, "$defs": {"sha256": {"type": "string"}, "a-B": {"type": "integer"}`),
 		strings.Replace(string(message1), `"body": true`, `"body": {"type": "string"}`, 1)} { // a file of this repository's own form
 		if err := new(Registry).Register("x", []byte(ok), false); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
 	open := `{"type": "object", "properties": {}}`
-	for _, bad := range []string{"", "true", "{}", open, in("true"), in("{}"), in(open), in(`{"type": "number"}`), in(`{"type": ["string", "object"]}`), in(`{"type": "array"}`), in(`{"type": "array", "items": ` + open + `}`),
+	// The first three are not refused for their form.
+	for i, bad := range []string{"", in(`{"$ref": "#/$defs/none"}`), in(`{"type": "string"}}, "allOf": [{"$ref": "../../schemas/worker/message.1.json"}], "$defs": {`),
+		"true", "{}", open, in("true"), in("{}"), in(open), in(`{"type": "number"}`), in(`{"type": ["string", "object"]}`), in(`{"type": "array"}`), in(`{"type": "array", "items": ` + open + `}`),
 		in(`{"type": "array", "items": {"type": "string"}, "prefixItems": [true]}`), in(`{"type": "object", "additionalProperties": false, "patternProperties": {"": true}}`),
-		in(`{"$ref": "#/allOf/0"}}, "allOf": [{}], "$defs": {"d": {"type": "string"}`), in(`{"$ref": "#/$defs/none"}`), in(`{"type": "string"}}, "$defs": {"d": {}`)} {
-		if new(Registry).Register("x", []byte(bad), false) == nil {
-			t.Errorf("%s was registered", bad)
+		in(`{"$ref": "#/allOf/0"}}, "allOf": [{}], "$defs": {"d": {"type": "string"}`), in(`{"type": "string"}}, "$defs": {"d": {}`),
+		in(`{"$ref": "#/$defs/d%2FallOf%2F0"}}, "$defs": {"d": {"type": "string", "allOf": [{}]}`), in(`{"$ref": "#/$defs/d/allOf/0"}}, "$defs": {"d": {"type": "string", "allOf": [{}]}`),
+		in(`{"const": 1}}, "$schema": "http://json-schema.org/draft-04/schema#", "$defs": {`),
+		in(`{"$id": "urn:x", "$schema": "http://json-schema.org/draft-07/schema#", "type": "string", "$ref": "#/allOf/0", "allOf": [{}]}`)} {
+		if err := new(Registry).Register("x", []byte(bad), false); err == nil || strings.Contains(err.Error(), "closed form") != (i > 2) {
+			t.Errorf("%s: %v", bad, err)
 		}
 	}
 }
