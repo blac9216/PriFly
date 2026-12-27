@@ -33,21 +33,26 @@ func refusedReport(t *testing.T, kind attempts.Kind, body string) {
 	}
 }
 
+// acceptedReport fails unless body is read as kind, and everything read is what was sent.
+func acceptedReport(t *testing.T, kind attempts.Kind, body string) {
+	t.Helper()
+	got, err := parseReport(kind, body)
+	var sent, read any
+	written, _ := json.Marshal(got)
+	json.Unmarshal([]byte(body), &sent)
+	json.Unmarshal(written, &read)
+	if err != nil || reflect.TypeOf(got) != reflect.TypeOf(formats[kind].empty) || !reflect.DeepEqual(sent, read) {
+		t.Errorf("%s: %.2000s\n read %.2000v, %v", kind, body, got, err)
+	}
+}
+
 func TestReportsAreReadOnlyAsTheirOwnKind(t *testing.T) {
 	for kind := range formats {
 		raw := exampleOf(t, string(kind))
-		for as, f := range formats {
+		acceptedReport(t, kind, raw)
+		for as := range formats {
 			if as != kind {
 				refusedReport(t, as, raw)
-				continue
-			}
-			got, err := parseReport(as, raw)
-			var sent, read any
-			written, _ := json.Marshal(got)
-			json.Unmarshal([]byte(raw), &sent)
-			json.Unmarshal(written, &read)
-			if err != nil || reflect.TypeOf(got) != reflect.TypeOf(f.empty) || !reflect.DeepEqual(sent, read) {
-				t.Errorf("%s: read %+v, %v", kind, got, err)
 			}
 		}
 		for _, other := range []attempts.Kind{attempts.Result, attempts.Progress} {
@@ -97,15 +102,48 @@ func TestReportValues(t *testing.T) {
 		{attempts.ContractError, `"INVALID"`, `"MISSING"`, true}, {attempts.ContractError, `"INVALID"`, `"FINE"`, false},
 	} {
 		body := edit(t, exampleOf(t, string(c.kind)), c.old, c.new)
-		if !c.ok {
+		if c.ok {
+			acceptedReport(t, c.kind, body)
+		} else {
 			refusedReport(t, c.kind, body)
-		} else if _, err := parseReport(c.kind, body); err != nil {
-			t.Errorf("%s\n got %v", body, err)
 		}
 	}
 	blocker := exampleOf(t, "blocker")
 	from, to := strings.Index(blocker, `"causes": [`), strings.Index(blocker, `"tried"`)
 	refusedReport(t, attempts.Blocker, blocker[:from]+`"causes": [], `+blocker[to:])
+}
+
+// TestPlainReportsAreAccepted sends the least and the most a Worker may have to say: each
+// sort of cause alone and all together, short and long text, and lists of none, one and many.
+func TestPlainReportsAreAccepted(t *testing.T) {
+	long, _ := json.Marshal(strings.Repeat("Größe:\n\t\"x\" ", 1000))
+	many := `["x", "y", "z", ` + string(long) + `]`
+	var sources, causes []string
+	for _, revision := range []string{`"UNKNOWN"`, `"2"`, `"sha256:0a"`, string(long)} {
+		source := `{"name": "x", "revision": ` + revision + `}`
+		sources = append(sources, source)
+		for _, sort := range []string{"INPUT", "AUTHORITY"} {
+			for _, problem := range []string{"MISSING", "CONFLICTING"} {
+				causes = append(causes, `{"sort": "`+sort+`", "problem": "`+problem+`", "source": `+source+`}`)
+			}
+		}
+	}
+	for _, c := range append(causes, strings.Join(causes, ", ")) {
+		acceptedReport(t, attempts.Blocker, `{"schema_version": 1, "blocked": "x", "causes": [`+c+`], "tried": [], "still_valid": []}`)
+	}
+	acceptedReport(t, attempts.Blocker, `{"schema_version": 1, "blocked": `+string(long)+`, "causes": [`+causes[0]+`], "tried": `+many+`, "still_valid": `+many+`}`)
+	for _, needed := range sources {
+		for _, inspected := range []string{"", needed, strings.Join(sources, ", ")} {
+			for _, text := range []string{`"x"`, string(long)} {
+				acceptedReport(t, attempts.ContextRequest, `{"schema_version": 1, "question": `+text+`, "inspected": [`+inspected+`], "needed": `+needed+`, "affected": `+text+`}`)
+			}
+		}
+	}
+	for _, text := range []string{`"x"`, string(long)} {
+		for _, rest := range []string{`"MISSING"`, `"MISSING", "found": ` + text, `"INVALID", "found": ` + text} {
+			acceptedReport(t, attempts.ContractError, `{"schema_version": 1, "part": `+text+`, "problem": `+rest+`}`)
+		}
+	}
 }
 
 // TestContractErrorAlone names only the failing part, with no other job context.
