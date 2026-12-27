@@ -32,22 +32,30 @@ func read() Reference {
 	return r
 }
 
-// resolve resolves r with one reader, called records, that answers with c.
-func resolve(r Reference, c Content) (Resolved, Reason) {
-	return r.resolve(context.Background(), map[string]Reader{"none": nil,
-		"records": func(_ context.Context, args map[string]string) Content {
-			if args["id"] != "a work item" {
-				return Content{Unavailable: true}
-			}
-			args["id"] = "changed by the reader"
-			return c
-		}})
+type attempt struct{}
+
+// resolve resolves r with a reader called records that answers with c. It reports whether
+// that reader was asked. The reader answers only in the attempt's context.
+func resolve(r Reference, c Content) (got Resolved, why Reason, asked bool) {
+	readers := map[string]Reader{"none": nil, "records": func(ctx context.Context, args map[string]string) Content {
+		if asked = true; ctx.Value(attempt{}) == nil || args["id"] != "a work item" {
+			return Content{Unavailable: true}
+		}
+		args["id"] = "changed by the reader"
+		return c
+	}}
+	got, why = r.resolve(context.WithValue(context.Background(), attempt{}, true), readers)
+	return got, why, asked
 }
 
 func refused(t *testing.T, r Reference, c Content, want Reason) {
 	t.Helper()
-	if got, why := resolve(r, c); why != want || !reflect.DeepEqual(got, Resolved{}) {
+	got, why, asked := resolve(r, c)
+	if why != want || !reflect.DeepEqual(got, Resolved{}) {
 		t.Errorf("got %+v, %q; want nothing and %q", got, why, want)
+	}
+	if asked && (want == Malformed || want == NotText || want == Placeholder) {
+		t.Errorf("a reader was asked for a reference refused as %q", want)
 	}
 }
 
@@ -64,7 +72,7 @@ func TestExactContentIsAccepted(t *testing.T) {
 					r.Attached, want.Attached, want.Text = &c, nil, material
 				}
 				want.Digest = digestOf(material)
-				if got, why := resolve(r, c); why != "" || !reflect.DeepEqual(got, want) {
+				if got, why, _ := resolve(r, c); why != "" || !reflect.DeepEqual(got, want) {
 					t.Errorf("%s: got %+v, %q; want %+v", how, got, why, want)
 				}
 			}
@@ -81,7 +89,7 @@ func TestOrdinaryInputIsAccepted(t *testing.T) {
 		r.Digest = digestOf(content)
 		r.Attached = &Content{Bytes: []byte(content), Digest: r.Digest, Revision: "3"}
 		r.Args = map[string]string{}
-		if got, why := resolve(r, Content{}); why != "" || got.Text != content || got.ID != odd {
+		if got, why, _ := resolve(r, Content{}); why != "" || got.Text != content || got.ID != odd {
 			t.Errorf("%s: got %+v, %q", name, got, why)
 		}
 	}
@@ -89,7 +97,7 @@ func TestOrdinaryInputIsAccepted(t *testing.T) {
 	r = read()
 	r.Args["path"], r.Args["größe"] = odd, "2"
 	r.Digest = digestOf("\xff\x00")
-	got, why := resolve(r, Content{Bytes: []byte("\xff\x00"), Digest: r.Digest, Revision: "3"})
+	got, why, _ := resolve(r, Content{Bytes: []byte("\xff\x00"), Digest: r.Digest, Revision: "3"})
 	if why != "" || got.Text != "" {
 		t.Errorf("binary content behind a reader: got %+v, %q", got, why)
 	}
@@ -97,31 +105,6 @@ func TestOrdinaryInputIsAccepted(t *testing.T) {
 	r.Args["id"] = "changed by the caller"
 	if !reflect.DeepEqual(got.Args, want) {
 		t.Errorf("the arguments became %q", got.Args)
-	}
-}
-
-// TestReaderIsAsked checks what the named reader receives, and that no reader is asked for a
-// malformed reference.
-func TestReaderIsAsked(t *testing.T) {
-	type key struct{}
-	asked := 0
-	readers := map[string]Reader{"records": func(ctx context.Context, args map[string]string) Content {
-		if asked++; ctx.Value(key{}) != "the attempt" || !reflect.DeepEqual(args, read().Args) {
-			t.Errorf("the reader was given %v, %q", ctx.Value(key{}), args)
-		}
-		return whole("3")
-	}, "files": func(context.Context, map[string]string) Content {
-		t.Error("another reader was asked")
-		return Content{}
-	}}
-	ctx := context.WithValue(context.Background(), key{}, "the attempt")
-	if _, why := read().resolve(ctx, readers); why != "" || asked != 1 {
-		t.Errorf("got %q after %d reads", why, asked)
-	}
-	bad := read()
-	bad.Scope = ""
-	if _, why := bad.resolve(ctx, readers); why != Malformed || asked != 1 {
-		t.Errorf("got %q after %d reads", why, asked)
 	}
 }
 
