@@ -981,18 +981,28 @@ wfjobs() {  # pattern -> the jobs (sorted, unique) holding a line that matches i
 same "live-probe.yml: only run and teardown hold id-token or write-all" "run teardown" "$(wfjobs 'id-token|write-all')"
 same "live-probe.yml: rehearse.sh runs in the rehearse job alone" "rehearse" "$(wfjobs 'scripts/live/rehearse\.sh')"
 same "live-probe.yml: run-live.sh runs in the run job alone" "run" "$(wfjobs 'scripts/live/run-live\.sh')"
-# The rehearse job's environment line and its whole permissions block, so a second permission is red too.
-same "live-probe.yml: the rehearse job names the live-probe environment and contents: read only" \
-  "environment: live-probe|permissions:|contents: read" \
+# The rehearse job's whole permissions block, so a second permission is red too.
+same "live-probe.yml: the rehearse job has contents: read only" "permissions:|contents: read" \
   "$(awk '/^  rehearse:/ {j = 1; next} /^  [A-Za-z0-9_-]+:/ {j = 0} !j {next}
-    /^    permissions:/ {p = 1; print; next} p && /^      / {print; next} {p = 0} /^    environment:/' "$WF" | sed 's/^ *//' | paste -sd'|')"
+    /^    permissions:/ {p = 1; print; next} p && /^      / {print; next} {p = 0}' "$WF" | sed 's/^ *//' | paste -sd'|')"
+
+# --- live-probe.yml: a paid run waits for the owner, a rehearsal for nobody (#542) ---
+# Every line with an environment key, quoted or not, under its job: run's is the one with the owner as reviewer.
+same "live-probe.yml: only run and teardown name an environment, live-probe and probe-reaper" \
+  "run environment: live-probe|teardown environment: probe-reaper" \
+  "$(awk '/^ *#/ {next} /^  [A-Za-z0-9_-]+:/ {job = $1; sub(/:$/, "", job)}
+    /(^|[^A-Za-z0-9_])environment["\047]? *:/ {sub(/^ */, ""); print job, $0}' "$WF" | paste -sd'|')"
+# GitHub reads a context's name in any case.
+same "live-probe.yml: only run reads a secret" run "$(wfjobs '(^|[^A-Za-z])[Ss][Ee][Cc][Rr][Ee][Tt][Ss]([^A-Za-z]|$)')"
+same "live-probe.yml: only run and teardown read a setting" "run teardown" "$(wfjobs '(^|[^A-Za-z])[Vv][Aa][Rr][Ss]([^A-Za-z]|$)')"
 
 # --- live-probe.yml: both results bundles go to the owner's key and the project's (#431) ---
-# In each job, the one bundle.sh call with its environment as written; the project's recipient is pinned once, in
-# the workflow's own env:, and age encrypts to it (a mistyped character fails its checksum).
+# In each job, the one bundle.sh call, and no line that sets either recipient again; each recipient is pinned once, in
+# the workflow's own env:, and age encrypts to it (a mistyped character fails its checksum). The owner's is pinned here
+# too (#542): any other valid key would encrypt as well, to somebody else.
 for j in rehearse run; do
   same "live-probe.yml: the $j job encrypts to both recipients" \
-    'RESULTS_AGE_RECIPIENT: ${{ vars.RESULTS_AGE_RECIPIENT }}|bash scripts/live/bundle.sh --dir "$RUNNER_TEMP/bundle" --recipient "$RESULTS_AGE_RECIPIENT" \|--recipient "$PROJECT_AGE_RECIPIENT" --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"' \
+    'bash scripts/live/bundle.sh --dir "$RUNNER_TEMP/bundle" --recipient "$RESULTS_AGE_RECIPIENT" \|--recipient "$PROJECT_AGE_RECIPIENT" --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"' \
     "$(awk -v j="  $j:" '/^ *#/ {next} $0 == j {in_j = 1; next} /^  [^ ]/ {in_j = 0} in_j && /_AGE_RECIPIENT|bundle\.sh/' "$WF" | sed 's/^ *//' | paste -sd'|')"
 done
 # Every step of the job that names upload-artifact, whole but for its action's pin and comment lines: so a second path, or a
@@ -1006,9 +1016,13 @@ for j in rehearse run; do
   same "live-probe.yml: the $j job uploads the encrypted bundle and nothing else (#444)" \
     '- name: Upload the encrypted bundle|if: always()|uses: actions/upload-artifact|with:|name: results-encrypted|path: ${{ runner.temp }}/out/results.tar.age|if-no-files-found: error|retention-days: 90' "$(uploads "$j")"
 done
-pinned="$(sed -n 's/^  PROJECT_AGE_RECIPIENT: //p' "$WF")"
-same "live-probe.yml: PROJECT_AGE_RECIPIENT is set once" 1 "$(grep -cE '^[^#]*PROJECT_AGE_RECIPIENT[^A-Za-z0-9_]*:' "$WF")"
-same "live-probe.yml: and is a recipient age encrypts to" 0 "$(set +e; age -r "$pinned" -o /dev/null </dev/null >/dev/null 2>&1; echo $?)"
+for k in RESULTS PROJECT; do
+  pinned="$(sed -n "s/^  ${k}_AGE_RECIPIENT: //p" "$WF")"
+  same "live-probe.yml: ${k}_AGE_RECIPIENT is set once" 1 "$(grep -cE "^[^#]*${k}_AGE_RECIPIENT[^A-Za-z0-9_]*:" "$WF")"
+  same "live-probe.yml: and is a recipient age encrypts to" 0 "$(set +e; age -r "$pinned" -o /dev/null </dev/null >/dev/null 2>&1; echo $?)"
+done
+same "live-probe.yml: RESULTS_AGE_RECIPIENT is the owner's key" age1jxyszx54nkujmp2g7q5y3euscnf9p3hqtnkmjd4tv43s75evef2s9a99dx \
+  "$(sed -n 's/^  RESULTS_AGE_RECIPIENT: //p' "$WF")"
 
 # --- the three lines of probe-host deletion (#401) ---
 # The host terminates itself at its run's hours (run-live.sh's launch, with ssh-pin.sh's shutdown line above);
@@ -1036,6 +1050,17 @@ jobruns() {  # file, job -> each run: of the job as written, a block scalar's li
     b && /^          / {sub(/^          /, "  "); print; next} {b = 0}
     /^        run: / {sub(/^ */, ""); print; b = ($0 == "run: |")}' "$1"
 }
+# The rehearsal's canary (#542): made by a step before the rehearsal and the bundle, the only lines that name it. The step is
+# run here twice as a runner runs it: bash -e, with GITHUB_ENV a file.
+same "live-probe.yml: the rehearse job makes its canary, rehearses, then bundles, and sets it nowhere else" \
+  'echo "PROBE_CANARY=$canary" >> "$GITHUB_ENV"|run: bash scripts/live/rehearse.sh --work "$RUNNER_TEMP/w" --out "$RUNNER_TEMP/bundle/run"|--recipient "$PROJECT_AGE_RECIPIENT" --out "$RUNNER_TEMP/out/results.tar.age" --absent-env PROBE_CANARY | tee -a "$GITHUB_STEP_SUMMARY"' \
+  "$(awk '/^ *#/ {next} $0 == "  rehearse:" {j = 1; next} /^  [^ ]/ {j = 0} j && /PROBE_CANARY|rehearse\.sh/' "$WF" | sed 's/^ *//' | paste -sd'|')"
+jobruns "$WF" rehearse | awk '/^  canary=/ {p = 1} /^run:/ {p = 0} p' >"$work/canary.sh"
+for i in 1 2; do : >"$work/canary$i"; GITHUB_ENV="$work/canary$i" bash -e "$work/canary.sh" >"$work/canary$i.out" || true; done
+canary="$(sed -n 's/^PROBE_CANARY=//p' "$work/canary1")"
+same "the canary step sets one value, 128 random bits" 1 "$(grep -cE '^PROBE_CANARY=canary-[0-9a-f]{32}$' "$work/canary1")"
+same "the canary step prints it only to mask it" "::add-mask::$canary" "$(cat "$work/canary1.out")"
+same "the canary step makes another value the next time" differs "$(cmp -s "$work/canary1" "$work/canary2" && echo equal || echo differs)"
 same "teardown job: the probe-reaper environment, after run, always, for the two paid probes" \
   "needs: run|if: always() && (inputs.probe == 'q12' || inputs.probe == 'q13')|environment: probe-reaper" \
   "$(jobkeys "$WF" teardown | grep -E '^(needs|if|environment):' | paste -sd'|')"
