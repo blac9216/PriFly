@@ -1,6 +1,6 @@
 // Contents that are each well formed and still contradict themselves or the
-// manifest: a Planning Graph's nodes and edges, an Estimate's ranges, and the
-// Project, Initiative and profiles a Work Item or an evaluation names (schemas.md
+// manifest: a Planning Graph's nodes, concerns and edges, an Estimate's ranges,
+// and the Project, Initiative and profiles a Work Item or an evaluation names (schemas.md
 // "cross-record consistency"). A value that is absent or invalid is reported by
 // its shape and not compared. Time and memory are linear in the contents.
 
@@ -12,7 +12,7 @@ import (
 )
 
 // header is what bundle.json declares of the whole bundle: a component is ""
-// or nil when it is absent or invalid, and then nothing is compared with it.
+// or nil when it is absent, invalid or, for profiles, empty, and then nothing is compared with it.
 type header struct {
 	project, initiative string
 	profiles            map[string]bool

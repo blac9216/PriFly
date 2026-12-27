@@ -224,9 +224,9 @@ func published(t *testing.T) func(kind string, content []byte) bool {
 
 // TestPublishedSchemaAgrees makes every edit of every all-schemas file, of one
 // Work Item as an ENABLER and of a graph with each thing that must name somebody
-// responsible, and asserts that the published schema refuses
-// exactly what the checker reports, except who may review and how values compare
-// (see TestPublishedSchemaCannotSay). It adds to the walker's edits values that a
+// responsible, and asserts that the published schema refuses exactly what the
+// checker reports, except who may review and how values compare (see
+// TestPublishedSchemaCannotSay). It adds to the walker's edits values that a
 // looser rule would take.
 func TestPublishedSchemaAgrees(t *testing.T) {
 	accepts := published(t)

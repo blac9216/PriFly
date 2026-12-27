@@ -69,9 +69,9 @@ func edits(doc any, each func(path, name, edit string, was any), more ...any) {
 // checkShape makes every edit of the all-schemas artifact file, and
 // asserts that each edit is reported at the path of what it changed. The file is
 // the statement of the shape, so a field dropped from the table is unknown here
-// and a check removed is silent here: free names the members that may be absent, or one by its path,
-// and empty the lists that may hold nothing. Every member of the shape must be in
-// the file, and every list must hold an item. A looser check can pass, such as text
+// and a check removed is silent here: free names the members that may be absent, or one
+// by its path, and empty the lists that may hold nothing. Every member of the shape must be in
+// the file, or have an exact-output case, and every list must hold an item. A looser check can pass, such as text
 // for a digest, exact for ref or an added enum value: exact-output cases must pin those.
 func checkShape(t *testing.T, schema, file string, free, empty []string) {
 	raw, err := os.ReadFile(allSchemas + "artifacts/" + file)
