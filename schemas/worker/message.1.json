@@ -1,0 +1,38 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_message:1",
+ "description": "The outer message a Worker sends. It repeats what the attempt's secret is bound to, and each repeated value must equal the bound one. What body holds is not checked here.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema_version", "kind", "command_id", "attempt", "run", "generation", "role", "job", "subject", "manifests", "body"],
+ "properties": {
+  "schema_version": {"const": 1},
+  "kind": {"enum": ["progress", "result", "context_request", "blocker", "contract_error"]},
+  "command_id": {"type": "string", "pattern": "^cmd_[0-9a-f]{32}$"},
+  "attempt": {"type": "string", "pattern": "^att_[0-9a-f]{32}$"},
+  "run": {"type": "string", "pattern": "^run_[0-9a-f]{32}$"},
+  "generation": {"type": "integer", "minimum": 1},
+  "role": {"$ref": "#/$defs/text"},
+  "job": {"$ref": "#/$defs/text"},
+  "subject": {
+   "type": "object", "additionalProperties": false, "required": ["id", "revision", "digest"],
+   "properties": {"id": {"$ref": "#/$defs/id"}, "revision": {"$ref": "#/$defs/revision"}, "digest": {"$ref": "#/$defs/digest"}}
+  },
+  "manifests": {
+   "type": "object", "additionalProperties": false, "required": ["prompt", "tool", "output"],
+   "properties": {"prompt": {"$ref": "#/$defs/digest"}, "tool": {"$ref": "#/$defs/digest"}, "output": {"$ref": "#/$defs/digest"}}
+  },
+  "number": {"description": "Progress only: higher than the last one kept.", "type": "integer", "minimum": 1},
+  "status": {"description": "Result only: the Worker's own claim, which decides nothing.", "enum": ["completed", "incomplete"]},
+  "body": true
+ },
+ "allOf": [
+  {"if": {"properties": {"kind": {"const": "progress"}}}, "then": {"required": ["number"]}, "else": {"properties": {"number": false}}},
+  {"if": {"properties": {"kind": {"const": "result"}}}, "then": {"required": ["status"]}, "else": {"properties": {"status": false}}}
+ ],
+ "$defs": {
+  "text": {"type": "string", "minLength": 1},
+  "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"},
+  "revision": {"type": "integer", "minimum": 1},
+  "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+ }
+}
