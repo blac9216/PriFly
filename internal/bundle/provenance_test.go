@@ -41,7 +41,7 @@ func TestProvenanceTrustsOnlyAProfilePair(t *testing.T) {
 // twice does not admit it, names differing only in case are not the same
 // identity, and a trust list inside the evaluation grants nothing.
 func TestProvenanceRefusesSelfReview(t *testing.T) {
-	const results = `, "results": [{"criterion": "c", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, ` +
+	const results = `, "profile": "p", "phase": "INTAKE", "method": "m", "limitations": [], "results": [{"criterion": "c", "result": "PASS", "reason": "r", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, ` +
 		`"sha256": "70e2a30e1b5a5d53b311faf4e2eb50acaed9c4be464fdca8f8eb72c6416efe34"}}]}`
 	for _, c := range []struct {
 		name, content string
@@ -57,7 +57,8 @@ func TestProvenanceRefusesSelfReview(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var ch checker
-			ch.evaluation("$", ch.content("$", []byte(c.content)), c.profile)
+			w := workItems{digest: map[string]int{}, trusted: c.profile}
+			w.read(&ch, "$", "QualityEvaluation/v1", "", []byte(c.content))
 			want := append(c.want, Diagnostic{"$.content.subject", "missing-field", "required field is absent"})
 			if slices.SortFunc(want, order); !slices.Equal(ch.done(true), want) {
 				t.Errorf("got %v, want %v", ch.done(true), want)

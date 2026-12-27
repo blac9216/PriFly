@@ -42,6 +42,8 @@ var shapes = map[string][]field{
 	"Baseline/v1": baseline,
 
 	// shape_checks.go
+	"ExecutionEnvelope/v1": executionEnvelope,
+	"QualityEvaluation/v1": qualityEvaluation,
 
 	// shape_plan.go
 	"Estimate/v1": estimate,

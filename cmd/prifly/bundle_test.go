@@ -212,14 +212,14 @@ var hostile = map[string]func(dir string) error{
 	// Every rule of an evaluation's provenance; qev0's identity carries the printable non-ASCII that reaches its details.
 	"provenance": func(dir string) error {
 		ev := func(producer, reviewer, rest string) string {
-			return `{"subject": {"id": "` + wiN(-1) + `", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": ` + producer + `, "reviewer": ` + reviewer + rest + `, "results": [{` + cited + `, "result": "PASS"}]}`
+			return `{"subject": {"id": "` + wiN(-1) + `", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": ` + producer + `, "reviewer": ` + reviewer + rest + `, ` + assessed + `, "results": [{` + cited + `, "result": "PASS"}]}`
 		}
 		return addArtifacts(dir, "qev", "QualityEvaluation/v1", ev(`"s\u00e9"`, `"s\u00e9"`, ""),
 			ev(`"att_`+fmt.Sprintf("%032x", 1)+`"`, `"b"`, ""), ev(`""`, `7`, `, "factory_attempt": "att_1", "approved_by": "https://github.com/o/r/pull/1#issuecomment-1"`),
-			`{"subject": {"id": "`+wiN(-1)+`", "revision": 2, "sha256": "`+bslSHA+`"}, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{"result": "PASS", "criterion": "", "attempt": 1, "evidence": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}}, {"result": "PASS", "criterion": 7, "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "`+wiSHA+`"}}, {"result": "PASS"}]}`,
+			`{"subject": {"id": "`+wiN(-1)+`", "revision": 2, "sha256": "`+bslSHA+`"}, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{"result": "PASS", "reason": "r", "criterion": "", "attempt": 1, "evidence": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}}, {"result": "PASS", "reason": "r", "criterion": 7, "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "`+wiSHA+`"}}, {"result": "PASS", "reason": "r"}]}`,
 			`{"subject": 7, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{`+cited+`, "result": "PASS"}]}`, ev(`"a"`, `"wi_`+fmt.Sprintf("%032x", 2)+`"`, ""),
 			`{"subject": {"id": "`+wiN(99)+`", "revision": 1, "sha256": "`+wiSHA+`", "note": 1}, `+attested[strings.Index(attested, `"producer"`):]+
-				`, "results": [{}, {"criterion": "c", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+bslSHA+`", "note": 1}}]}`)
+				`, "results": [{"reason": "r"}, {"criterion": "c", "reason": "r", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+bslSHA+`", "note": 1}}]}`)
 	},
 	"covered-bounded-passing": func(dir string) error {
 		bsl := `{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": `
@@ -283,10 +283,12 @@ var hostile = map[string]func(dir string) error{
 
 // attested is QualityEvaluation/v1 provenance whose subject is the valid Work
 // Item, by a producer and reviewer the CLI, holding no trust profile, cannot
-// trust; cited is a result's criterion and evidence, the valid Baseline.
+// trust; assessed is its other fields but results, and cited is a result's
+// criterion, reason and evidence, the valid Baseline.
 const (
-	attested = `"subject": {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": "session-a", "reviewer": "session-b"`
-	cited    = `"criterion": "c", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
+	assessed = `"profile": "implementation-quality/v1", "phase": "DELIVERY_PLANNING", "method": "m", "limitations": []`
+	attested = `"subject": {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": "session-a", "reviewer": "session-b", ` + assessed
+	cited    = `"criterion": "c", "reason": "r", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
 )
 
 // The valid manifest's bundle-level declarations, for cases that edit them.
