@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -117,12 +119,154 @@ func TestContentsAgreeWithManifest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var stdout, stderr bytes.Buffer
-			code := run([]string{"bundle", "inspect", dir}, &stdout, &stderr)
-			want := strings.Join(c.want, "\n") + fmt.Sprintf("\nresult: invalid diagnostics=%d (nothing staged or started)\n", len(c.want))
-			if code != 1 || stdout.String() != want || stderr.Len() > 0 {
-				t.Errorf("exit=%d stdout:\n%s\nstderr: %q; want exit 1:\n%s", code, stdout.String(), stderr.String(), want)
+			inspectExactly(t, dir, c.want...)
+		})
+	}
+}
+
+// inspectExactly asserts that inspecting dir prints exactly the diagnostics want.
+func inspectExactly(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"bundle", "inspect", dir}, &stdout, &stderr)
+	expected := strings.Join(want, "\n") + fmt.Sprintf("\nresult: invalid diagnostics=%d (nothing staged or started)\n", len(want))
+	if code != 1 || stdout.String() != expected || stderr.Len() > 0 {
+		t.Errorf("exit=%d stdout:\n%s\nstderr: %q; want exit 1:\n%s", code, stdout.String(), stderr.String(), expected)
+	}
+}
+
+// fileSHA is the SHA-256 of dir's artifact file name, as a manifest declares it.
+func fileSHA(t *testing.T, dir, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(dir + "/artifacts/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+// TestEstimateNamesWorkItem pins the lines printed for Work Items whose Estimate
+// or validation target is not in the bundle, or whose Estimate does not name
+// them, and that an Estimate whose Work Items are not known reports nothing more.
+func TestEstimateNamesWorkItem(t *testing.T) {
+	est := func(n int) string { return fmt.Sprintf("est_%032x", n) }
+	vt := func(n int) string { return fmt.Sprintf("vt_%032x", n) }
+	item := func(estimate, targets string) string {
+		s := strings.Replace(slice(), `"est_66666666666666666666666666666666"`, `"`+estimate+`"`, 1)
+		return strings.Replace(s, `"validation_targets": []`, `"validation_targets": [`+targets+`]`, 1)
+	}
+	dir := bundleCopy(t, "valid")
+	err := addItems(dir,
+		item(est(99), `"`+vt(0)+`", "`+vt(99)+`", "caf\u00e9", "`+vt(98)+`"`), // wi0: neither is in the bundle
+		item(est(0), ""),            // wi1: named
+		item(est(0), `"`+vt(0)+`"`), // wi2: not named
+		item(est(1), ""),            // wi3: unknown, no list
+		item(est(2), ""),            // wi4: unknown, a list of another type
+		item(est(3), ""),            // wi5: unknown, an entry with an invalid ID
+		item(est(4), ""),            // wi6: unknown, not an object
+		item(est(5), ""),            // wi7: unknown, the first entry of the ID is an unreadable file
+		item(est(6), ""),            // wi8: named only by the entry repeating the ID
+		item(est(7), ""),            // wi9: an empty list
+		item(`caf\u00e9`, ""),       // wi10: an invalid ID, as est10 has
+		item(est(0), ""),            // wi11: wi1's bytes, and not named
+		item(est(0), ""+` `),        // wi12: not named, and its own ID is invalid
+		item(est(0), ""+`  `))       // wi13: not named, and an unreadable file
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := os.ReadFile(dir + "/artifacts/estimate.json")
+	_, rest, found := strings.Cut(string(valid), `], "footprint"`)
+	if err != nil || !found {
+		t.Fatal("the valid Estimate has no work_items to replace", err)
+	}
+	naming := func(refs ...string) string {
+		return `{"work_items": [` + strings.Join(refs, ", ") + `], "footprint"` + rest
+	}
+	ref := func(n int) string {
+		return `{"id": "` + wiN(n) + `", "revision": 1, "sha256": "` + fileSHA(t, dir, fmt.Sprintf("wi%d.json", n)) + `"}`
+	}
+	target, err := os.ReadFile("../../tests/fixtures/bundles/all-schemas/artifacts/vt.json")
+	const invalidRef = `{"id": "caf\u00e9", "revision": 1, "sha256": "` + wiSHA + `"}`
+	err = errors.Join(err, addArtifacts(dir, "est", "Estimate/v1", naming(ref(0), ref(1)), `{"footprint"`+rest, strings.Replace(naming(), "[]", "{}", 1),
+		naming(ref(0), invalidRef), `[]`, naming(ref(0)), naming(ref(0)), naming(), naming(ref(7)), naming(ref(8)), naming(ref(0))),
+		addArtifacts(dir, "vt", "ValidationTarget/v1", string(target)))
+	err = errors.Join(err, os.Remove(dir+"/artifacts/est5.json"), os.Remove(dir+"/artifacts/wi13.json"),
+		replaceIn(dir, `"`+est(8)+`"`, `"`+est(5)+`"`), replaceIn(dir, `"`+est(9)+`"`, `"`+est(6)+`"`), replaceIn(dir, `"`+est(10)+`"`, `"caf\u00e9"`), replaceIn(dir, `"`+wiN(12)+`"`, `"caf\u00e9"`), estimated(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(n int, rest string) string { return fmt.Sprintf("$.artifacts[%d]%s", n+5, rest) } // wi0 is $.artifacts[5], est0 is [19]
+	absent := func(code, field, schema, id string) string {
+		return code + " " + at(0, ".content."+field) + ": no " + schema + ` artifact in this bundle has ID "` + id + `"`
+	}
+	unnamed := func(item, estimate int) string {
+		return "unestimated-work-item " + at(item, `.content.estimate: Estimate/v1 artifact "`+est(estimate)+`" does not name Work Item "`+wiN(item)+`"`)
+	}
+	shared := func(n int) string {
+		return "shared-envelope " + at(n, `.content.execution_envelope: ExecutionEnvelope/v1 artifact "`+ownXen(item(est(0), ""))+`" is named by 2 Work Items`)
+	}
+	inspectExactly(t, dir, unnamed(8, 6), unnamed(9, 7), "invalid-id "+at(10, `.content.estimate: want est_<32 lowercase hex>, got "caf\u00e9"`),
+		unnamed(11, 0), shared(11), "invalid-id "+at(12, `.id: want wi_<32 lowercase hex>, got "caf\u00e9"`),
+		"unreadable-artifact "+at(13, `.path: "artifacts/wi13.json" does not resolve to a file inside the bundle directory`),
+		"missing-field "+at(15, ".content.work_items: required field is absent"), "invalid-type "+at(16, ".content.work_items: want array"),
+		"invalid-id "+at(17, `.content.work_items[1].id: want wi_<32 lowercase hex>, got "caf\u00e9"`),
+		"invalid-content "+at(18, ".content: want one JSON object with unique keys and exact strings"),
+		"unreadable-artifact "+at(19, `.path: "artifacts/est5.json" does not resolve to a file inside the bundle directory`),
+		"empty-list "+at(21, ".content.work_items: want 1 or more items"),
+		"duplicate-id "+at(22, `.id: artifact ID "`+est(5)+`" is already declared at $.artifacts[24].id`),
+		"duplicate-id "+at(23, `.id: artifact ID "`+est(6)+`" is already declared at $.artifacts[25].id`),
+		"invalid-id "+at(24, `.id: want est_<32 lowercase hex>, got "caf\u00e9"`),
+		absent("unresolved-estimate", "estimate", "Estimate/v1", est(99)), absent("unresolved-target", "validation_targets[1]", "ValidationTarget/v1", vt(99)),
+		"invalid-id "+at(0, `.content.validation_targets[2]: want vt_<32 lowercase hex>, got "caf\u00e9"`),
+		absent("unresolved-target", "validation_targets[3]", "ValidationTarget/v1", vt(98)), shared(1), unnamed(2, 0))
+}
+
+// TestParentBaselineKinds pins the lines printed for a parent Baseline of another
+// kind, and that a parent whose kind is not known reports nothing more.
+func TestParentBaselineKinds(t *testing.T) {
+	const product, design, delivery = "bsl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bsl_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bsl_6e73c229223db574a3c8fa28dd5a1a5a"
+	added := func(n int) string { return fmt.Sprintf("bsl_%032x", n) }
+	wrong := func(parent, want, id, kind string) string {
+		return "wrong-baseline-kind $.parents." + parent + `.id: want a ` + want + ` Baseline, "` + id + `" is a ` + kind + " Baseline"
+	}
+	for _, c := range []struct {
+		name            string
+		product, design string
+		want            []string
+	}{
+		{"swapped", design, product, []string{wrong("design", "DESIGN", product, "PRODUCT"), wrong("product", "PRODUCT", design, "DESIGN")}},
+		{"delivery", delivery, delivery, []string{wrong("design", "DESIGN", delivery, "DELIVERY"), wrong("product", "PRODUCT", delivery, "DELIVERY")}},
+		{"first entry of the ID", added(3), added(3), []string{wrong("design", "DESIGN", added(3), "PRODUCT")}},
+		{"unknown kinds", added(0), added(1), nil},
+		{"unreadable", added(2), added(2), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := bundleCopy(t, "valid")
+			raw, err := os.ReadFile(dir + "/artifacts/product.json")
+			if err != nil {
+				t.Fatal(err)
 			}
+			kind := func(field string) string {
+				return strings.Replace(string(raw), `"baseline_kind": "PRODUCT", `, field, 1)
+			}
+			err = addArtifacts(dir, "bsl", "Baseline/v1", kind(`"baseline_kind": "caf\u00e9", `), kind(""), kind(`"baseline_kind": "DELIVERY", `),
+				string(raw), kind(`"baseline_kind": "DESIGN", `))
+			sha := map[string]string{product: fileSHA(t, dir, "product.json"), design: fileSHA(t, dir, "design.json"), delivery: bslSHA}
+			for n := range 4 {
+				sha[added(n)] = fileSHA(t, dir, fmt.Sprintf("bsl%d.json", n))
+			}
+			parent := func(id string) string { return `{"id": "` + id + `", "revision": 1, "sha256": "` + sha[id] + `"}` }
+			err = errors.Join(err, os.Remove(dir+"/artifacts/bsl2.json"), replaceIn(dir, `"`+added(4)+`"`, `"`+added(3)+`"`),
+				replaceIn(dir, parentsField, `"parents": {"product": `+parent(c.product)+`, "design": `+parent(c.design)+`},`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inspectExactly(t, dir, append([]string{
+				`invalid-value $.artifacts[5].content.baseline_kind: want one of PRODUCT, DESIGN, DELIVERY, got "caf\u00e9"`,
+				"missing-field $.artifacts[6].content.baseline_kind: required field is absent",
+				`unreadable-artifact $.artifacts[7].path: "artifacts/bsl2.json" does not resolve to a file inside the bundle directory`,
+				`duplicate-id $.artifacts[9].id: artifact ID "` + added(3) + `" is already declared at $.artifacts[8].id`,
+			}, c.want...)...)
 		})
 	}
 }

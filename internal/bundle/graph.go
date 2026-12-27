@@ -13,12 +13,11 @@ import (
 	"strings"
 )
 
-// edge is a reference from a Work Item's content to a Work Item ID or, in
-// outcomes or execution_envelope, the ID of an artifact of the schema named in
-// resolves; list and k locate it, and its path is built only when it is
-// reported.
+// edge is a reference from a Work Item's content to a Work Item ID or, when
+// list is a key of resolves, to the ID of an artifact of that key's schema;
+// list and k locate it, and its path is built only when it is reported.
 type edge struct {
-	list string // "dependencies", "consumers", "outcomes" or "execution_envelope"
+	list string // "dependencies", "consumers" or a key of resolves
 	k    int
 	id   string // "" when absent or invalid
 }
@@ -29,8 +28,10 @@ func (e edge) path(p string) string {
 		return fmt.Sprintf("%s.content.consumers[%d]", p, e.k)
 	case "outcomes":
 		return fmt.Sprintf("%s.content.outcomes[%d].baseline", p, e.k)
-	case "execution_envelope":
-		return p + ".content.execution_envelope"
+	case "execution_envelope", "estimate":
+		return p + ".content." + e.list
+	case "validation_targets":
+		return fmt.Sprintf("%s.content.validation_targets[%d]", p, e.k)
 	}
 	return fmt.Sprintf("%s.content.dependencies[%d].work_item", p, e.k)
 }
@@ -38,14 +39,16 @@ func (e edge) path(p string) string {
 // resolves maps an edge list naming a non-Work-Item artifact to that artifact's
 // schema and the code reported when no entry of that schema has the ID.
 var resolves = map[string][2]string{"outcomes": {"Baseline/v1", "unresolved-baseline"},
-	"execution_envelope": {"ExecutionEnvelope/v1", "unresolved-envelope"}}
+	"execution_envelope": {"ExecutionEnvelope/v1", "unresolved-envelope"},
+	"estimate":           {"Estimate/v1", "unresolved-estimate"}, "validation_targets": {"ValidationTarget/v1", "unresolved-target"}}
 
 // body is the references read from one distinct content, reported at path, the
 // first Work Item entry naming those bytes; slice is whether its kind is SLICE;
-// envelope is the valid execution_envelope ID, and known is whether the content
-// is an object naming one.
+// envelope and estimate are the valid IDs of those names, and known is whether the
+// content is an object naming an envelope.
 type body struct {
-	path, envelope         string
+	path                   string
+	envelope, estimate     string
 	deps, users, artifacts []edge
 	slice, known           bool
 	claims                 []claim
@@ -60,7 +63,8 @@ type claim struct {
 
 // workItem is one WorkItem/v1 artifact entry at path with its ID ("" when
 // invalid) and the index of its bytes' body (-1 when they were not read), or
-// one Baseline/v1 entry with the index of its bytes' obligations instead.
+// one Baseline/v1 or Estimate/v1 entry with the index of its bytes' declaration
+// instead.
 type workItem struct {
 	path, id string
 	body     int
@@ -69,8 +73,8 @@ type workItem struct {
 // workItems holds the Work Item entries and the bodies they name, the schema
 // and ID of every artifact entry, the first ExecutionEnvelope/v1 entry of each
 // ID, and whether an entry of an unsupported WorkItem schema version, which may
-// be a Work Item, exists, the Baseline/v1 entries and the obligations each
-// distinct content declares, and the artifact bytes left to read (negative once
+// be a Work Item, exists, the Baseline/v1 and Estimate/v1 entries and what
+// each distinct content of either declares, and the artifact bytes left to read (negative once
 // MaxArtifactBytes is passed). Content is parsed once per schema and SHA-256 of exact bytes: entries
 // sharing bytes share their references and diagnostics, so memory is linear in
 // the bundle's bytes, not entries × bytes.
@@ -81,8 +85,9 @@ type workItems struct {
 	schemaIDs map[string]bool // schema + " " + ID
 	envelopes []identity
 	baselines []workItem
-	declared  []map[string]bool // see declaredKeys
-	top       header            // what the contents must agree with
+	estimated []workItem
+	declared  []declaration
+	top       header // what the contents must agree with
 	unknown   bool
 	left      int
 	values    int        // the JSON values counted so far, past MaxValues once a content is refused
@@ -92,7 +97,7 @@ type workItems struct {
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
 // only the first time that schema and those bytes are seen. It returns the
-// index of a Work Item's body or of a Baseline's obligations, else -1, as it does
+// index of a Work Item's body or of a Baseline's or an Estimate's declaration, else -1, as it does
 // for a content past MaxValues, which it does not decode. What it decodes is decoded once, here, for the
 // table in shapes and the checks below.
 func (w *workItems) read(c *checker, p, schema, digest string, content []byte) int {
@@ -117,8 +122,10 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 		b, w.bodies = len(w.bodies), append(w.bodies, c.body(p, m))
 		c.inScope(p, m, w.top)
 	case "Baseline/v1":
-		b, w.declared = len(w.declared), append(w.declared, declaredKeys(m))
+		kind, _ := m["baseline_kind"].(string)
+		b, w.declared = len(w.declared), append(w.declared, declaration{kind, declaredKeys(m)})
 	case "Estimate/v1":
+		b, w.declared = len(w.declared), append(w.declared, declaration{names: estimated(m)})
 		c.ranges(p, m)
 	case "PlanningGraph/v1":
 		c.planning(p, m)
@@ -190,6 +197,15 @@ func (c *checker) body(p string, m map[string]any) body {
 		b.envelope = c.idValue(m["execution_envelope"], cp+".execution_envelope", "xen")
 		b.artifacts, b.known = append(b.artifacts, edge{"execution_envelope", 0, b.envelope}), b.envelope != ""
 	}
+	if b.estimate = typed(m["estimate"], "est"); b.estimate != "" {
+		b.artifacts = append(b.artifacts, edge{"estimate", 0, b.estimate})
+	}
+	targets, _ := m["validation_targets"].([]any)
+	for k, v := range targets {
+		if id := typed(v, "vt"); id != "" {
+			b.artifacts = append(b.artifacts, edge{"validation_targets", k, id})
+		}
+	}
 	b.slice = m["kind"] == "SLICE"
 	users := c.list(m, cp, "consumers")
 	for k, u := range users {
@@ -213,8 +229,8 @@ func (c *checker) body(p string, m map[string]any) body {
 
 // graph rejects a dependency or consumer naming no Work Item in the bundle, a
 // consumer naming a Work Item whose content is read but is not a SLICE, and an
-// outcome or execution_envelope naming no entry of its schema, and an
-// ExecutionEnvelope/v1 artifact named by several Work Item entries or by none;
+// outcome, execution_envelope, estimate or validation target naming no entry of
+// its schema, and an ExecutionEnvelope/v1 artifact named by several Work Item entries or by none;
 // cycles then names one cycle in every cyclic component of the dependencies (C1
 // "acyclic dependencies"). A body is a node every entry naming it depends on,
 // so shared bytes' edges are held once. Time and memory are linear in the Work
@@ -243,6 +259,7 @@ func (c *checker) graph(w workItems) {
 		}
 	}
 	c.obligations(w)
+	c.estimates(w)
 	// One envelope binds one Work Item. An entry repeating an earlier Work Item ID
 	// is not counted. A binding that names no resolved envelope is unknown: it may
 	// have meant any envelope, so while one exists no envelope is reported unnamed.
@@ -279,18 +296,10 @@ func (c *checker) graph(w workItems) {
 // entry of the ID it names does not declare; graph reports an ID with no entry.
 // Time and memory are linear in the Baseline entries and the claims.
 func (c *checker) obligations(w workItems) {
-	declared := map[string]map[string]bool{} // nil for a Baseline whose obligations are not known
-	for _, it := range w.baselines {
-		if _, seen := declared[it.id]; !seen {
-			declared[it.id] = nil
-			if it.body >= 0 {
-				declared[it.id] = w.declared[it.body]
-			}
-		}
-	}
+	declared := w.firsts(w.baselines)
 	for _, body := range w.bodies {
 		for _, o := range body.claims {
-			if keys := declared[o.id]; keys != nil && !keys[o.obligation] {
+			if keys := declared[o.id].names; keys != nil && !keys[o.obligation] {
 				c.add(fmt.Sprintf("%s.content.outcomes[%d].obligation", body.path, o.k), "unresolved-obligation", "Baseline/v1 artifact %s declares no obligation %s", Quote(o.id), Quote(o.obligation))
 			}
 		}

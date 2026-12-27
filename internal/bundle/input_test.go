@@ -569,7 +569,7 @@ func TestGraphMemory(t *testing.T) {
 		}
 		var c checker
 		var before, after runtime.MemStats
-		w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{"Baseline/v1 bsl_6e73c229223db574a3c8fa28dd5a1a5a": true, "ExecutionEnvelope/v1 xen_dd00d1cf54fb4ef059011c2dc206e701": true}}
+		w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{"Baseline/v1 bsl_6e73c229223db574a3c8fa28dd5a1a5a": true, "ExecutionEnvelope/v1 xen_dd00d1cf54fb4ef059011c2dc206e701": true, "Estimate/v1 est_66666666666666666666666666666666": true}}
 		runtime.GC()
 		runtime.ReadMemStats(&before)
 		for i, content := range contents {

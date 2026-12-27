@@ -1,14 +1,15 @@
 // Contents that are each well formed and still contradict themselves or the
 // manifest: a Planning Graph's nodes, concerns and edges, an Estimate's ranges,
-// and the Project, Initiative, profiles and jobs a Work Item or an evaluation
-// names (schemas.md "cross-record consistency"). A value that is absent or
-// invalid is reported by its shape and not compared. Time and memory are linear
-// in the contents.
+// the Project, Initiative, profiles and jobs a Work Item or an evaluation names, a
+// Work Item its Estimate does not name, and a parent Baseline of another kind
+// (schemas.md "cross-record consistency"). A value that is absent or invalid is
+// reported by its shape and not compared. Time and memory are linear in the contents.
 
 package bundle
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -20,12 +21,39 @@ type header struct {
 	jobs, profiles      map[string]bool
 }
 
+// declaration is what one distinct Baseline/v1 or Estimate/v1 content declares:
+// a Baseline's kind and obligation keys, or the Work Item IDs an Estimate names.
+// kind is "" and names nil when they are not known.
+type declaration struct {
+	kind  string
+	names map[string]bool
+}
+
 // typed returns v when it is a valid ID of type prefix, else "".
 func typed(v any, prefix string) string {
 	if s, _ := v.(string); idRE.MatchString(s) && strings.HasPrefix(s, prefix+"_") {
 		return s
 	}
 	return ""
+}
+
+// estimated returns the Work Item IDs the Estimate/v1 content m names, or nil
+// when they are not known, as declaredKeys does.
+func estimated(m map[string]any) map[string]bool {
+	l, isList := m["work_items"].([]any)
+	if !isList {
+		return nil
+	}
+	ids := map[string]bool{}
+	for _, r := range l {
+		o, _ := r.(map[string]any)
+		id := typed(o["id"], "wi")
+		if id == "" {
+			return nil
+		}
+		ids[id] = true
+	}
+	return ids
 }
 
 // planning rejects, in the PlanningGraph/v1 content m at p, a node repeating an
@@ -109,5 +137,46 @@ func (c *checker) inScope(p string, m map[string]any, top header) {
 func (c *checker) undeclared(noun string, v any, path string, declared map[string]bool) {
 	if s, _ := v.(string); s != "" && declared != nil && !declared[s] {
 		c.add(path, "undeclared-"+noun, "the manifest declares no %s %s", noun, Quote(s))
+	}
+}
+
+// firsts maps each ID in entries to what the first entry of that ID declares:
+// nothing known when its bytes were not read.
+func (w workItems) firsts(entries []workItem) map[string]declaration {
+	declared := map[string]declaration{}
+	for _, it := range entries {
+		if _, seen := declared[it.id]; !seen {
+			declared[it.id] = declaration{}
+			if it.body >= 0 {
+				declared[it.id] = w.declared[it.body]
+			}
+		}
+	}
+	return declared
+}
+
+// estimates rejects a Work Item entry whose Estimate does not name it; graph
+// reports an Estimate that is not in the bundle.
+func (c *checker) estimates(w workItems) {
+	declared := w.firsts(w.estimated)
+	for _, it := range w.items {
+		if it.id == "" || it.body < 0 {
+			continue
+		}
+		id := w.bodies[it.body].estimate
+		if names := declared[id].names; names != nil && !names[it.id] {
+			c.add(it.path+".content.estimate", "unestimated-work-item", "Estimate/v1 artifact %s does not name Work Item %s", Quote(id), Quote(it.id))
+		}
+	}
+}
+
+// parents rejects a parent the manifest names whose Baseline is of another kind.
+func (c *checker) parents(parents []identity, w workItems) {
+	declared := w.firsts(w.baselines)
+	for _, r := range parents {
+		want := strings.ToUpper(strings.TrimPrefix(r.path, "$.parents."))
+		if kind := declared[r.id].kind; slices.Contains(baselineKinds, kind) && kind != want {
+			c.add(r.path+".id", "wrong-baseline-kind", "want a %s Baseline, %s is a %s Baseline", want, Quote(r.id), kind)
+		}
 	}
 }
