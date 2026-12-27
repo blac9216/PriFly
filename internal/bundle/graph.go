@@ -3,7 +3,7 @@
 // "acyclic dependencies"; "SLICE or justified ENABLER with named consumers";
 // "explicit dependency conditions"; "coverage of all outcomes"; "finite
 // envelopes"), and one Work Item per execution envelope. The table in
-// shape_work.go checks the other fields.
+// shape_work.go checks the other fields. Also the question a Review Package asks.
 
 package bundle
 
@@ -132,6 +132,7 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 		b, w.declared = len(w.declared), append(w.declared, declaration{names: estimated(m)})
 		c.ranges(p+".content.", m, "active_minutes", "review_minutes", "setup_minutes", "tokens")
 	case "ReviewPackage/v1":
+		c.asks(p, m)
 		if m["proposed_release"] == "EXECUTION" {
 			w.packages = append(w.packages, limited(p, m))
 		}
@@ -234,6 +235,38 @@ func (c *checker) body(p string, m map[string]any) body {
 		c.add(cp+".kind", "invalid-kind", `want "SLICE" or "ENABLER", got %s`, Quote(kind))
 	}
 	return b
+}
+
+// asks rejects a ReviewPackage/v1 content m at p that proposes a phase release and
+// carries no question, an option its question repeats, and a recommended or
+// confirming option that the question does not offer. While an option has no valid
+// name, any name may mean it, so none is reported as not offered.
+func (c *checker) asks(p string, m map[string]any) {
+	v, stated := m["question"]
+	if phase, _ := m["proposed_release"].(string); !stated && slices.Contains(phases.of, phase) {
+		c.add(p+".content.question", "missing-question", "a package that proposes a phase release carries no question to the owner")
+	}
+	o, _ := v.(map[string]any)
+	options, known := o["options"].([]any)
+	first := map[string]int{}
+	for i, v := range options {
+		option, _ := v.(map[string]any)
+		name, _ := option["option"].(string)
+		if j, seen := first[name]; name == "" {
+			known = false
+		} else if seen {
+			c.add(fmt.Sprintf("%s.content.question.options[%d].option", p, i), "duplicate-option", "option %s is already offered at options[%d]", Quote(name), j)
+		} else {
+			first[name] = i
+		}
+	}
+	recommendation, _ := o["recommendation"].(map[string]any)
+	for path, v := range map[string]any{"recommendation.option": recommendation["option"], "confirms": o["confirms"]} {
+		name, _ := v.(string)
+		if _, found := first[name]; known && name != "" && !found {
+			c.add(p+".content.question."+path, "unresolved-option", "the question offers no option %s", Quote(name))
+		}
+	}
 }
 
 // graph rejects a dependency or consumer naming no Work Item in the bundle, a

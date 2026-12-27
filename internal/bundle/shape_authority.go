@@ -17,6 +17,21 @@ var reviewPackage = []field{
 	req("unresolved_questions", list(0, text)),
 	req("proposed_release", phases),
 	opt("change_size_limit", object(req("net_lines", positive), req("files", positive))),
+	opt("question", object(question...)),
+}
+
+// question holds the parts of the question to the owner that the package's
+// author writes (PRD 8.7). What waits on the answer and the timing are Factory's,
+// so neither is a field. The recommendation names an option, and so does
+// confirms: the one option that confirming this package chooses.
+var question = []field{
+	req("needed", text),
+	req("background", text),
+	req("what_happened", object(req("facts", text), req("evidence", list(1, text)))),
+	req("why_it_matters", text),
+	req("options", list(1, object(req("option", text), req("consequence", text), req("cost", text), req("undo", text)))),
+	req("recommendation", object(req("option", text), req("reason", text))),
+	opt("confirms", text),
 }
 
 var phaseRelease = []field{
