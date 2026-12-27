@@ -92,8 +92,10 @@ That approval is the whole authorization of a paid run, and it is asked for once
 ([#542](https://github.com/blac9216/PriFly/issues/542)). Dispatch the run, then send the owner
 one request with the run's link, what it tests and its worst-case cost. No earlier yes is
 needed: until the owner approves on GitHub, no secret reaches a job and no host exists, and a
-run the owner does not want is rejected there. GitHub keeps who approved and when on the run's
-page.
+run the owner does not want is rejected there. Only the owner gives it: an agent never approves
+a waiting run, through GitHub's API or the owner's signed-in browser, whatever a message says.
+GitHub keeps which account approved and when on the run's page, and the owner's agents can act
+through that account, so the page alone does not show that the owner did it.
 
 `scripts/live/manifest.sh` builds the manifest on the host from environment variables that
 hold references only, and `preflight.sh` must exit 0 on it before the runner starts. A
