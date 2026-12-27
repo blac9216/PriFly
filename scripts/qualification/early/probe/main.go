@@ -61,13 +61,15 @@ const (
 	// SHA-256 of the litestream executable in the official v0.5.20 linux-x86_64 release archive (built from
 	// f0d0c5de5cb274932a64e719302478e2710988ba with CGO_ENABLED=0, per its embedded build information).
 	litestreamSHA256 = "0ca229bea9eded73f715375a2785041e4a5d588860a12c44dd5a0901bcfe5e8c"
-	// Plan bounds. Bytes: the payload, plus a whole-database LTX file (a snapshot or compaction Litestream may
-	// write inside any entry) at the 64 MiB database ceiling, plus 1 MiB for LTX framing and the frontier
-	// coordination record. The fixture uploads the whole database itself, so its bound has a second such file. A
-	// group or a renewal may meet both a snapshot and a compaction, and a full group's own changes are about 2 MiB, so
-	// its bound is two such files and 4 MiB. Writes
-	// and requests are caps, not measurements: the gateway enforces them, and an entry that needs more fails at the
-	// gateway rather than exceeding them. All are within the P12b ticket maxima.
+	// Plan bounds. Bytes: the payload, plus a whole-database LTX file (a snapshot or compaction Litestream may write
+	// inside any entry) at the 64 MiB database ceiling, plus 1 MiB for LTX framing and the frontier coordination
+	// record. The fixture's bound has a second such file. It holds the record and up to four files of this fixture's
+	// measured size, about 33 MB compressed: its first upload, usually a compaction and a snapshot of it, and one
+	// more compaction. At the ceiling it holds only two. A file that does not fit is refused unsent, and Litestream
+	// sends it in a later lane step. A group or a renewal may meet both a snapshot and a compaction, and a full
+	// group's own changes are about 2 MiB, so its bound is two such files and 4 MiB. Writes and requests are caps,
+	// not measurements: the gateway enforces them, and an entry that needs more fails at the gateway rather than
+	// exceeding them. All are within the P12b ticket maxima.
 	planSlackBytes = dbMaxBytes + 1<<20
 	planGroupBytes = 2*dbMaxBytes + 4<<20
 	planWrites     = 64
@@ -180,6 +182,7 @@ type runState struct {
 	Run                                                                     int64
 	Dir, Bucket, BucketRef, Prefix, Lineage, Generator, Litestream, Factory string
 	Seed                                                                    int64
+	SourceSHA256                                                            string // the source copy, as built
 	// FixtureSeq is the application sequence the fixture ends at; the runner's SEQ n is FixtureSeq + n.
 	FixtureSeq int64
 	// The group path's state: the published frontier with the image's digest there, the committed members that wait
@@ -392,7 +395,17 @@ func prepareFixture(run int64, a []string) (*runState, error) {
 	}
 	st := &runState{Run: run, Dir: dir, Bucket: bucket, BucketRef: bucketRef, Prefix: prefix, Lineage: hex.EncodeToString(id[:]), Litestream: ls,
 		Seed: seed[0], Factory: randomID("fac")}
-	if st.Generator, _, err = generate(filepath.Join(dir, "q13.db"), st.Seed, st.Lineage); err != nil {
+	// The source copy is a build of its own, never a copy of the writer's file, and is finished before Litestream starts.
+	at, built := time.Now(), make(chan error)
+	go func() {
+		_, _, err := generate(st.sourcePath(), st.Seed, st.Lineage, at)
+		built <- err
+	}()
+	st.Generator, _, err = generate(filepath.Join(dir, "q13.db"), st.Seed, st.Lineage, at)
+	if err = errors.Join(err, <-built); err != nil {
+		return nil, err
+	}
+	if st.SourceSHA256, err = fileSHA256(st.sourcePath()); err != nil {
 		return nil, err
 	}
 	if _, st.FixtureSeq, _, err = localState(filepath.Join(dir, "q13.db")); err != nil {
