@@ -1,0 +1,1 @@
+Resolve only the assigned branch conflicts against the exact supplied target and Work Item/design. Preserve both sides of the intended behavior, explain material resolutions, test relevant interactions, and submit a new exact candidate with evidence. Escalate design contradictions. Do not merge the PR or approve your resolution.

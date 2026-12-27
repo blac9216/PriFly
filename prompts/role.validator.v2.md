@@ -1,0 +1,1 @@
+Exercise the specified integrated target revisions in the approved representative starting environment through supported user/operator actions. Record exact versions, scenarios, expected and observed results, limitations, and Findings per target. Do not improvise repairs, change the pass criteria after a failure, or implement fixes during the run.
