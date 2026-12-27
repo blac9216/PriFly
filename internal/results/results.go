@@ -1,6 +1,7 @@
-// Package results reads the body of a Worker's result message and refuses one that is
-// malformed, claims authority, or is not from the job that was promised. An accepted body
-// is well formed and from the right job. It is never evidence that the work is right.
+// Package results reads the bodies of a Worker's messages: its result, and the three
+// reports of a Worker that can't go on. It refuses a body that is malformed or claims
+// authority, and a result that is not from the job that was promised. An accepted result is
+// well formed and from the right job. It is never evidence that the work is right.
 package results
 
 import (
@@ -16,14 +17,15 @@ import (
 	"github.com/blac9216/PriFly/schemas/worker"
 )
 
-// Refusal says why a result was refused. It gives no detail, because a detail could quote
-// the result.
+// Refusal says why a body was refused. It gives no detail, because a detail could quote
+// the body.
 type Refusal string
 
-func (r Refusal) Error() string { return "worker result refused: " + string(r) }
+func (r Refusal) Error() string { return "worker message refused: " + string(r) }
 
 const (
 	NotResult     Refusal = "not_a_result"
+	NotReport     Refusal = "not_a_report"
 	WrongJob      Refusal = "wrong_job"
 	WrongSubject  Refusal = "wrong_subject"
 	WrongOutput   Refusal = "wrong_output"
@@ -192,7 +194,7 @@ func (r *Registry) Parse(p Promise, m attempts.Message) (Result, error) {
 	case m.Manifests.Output != p.Output:
 		return Result{}, WrongOutput
 	}
-	b, err := read(m.Body)
+	b, err := read[Body](m.Body, bodySchema)
 	if err != nil {
 		return Result{}, err
 	}
@@ -208,16 +210,16 @@ func (r *Registry) Parse(p Promise, m attempts.Message) (Result, error) {
 	return Result{Body: b, Digest: sha256.Sum256(m.Body), Test: c.test}, nil
 }
 
-// read reads a result's body. Every error is a Refusal. The members of contents are not
-// checked here, except that none is repeated.
-func read(raw []byte) (Body, error) {
+// read reads a body that s describes. Every error is a Refusal. The members of a result's
+// contents are not checked here, except that none is repeated.
+func read[T any](raw []byte, s *jsonschema.Schema) (T, error) {
 	// plain comes before the schema check, because the schema library would expand a
 	// number like 1e999999999.
-	var b Body
+	var b, none T
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
-	if json.Unmarshal(raw, &b) != nil || !plain(d) || !valid(bodySchema, raw) {
-		return Body{}, Malformed
+	if json.Unmarshal(raw, &b) != nil || !plain(d) || !valid(s, raw) {
+		return none, Malformed
 	}
 	return b, nil
 }
@@ -298,4 +300,10 @@ func must[T any](v T, err error) T {
 	return v
 }
 
-var bodySchema = must(compile(must(jsonschema.UnmarshalJSON(bytes.NewReader(must(worker.Files.ReadFile("result_body.1.json")))))))
+// load compiles a schema of this repository. It runs at package start, so a broken schema
+// stops the program there.
+func load(name string) *jsonschema.Schema {
+	return must(compile(must(jsonschema.UnmarshalJSON(bytes.NewReader(must(worker.Files.ReadFile(name)))))))
+}
+
+var bodySchema = load("result_body.1.json")

@@ -132,6 +132,18 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 - **Numbers.** Every number is a whole one of at most 64 bits, and none is written `-0`, in `contents` too.
 - **Contents.** `contents` is checked against the schema registered for the job, and a job with none is refused. Such a schema must be closed: it names every member it admits, so it also decides which names are refused there. It is written in JSON Schema draft 2020-12 and refers to no other file. Each value has one type, which can't be `number`, or fixed values, or a `$ref` to `#/$defs/<name>`, where the name has no `/` or `%`. Every object has `additionalProperties: false`, every array has `items`, and `patternProperties` and `prefixItems` are not used. The reader reports when it is only a test schema.
 
+### A Worker that can't go on
+
+Each of the three reports has its own body, and `internal/results` reads each only as its own kind. A report is the Worker's own words. It ends nothing, dispatches nothing, and has no member that could say that a job succeeded. The rules on repeated members and numbers are those of a result.
+
+| Report | What the body says |
+|---|---|
+| [`context_request`](../../schemas/worker/context_request.1.json) | The question, the sources already inspected, exactly what the answer must be about, and the deliverable that waits for it. |
+| [`blocker`](../../schemas/worker/blocker.1.json) | What is blocked, the inputs or authority that are missing or conflict, what was tried, and what work stays valid. |
+| [`contract_error`](../../schemas/worker/contract_error.1.json) | The part of the job context that is missing or invalid and, if it is invalid, what was found. It needs nothing else from that context. |
+
+A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker was given none. [Examples](../../schemas/worker/examples/) show each.
+
 ## Initial execution profile bindings
 
 Bundle inspection/import stages an immutable proposal, checks complete references/evaluations/authority and never directly launches work. The owner transport authenticates local peer identity and binds confirmation to exact package/source/rendered digest, permitted phase, scope and envelope. Pilot/Worker transports cannot confirm those operations. Attempt results bind current generation, run, role/job, subject/revisions, prompt/tool/schema manifests and immutable evidence; replay, wrong head and late results fail.

@@ -1,0 +1,7 @@
+{
+ "schema_version": 1,
+ "question": "Example with made-up identities: may a project's name be empty?",
+ "inspected": [{"name": "req_00000000000000000000000000000001", "revision": "2"}, {"name": "example/name.go", "revision": "0123456789abcdef0123456789abcdef01234567"}],
+ "needed": {"name": "inputs.common.vocabulary", "revision": "UNKNOWN"},
+ "affected": "Example: the check of a project's name."
+}

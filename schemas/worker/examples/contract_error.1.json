@@ -1,0 +1,6 @@
+{
+ "schema_version": 1,
+ "part": "io.result",
+ "problem": "INVALID",
+ "found": "Example with made-up content: the text \"see the wiki\" instead of a schema."
+}
