@@ -12,7 +12,8 @@
 # (bound past the ticket maxima), badplan (a bound that is not a count), greedy (use past the declared), plan-write.
 # Any of N at group, pN at command N's upload and these plan keys take slow (FAKE_SLOW s of real time, 0.6 unless set),
 # jump (0.3 s, then moves the virtual clock FAKE_JUMP ms, 700 s unless set) and die (0.3 s, then is killed). Such an
-# upload uses 1 request, not 2. put-over@RUN:pN uses a byte past the reservation of N's upload.
+# upload uses 1 request, not 2. put-over, put-twice and put-thrice@RUN:pN use a byte, a write
+# or a request past the reservation of N's upload.
 # plan-writes@0:declare and bigplan@0:declare declare a plan write, or 200 MiB of plan use; heavy@RUN:K declares
 # 110 MiB of plan use and spends it on that run's first K plans; bulk@RUN:K gives its first K groups FAKE_BULK bytes, 200 MiB
 # unless set, and until then plans a renewal as large.
@@ -44,7 +45,7 @@ case "$verb" in
       "$5" "$(sum "$4")" "$(alt no-lineage 0 "" "$lineage")"
     use "$(alt fixture-over 0 52494337 52494336)" 2 9 ;;
   artifact) timing "p$3"; sum "$run-$3" >"$st/payload-$run-$3"
-    printf '{"payloadSha256":"%s","payloadBytes":%d,' "$(sum "$run-$3")" "$5"; use "$(alt put-over "p$3" $(($5 + 1)) "$5")" 1 "$gets" ;;
+    printf '{"payloadSha256":"%s","payloadBytes":%d,' "$(sum "$run-$3")" "$5"; use "$(alt put-over "p$3" $(($5 + 1)) "$5")" "$(alt put-twice "p$3" 2 1)" "$(alt put-thrice "p$3" 3 "$gets")" ;;
   group) seq=$3 n1="${4%%,*}" list=""
     ! hit ledger "$n1" || mkdir "$st/../ledger.json.new"
     ! hit ledger-dir "$n1" || { rm "$st/../ledger.json" && mkdir "$st/../ledger.json"; }

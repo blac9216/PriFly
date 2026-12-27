@@ -24,8 +24,9 @@ printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; c=$((c + ${VSTEP:-7}))
 printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; s="${1/./}"; echo $((c + 10#$s)) >"$VCLOCK"' >"$work/vclock/sleep"
 printf '#!/bin/sh\necho 1789634570348164755\n' >"$work/badclock/date"  # date +%%s%%3N on uutils coreutils 0.8.0
 printf '#!/usr/bin/env bash\n%s\n' ': >"${0%/*}/called"; command -p timeout "$@"; rc=$?; sleep 0.105; exit $rc' >"$work/polled/timeout"
-# mv writes each charge to the ledger file: KILL_AT "K before" or "K after" kills the runner there, at its K-th write.
-printf '#!/usr/bin/env bash\n%s\n' 'n=$(($(cat "$FAKE_STATE/mv" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_STATE/mv"; [[ "$KILL_AT" != "$n before" ]] || { kill -KILL "$PPID"; exit; }
+# mv writes each charge to the ledger file: KILL_AT "K before" or "K after" kills the runner there, at its K-th write;
+# SLOW_AT "K" holds that write up for 1 s.
+printf '#!/usr/bin/env bash\n%s\n' 'n=$(($(cat "$FAKE_STATE/mv" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_STATE/mv"; [[ "$SLOW_AT" != "$n" ]] || command -p sleep 1; [[ "$KILL_AT" != "$n before" ]] || { kill -KILL "$PPID"; exit; }
 command -p mv "$@"; [[ "$KILL_AT" != "$n after" ]] || kill -KILL "$PPID"' >"$work/killer/mv"
 chmod +x "$work"/vclock/* "$work/badclock/date" "$work/polled/timeout" "$work/killer/mv"
 EB=8589934592 fails=0
@@ -76,7 +77,7 @@ whole() {  # name: what holds in every trace, one run at a time
     | all($e[]; . as $at | [$e[] | select(.grant == $at.grant and .from <= $at.from) | if .to <= $at.from then .use else .held end] | total | .[0] <= $p[0].control.bytes and .[1] <= $p[0].control.writes and .[2] <= $p[0].control.requests))' \
     --slurpfile p "$([[ -d "$work/$1.tree" ]] && echo "$work/$1.tree/scripts/qualification/early" || echo "$EARLY")/publication.json"
   cond "$1: each upload, plan call and ticket was settled into the grant it was charged to" diff <(grep '^GRANT ' "$work/$1/out") \
-    <(jq -rs "$defs"' group_by(.run)[] | select(.[0].run) | .[0].run as $r | charged as $e | range($e | map(.grant) | max + 1) as $k | [$e[] | select(.grant == $k).use] | total | "GRANT run \($r) grant \($k) bytes \(.[0]) writes \(.[1]) requests \(.[2])"' "$work/$1/work/trace.jsonl")
+    <(jq -rs "$defs"' group_by(.run)[] | select(.[0].run) | .[0].run as $r | charged as $e | range(map(select(.ev == "grant" and .t > 0)) | length) as $k | [$e[] | select(.grant == $k).use] | total | "GRANT run \($r) grant \($k) bytes \(.[0]) writes \(.[1]) requests \(.[2])"' "$work/$1/work/trace.jsonl")
   holds "$1: the ledger file is the prior use plus every charge" "$1" '.[0] as $h | $l[0] == {bytes: ($h.priorBytes + (map(.bytes // 0) | add)), requests: ($h.priorRequests + (map(.requests // 0) | add))}'
 }
 if group refusals; then
@@ -171,6 +172,24 @@ if group overlap; then
   holds "a lane step killed beside an upload keeps its whole reservation, and the upload settles its own use" dead-lane "$defs"' cmds as $c | lane[0] as $g | $c[1].uploadEnd > ($g | .commitStart)
     and ($g | .outcome == "failed" and .reason == "group-exit137" and .last == .first - 1 and [.bytes, .writes, .requests] == [.reservedBytes, .reservedWrites, .reservedRequests])
     and ($c[1] | .upload == "verified" and .requests == 1 and .reservedRequests == 2 and .reason == "lane-blocked") and $c[0].reason == "group-exit137" and $c[0].seq == 0'
+  short blocked '.grant.ms = 40000 | .burst.count = 3' "slow@1:p2 slow@1:p3 slow@1:1 jump@1:1 slow@1:p4 die@1:p4 slow@1:renewal" FAKE_JUMP=12000 FAKE_SLOW=1.5
+  holds "an upload that fails beside a renewal: the renewal finishes, and no group forms after it" blocked "$defs"' cmds as $c | lane | map(.ev) == ["group", "grant"] and .[1].outcome == "published"
+    and $c[3].reason == "artifact-exit137" and $c[3].uploadEnd > .[0].ack and $c[3].uploadEnd < .[1].ack and ($c[1:3] | all(.upload == "verified" and .reason == "lane-blocked"))'
+  short planned '.durationMs = 15000 | .burst.count = 1' "slow@1:group1 die@1:p2"
+  holds "an upload that fails during a group's plan call: that group still publishes" planned "$defs"' (lane | length == 1 and .[0].members == [1] and .[0].outcome == "published" and .[0].ticket > 0) and cmds[1].reason == "artifact-exit137"'
+  short waiting '.durationMs = 15000 | .burst.count = 3' "die@1:p2 slow@1:p3"
+  holds "after a failed upload, a command that had arrived starts none" waiting "$defs"' cmds | .[1].reason == "artifact-exit137" and .[3].upload == "none" and .[3].reason == "lane-blocked"'
+  short slots '.durationMs = 15000 | .burst.count = 5' "slow@1:p2 slow@1:p3 slow@1:p4 slow@1:p5"  # a coordination update has to wait for a slot
+  SLOW_AT=11 SHIM="$work/killer" short reported '.durationMs = 15000 | .burst.count = 2' "slow@1:p2"  # held up between the plan call and the ticket
+  holds "an upload that ended before the ticket's clock is in the group, though its end was not yet read" reported "$defs"' lane[0].members == [1, 2, 3]'
+  short requests '.ticket.requests = 40 | .control.requests = 100' ""
+  holds "a grant short of requests alone is renewed" requests "$defs"' lane | map(.ev) == ["group", "grant", "group"] and all(.outcome == "published")'
+  short writes '.ticket.writes = 8 | .control.writes = 20' ""
+  holds "a grant short of writes alone is renewed" writes "$defs"' lane | map(.ev) == ["group", "grant", "group"] and all(.outcome == "published")'
+  for f in put-twice put-thrice; do
+    short "$f" . "$f@1:p1"
+    holds "$f: an upload past its write or request keeps its reservation and fails" "$f" "$defs"' cmds[0] | .reason == "artifact-over-ticket" and .upload == "failed" and [.writes, .requests] == [1, 2]'
+  done
   short late '.grant.ms = 40000 | .durationMs = 15000 | .burst.count = 1' "slow@1:p1 jump@1:p2" FAKE_SLOW=4 FAKE_JUMP=15000
   holds "an upload that outlives its grant's renewal" late "$defs"' map(select(.ev == "grant"))[1].t as $t | cmds[0] | .uploadStart < $t and .uploadEnd > $t and .requests == 1 and .outcome == "published"'
 fi

@@ -11,7 +11,8 @@
 # reservation BYTES WRITES REQUESTS, which its use must stay within; its last stdout line is one JSON object
 # with the fields below and the bytes, writes and requests it used:
 #   declare                                     → (no remote use) the most one plan call may use; no writes
-#   plan RUN fixture|renewal|KIND PAYLOAD_BYTES → the entry's finite bound: planBytes planWrites planRequests
+#   plan RUN fixture|renewal|group 0            → the entry's finite bound: planBytes planWrites planRequests; a
+#                                                 group's covers 16 members, whose uploads it leaves out
 #   fixture RUN BUCKET_REF PREFIX SEED DIR      → generator seed litestream dbBytes lineage txid verification image
 #   artifact RUN N KIND PAYLOAD_BYTES           → payloadSha256 payloadBytes (upload and read-verify)
 #   group RUN FIRST N[,N...] (N 0: renewal)     → commands: for each N its n, and seq before after dbBytes, or error
@@ -239,7 +240,7 @@ save() {  # every ready command as one group; 1 when the lane must block
   REASON=""; now
   if ! room 2 0 0 0 || ((NOW + MAXMS > DEADLINE)); then
     [[ $REASON != envelope ]] || { block envelope; return 1; }
-    renew || return 1
+    renew && [[ -z $BLOCKED ]] || return 1  # an upload may have failed, or met P12a, beside the renewal
     room 2 0 0 0 || { block "$REASON"; return 1; }
   fi
   PLANNING=1
