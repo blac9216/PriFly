@@ -43,6 +43,10 @@ func TestRealStart(t *testing.T) {
 		if server, argv, _ := inspect(started.Server.PID); server != started.Server || !slices.Equal(argv[1:], []string{"server"}) {
 			t.Errorf("started by %+v, which is %q", started.Server, argv)
 		}
+		found, o, ok := real.Recognize(t.Context(), started)
+		for o.State == StateUnknown && t.Context().Err() == nil { // Linux may not show its argument list yet
+			found, o, ok = real.Recognize(t.Context(), started)
+		}
 		var process struct {
 			Info struct {
 				Root int                 `json:"shell_pid"`
@@ -51,6 +55,9 @@ func TestRealStart(t *testing.T) {
 		}
 		ask("pane.process_info", object{"pane_id": started.PaneID}, &process)
 		pid := process.Info.Root
+		if !ok || found.Process.PID != pid || found.TerminalID == "" || found.Server != started.Server {
+			t.Errorf("first reading: %+v, %+v", found, o)
+		}
 		cmdline := must(os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)))
 		if string(cmdline) != strings.Join(argv, "\x00")+"\x00" || len(process.Info.All) != 1 || process.Info.All[0].PID != pid {
 			t.Errorf("the pane runs %q, with %v", cmdline, process.Info.All)
@@ -74,6 +81,17 @@ func TestRealStart(t *testing.T) {
 	}
 	if len(focused) != 2 || focused[0] != focused[1] {
 		t.Errorf("focused after each start: %v", focused)
+	}
+	script := t.TempDir() + "/script"
+	must(0, os.WriteFile(script, []byte("#!/bin/sh\nread line\n"), 0o700))
+	for _, program := range []string{script, "/bin/true"} { // neither can be recorded: a script, and a program that ends
+		started := must(real.Start(t.Context(), Allowed{Path: program}, []string{program}, ""))
+		for state := StateUnknown; state != StateLost; {
+			_, o, ok := real.Recognize(t.Context(), started)
+			if state = o.State; ok {
+				t.Fatalf("%s was recorded", program)
+			}
+		}
 	}
 	_, err := real.Start(t.Context(), Allowed{Path: "/no/such/program"}, []string{"/no/such/program"}, "")
 	if e, _ := err.(*Error); e == nil || e.Outcome != Refused || !e.ShellMayRemain || e.WorkspaceID == "" {

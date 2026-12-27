@@ -71,7 +71,7 @@ func serve(at string, fault func(net.Conn), use func(*Client)) string {
 			if method := strings.Split(line+`""""`, `"`)[3]; fault != nil && method == at {
 				fault(conn)
 			} else {
-				io.WriteString(conn, good[method]+"\n")
+				io.WriteString(conn, good[method]+seen[method]+"\n")
 			}
 			conn.Close()
 		}
@@ -104,29 +104,36 @@ func TestPins(t *testing.T) {
 	}
 }
 
-func TestBadReplies(t *testing.T) {
-	say := func(s string) func(net.Conn) { return func(c net.Conn) { io.WriteString(c, s) } }
-	type fault struct {
-		at, name string
-		answer   func(net.Conn)
-		want     Outcome
+func say(s string) func(net.Conn) { return func(c net.Conn) { io.WriteString(c, s) } }
+
+type fault struct {
+	at, name string
+	answer   func(net.Conn)
+	want     Outcome
+}
+
+func badReplies(at, reply string, unusable Outcome) []fault {
+	return []fault{
+		{at, "dropped before the reply", say(""), Unknown},
+		{at, "dropped during the reply", say(reply[:40]), Unknown},
+		{at, "dropped before the newline", say(reply), Unknown},
+		{at, "late", func(c net.Conn) { time.Sleep(2500 * time.Millisecond); say(reply + "\n")(c) }, Unknown},
+		{at, "endless", func(c net.Conn) { io.Copy(c, must(os.Open("/dev/zero"))) }, Unknown},
+		{at, "too long", say(reply + strings.Repeat(" ", replyLimit) + "\n"), Unknown},
+		{at, "another call's error", say(`{"id":"x","error":{"code":"no"}}` + "\n"), unusable},
+		{at, "HerdR's own timeout", say(`{"id":"` + at + `","error":{"code":"timeout"}}` + "\n"), unusable},
+		{at, "error", say(`{"id":"` + at + `","error":{"code":"no"}}` + "\n"), Refused},
 	}
+}
+
+func TestBadReplies(t *testing.T) {
 	var faults []fault
 	for at, reply := range good {
 		unusable := Unknown
 		if at == "ping" {
 			unusable = Refused // it changes nothing, so only the server is refused
 		}
-		faults = append(faults,
-			fault{at, "dropped before the reply", say(""), Unknown},
-			fault{at, "dropped during the reply", say(reply[:40]), Unknown},
-			fault{at, "dropped before the newline", say(reply), Unknown},
-			fault{at, "late", func(c net.Conn) { time.Sleep(2500 * time.Millisecond); say(reply + "\n")(c) }, Unknown},
-			fault{at, "endless", func(c net.Conn) { io.Copy(c, must(os.Open("/dev/zero"))) }, Unknown},
-			fault{at, "too long", say(reply + strings.Repeat(" ", replyLimit) + "\n"), Unknown},
-			fault{at, "another call's error", say(`{"id":"x","error":{"code":"no"}}` + "\n"), unusable},
-			fault{at, "HerdR's own timeout", say(`{"id":"` + at + `","error":{"code":"timeout"}}` + "\n"), unusable},
-			fault{at, "error", say(`{"id":"` + at + `","error":{"code":"no"}}` + "\n"), Refused})
+		faults = append(faults, badReplies(at, reply, unusable)...)
 		for _, change := range [][2]string{{`{`, `[`}, {`"id":"`, `"id":"x`}, {"0.9.5", "0.9.6"}, {"22", "23"}, {"result", "other"},
 			{`"w2"`, `""`}, {"w2:t1", ""}, {"w2:p2", ""}, {`"w2",`, `"w3",`}, {"a <b>", "a"}} {
 			if changed := strings.Replace(reply, change[0], change[1], 1); changed != reply {
@@ -154,7 +161,8 @@ func TestBadReplies(t *testing.T) {
 }
 
 func TestRefusedBeforeAnyRequest(t *testing.T) {
-	defer debug.SetGCPercent(debug.SetGCPercent(-1)) // a collection would close, and so hide, a connection left open
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))    // a collection would close, and so hide, a connection left open
+	start("", nil, func(*Client) {}, "/bin/x", "a <b>") // Go opens files of its own at the first use of a network
 	open := len(must(os.ReadDir("/proc/self/fd")))
 	chmod := func(up string, mode os.FileMode) func(*Client) {
 		return func(c *Client) { must(0, os.Chmod(filepath.Join(c.socket, up), mode)) }
