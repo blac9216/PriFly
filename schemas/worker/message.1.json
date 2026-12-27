@@ -3,8 +3,9 @@
  "$id": "urn:prifly:schema:worker_message:1",
  "description": "The outer message a Worker sends. It repeats what the attempt's secret is bound to, and each repeated value must equal the bound one. What body holds is not checked here.",
  "type": "object", "additionalProperties": false,
- "required": ["kind", "command_id", "attempt", "run", "generation", "role", "job", "subject", "manifests", "body"],
+ "required": ["schema_version", "kind", "command_id", "attempt", "run", "generation", "role", "job", "subject", "manifests", "body"],
  "properties": {
+  "schema_version": {"const": 1},
   "kind": {"enum": ["progress", "result", "context_request", "blocker", "contract_error"]},
   "command_id": {"type": "string", "pattern": "^cmd_[0-9a-f]{32}$"},
   "attempt": {"type": "string", "pattern": "^att_[0-9a-f]{32}$"},
