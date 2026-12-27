@@ -18,7 +18,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EARLY="${EARLY:-$HERE/../../../scripts/qualification/early}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/prifly-early-publication.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
-mkdir "$work/vclock" "$work/badclock" "$work/polled" "$work/killer"
+mkdir "$work/vclock" "$work/badclock" "$work/polled" "$work/killer" "$work/slowjq"
 printf '#!/usr/bin/env bash\n%s\n' 'exec 9>>"$VCLOCK.lock"; flock 9; read -r c <"$VCLOCK"; c=$((c + ${VSTEP:-7})); echo "$c" >"$VCLOCK"; printf "%d.%03d000000\n" $((c / 1000)) $((c % 1000))' >"$work/vclock/date"
 printf '#!/usr/bin/env bash\n%s\n' 'exec 9>>"$VCLOCK.lock"; flock 9; read -r c <"$VCLOCK"; s="${1/./}"; echo $((c + 10#$s)) >"$VCLOCK"' >"$work/vclock/sleep"
 printf '#!/bin/sh\necho 1789634570348164755\n' >"$work/badclock/date"  # date +%%s%%3N on uutils coreutils 0.8.0
@@ -27,7 +27,9 @@ printf '#!/usr/bin/env bash\n%s\n' ': >"${0%/*}/called"; command -p timeout "$@"
 # SLOW_AT "K" holds that write up for 1 s.
 printf '#!/usr/bin/env bash\n%s\n' 'n=$(($(cat "$FAKE_STATE/mv" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_STATE/mv"; [[ "$SLOW_AT" != "$n" ]] || command -p sleep 1; [[ "$KILL_AT" != "$n before" ]] || { kill -KILL "$PPID"; exit; }
 command -p mv "$@"; [[ "$KILL_AT" != "$n after" ]] || kill -KILL "$PPID"' >"$work/killer/mv"
-chmod +x "$work"/vclock/* "$work/badclock/date" "$work/polled/timeout" "$work/killer/mv"
+# the check of a run's second verification takes 1.5 s
+printf '#!/usr/bin/env bash\n%s\n%s\n' 'if [[ "$*" == *".restoredSeq == "* ]]; then echo >>"$FAKE_STATE/checks"; [[ $(wc -l <"$FAKE_STATE/checks") != 2 ]] || command -p sleep 1.5; fi' "exec '$(command -v jq)' \"\$@\"" >"$work/slowjq/jq"
+chmod +x "$work/slowjq/jq" "$work"/vclock/* "$work/badclock/date" "$work/polled/timeout" "$work/killer/mv"
 EB=8589934592 fails=0
 PASS="VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS"
 MISS="VERDICT: trace v2: a run misses a fixed publication threshold; feasibility evidence only"
@@ -205,6 +207,7 @@ if group audits; then
   short after "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|calls|^publish 1 2 ;publish2|done|^a1$'
   short across "$beat | .durationMs = 7000 | .grant.ms = 5000" "" FAKE_GATE='a1|done|^renewed$'
   short renewing "$beat | .durationMs = 7000 | .grant.ms = 5000" "mismatch@1:a1" FAKE_GATE='a1|calls|^group 1 [0-9]+ 0 ;0|done|^a1$'
+  SHIM="$work/slowjq" short read-last "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|done|^verify2$'
   short ending "$beat | .durationMs = 1000 | .grant.ms = 6000 | .thresholds.maxMs = 4000" "slow@1:1" FAKE_SLOW=2.5
   small='.ticket.requests = 50 | .control.requests'  # a renewal takes 51 requests with its plan call, and so does a group
   short roomless "$beat | .durationMs = 1000 | $small = 2170" ""
@@ -217,6 +220,8 @@ if group audits; then
   line "a grant that could never hold an audit aborts" none 21 "ABORTED: an unused grant has no room for an audit; no verdict"
   holds "without room in P12a no audit and no renewal starts, and the overdue rule stops the groups" poor "$defs"' audits == [] and (lane | length >= 3 and all(.[]; .ev == "group" and .outcome == "published")) and any(cmds[]; .reason == "audit-overdue")'
   for f in plan-write over-use; do holds "an audit with $f fails and keeps its reservation" "audit-$f" "$defs"' audits | map([.reason, .writes, .requests]) == [["audit-over-ticket", 0, 2048]]'; done
+  short plan-late '.audit.overdueMs = 16000 | .burst.count = 0' "jump@1:group2" FAKE_JUMP=6000
+  holds "a group whose plan call was sent before the limit publishes, though its ticket is after it" plan-late "$defs"' lane as $l | ($l | map(.outcome) == ["published", "published"]) and $l[1].ticket > $l[0].casEnd + 16000'
   short passed-late '.audit.duePublications = 1 | .audit.overdueMs = 5000' "jump@1:a1" FAKE_JUMP=6000
   holds "an audit that passes after the limit does not lift the hold" passed-late "$defs"' audits[0].outcome == "passed" and (lane | length == 1) and cmds[1].reason == "audit-overdue"'
   for o in 12300 13800 15600 22650; do  # each clock read takes 300 ms, so the limit passes between two of the runner's checks
@@ -228,6 +233,8 @@ if group audits; then
   held='(audits | length == 1 and all(.[]; .outcome == "failed" and .reason == "audit-mismatch" and .requests == 2048)) and (cmds[2:] | length == 2 and all(.[]; .outcome == "failed" and .group == 0) and .[1].upload == "none") and (lane | length == 2)'
   holds "an audit that fails beside a group stops its update; the group keeps its whole reservation" before "$defs $held"' and (lane[1] | .outcome == "failed" and .reason == "audit-mismatch" and .syncEnd > 0 and .casStart == 0 and .requests == .reservedRequests)'
   cond "and no update is sent" test "$(grep -c '^publish ' "$work/before/state/calls")" = 1
+  holds "an audit that fails while a verification is checked is read before the update" read-last "$defs"' lane[1] | .outcome == "failed" and .reason == "audit-mismatch" and .restoreEnd > 0 and .casStart == 0'
+  cond "which is not sent" test "$(grep -c '^publish ' "$work/read-last/state/calls")" = 1
   holds "an audit that fails after the update was sent leaves the group published, and no later one forms" after "$defs $held"' and lane[1].outcome == "published" and audits[0].end < lane[1].casEnd'
   holds "an audit open across a renewal is settled into the grant that was charged" across "$defs"' audits[0] as $a | (map(select(.ev == "grant"))[1]) as $g | $a.t < $g.ticket and $a.end > $g.t and $a.requests == 12'
   holds "an audit that fails beside a renewal stops its update, and nothing follows" renewing "$defs"' lane[-1] as $g | $g.ev == "grant" and $g.outcome == "failed" and $g.reason == "audit-mismatch" and $g.casStart == 0 and any(cmds[]; .reason == "renewal-audit-mismatch")'
