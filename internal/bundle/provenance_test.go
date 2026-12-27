@@ -29,7 +29,7 @@ func TestProvenanceTrustsOnlyAProfilePair(t *testing.T) {
 		{"inexact name", Profile{{p + " ", r}}, untrusted},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got, _ := Inspect("../../tests/fixtures/bundles/all-schemas", c.profile); !slices.Equal(got, c.want) {
+			if got, _, _ := Inspect("../../tests/fixtures/bundles/all-schemas", c.profile); !slices.Equal(got, c.want) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})

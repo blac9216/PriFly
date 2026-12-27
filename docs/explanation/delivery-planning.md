@@ -48,7 +48,7 @@ Lanes group work for useful concurrency. Planned area/file overlap is a conserva
 
 ### Gate 2 — Delivery Readiness
 
-Factory performs structural checks for complete requirement/design coverage, no unexplained orphan work, valid dependencies, named enabler consumers, explicit verification, authorized scope, and selected quality profiles. A fresh Reviewer then evaluates plan quality, baseline fidelity, sequencing, scope size, evidence plans, estimates, negative paths, and early integrated value.
+Factory performs structural checks for complete requirement/design coverage, no unexplained orphan work, valid dependencies, named enabler consumers, explicit verification, authorized scope, and selected quality profiles. They fail a package that has any Work Item without a supported size or over the change size limit in [The change size limit](#the-change-size-limit). A fresh Reviewer then evaluates plan quality, baseline fidelity, sequencing, scope size, evidence plans, estimates, negative paths, and early integrated value.
 
 A plan is not ready merely because every row has a title and a size. It is ready when an Implementer can know what to do, why, what it must not change, and how completion will be assessed, without making a hidden architecture decision.
 
@@ -112,6 +112,22 @@ After Delivery Readiness and owner execution release, Factory publishes the Deli
 | PF-PLAN-08 | Proposed-plan objects may be published only within owner-authorized delivery planning and do not make Work Items execution-ready. |
 | PF-PLAN-09 | The delivery package includes work contracts, estimates, dependencies, concurrency/forecast assumptions, validation coverage, review results, and provider synchronization status. |
 | PF-PLAN-10 | Delivery Readiness plus owner confirmation of the same exact package is required to publish execution eligibility. |
+
+### The change size limit
+
+A change that is too large to review well is found cheaply in planning and expensively in review. Each delivery package therefore names a **change size limit** before decomposition: the most net lines and files that one Work Item's code PR may change, including its tests and fixtures. Net lines are lines added minus lines removed. A PR that changes only documentation is planned and reviewed by section instead. [Deployment parameters](../reference/deployment-parameters.md) holds the initial values.
+
+Each Work Item records its predicted size and the basis for it. A supported basis names the existing code the prediction was read against, or states that the code does not exist yet and which planned item will create it. A prediction whose upper end is over the limit counts as over the limit.
+
+A plan is reviewed before most of its code exists, so passing the gate is not enough. The first implementation attempt reads the current code and states the expected net lines and files in a progress message before it changes any. Factory saves that statement against the attempt and the item before acknowledging it, and the attempt changes no code until it has the acknowledgement. If the attempt ends without a saved statement, the next one starts the same way. If the expected size is over the limit, and the release does not name the item as an exception, it stops there with a blocker and an incomplete result, and the item returns to planning. Factory accepts no candidate from an item without that saved statement, or with a code checkpoint older than it. An Implementer who finds later that the limit will be exceeded also stops and reports it. These attempts count against the item's envelope like any other.
+
+A split keeps every Required Outcome, Constraint, and verification of the original item, names which piece owns each one, and shares the original item's remaining Execution Envelope. The execution release may state this as a **split rule**. Pieces that meet a stated split rule and pass independent plan review are then within that release. Without a stated rule, a split needs a new release. A split that needs a larger envelope, or that adds, drops, or changes an outcome, always returns to the owner. A change that cannot be split safely may exceed the limit only when the released package names that item, its size, and the reason.
+
+| ID | Requirement |
+|---|---|
+| PF-PLAN-11 | Delivery Readiness fails while any Work Item is over the change size limit or lacks a supported size, unless the released package names it as an exception. |
+| PF-PLAN-12 | The first implementation attempt records the expected size against current code before writing any, and an oversized item returns to planning. |
+| PF-PLAN-13 | A split proceeds without a new owner release only under a split rule stated in the execution release, and only when it preserves every outcome and verification and shares the original envelope. |
 
 ### Externally prepared delivery packages
 

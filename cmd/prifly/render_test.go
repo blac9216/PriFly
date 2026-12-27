@@ -316,7 +316,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Fprintf", 6}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 2}} {
+	}{{"fmt.Fprintf", 6}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 3}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d (at %v): give the new site a case in "+
@@ -717,7 +717,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	for _, c := range []struct {
 		why  string
 		want int
-	}{{"as an fmt call's first argument", 11}, {"at an io.Writer parameter of this package", 4}} {
+	}{{"as an fmt call's first argument", 12}, {"at an io.Writer parameter of this package", 4}} {
 		if admitted[c.why] != c.want {
 			t.Errorf("stream expressions admitted %s in cmd/prifly = %d, want %d: a new write of "+
 				"operator-visible text needs a case in TestCommandArgvRendersASCII driving a printable "+

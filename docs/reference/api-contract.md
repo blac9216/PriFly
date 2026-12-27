@@ -70,7 +70,8 @@ The following are semantic operations the product must expose, not a frozen list
 | Triage | list findings; submit assessment; hold; group; release to planning; record disposition | Triage proposal and Factory/owner policy |
 | Validation | request run; reserve targets; submit run result; recompute target status | Owner/Pilot request, Validator evidence, Factory policy |
 | Release/closeout | request readiness; record decision; publish release; close scope | Factory and required owner authority |
-| Attention | list; defer attention; discuss; prepare Owner Action; confirm exact package | Pilot for discussion/delegation; owner-control for consequential confirmation |
+| Attention | list; submit observation; defer attention; discuss; request rewording; prepare Owner Action; confirm exact package | Pilot for discussion/delegation; owner-control for consequential confirmation |
+| Integration Hold | request; set; inspect; extend; lift | Owner; Factory sets under a released plan or run contract and lifts at the recorded end; Pilot may only request |
 | Provider | prepare, arm, observe, reconcile obligation | Provider Broker and Factory internal authority |
 | Runtime/recovery | inspect; drain; diagnose; recover; rotate access; activate generation | Runtime subsystem or restricted recovery operator |
 | Measurement | query metrics; propose experiment; record assignment; recommend policy change | Factory measurement, bounded Auditor, required policy authority |
@@ -120,6 +121,28 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 | `unresolved` | A result was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
 
 Factory remembers accepted messages, not rejected ones. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.
+
+### The body of a result
+
+[`result_body.1.json`](../../schemas/worker/result_body.1.json) defines the body, the same for every job, and [an example](../../schemas/worker/examples/result_body.1.json) shows it. `internal/results` reads it once the message is accepted. An accepted body is well formed and from the right job. It is never evidence that the work is right.
+
+- **Promise.** The message's job, exact subject and output manifest digest must be the ones Factory asked for. The body doesn't repeat them.
+- **Items.** Artifacts, evidence and proposed Findings have local IDs. No two items share one, and every reference from evidence to an artifact, or from a Finding to evidence, resolves. References inside `contents` are not checked here. A record ID for a new item is refused, and so are Factory's `provenance` and any member the schema doesn't name. A Worker's account of where evidence comes from is its `basis` and `source`.
+- **Usage.** A count left out is UNKNOWN, never zero.
+- **Numbers.** Every number is a whole one of at most 64 bits, and none is written `-0`, in `contents` too.
+- **Contents.** `contents` is checked against the schema registered for the job, and a job with none is refused. Such a schema must be closed: it names every member it admits, so it also decides which names are refused there. It is written in JSON Schema draft 2020-12 and refers to no other file. Each value has one type, which can't be `number`, or fixed values, or a `$ref` to `#/$defs/<name>`, where the name has no `/` or `%`. Every object has `additionalProperties: false`, every array has `items`, and `patternProperties` and `prefixItems` are not used. The reader reports when it is only a test schema.
+
+### A Worker that can't go on
+
+Each of the three reports has its own body, and `internal/results` reads each only as its own kind. A report is the Worker's own words. It ends nothing, dispatches nothing, and has no member that could say that a job succeeded. The rules on repeated members and numbers are those of a result.
+
+| Report | What the body says |
+|---|---|
+| [`context_request`](../../schemas/worker/context_request.1.json) | The question, the sources already inspected, exactly what the answer must be about, and the deliverable that waits for it. |
+| [`blocker`](../../schemas/worker/blocker.1.json) | What is blocked, the inputs or authority that are missing or conflict, what was tried, and what work stays valid. |
+| [`contract_error`](../../schemas/worker/contract_error.1.json) | The part of the job context that is missing or invalid and, if it is invalid, what was found. It needs nothing else from that context. |
+
+A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker was given none. [Examples](../../schemas/worker/examples/) show each.
 
 ## Initial execution profile bindings
 

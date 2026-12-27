@@ -133,6 +133,21 @@ A multi-target run produces results per target/scenario. One successful path can
 | PF-VAL-09 | Late results cannot clear a newer target revision or an unexecuted target. |
 | PF-VAL-10 | Passing validation uses supported operator behavior without improvised workarounds. |
 
+### Rehearsal before a costly run
+
+A **costly run** is a Validation Run or qualification that spends money, draws on an allowance granted specifically for that run or qualification, or cannot be repeated freely. Ordinary use of a subscription, or of a Work Item's or Validation Target's Execution Envelope, does not make a run costly. Its Run contract names a **rehearsal** that must pass first.
+
+The rehearsal runs the same procedure with the real programs at the same versions and configuration. Only what makes the run costly may be replaced, and each replacement is named together with what it leaves unproven. A rehearsal made only of substitutes does not count.
+
+The rehearsal also checks the evidence. For every pass criterion, the contract names the recorded observation that decides it. The evaluator that will judge the costly run then judges the rehearsal's output, and every criterion must be decidable from what was recorded. A criterion whose observation only the costly run can produce is listed in advance, with proof that the run will record that observation and that the evaluator can judge a sample of it.
+
+A costly run is not admitted until a rehearsal passes for its exact procedure, program versions, and evaluator. A relevant change to any of them requires another rehearsal. The owner's question for the costly run states the rehearsal result, the replacements, what remains unproven, and the maximum cost. If no useful rehearsal is possible, the question says why, and the owner decides with that known. A rehearsal is not evidence that the costly run would pass.
+
+| ID | Requirement |
+|---|---|
+| PF-VAL-11 | A costly run is admitted only after a rehearsal with the real programs passes for the same procedure, versions, and evaluator, or the owner accepts a stated reason why none is possible. |
+| PF-VAL-12 | Before a costly run, every pass criterion is shown to be decidable: from the rehearsal's own record, or, for a criterion listed in advance, from a sample of the observation the run will record. |
+
 ### Initial handover validation
 
 The initial profile validates two real PriFly code Work Items implemented concurrently across Codex and Claude Code, including current correction, Factory-driven PR integration and observed target version set. Validation runs against a separate representative candidate stack and includes stale results, environment blocks and defect-fix accounting. Host-loss recovery and candidate-controller activation are exercised through supported operator commands. Undocumented manual repair prevents a scenario pass. Imported follow-up fixes retain target/defect links through external planning; normal scheduling decides the next current-revision run.

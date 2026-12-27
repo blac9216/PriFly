@@ -1,0 +1,27 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_blocker:1",
+ "description": "The body of a blocker message: what stops the Worker, in its own words. Factory decides what follows. It names no record that would clear it.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema_version", "blocked", "causes", "tried", "still_valid"],
+ "properties": {
+  "schema_version": {"const": 1},
+  "blocked": {"description": "The work or deliverable that can't go on.", "$ref": "#/$defs/text"},
+  "causes": {"description": "The inputs or authority that are missing or that conflict. A conflict usually has two.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["sort", "problem", "source"],
+   "properties": {"sort": {"enum": ["INPUT", "AUTHORITY"]}, "problem": {"enum": ["MISSING", "CONFLICTING"]}, "source": {"$ref": "#/$defs/source"}}
+  }},
+  "tried": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
+  "still_valid": {"description": "The work done so far that the blocker leaves valid.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}}
+ },
+ "$defs": {
+  "text": {"type": "string", "minLength": 1},
+  "source": {
+   "type": "object", "additionalProperties": false, "required": ["name", "revision"],
+   "properties": {
+    "name": {"description": "A record ID, a path, or a name from job_context.", "$ref": "#/$defs/text"},
+    "revision": {"description": "Its revision, commit or digest, or UNKNOWN if the Worker was given none.", "$ref": "#/$defs/text"}
+   }
+  }
+ }
+}

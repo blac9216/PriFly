@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_context_request:1",
+ "description": "The body of a context_request message: a fact that the Worker needs and can't read itself. It asks Factory and dispatches nothing.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema_version", "question", "inspected", "needed", "affected"],
+ "properties": {
+  "schema_version": {"const": 1},
+  "question": {"$ref": "#/$defs/text"},
+  "inspected": {"description": "The sources already read for an answer. Empty if there were none to read.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/source"}},
+  "needed": {"description": "What the answer must be about, exactly.", "$ref": "#/$defs/source"},
+  "affected": {"description": "The deliverable that waits for the answer.", "$ref": "#/$defs/text"}
+ },
+ "$defs": {
+  "text": {"type": "string", "minLength": 1},
+  "source": {
+   "type": "object", "additionalProperties": false, "required": ["name", "revision"],
+   "properties": {
+    "name": {"description": "A record ID, a path, or a name from job_context.", "$ref": "#/$defs/text"},
+    "revision": {"description": "Its revision, commit or digest, or UNKNOWN if the Worker was given none.", "$ref": "#/$defs/text"}
+   }
+  }
+ }
+}

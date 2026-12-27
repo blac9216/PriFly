@@ -688,8 +688,9 @@ func TestBundleInspectFixtures(t *testing.T) {
 			`invalid-revision $.revision: want integer >= 1, got "caf\u00e9"`,
 			`unknown-field $["caf\u00e9"]` + notPartOf},
 		"non-ascii-bundle-schema": {`unsupported-schema $.schema: want "ExternalPlanningBundle/v1", got "ExternalPlanningBundle/v2\u00e9"`},
-		"all-schemas":             {`untrusted-binding $.artifacts[7].content: producer "fixture producer session" and reviewer "fixture reviewer session" are not a pair the owner-attested trust profile names`},
-		"top-level-array":         {notObject}, "top-level-null": {notObject}, "top-level-string": {notObject},
+		"all-schemas": {`untrusted-binding $.artifacts[7].content: producer "fixture producer session" and reviewer "fixture reviewer session" are not a pair the owner-attested trust profile names`,
+			`notice: size-exception $.artifacts[3].content.predicted_size.exception: Work Item "wi_d02ee4d2de066812d7bd97a7afe74b9a" names itself an exception to the change size limit: "fixture exception"`},
+		"top-level-array": {notObject}, "top-level-null": {notObject}, "top-level-string": {notObject},
 		"enabler-consumer": {shared(at(0, ""), 2, ownXen(slice(2, 2))), shared(at(1, ""), 2, ownXen(slice(2, 2)))},
 		"dependency-cycle": {
 			"dependency-cycle " + at(5, `.dependencies[1].work_item`) + `: Work Items depend in a cycle: "` + wiN(4) + `" -> "` + wiN(5) + `" -> "` + wiN(4) + `"`,
@@ -860,7 +861,11 @@ func TestBundleInspectFixtures(t *testing.T) {
 			}
 			before := snapshot(filepath.Dir(dir))
 			if !strings.HasPrefix(want[0], "result: ok") {
-				result := fmt.Sprintf("diagnostics=%d (", len(want))
+				listed := len(want)
+				if strings.HasPrefix(want[listed-1], "notice: ") {
+					listed--
+				}
+				result := fmt.Sprintf("diagnostics=%d (", listed)
 				if want[len(want)-1] == incomplete {
 					result = fmt.Sprintf("diagnostics-listed=%d (list incomplete; ", len(want))
 				}
@@ -908,27 +913,31 @@ func textOf(t *testing.T, b []byte) (lines []string) {
 		Schema, Result, Effect string
 		ManifestSHA256         string `json:"manifest_sha256"`
 		Complete               *bool
-		Diagnostics            []struct{ Path, Code, Detail string }
+		Diagnostics, Notices   []struct{ Path, Code, Detail string }
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&got); err != nil || got.Complete == nil || got.Diagnostics == nil {
-		t.Fatalf("--json output is not an inspection object with complete and diagnostics (%v):\n%s", err, b)
+	if err := d.Decode(&got); err != nil || got.Complete == nil || got.Diagnostics == nil || got.Notices == nil {
+		t.Fatalf("--json output is not an inspection object with complete, diagnostics and notices (%v):\n%s", err, b)
 	}
-	if rest := b[d.InputOffset():]; string(rest) != "\n" || got.Schema != "BundleInspection/v1" || got.Effect != "none" {
-		t.Errorf("--json output: schema %q, effect %q, %q after the object; want BundleInspection/v1, none and one newline", got.Schema, got.Effect, rest)
+	if rest := b[d.InputOffset():]; string(rest) != "\n" || got.Schema != "BundleInspection/v2" || got.Effect != "none" {
+		t.Errorf("--json output: schema %q, effect %q, %q after the object; want BundleInspection/v2, none and one newline", got.Schema, got.Effect, rest)
 	}
 	for _, d := range got.Diagnostics {
 		lines = append(lines, d.Code+" "+d.Path+": "+d.Detail)
+	}
+	listed := len(lines)
+	for _, d := range got.Notices {
+		lines = append(lines, "notice: "+d.Code+" "+d.Path+": "+d.Detail)
 	}
 	result := "result: " + got.Result
 	switch {
 	case got.Result == "ok":
 		result += " manifest_sha256=" + got.ManifestSHA256 + " ("
 	case !*got.Complete:
-		result += fmt.Sprintf(" diagnostics-listed=%d (list incomplete; ", len(lines))
+		result += fmt.Sprintf(" diagnostics-listed=%d (list incomplete; ", listed)
 	default:
-		result += fmt.Sprintf(" diagnostics=%d (", len(lines))
+		result += fmt.Sprintf(" diagnostics=%d (", listed)
 	}
 	if got.Result != "ok" && got.ManifestSHA256 != "" {
 		t.Errorf("--json output: manifest_sha256 %q with result %q", got.ManifestSHA256, got.Result)
@@ -941,7 +950,7 @@ func textOf(t *testing.T, b []byte) (lines []string) {
 // brackets. TestBundleInspectFixtures holds every other fixture's JSON form to
 // its text form.
 func TestBundleInspectJSON(t *testing.T) {
-	const invalid = `{"schema":"BundleInspection/v1","result":"invalid","effect":"none","complete":`
+	const invalid = `{"schema":"BundleInspection/v2","result":"invalid","effect":"none","complete":`
 	for _, c := range []struct {
 		name  string
 		setup func(dir string) error
@@ -949,9 +958,9 @@ func TestBundleInspectJSON(t *testing.T) {
 		want  string
 	}{
 		{"valid", func(string) error { return nil }, 0,
-			`{"schema":"BundleInspection/v1","result":"ok","effect":"none","manifest_sha256":"78fa0881cb9602cf828bf829e556fa924904bc924c5989356e23bd6df196bc78","complete":true,"diagnostics":[]}`},
+			`{"schema":"BundleInspection/v2","result":"ok","effect":"none","manifest_sha256":"78fa0881cb9602cf828bf829e556fa924904bc924c5989356e23bd6df196bc78","complete":true,"diagnostics":[],"notices":[]}`},
 		{"invalid", func(dir string) error { return replaceIn(dir, "bnd_", `<\u00e9>`) }, 1,
-			invalid + `true,"diagnostics":[{"path":"$.bundle_id","code":"invalid-id","detail":"want bnd_<32 lowercase hex>, got \"<\\u00e9>` + strings.TrimPrefix(bundleID, "bnd_") + `\""}]}`},
+			invalid + `true,"diagnostics":[{"path":"$.bundle_id","code":"invalid-id","detail":"want bnd_<32 lowercase hex>, got \"<\\u00e9>` + strings.TrimPrefix(bundleID, "bnd_") + `\""}],"notices":[]}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := bundleCopy(t, "valid")
@@ -1568,7 +1577,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 48}, {"Member", 2}} {
+	}{{"Quote", 55}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+
@@ -1624,7 +1633,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Sprintf", 23}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
+	}{{"fmt.Sprintf", 25}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s sites in %s = %d, want %d (at %v): give a new site a case above driving a printable "+

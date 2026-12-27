@@ -222,6 +222,14 @@ Canonical vocabulary. Relationships belong in [the domain model](docs/explanatio
 
 **Owner Action** — Immutable consequential package confirmed through owner-control authority, bound to exact scope and revisions. not: Pilot consent.
 
+**Integration Hold** — Recorded, bounded pause of new merges into one target branch, with a reason and an end condition. not: triage Hold.
+
+**Progress Alarm** — Attention Item that Factory raises when released work or a recurring job has stopped advancing beyond its limit. not: workflow state change.
+
+**Change Size Limit** — Most net lines and files one Work Item's code PR may change, named before decomposition. not: effort estimate.
+
+**Rehearsal** — Free run of a costly run's exact procedure with the real programs, which also shows that every criterion can be judged. not: the costly run's evidence.
+
 **Delegation** — Explicit bounded authority for routine decisions/actions without repeated owner confirmation. not: blanket autonomy.
 
 **Provider Broker** — Privileged Factory subsystem performing admitted external operations and reconciliation. not: Worker tool with provider credentials.
