@@ -43,7 +43,7 @@ func TestSizeContent(t *testing.T) {
 		`invalid-id .predicted_size.basis.planned[0]: want wi_<32 lowercase hex>, got "`+xenID+`"`, "empty-text .predicted_size.exception: want a non-empty string",
 		"missing-field .predicted_size.files.high"+absent, "invalid-count .predicted_size.net_lines.high: want integer >= 0, got 1.5", "invalid-count .predicted_size.net_lines.low: want integer >= 0, got -1")
 	inspectContent(t, "rpk", "ReviewPackage/v1", `{"package_kind": "FEATURE", "inputs": [], "baseline_commits": [], "manifest": [], "required_reviews": [], "annotations": [], "unresolved_questions": [],
-		"proposed_release": "DELIVERY_PLANNING", "change_size_limit": {"net_lines": 0, "tokens": 1}}`,
-		"empty-list .baseline_commits: want 1 or more items", "missing-field .change_size_limit.files"+absent, "invalid-count .change_size_limit.net_lines: want integer >= 1, got 0",
+		"proposed_release": "DELIVERY_PLANNING", "change_size_limit": {"net_lines": 0, "files": 0, "tokens": 1}}`,
+		"empty-list .baseline_commits: want 1 or more items", "invalid-count .change_size_limit.files: want integer >= 1, got 0", "invalid-count .change_size_limit.net_lines: want integer >= 1, got 0",
 		"unknown-field .change_size_limit.tokens"+notPart+"ReviewPackage/v1", "empty-list .inputs: want 1 or more items", "empty-list .manifest: want 1 or more items", "empty-list .required_reviews: want 1 or more items")
 }
