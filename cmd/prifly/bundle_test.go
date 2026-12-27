@@ -212,28 +212,28 @@ var hostile = map[string]func(dir string) error{
 	// Every rule of an evaluation's provenance; qev0's identity carries the printable non-ASCII that reaches its details.
 	"provenance": func(dir string) error {
 		ev := func(producer, reviewer, rest string) string {
-			return `{"subject": {"id": "` + wiN(-1) + `", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": ` + producer + `, "reviewer": ` + reviewer + rest + `, "results": [{` + cited + `, "result": "PASS"}]}`
+			return `{"subject": {"id": "` + wiN(-1) + `", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": ` + producer + `, "reviewer": ` + reviewer + rest + `, ` + assessed + `, "results": [{` + cited + `, "result": "PASS"}]}`
 		}
 		return addArtifacts(dir, "qev", "QualityEvaluation/v1", ev(`"s\u00e9"`, `"s\u00e9"`, ""),
 			ev(`"att_`+fmt.Sprintf("%032x", 1)+`"`, `"b"`, ""), ev(`""`, `7`, `, "factory_attempt": "att_1", "approved_by": "https://github.com/o/r/pull/1#issuecomment-1"`),
-			`{"subject": {"id": "`+wiN(-1)+`", "revision": 2, "sha256": "`+bslSHA+`"}, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{"result": "PASS", "criterion": "", "attempt": 1, "evidence": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}}, {"result": "PASS", "criterion": 7, "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "`+wiSHA+`"}}, {"result": "PASS"}]}`,
+			`{"subject": {"id": "`+wiN(-1)+`", "revision": 2, "sha256": "`+bslSHA+`"}, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{"result": "PASS", "reason": "r", "criterion": "", "attempt": 1, "evidence": {"id": "bsl_`+fmt.Sprintf("%032x", 99)+`", "revision": 1, "sha256": "`+bslSHA+`"}}, {"result": "PASS", "reason": "r", "criterion": 7, "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "`+wiSHA+`"}}, {"result": "PASS", "reason": "r"}]}`,
 			`{"subject": 7, `+attested[strings.Index(attested, `"producer"`):]+`, "results": [{`+cited+`, "result": "PASS"}]}`, ev(`"a"`, `"wi_`+fmt.Sprintf("%032x", 2)+`"`, ""),
 			`{"subject": {"id": "`+wiN(99)+`", "revision": 1, "sha256": "`+wiSHA+`", "note": 1}, `+attested[strings.Index(attested, `"producer"`):]+
-				`, "results": [{}, {"criterion": "c", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+bslSHA+`", "note": 1}}]}`)
+				`, "results": [{"reason": "r"}, {"criterion": "c", "reason": "r", "result": "PASS", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 2, "sha256": "`+bslSHA+`", "note": 1}}]}`)
 	},
 	"covered-bounded-passing": func(dir string) error {
 		bsl := `{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": `
-		return errors.Join(addItems(dir, slice(-1), `{"kind": "ENABLER", "consumers": ["`+wiN(0)+`", "`+wiN(-1)+`"], "dependencies": [{"work_item": "`+wiN(-1)+`", "condition": " "}], "outcomes": [`+bsl+`"a"`+stated+`}, `+bsl+`"b"`+stated+`}], `+naming(fmt.Sprintf("xen_%032x", 0), bound)+`}`),
+		return errors.Join(addItems(dir, slice(-1), `{"kind": "ENABLER", "consumers": ["`+wiN(0)+`", "`+wiN(-1)+`"], "dependencies": [{"work_item": "`+wiN(-1)+`", "condition": " "}], "outcomes": [`+bsl+`"AT-08"`+stated+`}, `+bsl+`"fixture obligation"`+stated+`}], `+naming(fmt.Sprintf("xen_%032x", 0), bound)+`}`),
 			addArtifacts(dir, "xen", "ExecutionEnvelope/v1", `{"bounds": {"attempts": 8, "repairs_per_attempt": 2, "attempt_minutes": 90, "worker_minutes": 123456789012345678901234567890}, `+limits+`}`),
 			addArtifacts(dir, "qev", "QualityEvaluation/v1", `{`+attested+`, "results": [{"result": "PASS", `+cited+`}, {"result": "NOT_APPLICABLE", "applicability": " ", `+cited+`}]}`))
 	},
 	"unbound-work-item": func(dir string) error { // wi6 repeats wi0's bytes: reported once; wi7 is an unbound ENABLER, wi8 unbound with no outcomes; xen0 is an ExecutionEnvelope/v2 entry
 		item := func(envelope string) string {
-			return `{"kind": "SLICE", "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"` + stated + `}]` + envelope + `, ` + described + `}`
+			return `{"kind": "SLICE", "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "AT-08"` + stated + `}]` + envelope + `, ` + described + `}`
 		}
 		return errors.Join(addItems(dir, item(""), item(`, "execution_envelope": ["`+xenID+`", "`+xenID+`"]`), item(`, "execution_envelope": "bsl_6e73c229223db574a3c8fa28dd5a1a5a"`),
 			item(`, "execution_envelope": "xen_\u001b[2K"`), item(`, "execution_envelope": "xen_`+fmt.Sprintf("%032x", 99)+`"`), item(`, "execution_envelope": "xen_`+fmt.Sprintf("%032x", 0)+`"`), item(""),
-			`{"kind": "ENABLER", "consumers": ["`+wiN(0)+`"], "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "x"`+stated+`}], `+described+`}`, `{"kind": "SLICE", "dependencies": [], `+described+`}`),
+			`{"kind": "ENABLER", "consumers": ["`+wiN(0)+`"], "dependencies": [], "outcomes": [{"baseline": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "obligation": "AT-08"`+stated+`}], `+described+`}`, `{"kind": "SLICE", "dependencies": [], `+described+`}`),
 			addArtifacts(dir, "xen", "ExecutionEnvelope/v2", `{}`))
 	},
 	"shared-envelope": func(dir string) error { return addItems(dir, naming(xen2ID, slice())) }, // with the valid ENABLER
@@ -283,10 +283,12 @@ var hostile = map[string]func(dir string) error{
 
 // attested is QualityEvaluation/v1 provenance whose subject is the valid Work
 // Item, by a producer and reviewer the CLI, holding no trust profile, cannot
-// trust; cited is a result's criterion and evidence, the valid Baseline.
+// trust; assessed is its other fields but results, and cited is a result's
+// criterion, reason and evidence, the valid Baseline.
 const (
-	attested = `"subject": {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": "session-a", "reviewer": "session-b"`
-	cited    = `"criterion": "c", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
+	assessed = `"profile": "implementation-quality/v1", "phase": "DELIVERY_PLANNING", "method": "m", "limitations": []`
+	attested = `"subject": {"id": "wi_8887ffc730f707abb82bb7cb7068e914", "revision": 1, "sha256": "` + wiSHA + `"}, "producer": "session-a", "reviewer": "session-b", ` + assessed
+	cited    = `"criterion": "c", "reason": "r", "evidence": {"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}`
 )
 
 // The valid manifest's bundle-level declarations, for cases that edit them.
@@ -406,8 +408,8 @@ const bound = named + `, ` + described
 
 // named is an execution_envelope field naming the content's own envelope.
 // described is every other field a Work Item must hold, and stated every other
-// field of an outcome, that inspect does not read; a helper's content carries
-// both, so a check of them would not turn red a case about something else.
+// field of an outcome; a helper's content carries both, so a case about something
+// else does not list them as missing.
 const (
 	named     = `"execution_envelope": "` + own + `"`
 	described = `"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", "epic": "epc_55555555555555555555555555555555", "goal": "fixture goal", "justification": "fixture justification", "requirements": ["fixture requirement"], "design": ["fixture design section"], "constraints": [], "repository": "fixture/repository", "base": "5555555555555555555555555555555555555555", "target": "main", "implementation_envelope": ["internal/fixture/"], "predicted_footprint": ["internal/fixture/"], "collision_keys": [], "capabilities": [{"job": "implementer.implementation/v1", "route": "fixture route"}], "evaluations": ["implementation-quality/v1"], "probes": [], "estimate": "est_66666666666666666666666666666666", "validation_targets": [], "validation_basis": "fixture validation basis", "projection": []`
@@ -677,6 +679,7 @@ func TestBundleInspectFixtures(t *testing.T) {
 			shared(at(3, ""), 2, ownXen(badOutcomes)),
 			"invalid-type " + at(3, ".outcomes[0]: want object"),
 			"orphan-outcome " + at(3, ".outcomes[1].baseline: "+orphan),
+			"missing-field " + at(3, ".outcomes[1].evidence"+missing), "missing-field " + at(3, ".outcomes[1].statement"+missing), "missing-field " + at(3, ".outcomes[1].verification"+missing),
 			"unresolved-baseline " + at(3, `.outcomes[2].baseline: no Baseline/v1 artifact in this bundle has ID "bsl_`+fmt.Sprintf("%032x", 99)+`"`),
 			"orphan-outcome " + at(3, ".outcomes[2].obligation: "+orphan),
 			"invalid-id " + at(3, `.outcomes[3].baseline: want bsl_<32 lowercase hex>, got "`+wiN(-1)+`"`),
@@ -1520,7 +1523,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 35}, {"Member", 2}} {
+	}{{"Quote", 37}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+
@@ -1566,7 +1569,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	// package's own wrapping a single fmt call renders text at every call made to
 	// it while the selector inside it stands once: measured, a probeWrap(format
 	// string, args ...any) string returning fmt.Sprintf(format, args...), called
-	// three times, moves fmt.Sprintf by one and is green once 15 is recorded,
+	// three times, moves fmt.Sprintf by one and is green once the new count is recorded,
 	// with no fmt member named outside call position anywhere. That is the
 	// concatenation family rather than the shape the rule above refuses — the
 	// wrapper is itself a call site, so it cannot be added without moving a
@@ -1576,7 +1579,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Sprintf", 15}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
+	}{{"fmt.Sprintf", 16}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s sites in %s = %d, want %d (at %v): give a new site a case above driving a printable "+

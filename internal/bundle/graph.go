@@ -2,8 +2,8 @@
 // from each WorkItem/v1 artifact's bytes, and the dependency graph over them (C1
 // "acyclic dependencies"; "SLICE or justified ENABLER with named consumers";
 // "explicit dependency conditions"; "coverage of all outcomes"; "finite
-// envelopes"), and one Work Item per execution envelope. Only these fields are
-// read; the rest of each artifact is not validated structurally here.
+// envelopes"), and one Work Item per execution envelope. The table in
+// shape_work.go checks the other fields.
 
 package bundle
 
@@ -48,10 +48,19 @@ type body struct {
 	path, envelope         string
 	deps, users, artifacts []edge
 	slice, known           bool
+	claims                 []claim
+}
+
+// claim is an outcome's edge to its Baseline and the obligation, a non-empty
+// string, it names there.
+type claim struct {
+	edge
+	obligation string
 }
 
 // workItem is one WorkItem/v1 artifact entry at path with its ID ("" when
-// invalid) and the index of its bytes' body (-1 when they were not read).
+// invalid) and the index of its bytes' body (-1 when they were not read), or
+// one Baseline/v1 entry with the index of its bytes' obligations instead.
 type workItem struct {
 	path, id string
 	body     int
@@ -60,7 +69,8 @@ type workItem struct {
 // workItems holds the Work Item entries and the bodies they name, the schema
 // and ID of every artifact entry, the first ExecutionEnvelope/v1 entry of each
 // ID, and whether an entry of an unsupported WorkItem schema version, which may
-// be a Work Item, exists, and the artifact bytes left to read (negative once
+// be a Work Item, exists, the Baseline/v1 entries and the obligations each
+// distinct content declares, and the artifact bytes left to read (negative once
 // MaxArtifactBytes is passed). Content is parsed once per schema and SHA-256 of exact bytes: entries
 // sharing bytes share their references and diagnostics, so memory is linear in
 // the bundle's bytes, not entries × bytes.
@@ -70,6 +80,8 @@ type workItems struct {
 	digest    map[string]int
 	schemaIDs map[string]bool // schema + " " + ID
 	envelopes []identity
+	baselines []workItem
+	declared  []map[string]bool // see declaredKeys
 	unknown   bool
 	left      int
 	values    int        // the JSON values counted so far, past MaxValues once a content is refused
@@ -79,8 +91,8 @@ type workItems struct {
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
 // only the first time that schema and those bytes are seen. It returns the
-// index of a Work Item's body, else -1, as it does for a content past MaxValues,
-// which it does not decode. What it decodes is decoded once, here, for the
+// index of a Work Item's body or of a Baseline's obligations, else -1, as it does
+// for a content past MaxValues, which it does not decode. What it decodes is decoded once, here, for the
 // table in shapes and the checks below.
 func (w *workItems) read(c *checker, p, schema, digest string, content []byte) int {
 	if b, seen := w.digest[schema+" "+digest]; seen {
@@ -102,6 +114,8 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 	switch schema {
 	case "WorkItem/v1":
 		b, w.bodies = len(w.bodies), append(w.bodies, c.body(p, m))
+	case "Baseline/v1":
+		b, w.declared = len(w.declared), append(w.declared, declaredKeys(m))
 	case "ExecutionEnvelope/v1":
 		c.envelope(p, m)
 	case "QualityEvaluation/v1":
@@ -111,9 +125,11 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 	return b
 }
 
-// body reads kind, dependencies, outcomes, execution_envelope and, for an
-// ENABLER, consumers from the artifact content at path p (reported as
-// p.content). A Work Item names exactly one ExecutionEnvelope/v1 artifact by ID.
+// body reads kind, dependencies, outcomes, execution_envelope and consumers from
+// the artifact content at path p (reported as p.content), and whether an ENABLER
+// has a justification. consumers must be Work Item IDs on every kind, but only an
+// ENABLER's are resolved. A Work Item names exactly one ExecutionEnvelope/v1
+// artifact by ID.
 func (c *checker) body(p string, m map[string]any) body {
 	b, cp := body{path: p}, p+".content"
 	if m == nil {
@@ -131,6 +147,7 @@ func (c *checker) body(p string, m map[string]any) body {
 			c.add(dp, "invalid-type", "want object")
 			continue
 		}
+		c.members(o, dp, "WorkItem/v1", dependencyFields)
 		if _, present := o["work_item"]; !present { // its condition is checked once it names one
 			c.add(dp+".work_item", "missing-field", "required field is absent")
 			continue
@@ -149,11 +166,15 @@ func (c *checker) body(p string, m map[string]any) body {
 			c.add(op, "invalid-type", "want object")
 			continue
 		}
+		c.members(om, op, "WorkItem/v1", outcomeFields)
 		if _, present := om["baseline"]; !present { // its obligation is checked once it names one
 			c.add(op+".baseline", "orphan-outcome", "outcome names no baseline obligation")
 			continue
 		}
 		b.artifacts = append(b.artifacts, edge{"outcomes", k, c.idValue(om["baseline"], op+".baseline", "bsl")})
+		if obligation, _ := om["obligation"].(string); obligation != "" {
+			b.claims = append(b.claims, claim{b.artifacts[len(b.artifacts)-1], obligation})
+		}
 		c.text(om, op, "obligation", "orphan-outcome", "outcome names no baseline obligation")
 	}
 	if _, present := m["execution_envelope"]; !present {
@@ -163,14 +184,19 @@ func (c *checker) body(p string, m map[string]any) body {
 		b.artifacts, b.known = append(b.artifacts, edge{"execution_envelope", 0, b.envelope}), b.envelope != ""
 	}
 	b.slice = m["kind"] == "SLICE"
+	users := c.list(m, cp, "consumers")
+	for k, u := range users {
+		if id := c.idValue(u, fmt.Sprintf("%s.consumers[%d]", cp, k), "wi"); m["kind"] == "ENABLER" {
+			b.users = append(b.users, edge{"consumers", k, id})
+		}
+	}
 	switch kind, present := m["kind"]; {
 	case kind == "ENABLER":
-		users := c.list(m, cp, "consumers")
 		if len(users) == 0 {
 			c.add(cp+".consumers", "unnamed-consumer", "ENABLER names no consuming Work Item")
 		}
-		for k, u := range users {
-			b.users = append(b.users, edge{"consumers", k, c.idValue(u, fmt.Sprintf("%s.consumers[%d]", cp, k), "wi")})
+		if _, present := m["justification"]; !present {
+			c.add(cp+".justification", "missing-field", "required field is absent")
 		}
 	case present && kind != "SLICE":
 		c.add(cp+".kind", "invalid-kind", `want "SLICE" or "ENABLER", got %s`, Quote(kind))
@@ -209,6 +235,7 @@ func (c *checker) graph(w workItems) {
 			}
 		}
 	}
+	c.obligations(w)
 	// One envelope binds one Work Item. An entry repeating an earlier Work Item ID
 	// is not counted. A binding that names no resolved envelope is unknown: it may
 	// have meant any envelope, so while one exists no envelope is reported unnamed.
@@ -239,6 +266,28 @@ func (c *checker) graph(w workItems) {
 		}
 	}
 	c.cycles(w, index)
+}
+
+// obligations rejects an outcome naming an obligation that the first Baseline/v1
+// entry of the ID it names does not declare; graph reports an ID with no entry.
+// Time and memory are linear in the Baseline entries and the claims.
+func (c *checker) obligations(w workItems) {
+	declared := map[string]map[string]bool{} // nil for a Baseline whose obligations are not known
+	for _, it := range w.baselines {
+		if _, seen := declared[it.id]; !seen {
+			declared[it.id] = nil
+			if it.body >= 0 {
+				declared[it.id] = w.declared[it.body]
+			}
+		}
+	}
+	for _, body := range w.bodies {
+		for _, o := range body.claims {
+			if keys := declared[o.id]; keys != nil && !keys[o.obligation] {
+				c.add(fmt.Sprintf("%s.content.outcomes[%d].obligation", body.path, o.k), "unresolved-obligation", "Baseline/v1 artifact %s declares no obligation %s", Quote(o.id), Quote(o.obligation))
+			}
+		}
+	}
 }
 
 // cycles names one cycle in every cyclic component of the dependency graph, so
