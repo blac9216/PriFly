@@ -18,6 +18,7 @@
 #   group RUN FIRST N[,N...] (N 0: renewal)     → commands: for each N its n, and seq before after dbBytes, or error
 #   sync RUN SEQ → txid lineage | verify RUN SEQ TXID → restoreTxid restoredSeq integrity verification image payloads
 #   publish RUN SEQ TXID                        → casSeq casTxid casImage
+#   audit RUN SEQ TXID SHA256                   → auditSeq auditTxid restoredImage (a full restore; reads only)
 # Grants are P12b control/recovery grants of grant.ms, each with its own control maxima, never refilled. Per run:
 # open a grant; send the fixture's plan at t0, the fixture step's ticket; the fixture as one ticket; then the
 # commands, grouped as D4 03 steps 1, 2 and 7 say (ADR-0033).
@@ -37,6 +38,12 @@
 # every member's artifact; pace the CAS casMinSpacingMs after the last (P4); require the CAS readback of sequence, T
 # and image; only then ack. Every upload, group and renewal records the reservation charged before its first step
 # beside the use settled after it, so a failure is read at the charge it kept.
+# Audits (D4 03, "Full-restore audit" and "Holds"). A full restore of the last position recorded as published before its
+# start clock runs outside the lane, one at a time. It falls due at the first of audit.dueMs or audit.duePublications
+# (renewals count) after the last covered position, at first the fixture's. It reserves AR requests and nothing else. It
+# starts only if the live grant does not end within thresholds.maxMs, and that grant and P12a then still hold a renewal,
+# and a group unless one has its ticket in the lane. When the grant is what stops it, a renewal goes first. A run
+# ends only after its audit, and after one that is still due, unless one failed.
 # Charges. Only this process charges a grant or the ledger: it writes each charge and reads it back before it starts
 # the call that may send, and settles a call only once its end was reported, into the grant that was charged. A
 # background call touches neither. Each probe call runs in its own process group under a child of this process, which
@@ -46,7 +53,10 @@
 # Failures. A failure charges the whole reservation and blocks the lane for the rest of the run, so an ambiguous CAS
 # never admits a successor; a plan call left without a ticket also stops the run (its trace cannot pass). A failed
 # upload or member blocks it once the group in the lane, or the one whose plan call was sent, has finished. Then no
-# upload starts, those running are settled, and waiting commands are recorded failed, never dropped.
+# upload starts, those running are settled, and waiting commands are recorded failed, never dropped. A failed audit,
+# whatever its cause, is not retried. No plan call is sent after it, and no CAS either: an entry that has its plan call
+# goes on, and fails there, unless its CAS was sent before the failure was read. Once a publication has been uncovered
+# for audit.overdueMs, no upload or plan call starts for the rest of the run, but an entry that has one finishes, CAS included.
 # Exit: fixture.go's code; 20 refused before any probe call (usage; ledger missing, malformed or at the
 # envelope; clock; preflight non-zero; evaluator build); 21 aborted with no verdict (no write-free plan use, a
 # fixture step failed or lacked room, a ledger write, the clock ran backwards, a signal, or any other failure).
@@ -60,8 +70,8 @@ halt() { if ((STOP == 20)); then echo "REFUSED: $*; no probe step ran"; else ech
   halt "usage: publication.sh --manifest FILE --probe EXECUTABLE --ledger FILE --work DIR"
 MANIFEST="$2" PROBE="$4" LEDGER="$6" WORK="$8"
 USE='select(type == "object" and all(.bytes, .writes, .requests; type == "number" and . >= 0 and . < 9007199254740992 and . == floor))'
-read -r RUNS SEED STEP SPACING MAXMS WMAX GMAX GMS GB GW GR TB TW TR EB ER < <(jq -r '[.runs, .seed, .stepTimeoutS, .casMinSpacingMs,
-  .thresholds.maxMs, .maxWritesInFlight, .group.max, .grant.ms, (.control | .bytes, .writes, .requests), (.ticket | .bytes, .writes, .requests), .envelope.bytes, .envelope.requests] | @tsv' "$PROC")
+read -r RUNS SEED STEP SPACING MAXMS WMAX GMAX DUEMS DUEN OVERMS GMS GB GW GR TB TW TR EB ER < <(jq -r '[.runs, .seed, .stepTimeoutS, .casMinSpacingMs,
+  .thresholds.maxMs, .maxWritesInFlight, .group.max, .audit.dueMs, .audit.duePublications, .audit.overdueMs, .grant.ms, (.control | .bytes, .writes, .requests), (.ticket | .bytes, .writes, .requests), .envelope.bytes, .envelope.requests] | @tsv' "$PROC")
 read -r PB PR < <(jq -rs "select(length == 1) | .[0] | select(type == \"object\" and keys == [\"bytes\", \"requests\"]) | .writes = 0 | $USE | \"\(.bytes) \(.requests)\"" "$LEDGER" 2>/dev/null) ||
   halt "--ledger must hold the prior cumulative P12a use as {\"bytes\":N,\"requests\":N}"
 ((PB < EB && PR < ER)) || halt "prior P12a use of $PB bytes and $PR requests is at the $EB-byte or $ER-request envelope"
@@ -81,7 +91,9 @@ mapfile -t MIX < <(jq -r '.mix[] | "\(.kind) \(.payloadBytes)"' "$PROC")
 read -r BUCKET PREFIX < <(jq -r '[.r2.bucket_ref, .r2.prefix] | @tsv' "$MANIFEST")
 TRACE="$WORK/trace.jsonl" CALLS=0 UB=0 UR=0 STOP=21
 CMDS=${#ARR[@]} NEXT=$((CMDS + 1)) HEAD=$NEXT CALLING=0 UPLOADS=0 WRITING=0 PLANNING=0 BLOCKED="" FULL="" GI=0
+AID=$NEXT AR=2048 AUDITING=0 TICKETED=0 HOLD="" SUSPECT="" COV=0  # an audit: its call ID, and its requests, the probe's own bound for one
 declare -A CLK=()
+POS=()  # with PSEQ, PTXID and PIMG, the run's published positions: CAS result clock, sequence, T, image; COV is the last one covered by an audit
 declare -a QB QW QR OUT RC ENDED KIND SIZE SUBMIT STATE WHY SENT GRANT UP PUT
 report() { echo "LEDGER: prior $PB bytes $PR requests; after this invocation $((PB + UB)) bytes $((PR + UR)) requests"; }
 finish() { local rc=$?; trap '' INT TERM HUP; trap - EXIT; report; ((rc == 21)) || echo "ABORTED: exit $rc; no verdict"; exit 21; }  # every exit but exec
@@ -118,10 +130,22 @@ result() {  # ID KEYS VERB: the ended call's use in b w r and PICK = KEYS of its
   read -r b w r PICK < <(tail -n1 "${OUT[$1]}" | jq -rc --arg k "$2" "$USE"' | "\(.bytes) \(.writes) \(.requests) \(with_entries(select(.key | IN($k | split(" ")[]))))"' 2>/dev/null) &&
     ((RC[$1] == 0)) || { REASON="$3-exit${RC[$1]}"; ((RC[$1])) || REASON="$3-output"; return 1; }
 }
+audited() {  # the audit's end: settled into the grant it was charged to and recorded; any failure starts the hold
+  local seq txid image outcome=passed
+  AUDITING=0; overdue
+  if result "$AID" "auditSeq auditTxid restoredImage" audit && { ((b == 0 && w == 0 && r <= AR)) || { REASON=audit-over-ticket; false; }; }; then
+    read -r seq txid image < <(jq -r '"\(.auditSeq) \(.auditTxid) \(.restoredImage)"' <<<"$PICK")
+    [[ "$seq $txid $image" == "${PSEQ[AP]} ${PTXID[AP]} ${PIMG[AP]}" ]] || REASON=audit-mismatch
+  fi
+  if [[ -z $REASON ]]; then COV=$AP; charge "${GRANT[AID]}" 0 0 $((r - AR))
+  else outcome=failed b=0 w=0 r=$AR HOLD=${HOLD:-$REASON} SUSPECT=$REASON BLOCKED=1; fi
+  printf '{"ev":"audit","run":%d,"t":%d,"end":%d,"seq":%d,"txid":"%s","image":"%s","outcome":"%s","reason":"%s","bytes":%d,"writes":%d,"requests":%d,"reservedBytes":0,"reservedWrites":0,"reservedRequests":%d}\n' \
+    "$run" "${SENT[AID]}" "${ENDED[AID]}" "${PSEQ[AP]}" "${PTXID[AP]}" "${image:-}" "$outcome" "$REASON" "$b" "$w" "$r" "$AR" >>"$TRACE" || halt "trace write failed"
+}
 ended() {  # ID RC: a call's end as reported; an upload is settled into the grant it was charged to
   local b w r PICK REASON=""
   now; RC[$1]=$2 ENDED[$1]=$NOW CALLING=$((CALLING - 1))
-  (($1)) || return 0
+  case $1 in 0) return ;; "$AID") audited; return ;; esac
   UPLOADS=$((UPLOADS - 1))
   if result "$1" "payloadSha256 payloadBytes" artifact && { ((b <= SIZE[$1] && w <= 1 && r <= 2)) || { REASON=artifact-over-ticket; false; }; }; then
     STATE[$1]=ready UP[$1]="$b $w $r verified" PUT[$1]=$PICK
@@ -142,19 +166,44 @@ upload() {  # N: start its artifact's upload, or 1: the lane needs the room (P12
   charge "$GI" "${SIZE[$1]}" 1 2
   start "$1" artifact "$run" "$1" "${KIND[$1]}" "${SIZE[$1]}" "${SIZE[$1]}" 1 2
 }
-pump() {  # record ends and arrivals, and start every upload that may start
-  drain; FULL=""
-  while ((NEXT <= CMDS && SUBMIT[NEXT] <= NOW)); do NEXT=$((NEXT + 1)); done
-  while [[ -z $BLOCKED ]] && ((HEAD < NEXT && UPLOADS + WRITING < WMAX)) && now && upload "$HEAD"; do HEAD=$((HEAD + 1)); done
+due() {  # DUE: when the next audit falls due, 0 while nothing published is uncovered
+  DUE=0; ((${#POS[@]} > COV + 1)) || return 0
+  DUE=$((POS[COV] + DUEMS))
+  ((${#POS[@]} <= COV + DUEN || POS[COV + DUEN] >= DUE)) || DUE=${POS[COV + DUEN]}
 }
-rest() {  # [UNTIL]: wait until a call ends, the next command arrives, or the clock reaches UNTIL
-  local t="${1:-0}" id rc
+overdue() { [[ -n $HOLD ]] || ((${#POS[@]} <= COV + 1 || NOW - POS[COV + 1] < OVERMS)) || HOLD=audit-overdue BLOCKED=1; }
+audit() {  # start a due audit of the last published position, outside the lane; it leaves room for a renewal, and for a group not yet ticketed
+  local REASON=""
+  due; [[ -z $SUSPECT ]] && ((AUDITING == 0 && DUE && DUE <= NOW)) || return 0
+  now
+  if ! room $((2 - TICKETED)) 0 0 "$AR" || { ((NOW + MAXMS > DEADLINE)) && REASON=grant-headroom; }; then
+    [[ $REASON == envelope ]] || FULL=1
+    ((FULL == 0 || QR[GI])) || halt "an unused grant has no room for an audit"
+    return 0
+  fi
+  AP=$((${#POS[@]} - 1)) AUDITING=1 SENT[AID]=$NOW GRANT[AID]=$GI
+  charge "$GI" 0 0 "$AR"
+  start "$AID" audit "$run" "${PSEQ[AP]}" "${PTXID[AP]}" "${PIMG[AP]}" 0 0 "$AR"
+}
+position() { POS+=("$1") PSEQ+=("$2") PTXID+=("$3") PIMG+=("$(printf '%s' "$PART" | jq -rs 'add.image | strings')"); }  # CLOCK SEQ TXID: published, its image in PART
+pump() {  # record ends and arrivals, and start a due audit and every upload that may start
+  drain; FULL=""; overdue; audit
+  while ((NEXT <= CMDS && SUBMIT[NEXT] <= NOW)); do NEXT=$((NEXT + 1)); done
+  while [[ -z $BLOCKED ]] && ((HEAD < NEXT && UPLOADS + WRITING < WMAX)) && now && { overdue; [[ -z $HOLD ]]; } && upload "$HEAD"; do HEAD=$((HEAD + 1)); done
+}
+rest() {  # [UNTIL]: wait until a call ends, the next command arrives, an audit falls due or overdue, or the clock reaches UNTIL
+  local t="${1:-0}" id rc c line="" more=""
   ((NEXT > CMDS || (t && t < SUBMIT[NEXT]))) || t=${SUBMIT[NEXT]}
+  due; [[ -n $HOLD ]] || ((DUE == 0)) || for c in "$DUE" $((POS[COV + 1] + OVERMS)); do ((c <= NOW || (t && t < c))) || t=$c; done
   if ((CALLING == 0)); then
     ((t)) || halt "nothing to wait for"
-    ((t <= NOW)) || sleep "$(ms $((t - NOW)))"; now
-  elif ((t)); then ! read -t "$(ms $((t > NOW ? t - NOW : 1)))" -r -u 8 id rc || { ended "$id" "$rc"; return; }; now
-  else read -r -u 8 id rc; ended "$id" "$rc"; fi
+    ((t <= NOW)) || sleep "$(ms $((t - NOW)))"; now; return
+  elif ((t == 0)); then IFS= read -r -u 8 line
+  elif ! IFS= read -t "$(ms $((t > NOW ? t - NOW : 1)))" -r -u 8 line; then
+    [[ -n $line ]] || { now; return; }
+    IFS= read -r -u 8 more  # the time ran out inside a line: its start was already taken off the fifo
+  fi
+  read -r id rc <<<"$line$more"; ended "$id" "$rc"
 }
 call() {  # KEYS VERB ARGS...: a lane call; uploads go on beside it. b w r = its use, PICK = KEYS of its output
   local keys="$1"; shift
@@ -169,6 +218,7 @@ room() {  # K BYTES WRITES REQUESTS: P12a, then the live grant's control maxima,
 }
 plan() {  # WHAT: sent at PT under grant GI, charged at the declared use; RB RW RR = its bound, within the ticket maxima
   live || return 1
+  overdue; [[ -z $HOLD ]] || { REASON=$HOLD; return 1; }
   local rc=0; PT=$NOW LB=$DB LW=0 LR=$DR PART=""; charge "$GI" "$DB" 0 "$DR"
   step "planBytes planWrites planRequests" plan "$run" "$1" 0 || rc=1 LB=0 LR=0
   charge "$GI" $((-LB)) 0 $((-LR))
@@ -184,7 +234,8 @@ step() {  # KEYS VERB ARGS...: a lane step within the remaining reservation LB L
 }
 timed() {  # CLOCK VERB KEYS ARGS...: CLOCKStart, the lane step, CLOCKEnd; a sync or a CAS first takes a write slot
   local s="$1" v="$2" k="$3" rc=0; shift 3
-  if [[ $s == sync || $s == cas ]]; then WRITING=1; while ((UPLOADS >= WMAX)); do rest; pump; done; fi
+  if [[ $s == sync || $s == cas ]]; then WRITING=1; while ((UPLOADS >= WMAX)); do rest; pump; done; drain; fi
+  [[ $s != cas || -z $SUSPECT ]] || { WRITING=0 REASON=$SUSPECT; return 1; }  # an audit failed: this update is not sent
   now; CLK[${s}Start]=$NOW; [[ $s != cas ]] || LASTCAS=$NOW
   step "$k" "$v" "$run" "$@" || rc=$?
   CLK[${s}End]=${ENDED[0]} WRITING=0; return $rc
@@ -200,7 +251,7 @@ settled() {  # the fields a group and a renewal share
 }
 publish() {  # N...: commands N (0: a renewal) from sequence FIRST, ticketed at the NOW its checks read; debits RB RW RR before sending
   local ids="$*" n; PUTS=""
-  CLK=([ticket]=$NOW) LB=$RB LW=$RW LR=$RR PART="" TXID="" LAST=$((FIRST - 1)); charge "$GI" "$RB" "$RW" "$RR"; PLANNING=0
+  CLK=([ticket]=$NOW) LB=$RB LW=$RW LR=$RR PART="" TXID="" LAST=$((FIRST - 1)); charge "$GI" "$RB" "$RW" "$RR"; PLANNING=0 TICKETED=$(($1 > 0))
   for n; do ((n == 0)) || PUTS+=",\"$n\":${PUT[n]}"; done
   timed commit group commands "$FIRST" "${ids// /,}" || { CLK[commitEnd]=0; return 1; }
   LAST=$(printf '%s' "$PART" | jq -se --argjson f "$FIRST" --arg ids "$ids" 'add.commands | select(map("\(.n)") == ($ids | split(" "))) | map(select(.seq))
@@ -214,12 +265,12 @@ publish() {  # N...: commands N (0: a renewal) from sequence FIRST, ticketed at 
   now; while ((NOW - LASTCAS < SPACING)); do rest $((LASTCAS + SPACING)); pump; done
   timed cas publish "casSeq casTxid casImage" "$LAST" "$TXID" || return 1
   check '.casSeq == $s and .casTxid == $t and .casImage == .image' || { REASON=cas-mismatch; return 1; }
-  now; CLK[ack]=$NOW
+  now; CLK[ack]=$NOW; position "${CLK[casEnd]}" "$LAST" "$TXID"
 }
 entry() {  # N...: publish, then settle: a published entry's charge becomes its use, a failure keeps all
   OUTCOME=published REASON="" FIRST=$((SEQ + 1))
   publish "$@" || OUTCOME=failed LB=0 LW=0 LR=0
-  charge "$GI" $((-LB)) $((-LW)) $((-LR))
+  charge "$GI" $((-LB)) $((-LW)) $((-LR)); TICKETED=0
   SEQ=$LAST
 }
 block() {  # REASON: no later entry; the first waiting command is recorded with it, the others as lane-blocked
@@ -274,7 +325,7 @@ printf '{"ev":"trace","schema":"prifly/qualification/early-publication-trace/v2"
 call "" declare && ((w == 0 && 2 * (b + TB) <= GB && 2 * (r + TR) <= GR)) || halt "the probe declares no write-free plan use that leaves a grant two tickets: ${REASON:-$b bytes $w writes $r requests}"
 DB=$b DR=$r
 for ((run = 1; run <= RUNS; run++)); do
-  prefix="${PREFIX}run$run-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')/" QB=(0) QW=(0) QR=(0) GI=0 REASON="" PART=""
+  prefix="${PREFIX}run$run-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')/" QB=(0) QW=(0) QR=(0) GI=0 REASON="" PART="" POS=() PSEQ=() PTXID=() PIMG=() COV=0 HOLD="" SUSPECT=""
   now; DEADLINE=$((NOW + GMS)); emit "{\"ev\":\"grant\",\"run\":$run,\"t\":$NOW,\"deadline\":$DEADLINE}"
   room 1 0 0 0 && plan fixture || halt "run $run fixture: $REASON"
   T0=$PT LB=$RB LW=$RW LR=$RR PART=""; charge 0 "$RB" "$RW" "$RR"
@@ -283,17 +334,19 @@ for ((run = 1; run <= RUNS; run++)); do
   LINEAGE="$(printf '%s' "$PART" | jq -rs 'add.lineage | strings')"
   [[ -n $LINEAGE ]] || halt "run $run fixture reported no lineage"
   emit "{\"ev\":\"run\",\"run\":$run,\"t0\":$T0,\"grant\":0,\"prefix\":\"$prefix\",\"lineage\":\"\",\"generator\":\"\",\"seed\":0,\"litestream\":\"\",\"dbBytes\":0,\"txid\":\"\",\"verification\":\"\",\"image\":\"\",\"bytes\":$((RB - LB)),\"writes\":$((RW - LW)),\"requests\":$((RR - LR))}"
+  position "$T0" 0 "$(printf '%s' "$PART" | jq -rs 'add.txid | strings')"
   LASTCAS=$((-SPACING)) SEQ=0 NEXT=1 HEAD=1 BLOCKED="" ENDED=() WHY=() SENT=() GRANT=() UP=() PUT=()
   for ((n = 1; n <= CMDS; n++)); do
     SUBMIT[n]=$((T0 + ARR[n - 1])) STATE[n]=wait; read -r "KIND[n]" "SIZE[n]" <<<"${MIX[(n - 1) % ${#MIX[@]}]}"
   done
-  while pump; [[ -z $BLOCKED ]] || ((UPLOADS)); do  # the lane is free here
+  while pump; [[ -z $BLOCKED ]] || ((UPLOADS + AUDITING)); do  # the lane is free here
     if [[ -n $BLOCKED ]]; then rest
     elif [[ -n $FULL ]]; then renew || :
     elif ready; then save || :
-    elif ((HEAD > CMDS && UPLOADS == 0)); then break
+    elif ((HEAD > CMDS && UPLOADS + AUDITING == 0)); then break
     else rest; fi
   done
+  [[ -z $HOLD ]] || block "$HOLD"
   for ((n = 1; n <= CMDS; n++)); do [[ ${STATE[n]} == done ]] || { WHY[n]=${WHY[n]:-lane-blocked}; record failed "" 0 0 "$n"; }; done
   for n in "${!QB[@]}"; do echo "GRANT run $run grant $n bytes ${QB[n]} writes ${QW[n]} requests ${QR[n]}"; done
   NEXT=$((CMDS + 1)) HEAD=$NEXT

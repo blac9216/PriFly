@@ -2,13 +2,12 @@
 # Local proof for publication.sh with the fake probe and a placeholder manifest: no Litestream, R2, network,
 # credential or real run. Every completed trace is judged by fixture.go from the same tree (the runner execs
 # it), so a verdict line also proves the runner wrote fixture.go's grammar (a grammar break is exit 2). The
-# fixed P13 schedule runs on a virtual clock: PATH shims for date and sleep move a counter file. No audit runs until
-# #456, so a full run is refused for its missing audits, and for nothing else. Group "real"
+# fixed P13 schedule runs on a virtual clock: PATH shims for date and sleep move a counter file. Group "real"
 # runs the real date and sleep over a copy whose procedure is scaled to 21 commands and a 1 s step bound, with a
 # PATH "timeout" that keeps the real one's semantics and adds the 100 ms poll of uutils coreutils 0.8.0: the
 # runner bounds its own steps, so that shim must never run and the measured steps must not carry its floor.
 # Group "overlap" runs short schedules on the virtual clock, in which uploads and lane steps take real time beside
-# each other. fixture.go refuses a scaled procedure (exit 2), so those traces are checked directly. Each case asserts an
+# each other. Group "audits" runs short schedules on the real clock, in which calls wait for one another. fixture.go refuses a scaled procedure (exit 2), so those traces are checked directly. Each case asserts an
 # exit code and a whole output line, or a jq condition.
 # EARLY may name a scratch copy of scripts/qualification/early with schemas/ three levels up (mutant pass);
 # ONLY may list the groups to run (envelope needs accept); MAN and PRB override the manifest and probe.
@@ -19,18 +18,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EARLY="${EARLY:-$HERE/../../../scripts/qualification/early}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/prifly-early-publication.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
-mkdir "$work/vclock" "$work/badclock" "$work/polled" "$work/killer"
-printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; c=$((c + ${VSTEP:-7})); echo "$c" >"$VCLOCK"; printf "%d.%03d000000\n" $((c / 1000)) $((c % 1000))' >"$work/vclock/date"
-printf '#!/usr/bin/env bash\n%s\n' 'read -r c <"$VCLOCK"; s="${1/./}"; echo $((c + 10#$s)) >"$VCLOCK"' >"$work/vclock/sleep"
+mkdir "$work/vclock" "$work/badclock" "$work/polled" "$work/killer" "$work/slowjq"
+printf '#!/usr/bin/env bash\n%s\n' 'exec 9>>"$VCLOCK.lock"; flock 9; read -r c <"$VCLOCK"; c=$((c + ${VSTEP:-7})); echo "$c" >"$VCLOCK"; printf "%d.%03d000000\n" $((c / 1000)) $((c % 1000))' >"$work/vclock/date"
+printf '#!/usr/bin/env bash\n%s\n' 'exec 9>>"$VCLOCK.lock"; flock 9; read -r c <"$VCLOCK"; s="${1/./}"; echo $((c + 10#$s)) >"$VCLOCK"' >"$work/vclock/sleep"
 printf '#!/bin/sh\necho 1789634570348164755\n' >"$work/badclock/date"  # date +%%s%%3N on uutils coreutils 0.8.0
 printf '#!/usr/bin/env bash\n%s\n' ': >"${0%/*}/called"; command -p timeout "$@"; rc=$?; sleep 0.105; exit $rc' >"$work/polled/timeout"
 # mv writes each charge to the ledger file: KILL_AT "K before" or "K after" kills the runner there, at its K-th write;
 # SLOW_AT "K" holds that write up for 1 s.
 printf '#!/usr/bin/env bash\n%s\n' 'n=$(($(cat "$FAKE_STATE/mv" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_STATE/mv"; [[ "$SLOW_AT" != "$n" ]] || command -p sleep 1; [[ "$KILL_AT" != "$n before" ]] || { kill -KILL "$PPID"; exit; }
 command -p mv "$@"; [[ "$KILL_AT" != "$n after" ]] || kill -KILL "$PPID"' >"$work/killer/mv"
-chmod +x "$work"/vclock/* "$work/badclock/date" "$work/polled/timeout" "$work/killer/mv"
+# the check of a run's second verification takes 1.5 s
+printf '#!/usr/bin/env bash\n%s\n%s\n' 'if [[ "$*" == *".restoredSeq == "* ]]; then echo >>"$FAKE_STATE/checks"; [[ $(wc -l <"$FAKE_STATE/checks") != 2 ]] || command -p sleep 1.5; fi' "exec '$(command -v jq)' \"\$@\"" >"$work/slowjq/jq"
+chmod +x "$work/slowjq/jq" "$work"/vclock/* "$work/badclock/date" "$work/polled/timeout" "$work/killer/mv"
 EB=8589934592 fails=0
-UNAUDITED="VERDICT: trace v2: a due audit has no record, which is not a pass and not shown to be a miss"
+PASS="VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS"
 MISS="VERDICT: trace v2: a run misses a fixed publication threshold; feasibility evidence only"
 group() { [[ -z "${ONLY:-}" || " $ONLY " == *" $1 "* ]]; }
 runner() {  # group, ledger JSON ("" none), FAKE_MODE [, env assignments]: one runner invocation in $work/<group>, bounded by BOUND s
@@ -43,8 +44,9 @@ line() {  # name, group, want exit, want whole output line
   if [[ "$(cat "$work/$2/rc")" == "$3" ]] && grep -qxF -- "$4" "$work/$2/out" "$work/$2/err"; then echo "ok   $1"; else
     echo "FAIL $1: exit $(cat "$work/$2/rc") (want $3), want line: $4"; grep -E '^(REJECT|RUN|FAILURE|VERDICT|REFUSED|ABORTED|fixture)' "$work/$2/out" | head -n 8 | sed 's/^/     | /' || true; fails=$((fails + 1)); fi
 }
-holds() {  # name, group, jq -e condition over the slurped trace ($l: the ledger after the run)
-  if jq -se --slurpfile l "$work/$2/ledger.json" "${@:4}" "$3" "$work/$2/work/trace.jsonl" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi
+holds() {  # name, group, jq -e condition over the slurped trace ($l: the ledger after the run, $p: its procedure)
+  local p="$work/$2.tree/scripts/qualification/early/publication.json"; [[ -e $p ]] || p="$EARLY/publication.json"
+  if jq -se --slurpfile p "$p" --slurpfile l "$work/$2/ledger.json" "${@:4}" "$3" "$work/$2/work/trace.jsonl" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi
 }
 cond() { if "${@:2}" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }  # name, command
 scaled() {  # name, jq edit of the procedure: a copy of the runner's tree in $work/<name>.tree with that procedure
@@ -62,20 +64,24 @@ lane='[.ticket, .commitStart, .commitEnd, .syncStart, .syncEnd, .restoreStart, .
 defs='def lane: map(select(.ticket)) | sort_by(.ticket);
   def cmds: map(select(.ev == "cmd")) | sort_by(.n);
   def charged: (map(select(.ev == "grant" and .t > 0).t)) as $g | [.[] | (if .ticket then {from: .ticket, to: ([.ticket, .commitStart, .commitEnd, .syncStart, .syncEnd, .restoreStart, .restoreEnd, .casStart, .casEnd, .ack] | max)}
-      elif .ev == "cmd" and .uploadStart > 0 then {from: .uploadStart, to: .uploadEnd} elif .ev == "run" then {from: .t0, to: .t0} elif .ev == "plan" then {from: .t, to: .t} else empty end) as $c
+      elif .ev == "cmd" and .uploadStart > 0 then {from: .uploadStart, to: .uploadEnd} elif .ev == "run" then {from: .t0, to: .t0} elif .ev == "plan" then {from: .t, to: .t} elif .ev == "audit" then {from: .t, to: .end} else empty end) as $c
     | $c + {use: [.bytes, .writes, .requests], held: [.reservedBytes // .bytes, .reservedWrites // .writes, .reservedRequests // .requests], grant: ([$g[] | select(. <= $c.from)] | length - 1)}];
+  def audits: ([.[] | select(.ev == "run") | {seq: 0, T: .t0, ack: .t0, txid, image}] + [lane[] | select(.outcome == "published") | {seq: .casSeq, T: .casEnd, ack, txid, image}]) as $q
+    | reduce (map(select(.ev == "audit")) | sort_by(.t))[] as $a ({c: 0, out: []}; $q[.c] as $from | ([$q[] | select(.ack <= $a.t)] | length - 1) as $i
+      | .out += [$a + {at: $q[$i], due: ([$from.T + $p[0].audit.dueMs, ($q[.c + $p[0].audit.duePublications].T // infinite)] | min)}] | if $a.outcome == "passed" then .c = $i else . end) | .out;
   def total: if length == 0 then [0, 0, 0] else transpose | map(add) end;'
 whole() {  # name: what holds in every trace, one run at a time
+  holds "$1: each audit is due, starts after the one before it ended, and names the last position acknowledged by then" "$1" "$defs"' group_by(.run) | all(audits as $a
+    | all($a[]; .t >= .due and [.seq, .txid] == [.at.seq, .at.txid] and (.outcome == "failed" or .image == .at.image)) and all(range(1; $a | length); $a[.].t >= $a[. - 1].end))'
   holds "$1: each group took exactly the commands that were ready at its ticket, in order, up to 16" "$1" "$defs"' group_by(.run) | all(cmds as $c
     | reduce (lane[] | select(.ev == "group")) as $g ({ok: true, taken: []}; .taken as $t | [$c[] | select(.upload == "verified" and .uploadEnd <= $g.ticket and (.n | IN($t[]) | not)) | .n][0:16] as $ready
-      | {ok: (.ok and ($g.members == $ready or ($g.outcome == "published" and ($g.members - $ready == []) and all($c[] | select(.n | IN(($ready - $g.members)[])); .reason == "group-member")))), taken: ($t + $ready)}) | .ok)'
+      | {ok: (.ok and ($g.members == $ready or (($g.members - $ready == []) and all($c[] | select(.n | IN(($ready - $g.members)[])); .reason == "group-member")))), taken: ($t + $ready)}) | .ok)'
   holds "$1: at most two writes in flight" "$1" "$defs"' group_by(.run) | all([(cmds[] | [.uploadStart, .uploadEnd]), (lane[] | [.syncStart, .syncEnd], [.casStart, .casEnd]) | select(.[0] > 0)] as $w
     | all($w[]; .[0] as $t | [$w[] | select(.[0] <= $t and $t < .[1])] | length <= 2))'
-  holds "$1: every plan call, ticket and upload starts inside a live grant, an upload at least 30 s before its end" "$1" "$defs"' group_by(.run) | all((map(select(.ev == "grant" and .t > 0))) as $g
-    | all(charged[]; .from <= $g[.grant].deadline) and all(.[] | select(.ev == "cmd" and .uploadStart > 0); .uploadStart as $t | [$g[] | select(.t <= $t)][-1].deadline - $t >= 30000))'
+  holds "$1: every plan call, ticket and upload starts inside a live grant, an upload or audit at least thresholds.maxMs before its end" "$1" "$defs"' group_by(.run) | all((map(select(.ev == "grant" and .t > 0))) as $g
+    | all(charged[]; .from <= $g[.grant].deadline) and all(.[] | select(.ev == "audit" or .ev == "cmd" and .uploadStart > 0) | .t // .uploadStart; . as $t | [$g[] | select(.t <= $t)][-1].deadline - $t >= $p[0].thresholds.maxMs))'
   holds "$1: in each grant, settled use and open reservations stay within its maxima at every charge" "$1" "$defs"' group_by(.run) | all(charged as $e
-    | all($e[]; . as $at | [$e[] | select(.grant == $at.grant and .from <= $at.from) | if .to <= $at.from then .use else .held end] | total | .[0] <= $p[0].control.bytes and .[1] <= $p[0].control.writes and .[2] <= $p[0].control.requests))' \
-    --slurpfile p "$([[ -d "$work/$1.tree" ]] && echo "$work/$1.tree/scripts/qualification/early" || echo "$EARLY")/publication.json"
+    | all($e[]; . as $at | [$e[] | select(.grant == $at.grant and .from <= $at.from) | if .to <= $at.from then .use else .held end] | total | .[0] <= $p[0].control.bytes and .[1] <= $p[0].control.writes and .[2] <= $p[0].control.requests))'
   cond "$1: each upload, plan call and ticket was settled into the grant it was charged to" diff <(grep '^GRANT ' "$work/$1/out") \
     <(jq -rs "$defs"' group_by(.run)[] | select(.[0].run) | .[0].run as $r | charged as $e | range(map(select(.ev == "grant" and .t > 0)) | length) as $k | [$e[] | select(.grant == $k).use] | total | "GRANT run \($r) grant \($k) bytes \(.[0]) writes \(.[1]) requests \(.[2])"' "$work/$1/work/trace.jsonl")
   holds "$1: the ledger file is the prior use plus every charge" "$1" '.[0] as $h | $l[0] == {bytes: ($h.priorBytes + (map(.bytes // 0) | add)), requests: ($h.priorRequests + (map(.requests // 0) | add))}'
@@ -135,11 +141,12 @@ if group real; then
   cond "the polling step bound on PATH is never called" test ! -e "$work/polled/called"
 fi
 if group overlap; then
-  tight='.grant.ms = 40000 | .burst.count = 2'  # commands 1 to 3 at 0 and 4 at 15 s, by when the grant is about to end
-  busy="slow@1:1 slow@1:p2 slow@1:p3"
+  tight='.grant.ms = 40000 | .burst.count = 2 | .audit.duePublications = 1'  # commands 1 to 3 at 0 and 4 at 15 s, by when the grant is about to end
+  busy="slow@1:1 slow@1:p2 slow@1:p3 slow@1:a1"
   short overlap "$tight" "$busy"
   holds "two uploads run beside a lane step" overlap "$defs"' cmds as $c | lane[0] as $g | $g.members == [1] and all($c[1, 2]; .uploadStart < $g.commitEnd and .uploadEnd > $g.commitStart)'
   holds "a renewal publishes alone before the group of a command that finds its grant about to end" overlap "$defs"' lane | map(.ev) == ["group", "group", "grant", "group"] and .[-1].members == [4]'
+  holds "and an audit runs beside them, across charges" overlap "$defs"' audits[0] as $a | any(lane[]; .ticket > $a.t and .ticket < $a.end)'
   export KILL_AT="" runs=0
   SHIM="$work/killer" RUNNER="$work/overlap.tree/scripts/qualification/early" runner kills '{"bytes":0,"requests":0}' "$busy"
   writes=$(cat "$work/kills/state/mv") short=0
@@ -152,7 +159,7 @@ if group overlap; then
     [[ $(cat "$d/rc") == 137 ]] && awk '{b += $1; r += $2} END {printf "{\"b\":%d,\"r\":%d}", b, r}' "$d/state/received" |
       jq -se '.[0].bytes >= (.[1].b // 0) and .[0].requests >= (.[1].r // 0)' "$d/ledger.json" - >/dev/null || { short=1; echo "     | ${d##*/}"; }
   done
-  cond "killed before and after each of its $writes ledger writes, the runner leaves a ledger that shows no less than was sent" test "$short$((writes >= 28))" = 01
+  cond "killed before and after each of its $writes ledger writes, the runner leaves a ledger that shows no less than was sent" test "$short$((writes >= 34))" = 01
   short full '.ticket.bytes = 52494336 | .control.bytes = 2 * 52494336 + 1500000 | .burst.count = 10' "slow@1:p2 slow@1:p3 slow@1:group1 bulk@1:9" FAKE_BULK=52428800 FAKE_SLOW=2
   holds "two uploads and the lane together fill a grant to within 1% of its bytes" full "$defs"' charged as $e | any($e[]; . as $at | [$e[] | select(.grant == $at.grant and .from <= $at.from) | if .to <= $at.from then .use else .held end]
     | length > 3 and total[0] > 0.99 * (2 * 52494336 + 1500000))'
@@ -194,10 +201,60 @@ if group overlap; then
   short late '.grant.ms = 40000 | .durationMs = 15000 | .burst.count = 1' "slow@1:p1 jump@1:p2" FAKE_SLOW=4 FAKE_JUMP=15000
   holds "an upload that outlives its grant's renewal" late "$defs"' map(select(.ev == "grant"))[1].t as $t | cmds[0] | .uploadStart < $t and .uploadEnd > $t and .requests == 1 and .outcome == "published"'
 fi
+if group audits; then
+  beat='.cadenceMs = 1000 | .thresholds.maxMs = 1000 | .audit.duePublications = 1'  # an audit after every publication
+  export CLOCK=real
+  short before "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|calls|^group 1 2 ;sync2|done|^a1$'
+  short after "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|calls|^publish 1 2 ;publish2|done|^a1$'
+  short across "$beat | .durationMs = 7000 | .grant.ms = 5000" "" FAKE_GATE='a1|done|^renewed$'
+  short renewing "$beat | .durationMs = 7000 | .grant.ms = 5000" "mismatch@1:a1" FAKE_GATE='a1|calls|^group 1 [0-9]+ 0 ;0|done|^a1$'
+  SHIM="$work/slowjq" short read-last "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|done|^verify2$'
+  short ending "$beat | .durationMs = 1000 | .grant.ms = 6000 | .thresholds.maxMs = 4000" "slow@1:1" FAKE_SLOW=2.5
+  small='.ticket.requests = 50 | .control.requests'  # a renewal takes 51 requests with its plan call, and so does a group
+  short roomless "$beat | .durationMs = 1000 | $small = 2170" ""
+  short beside "$beat | .durationMs = 3000 | $small = 2194 | .audit.duePublications = 20 | .audit.dueMs = 2000" "slow@1:2" FAKE_SLOW=2.5
+  short overdue "$beat | .durationMs = 8000 | .audit.overdueMs = 4000" "slow@1:4" FAKE_SLOW=3 FAKE_GATE='a1|done|^publish4$'
+  PRIOR=98500 short poor "$beat | .durationMs = 6000 | .ticket.requests = 50 | .audit.overdueMs = 3000" ""  # P12a holds the renewals, but no audit
+  for f in plan-write over-use; do short "audit-$f" "$beat | .durationMs = 1000" "$f@1:a1"; done
+  scaled none ".runs = 1 | $beat | $small = 2100" && RUNNER="$work/none.tree/scripts/qualification/early" runner none '{"bytes":0,"requests":0}' ""
+  unset CLOCK
+  line "a grant that could never hold an audit aborts" none 21 "ABORTED: an unused grant has no room for an audit; no verdict"
+  holds "without room in P12a no audit and no renewal starts, and the overdue rule stops the groups" poor "$defs"' audits == [] and (lane | length >= 3 and all(.[]; .ev == "group" and .outcome == "published")) and any(cmds[]; .reason == "audit-overdue")'
+  for f in plan-write over-use; do holds "an audit with $f fails and keeps its reservation" "audit-$f" "$defs"' audits | map([.reason, .writes, .requests]) == [["audit-over-ticket", 0, 2048]]'; done
+  short plan-late '.audit.overdueMs = 16000 | .burst.count = 0' "jump@1:group2" FAKE_JUMP=6000
+  holds "a group whose plan call was sent before the limit publishes, though its ticket is after it" plan-late "$defs"' lane as $l | ($l | map(.outcome) == ["published", "published"]) and $l[1].ticket > $l[0].casEnd + 16000'
+  short passed-late '.audit.duePublications = 1 | .audit.overdueMs = 5000' "jump@1:a1" FAKE_JUMP=6000
+  holds "an audit that passes after the limit does not lift the hold" passed-late "$defs"' audits[0].outcome == "passed" and (lane | length == 1) and cmds[1].reason == "audit-overdue"'
+  for o in 12300 13800 15600 22650; do  # each clock read takes 300 ms, so the limit passes between two of the runner's checks
+    short "limit-$o" ".burst = {atMs: 15000, count: 12} | .audit = {dueMs: 900000, duePublications: 20, overdueMs: $o}" "" VSTEP=300
+    holds "no upload or plan call starts once a publication is $o ms uncovered" "limit-$o" "$defs"' (lane[0].casEnd + $p[0].audit.overdueMs) as $t | all(.[]; (.ev == "plan" and .t >= $t or .ev == "cmd" and .uploadStart >= $t) | not)'
+  done
+  short awake '.audit.dueMs = 5000' ""
+  holds "an audit starts when it falls due, though nothing else happens then" awake "$defs"' audits[0] | .t - .due < 1000'
+  held='(audits | length == 1 and all(.[]; .outcome == "failed" and .reason == "audit-mismatch" and .requests == 2048)) and (cmds[2:] | length == 2 and all(.[]; .outcome == "failed" and .group == 0) and .[1].upload == "none") and (lane | length == 2)'
+  holds "an audit that fails beside a group stops its update; the group keeps its whole reservation" before "$defs $held"' and (lane[1] | .outcome == "failed" and .reason == "audit-mismatch" and .syncEnd > 0 and .casStart == 0 and .requests == .reservedRequests)'
+  cond "and no update is sent" test "$(grep -c '^publish ' "$work/before/state/calls")" = 1
+  holds "an audit that fails while a verification is checked is read before the update" read-last "$defs"' lane[1] | .outcome == "failed" and .reason == "audit-mismatch" and .restoreEnd > 0 and .casStart == 0'
+  cond "which is not sent" test "$(grep -c '^publish ' "$work/read-last/state/calls")" = 1
+  holds "an audit that fails after the update was sent leaves the group published, and no later one forms" after "$defs $held"' and lane[1].outcome == "published" and audits[0].end < lane[1].casEnd'
+  holds "an audit open across a renewal is settled into the grant that was charged" across "$defs"' audits[0] as $a | (map(select(.ev == "grant"))[1]) as $g | $a.t < $g.ticket and $a.end > $g.t and $a.requests == 12'
+  holds "an audit that fails beside a renewal stops its update, and nothing follows" renewing "$defs"' lane[-1] as $g | $g.ev == "grant" and $g.outcome == "failed" and $g.reason == "audit-mismatch" and $g.casStart == 0 and any(cmds[]; .reason == "renewal-audit-mismatch")'
+  for g in ending roomless; do holds "$g: a renewal publishes first though no command waits, then the audit starts" $g "$defs"' lane as $l | audits[0] as $a | ($l | map(.ev)[0:2] == ["group", "grant"]) and $l[1].ack <= $a.t and $a.seq == 2'; done
+  holds "an audit beside a group needs room for one renewal alone" beside "$defs"' lane as $l | audits[0] as $a | $a.t > $l[1].ticket and $a.t < $l[1].commitEnd and ($l[0:2] | map(.ev) == ["group", "group"])'
+  holds "groups form until a publication is uncovered for overdueMs, and the one in the lane then finishes" overdue "$defs"' lane as $l | ($l[0].casEnd + 4000) as $t | ($l | length == 4 and all(.[]; .ticket < $t and .outcome == "published")) and $l[3].syncStart > $t'
+  holds "none forms after it, though a command is ready and the audit passes; the one still due then runs" overdue "$defs"' (cmds[4] | .upload == "verified" and .reason == "audit-overdue") and all(cmds[4:][]; .outcome == "failed") and (audits | map(.outcome) == ["passed", "passed"] and .[1].seq == 4)'
+  # The fixed procedure: 1's audit fails between a group's plan call and its ticket, 2's is killed, and 3's reads the record after a later save.
+  runner audit-faults '{"bytes":0,"requests":0}' "jump@1:19 mismatch@1:a1 die@2:a1 jump@3:19 slow@3:a1" FAKE_JUMP=31000 FAKE_GATE='a1|group-1|^20$;group20|done|^a1$'
+  whole audit-faults
+  line "a failed audit fails the run" audit-faults 1 "VERDICT: trace v2: a failed or overdue audit, so the run misses V12a"
+  cond "with no finding but the two failed audits" test "$(grep '^REJECT' "$work/audit-faults/out" | cut -d' ' -f2-4 | paste -sd,)" = "AUDIT-FAILED run 1,AUDIT-FAILED run 2"
+  holds "an audit that fails between a plan call and its ticket fails that group before its update" audit-faults "$defs"' map(select(.run == 1)) | lane[-1] as $g | audits[-1] as $a | ($g | .outcome == "failed" and .reason == "audit-mismatch" and .casStart == 0) and $a.end <= $g.ticket and $a.end > (map(select(.ev == "plan"))[-1].t)'
+  holds "a save that ends between an audit's start and its read of the record leaves the audit accepted" audit-faults "$defs"' map(select(.run == 3)) | audits[0] as $a | any(lane[]; .casEnd > $a.t and .casEnd < $a.end)'
+fi
 if group accept; then
   runner accept '{"bytes":1000,"requests":10}' "heavy@1:10 bulk@2:4"
-  line "full schedule: refused for its missing audits" accept 1 "$UNAUDITED"
-  cond "and for nothing else, in each of the three runs" test "$(sed -nE 's/^REJECT (AUDIT-MISSING|AUDIT-OVERDUE) (run [123]) .*/\2/p; t; s/^REJECT .*/other/p' "$work/accept/out" | sort -u | paste -sd' ')" = "run 1 run 2 run 3"
+  line "full schedule: accepted" accept 0 "$PASS"
+  holds "audits start within 5 s of 5 minutes or 20 publications, all through each run" accept "$defs"' group_by(.run) | map(select(.[0].run)) | all(audits as $a | ($a | length >= 6) and all($a[]; .t - .due < 5000 and .outcome == "passed"))'
   cond "no command failed and every run meets every P13 limit" test "$(grep -cE '^LIMITS run [123] failed commands 0 |^RUN [123] .* failures 0 .* meets true$' "$work/accept/out")" = 6
   whole accept
   holds "renewals are ticketed publications numbered in the command sequence" accept "$defs"' map(select(.ticket)) | group_by(.run) | all(lane | (map(select(.ev == "grant")) | length >= 2) and all(.[]; .outcome == "published")
@@ -216,7 +273,7 @@ fi
 if group envelope; then  # prior use leaving run 3 800 MiB: its fixture fits, and a later command lacks the 732 MiB two-ticket room
   used=$(jq -s 'map(select(.run < 3) | .bytes // 0) | add' "$work/accept/work/trace.jsonl")
   runner envelope "{\"bytes\":$((EB - used - (800 << 20))),\"requests\":0}" "heavy@1:10 bulk@2:4"
-  line "cumulative P12a stop keeps the run inside the envelope" envelope 1 "$UNAUDITED"
+  line "cumulative P12a stop keeps the run inside the envelope" envelope 3 "$MISS"
   holds "P12a stop fails one command before its ticket, then blocks the lane" envelope \
     "map(select(.ev == \"cmd\" and .outcome == \"failed\")) | .[0].reason == \"envelope\" and .[0].group == 0 and .[0].run == 3 and .[0].n > 1 and all(.[1:][]; .reason == \"lane-blocked\") and \$l[0].bytes <= $EB"
 fi
@@ -263,9 +320,9 @@ fi
 if group renewals; then
   runner renewals '{"bytes":0,"requests":0}' "heavy@1:10 cas-lost@1:1 heavy@2:10 cas-lost@2:4 heavy@3:10 greedy@3:group2" &
   runner lost-renewal '{"bytes":0,"requests":0}' "heavy@1:10 cas-lost@1:1" & wait  # lost-renewal: run 1's renewal alone fails
-  line "a failed renewal is a failed run, not a rejected trace" lost-renewal 1 "$UNAUDITED"
-  line "the failed renewal is retained as the failure it is" lost-renewal 1 "FAILURE run 1 grant 1 kind renewal reason publish-exit1"
-  cond "and is no finding of its own" test "$(grep '^REJECT' "$work/lost-renewal/out" | grep -vc 'AUDIT-MISSING run [23] ')" = 0
+  line "a failed renewal is a failed run, not a rejected trace" lost-renewal 3 "$MISS"
+  line "the failed renewal is retained as the failure it is" lost-renewal 3 "FAILURE run 1 grant 1 kind renewal reason publish-exit1"
+  cond "and is no finding of its own" test "$(grep -c '^REJECT' "$work/lost-renewal/out")" = 0
   holds "the failed renewal opens no grant and blocks run 1's lane" lost-renewal \
     'map(select(.run == 1)) | (map(select(.ev == "grant" and .outcome == "failed")) | length == 1 and all(.[]; .t == 0 and .deadline == 0))
      and all(.[] | select(.ev == "cmd"); .outcome == "failed")'
