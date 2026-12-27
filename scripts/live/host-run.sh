@@ -21,8 +21,9 @@
 # host's R2_* key set to the probe's Q13_* names, with Q13_PROBE_STATE under the work root, for that call only.
 # The run for Q20 (#458) is this same q13.
 # The final ledger is copied to DIR/ledger-final.json, and after every exit of publication.sh each run's serve.log,
-# litestream.log and litestream.yml go to DIR/logs/run1..3 (never a database). This script's own output is DIR/host-run.out, or
-# DIR/host-setup.out for a setup.
+# litestream.log and litestream.yml go to DIR/logs/run1..3 (never a database), and each probe call's output, probe.N, to
+# DIR/probe: only there does a verify that passed say why it reseeded, or a group why one member did not commit (#527).
+# This script's own output is DIR/host-run.out, or DIR/host-setup.out for a setup.
 # Resource limits (#441, P1a). q12: launcher/host.sh and launcher.sh apply, measure and record P9a's limits; each
 # run's records are copied to DIR/limits/RUN.jsonl. q13 has no attempt, so P1's reservation bounds the whole probe:
 # before it reads secrets.env, the q13 call starts itself again in a systemd scope with Q13_SCOPE's limits, so
@@ -94,6 +95,7 @@ if [[ "$PROBE" != *-setup ]]; then
     for n in 1 2 3; do for f in serve.log litestream.log litestream.yml; do
       [[ ! -f "$MF_WORKSPACE_ROOT/run$n/$f" ]] || { mkdir -p "$OUT/logs/run$n" && cp "$MF_WORKSPACE_ROOT/run$n/$f" "$OUT/logs/run$n/"; } || echo "copying run$n/$f failed"
     done; done
+    { mkdir -p "$OUT/probe" && find "$MF_WORKSPACE_ROOT" -maxdepth 1 -type f -name 'probe.[0-9]*' -exec cp -t "$OUT/probe" {} +; } || echo "copying the probe's outputs failed"
     # Held: the last record was read, no process in the scope was killed for memory, each of the three was seen, and never outside.
     if ! { enforced && jq -se '(last.usage["memory.events"].oom_kill == 0) and ([.[].named | to_entries[]] | group_by(.key)
         | length == 3 and all(map(.value[]) | length > 0 and all(.inside)))' "$OUT/enforcement.jsonl" >/dev/null; }; then

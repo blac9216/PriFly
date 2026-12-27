@@ -507,7 +507,10 @@ case "$1 $2" in
     scope="$(base64 -d <<<"$AWS_SESSION_TOKEN" | python3 -I -c 'import base64, json, sys
 p = sys.stdin.read().split(".")[1]; print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["paths"]["prefixPaths"][0])')"
     case "$op" in
-      get-object) log "get $key as $scope"; cp "$FAKE/r2/$key" "$file" ;;
+      get-object) log "get $key as $scope"
+        [[ "$(grep -c '^get ' "$FAKE/log")$FAKE_BACK" != 2fail ]] || exit 1
+        [[ "$(grep -c '^get ' "$FAKE/log")$FAKE_BACK" != 2differ ]] || { echo '{"bytes":45,"requests":0}' >"$file"; exit 0; }
+        cp "$FAKE/r2/$key" "$file" ;;
       put-object) log "put $key as $scope $(cat "$body")"
         [[ "$(grep -c '^put ' "$FAKE/log")" != "$FAKE_PUT" ]] || exit 1
         cp "$body" "$FAKE/r2/$key" ;;
@@ -540,10 +543,10 @@ mkdir -p "$out/logs/run3"; echo "log of $probe" >"$out/logs/run3/serve.log"
 [[ "$probe" != q12 || "$FAKE_RUN" == 255 ]] || echo '{"seconds":9}' >"$out/harness-time.json"
 [[ "$probe" == *-setup ]] && exit "$FAKE_SETUP"; exit "$FAKE_RUN"
 A
-WL() {  # name, want exit, want job-log line, probe, prior requests (after 5 bytes) or a whole prior ledger, list exit, setup exit, run exit [, the number of the put R2 refuses]
+WL() {  # name, want exit, want job-log line, probe, prior requests (after 5 bytes) or a whole prior ledger, list exit, setup exit, run exit [, the number of the put R2 refuses [, fail or differ: the second get]]
   export FAKE="$work/rlf"; rm -rf "$FAKE" "$work/rlw" "$work/rlo"; mkdir -p "$FAKE/r2/prifly-ledger" "$FAKE/host"; : >"$FAKE/log"
   [[ "$5" == "{"* ]] && echo "$5" >"$FAKE/r2/prifly-ledger/p12a.json" || echo "{\"bytes\":5,\"requests\":$5}" >"$FAKE/r2/prifly-ledger/p12a.json"; echo '{"seconds":100}' >"$FAKE/r2/prifly-ledger/harness.json"
-  set +e; env -i PATH="$work/rlbin:$PATH" HOME="$work" FAKE="$FAKE" FAKE_LIST="$6" FAKE_SETUP="$7" FAKE_RUN="$8" FAKE_PUT="${9:-0}" GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 \
+  set +e; env -i PATH="$work/rlbin:$PATH" HOME="$work" FAKE="$FAKE" FAKE_LIST="$6" FAKE_SETUP="$7" FAKE_RUN="$8" FAKE_PUT="${9:-0}" FAKE_BACK="${10:-}" GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=1 \
     BUDGET_ATTEMPT=1 LIVE_LAUNCHER=scripts/live/budget.sh LIVE_PROBE=scripts/live/budget.sh AWS_REGION=r AWS_ROLE_ARN=a PROBE_AMI_PARAMETER=p \
     PROBE_SECURITY_GROUP=g INSTANCE_TYPE=t STEP_DEADLINE_MS=10000 R2_ACCOUNT_ID=acct R2_BUCKET=b R2_PARENT_TOKEN=tok R2_PARENT_ACCESS_KEY_ID=kid \
     CODEX_AUTH_JSON="$(auth "$(jwt "{\"exp\":$(($(date +%s) + 864000))}")")" ACTIONS_ID_TOKEN_REQUEST_URL='http://x?y' ACTIONS_ID_TOKEN_REQUEST_TOKEN=t \
@@ -554,16 +557,23 @@ E='{"bytes":8589934592,"requests":100000}' p=prifly-ledger/p12a.json k='as prifl
 checked="get $p $k|put $p $k {\"bytes\":5,\"requests\":10}|list 1 under prifly-229-7/ as prifly-229-7/"
 ready="$checked|host created|host-run q13-setup, ledger {\"bytes\":5,\"requests\":10}, credentials none"
 ran="$ready|put $p $k $E|credentials sent, ledger $E|host-run q13, ledger $E, credentials prifly-229-7/"
+settled="put $p $k {\"bytes\":45,\"requests\":63}|get $p $k"
 WLOG() { same "run-live whole: $1" "$2" "$(paste -sd'|' "$FAKE/log")"; }  # name, want log
 WL "a q13 run that passes" 0 "host-run exit: 0" q13 7 0 0 0
-WLOG "q13 charges its list before sending it, sets the host up with no credential, charges the envelope, then sends the credentials; each of its 5 requests is counted once" \
-  "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
+WLOG "q13 charges its list before sending it, sets the host up with no credential, charges the envelope, then sends the credentials; each of its 6 requests, the read-back of the settled ledger included, is counted once" \
+  "$ran|$settled"
 same "run-live whole: the bundle has both host calls' results" "from q13-setup from q13 log of q13" "$(cat "$work/rlo/host/q13-setup.txt" "$work/rlo/host/q13.txt" "$work/rlo/host/logs/run3/serve.log" | paste -sd' ')"
 same "run-live whole: the credentials file on the host is mode 600" 600 "$(stat -c %a "$FAKE/host/prifly/secrets.env")"
+same "run-live whole: the job log says the stored ledger is the settled one, and the bundle has it (#527)" 'settled ledger read back: equal|{"bytes":45,"requests":63}' \
+  "$(grep '^settled ledger' "$work/out")|$(cat "$work/rlo/stored/p12a.json")"
+for x in "fail:not read" "differ:differs"; do
+  WL "a read-back of the settled ledger that is ${x#*:} keeps the run's exit (#527)" 3 "settled ledger read back: ${x#*:}" q13 7 0 0 3 0 "${x%:*}"
+  WLOG "and the settled ledger stands" "$ran|$settled"
+done
 WL "a q13 run whose verdict is a rejection" 1 "ended at step: run on the host (exit 1)" q13 7 0 0 1
-WLOG "exit 1 is settled too" "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
+WLOG "exit 1 is settled too" "$ran|$settled"
 WL "a q13 run that misses a limit" 3 "ended at step: run on the host (exit 3)" q13 7 0 0 3
-WLOG "exit 3 is a verdict, so it is settled too (#448)" "$ran|put $p $k {\"bytes\":45,\"requests\":62}"
+WLOG "exit 3 is a verdict, so it is settled too (#448)" "$ran|$settled"
 bash "$LIVE/ledger.sh" check-p12a --store "$FAKE/r2/prifly-ledger" --procedure "$PROC" >"$work/out" 2>&1 && rc=0 || rc=$?
 check "run-live whole: the next q13 run is admitted after a missed limit" 0 "$rc" "" "$work/out"
 for x in 2 20 21 255; do
@@ -601,7 +611,7 @@ RT() {  # name, want line, ledger file, want fixture call (bound and ledger): pu
 RT "the whole envelope is refused before any probe call" "REFUSED: prior P12a use of 8589934592 bytes and 100000 requests is at the 8589934592-byte or 100000-request envelope; no probe step ran" "$FAKE/r2/$p" ""
 WL "the ledger after the owner's inventory" 0 "host-run exit: 0" q13 '{"bytes":753208723,"requests":21000}' 0 0 0
 same "run-live whole: the runner is given the inventory plus the run's 3 requests, and the next run starts from the sum" \
-  '{"bytes":753208723,"requests":21003}|{"bytes":753208763,"requests":21055}' "$(cat "$FAKE/host/prifly/ledger.json" "$FAKE/r2/$p" | paste -sd'|')"
+  '{"bytes":753208723,"requests":21003}|{"bytes":753208763,"requests":21056}' "$(cat "$FAKE/host/prifly/ledger.json" "$FAKE/r2/$p" | paste -sd'|')"
 RT "the inventory admits the fixture step, charged before it is sent" "ABORTED: run 1 fixture reported no lineage; no verdict" "$FAKE/host/prifly/ledger.json" \
   '52494336 2 9 {"bytes":805703059,"requests":21013}'
 hl=prifly-ledger/harness.json L7='{"bytes":5,"requests":7}'
@@ -845,17 +855,21 @@ for p in publication.sh 'prifly-q13-probe-*' litestream; do
   CG=".named[\"$p\"] = []" HR "a passing run where $p was never seen does not pass" 1 "$held 1" 0 0 0
 done
 WORKS='echo "error(\"no\")" >"$HOME/cg"' HR "a passing run whose last record cannot be read does not pass" 1 "$held 1" 0 0 0
-WORKS='for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestream.log litestream.yml q13.db; do echo "$n $f" >"$HOME/ws/run$n/$f"; done; done; rm "$HOME/ws/run3/litestream.log"; rm -r "$HOME/ws/run2"' \
+WORKS='for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestream.log litestream.yml q13.db; do echo "$n $f" >"$HOME/ws/run$n/$f"; done; done; rm "$HOME/ws/run3/litestream.log"; rm -r "$HOME/ws/run2"; echo "{\"reseeded\":\"cut off\"}" >"$HOME/ws/probe.1"; echo db >"$HOME/ws/probe.db"' \
   HR "an aborted run's exit is host-run's" 21 "runner exit: 21" 0 0 21
 same "host-run q13: and each run's logs are copied, never a database" \
   "run1/litestream.log:1 litestream.log|run1/litestream.yml:1 litestream.yml|run1/serve.log:1 serve.log|run3/litestream.yml:3 litestream.yml|run3/serve.log:3 serve.log" \
   "$(cd "$work/hr/out/logs" && grep -r . | LC_ALL=C sort | paste -sd'|')"
+same "host-run q13: and each probe call's output after an abort, and nothing beside them (#527)" 'probe.1:{"reseeded":"cut off"}' \
+  "$(cd "$work/hr/out/probe" && grep -r . | LC_ALL=C sort | paste -sd'|')"
 # A finished D4 run (#457): its trace, GRANT lines and STEP lines, each whole, beside the logs of all three runs.
 v2='{"ev":"group","run":1,"members":[1,2]}|{"ev":"audit","run":1,"outcome":"passed"}'
-WORKS='tr "|" "\n" <<<'"'$v2'"' >"$HOME/ws/trace.jsonl"; echo "GRANT run 1 grant 0"; echo "STEP audit 1" >&2; for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestream.log litestream.yml; do echo "$n $f" >"$HOME/ws/run$n/$f"; done; done' \
+WORKS='tr "|" "\n" <<<'"'$v2'"' >"$HOME/ws/trace.jsonl"; echo "GRANT run 1 grant 0"; echo "STEP audit 1" >&2; for n in 1 2 3; do mkdir -p "$HOME/ws/run$n"; for f in serve.log litestream.log litestream.yml; do echo "$n $f" >"$HOME/ws/run$n/$f"; done; done; echo "{\"reseeded\":\"doubt\"}" >"$HOME/ws/probe.9"; echo "{\"commands\":[{\"n\":2,\"error\":\"no\"}]}" >"$HOME/ws/probe.10"' \
   HR "a finished run that missed a limit" 3 "runner exit: 3" 0 0 3
 same "host-run q13: and its groups, audits, grants and steps are in the results with nine log files" "$v2|GRANT run 1 grant 0|STEP audit 1|9" \
   "$(cat "$work/hr/out/publication-trace.jsonl" "$work/hr/out/publication.out" "$work/hr/out/publication.err" | paste -sd'|')|$(grep -r . "$work/hr/out/logs" | wc -l)"
+same "host-run q13: and each probe call's output after a finished run (#527)" 'probe.10:{"commands":[{"n":2,"error":"no"}]}|probe.9:{"reseeded":"doubt"}' \
+  "$(cd "$work/hr/out/probe" && grep -r . | LC_ALL=C sort | paste -sd'|')"
 mv "$work/hr/bin/sudo" "$work/hr/sudo"; printf '#!/bin/sh\nexit 1\n' >"$work/hr/bin/sudo"; chmod +x "$work/hr/bin/sudo"; rm "$work/hr/out/host-run.out"
 set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >"$work/out" 2>&1; rc=$?; set -e; mv "$work/hr/sudo" "$work/hr/bin/sudo"
 check "host-run q13: a scope that does not start refuses, not the runner's exit 1" 20 "$rc" "REFUSED: host-run: the scope did not start" "$work/out"

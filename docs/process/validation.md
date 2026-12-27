@@ -111,7 +111,8 @@ it are charged to P12a before it is sent. Its host setup ends with the probe bui
 envelope is charged, only a verdict of `publication.sh` settles it: exit 0 (every run meets the
 limits), 1 (the trace is rejected, or a resource-limit record does not hold) or 3 (a limit is
 missed) ([#448](https://github.com/blac9216/PriFly/issues/448)). After any other exit it stands
-until an owner-approved inventory.
+until an owner-approved inventory. The settled ledger is then read back from R2, a request that it already counts: the job
+log says `equal`, `differs` or `not read`, and `stored/p12a.json` in the bundle is what was read. It never changes the run's exit.
 
 The bundle holds the "measured resource enforcement" P1a asks for
 ([#441](https://github.com/blac9216/PriFly/issues/441)), read from the host's cgroup v2 files by
@@ -130,7 +131,9 @@ The bundle holds the "measured resource enforcement" P1a asks for
   the runner to after it, every 10 seconds. On an 8-vCPU host the CPU quota cannot bind: the
   hardware is the CPU limit. The root volume is the disk limit, and it is not filled to show it. If a
   process in the scope was killed for memory, or one of the three programs was never seen or was seen outside it, a passing
-  exit becomes 1. `host/logs/` has each run's gateway and Litestream logs.
+  exit becomes 1. `host/logs/` has each run's gateway and Litestream logs, and
+  `host/probe/` each probe call's output, with the reason for a reseed that then passed and for a group
+  member that did not commit. A call that failed gives its reason in `host/publication.err`.
 
 **Q20** ([#458](https://github.com/blac9216/PriFly/issues/458)) takes this route as probe `q13`,
 with 3 hours and issue 458. Before the dispatch:
