@@ -86,7 +86,14 @@ the three inputs are:
 |---|---|
 | `Live account` | The `live-probe` GitHub environment's secrets, named in the manifest's `credential_refs`, and the `live-probe` AWS role, assumed through OIDC with no stored key. |
 | `Live environment` | The host the run creates, recorded in the manifest's `host_reservation_ref` as `p1a:<instance id>:run-<run id>`, and the R2 prefix `prifly-<issue>-<run id>/`. |
-| `Live authorization` | The owner's approval of the run in the `live-probe` environment, plus the [#38 authorization](https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065) the manifest's `test_mutation_authorization_ref` links. |
+| `Live authorization` | The owner's approval of the waiting run in the `live-probe` environment, plus the [#38 authorization](https://github.com/blac9216/PriFly/issues/38#issuecomment-7605127065) the manifest's `test_mutation_authorization_ref` links. |
+
+That approval is the whole authorization of a paid run, and it is asked for once
+([#542](https://github.com/blac9216/PriFly/issues/542)). Dispatch the run, then send the owner
+one request with the run's link, what it tests and its worst-case cost. No earlier yes is
+needed: until the owner approves on GitHub, no secret reaches a job and no host exists, and a
+run the owner does not want is rejected there. GitHub keeps who approved and when on the run's
+page.
 
 `scripts/live/manifest.sh` builds the manifest on the host from environment variables that
 hold references only, and `preflight.sh` must exit 0 on it before the runner starts. A
@@ -136,25 +143,25 @@ The bundle holds the "measured resource enforcement" P1a asks for
   member that did not commit. A call that failed gives its reason in `host/publication.err`.
 
 **Q20** ([#458](https://github.com/blac9216/PriFly/issues/458)) takes this route as probe `q13`,
-with 3 hours and issue 458. Before the dispatch:
+with 3 hours and issue 458. The manifest links the #38 authorization, on which P1a rests, so
+the manifest alone does not show the owner's approval of the run. Before the dispatch:
 
-1. The owner's yes to this one paid run is recorded on #458. The manifest still links the #38
-   authorization, on which P1a rests, so the manifest alone does not show that yes.
-2. The P12a ledger, `prifly-ledger/p12a.json` in the bucket, must be below the envelope on both
+1. The P12a ledger, `prifly-ledger/p12a.json` in the bucket, must be below the envelope on both
    counts, or the run refuses before any host exists. Q13's paid run (25 December 2026) left it at
    the whole envelope. An owner-approved inventory replaces it. No script does this: write the
    exact document the owner approved, with no live run going, then download it and compare.
-3. `rehearsal` has passed on the commit that will run.
+2. `rehearsal` has passed on the commit that will run.
 
 The free paths are `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
-`q12-derive`. The rehearse and run jobs' own scripts print step names, exit codes, refusal reasons and the
+`q12-derive`. Neither names an environment or holds a secret, so neither waits for an approval.
+The rehearse and run jobs' own scripts print step names, exit codes, refusal reasons and the
 encrypted bundle's SHA-256 to the public log. Runner, launcher and probe output, traces and
 the derive record go into the bundle, encrypted to two keys, either of which opens it: the
-owner's (`RESULTS_AGE_RECIPIENT`, an environment variable of `live-probe`) and the project's
-(`PROJECT_AGE_RECIPIENT`, pinned in `live-probe.yml`; its private key is held outside the
-repository, for the owner's agents to read results with). The budget figures, the
+owner's (`RESULTS_AGE_RECIPIENT`) and the project's (`PROJECT_AGE_RECIPIENT`, whose private
+key is held outside the repository, for the owner's agents to read results with), both pinned
+in `live-probe.yml`. The budget figures, the
 derive job's record (tool versions, digests and help text, with no harness signed in) and
 the instance ids teardown acts on are public.
 
