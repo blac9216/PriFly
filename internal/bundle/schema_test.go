@@ -270,9 +270,9 @@ func TestPublishedSchemaAgrees(t *testing.T) {
 	}
 }
 
-// TestPublishedSchemaCannotSay names the rules that bundle inspect enforces and
-// the published schema cannot: it accepts each of these files, and the checker
-// reports the code.
+// TestPublishedSchemaCannotSay names six rules that bundle inspect enforces and
+// the published schema cannot. They are examples, not every such rule: it accepts
+// each of these files, and the checker reports the code.
 func TestPublishedSchemaCannotSay(t *testing.T) {
 	accepts := published(t)
 	for _, d := range []struct{ rule, schema, file, old, new, code string }{
@@ -280,7 +280,7 @@ func TestPublishedSchemaCannotSay(t *testing.T) {
 		{"a SLICE's envelope is a file of the bundle", "WorkItem/v1", "wi.json", "", "", "unresolved-envelope"},
 		{"a producer does not review its own work", "QualityEvaluation/v1", "qev.json", "fixture reviewer session", "fixture producer session", "self-review"},
 		{"the trust profile names the pair", "QualityEvaluation/v1", "qev.json", "fixture reviewer session", "another session", "untrusted-binding"},
-		{"a whole number is written without a fraction", "ExecutionEnvelope/v1", "xen.json", `"attempts": 1`, `"attempts": 1.0`, "invalid-count"},
+		{"a whole number is written in plain digits", "ExecutionEnvelope/v1", "xen.json", `"attempts": 1`, `"attempts": 1.0`, "invalid-count"},
 		{"no key is repeated", "ExecutionEnvelope/v1", "xen.json", `{"bounds"`, `{"scope": "a", "bounds"`, "invalid-content"},
 	} {
 		content, err := os.ReadFile(allSchemas + "artifacts/" + d.file)
