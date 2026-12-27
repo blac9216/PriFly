@@ -7,7 +7,7 @@
 # own address only (the rule's description carries the run and its expiry); connect with the host key this
 # run minted and installed through user-data (ssh-pin.sh); send the tree and references; have host-run.sh set the
 # host up; pre-charge the ledger; send the credentials; have host-run.sh run the harness or probe; copy its results
-# back; settle the ledger. Teardown is a separate job in the probe-reaper environment.
+# back; settle the ledger, and for q13 read the stored one back (#527). Teardown is a separate job in the probe-reaper environment.
 # The host's setup runs with no credential on the host and before the charge (#437, #439), so a setup failure leaves
 # q13's P12a envelope and q12's harness time uncharged. What a pre-charge gives back is decided by the settle alone:
 # q13's only if publication.sh exits with a verdict (P12b: no early credit), q12's only if harness.sh's exit was seen.
@@ -17,7 +17,8 @@
 # list under the run's own prefix, signed with the host's key set, so a key R2 refuses ends the run there.
 # Usage: run-live.sh --probe q12|q13 --hours H --issue N --work DIR --out DIR
 # Environment: from live-probe.yml (pinned settings, the live-probe environment's variables and secrets).
-# Only the step names and exits reach stdout (the job log), and on a non-zero exit a last line that names the
+# Only the step names, exits, refusals and whether the settled q13 ledger reads back equal (DIR/stored has what was read; it
+# never changes the exit) reach stdout (the job log), and on a non-zero exit a last line that names the
 # step it came from; every command's output goes to DIR/run-live.out, which is bundled and encrypted.
 # Exit: host-run.sh's exit; 20 refused before any host existed; any other non-zero exit once a host may exist
 # (teardown removes it).
@@ -181,8 +182,13 @@ if [[ "$PROBE" == q12 ]]; then
   fi
   charge_q12_requests
 elif [[ ($rc -eq 0 || $rc -eq 1 || $rc -eq 3) && -s "$OUT/host/ledger-final.json" ]]; then
-  bash "$HERE/ledger.sh" settle-p12a --store "$store" --final "$OUT/host/ledger-final.json" --requests $(($(cat "$store/.requests") + 1))
+  bash "$HERE/ledger.sh" settle-p12a --store "$store" --final "$OUT/host/ledger-final.json" --requests $(($(cat "$store/.requests") + 2))  # the put and the read-back
   bash "$HERE/r2-ledger.sh" put p12a.json --store "$store" --keys "$keys"
+  back="not read"
+  if mkdir -p "$OUT/stored" && bash "$HERE/r2-ledger.sh" get p12a.json --store "$OUT/stored" --keys "$keys"; then
+    cmp "$store/p12a.json" "$OUT/stored/p12a.json" && back=equal || back=differs
+  fi
+  echo "settled ledger read back: $back" >&3
 else
   echo "no verdict of publication.sh with its final ledger was seen: the full envelope charge stands until an owner-approved inventory (P12b)"
 fi
