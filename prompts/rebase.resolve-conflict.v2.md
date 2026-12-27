@@ -1,0 +1,1 @@
+Resolve the supplied conflicts against the named target revision under the current Work Item/design. Explain nontrivial choices and verify combined behavior. Submit the changed candidate and evidence for fresh review; escalate conflicts that require a new design decision instead of choosing silently.

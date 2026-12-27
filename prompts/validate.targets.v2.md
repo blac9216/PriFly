@@ -1,0 +1,1 @@
+Use the exact Validation Run contract and approved starting conditions. Execute every assigned scenario, record per-target expected/observed results and evidence, and distinguish product failure from unavailable infrastructure. Do not patch the product or retrospectively bless a workaround. Return Findings with target-blocking provenance and leave scheduling to Factory.

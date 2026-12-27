@@ -1,0 +1,1 @@
+This is a fresh attempt correcting the named active candidate in its existing Work Item/PR and retained workspace. Verify the handed-over state, address the specified existing obligations, test relevant regressions, and return the new candidate, updated PR Draft, and per-finding changes/evidence/disputes. Your fixed claim is not Finding resolution.
