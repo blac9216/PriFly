@@ -69,16 +69,27 @@ func TestPlanBoundsAreWithinTheTicketAndUseNothing(t *testing.T) {
 	}
 }
 
-// fakeStore is the gateway as cas sees it: one coordination record with an ETag, and a hook between a GET and
+// commit applies one command as a group of its own would once the command before it is published.
+func commit(st *runState, a []string) (map[string]any, error) {
+	v, err := counts(a)
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := apply(st, v[0], v[1], st.FixtureSeq+v[0]-1)
+	return out, err
+}
+
+// fakeStore is the gateway as publish sees it: one coordination record with an ETag, and a hook between a GET and
 // the next PUT.
 type fakeStore struct {
-	mu       sync.Mutex
-	body     []byte
-	version  int
-	ifMatch  []string
-	noETag   bool
-	afterGet func(*fakeStore)
-	afterPut func(*fakeStore)
+	mu        sync.Mutex
+	body      []byte
+	version   int
+	ifMatch   []string
+	noETag    bool
+	putStatus int // the answer to a PUT that was applied; 0 is 200
+	afterGet  func(*fakeStore)
+	afterPut  func(*fakeStore)
 }
 
 func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +114,9 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.body, _ = io.ReadAll(r.Body)
 		f.version++
+		if f.putStatus != 0 {
+			w.WriteHeader(f.putStatus)
+		}
 		if f.afterPut != nil {
 			f.afterPut(f)
 			f.afterPut = nil
@@ -129,7 +143,7 @@ func coordinationAt(t *testing.T, st *runState, seq int64, txid string, change f
 	return b
 }
 
-func casSetup(t *testing.T, seq int64) (*runState, *fakeStore) {
+func casSetup(t *testing.T) (*runState, *fakeStore) {
 	f := &fakeStore{}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -138,77 +152,7 @@ func casSetup(t *testing.T, seq int64) (*runState, *fakeStore) {
 	if err := os.WriteFile(filepath.Join(dir, "port"), []byte(u.Port()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st := casState(dir)
-	f.body = coordinationAt(t, st, seq, "0000000000000001", nil)
-	return st, f
-}
-
-func TestCASMovesTheCoordinationRecordOnlyFromItsPredecessor(t *testing.T) {
-	st, f := casSetup(t, 4)
-	_ = os.WriteFile(filepath.Join(st.Dir, "litestream.yml"), nil, 0o600)
-	f.body = coordinationAt(t, st, 4, "0000000000000001", func(r map[string]any) { // the fixture's; the one-command path writes none
-		r["receipt"], _ = receipt(st, &position{4, 1, strings.Repeat("a", 64)}, nil)
-	})
-	out, err := cas(st, []string{"5", "00000000000000aa"})
-	if err != nil || out["casSeq"] != int64(5) || out["casTxid"] != "00000000000000aa" {
-		t.Fatalf("cas: %v %v", out, err)
-	}
-	if len(f.ifMatch) != 1 || f.ifMatch[0] != `"v0"` {
-		t.Fatalf("PUT carried If-Match %q, want the ETag it read", f.ifMatch)
-	}
-	if string(f.body) != string(coordinationAt(t, st, 5, "00000000000000aa", nil)) {
-		t.Fatalf("wrote %s", f.body)
-	}
-	for _, c := range [][]string{{"5", "00000000000000ab"}, {"7", "00000000000000ab"}, {"6", "AB"}, {"6", "00000000000000a"}} {
-		if _, err := cas(st, c); err == nil {
-			t.Errorf("cas %v succeeded", c)
-		}
-	}
-	for name, change := range map[string]func(*runState){
-		"another lineage's record":     func(st *runState) { st.Lineage = strings.Repeat("f", 32) },
-		"another Factory's record":     func(st *runState) { st.Factory = "fac_" + strings.Repeat("2", 32) },
-		"a record at another sequence": func(st *runState) { st.FixtureSeq = 99 },
-	} {
-		st, f = casSetup(t, 4)
-		change(st)
-		if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil || len(f.ifMatch) != 0 {
-			t.Errorf("cas onto %s: %v, %d PUTs", name, err, len(f.ifMatch))
-		}
-	}
-	st, f = casSetup(t, 4)
-	f.body = coordinationAt(t, st, 4, "0000000000000001", func(r map[string]any) { r["generation"] = 1 })
-	if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil || len(f.ifMatch) != 0 {
-		t.Errorf("cas onto a record its schema refuses: %v, %d PUTs", err, len(f.ifMatch))
-	}
-	st, f = casSetup(t, 4)
-	f.afterGet = func(f *fakeStore) { f.version++ } // another writer between the read and the write
-	if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil {
-		t.Error("cas succeeded after losing the race")
-	}
-	if len(f.ifMatch) != 1 {
-		t.Errorf("a lost CAS was retried: %d PUTs", len(f.ifMatch))
-	}
-	st, f = casSetup(t, 4)
-	f.afterPut = func(f *fakeStore) { f.body = coordinationAt(t, st, 9, "0000000000000009", nil) }
-	if out, err := cas(st, []string{"5", "00000000000000aa"}); err != nil || out["casSeq"] != int64(9) || out["casTxid"] != "0000000000000009" {
-		t.Errorf("cas reports %v (%v), not what it read back", out, err)
-	}
-	for name, change := range map[string]func(map[string]any){
-		"another lineage": func(r map[string]any) { r["replica"].(map[string]any)["lineage"] = strings.Repeat("f", 32) },
-		"another Factory": func(r map[string]any) { r["factory"].(map[string]any)["id"] = "fac_" + strings.Repeat("2", 32) },
-		"no schema":       func(r map[string]any) { r["generation"] = 1 },
-	} {
-		st, f = casSetup(t, 4)
-		f.afterPut = func(f *fakeStore) { f.body = coordinationAt(t, st, 5, "00000000000000aa", change) }
-		if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil {
-			t.Errorf("cas accepted a read-back of %s", name)
-		}
-	}
-	st, f = casSetup(t, 4)
-	f.noETag = true // a store that gives no ETag leaves nothing to make the write conditional on
-	if _, err := cas(st, []string{"5", "00000000000000aa"}); err == nil || len(f.ifMatch) != 0 {
-		t.Errorf("cas with no ETag: %v, %d PUTs", err, len(f.ifMatch))
-	}
+	return casState(dir), f
 }
 
 // objStore is the gateway as artifact and fixture see it: PUT with If-None-Match, GET, and a hook that
