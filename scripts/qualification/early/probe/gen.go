@@ -119,7 +119,7 @@ func dbSize(q interface {
 // checksum), the provenance table's DDL and every statement the generator ran with its arguments, in order (so
 // every record's bytes, by digest); the ledger row's application time and Factory version are outside it. It
 // refuses, rather than shrinking the workload, when the result falls outside 48–52 MiB.
-func generate(path string, seed int64, lineage string) (generator string, size int64, err error) {
+func generate(path string, seed int64, lineage string, at time.Time) (generator string, size int64, err error) {
 	db, err := openDB(path)
 	if err != nil {
 		return "", 0, err
@@ -133,7 +133,7 @@ func generate(path string, seed int64, lineage string) (generator string, size i
 	if err != nil {
 		return "", 0, err
 	}
-	if _, err := store.ApplyDisposable(context.Background(), db, lin, factoryVersion, time.Now); err != nil {
+	if _, err := store.ApplyDisposable(context.Background(), db, lin, factoryVersion, func() time.Time { return at }); err != nil {
 		return "", 0, err
 	}
 	h := sha256.New()

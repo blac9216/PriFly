@@ -152,10 +152,22 @@ fi
 
 if group refusals; then
   A="300000000 64 2048"
-  # A fixture of its own, so the cases below run against a live run daemon without a runner. Its allowance is the
-  # plan's bound, as the runner's is. It writes its first file and the record; Litestream compacts on every 30 s of
-  # the clock, and when that falls inside the step its upload is a third write.
-  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" $("$P" plan 7 fixture 0 0 0 0 | jq -r '"\(.planBytes) \(.planWrites) \(.planRequests)"') >"$work/f7" 2>&1
+  # A fixture of its own, so the cases below run against a live run daemon without a runner. About a second after its
+  # first upload, Litestream compacts that file and takes a snapshot, usually inside the step. The allowance here holds
+  # one whole-database file and the record, so those two are refused.
+  "$P" fixture 7 bucket:example q13-refusals/run7/ 9216 "$work/run7" 40000000 64 2048 >"$work/f7" 2>&1
+  late=$(sed -n '/ PUT .*coordination.json/q; s/.* unadmitted PUT \([^?]*\)?.*/\1/p' "$work/run7/serve.log" | head -n1)
+  ok "a background upload that no longer fits the fixture step is refused before the record is written" test -n "$late"
+  ok "and Litestream sends it in a later lane step" python3 - "$work/run7" "$late" <<'EOF'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1] + "/m.sock"); f = s.makefile("rw")
+f.write("open lane 300000000 64 2048\n"); f.flush(); assert f.readline().startswith("ok ")
+sent = lambda: any(" forwarded PUT " + sys.argv[2] + "?" in l and " status=200 " in l for l in open(sys.argv[1] + "/serve.log"))
+end = time.time() + 90
+while not sent() and time.time() < end: time.sleep(0.2)
+f.write("close\n"); f.flush(); f.readline()
+sys.exit(not sent())
+EOF
   ok "a direct fixture step reports its identity and use" jq -e '.lineage != "" and .writes >= 2 and .dbBytes >= 50331648' "$work/f7"
   ok "its record has the FULL receipt of the image restored from the store, at the fixture's sequence and TXID" jq -se --arg d "$(sha256sum "$work/run7/image.db" | cut -c1-64)" \
     '.[0] as $f | .[1] | .receipt as $r | $r.kind == "FULL" and $r.members == [] and $r.first_sequence == 6830 and $r.last_sequence == 6830 and .published_application_sequence == 6830
@@ -163,12 +175,15 @@ if group refusals; then
     "$work/f7" "$work/s3/objects/$(printf 'q13-refusals/run7/coordination.json' | od -An -tx1 | tr -d ' \n')"
   before=$(wc -l <"$log")
   no "an artifact past its byte allowance fails" "$P" artifact 7 1 attempt-result 1048576 1048575 64 2048
-  ok "and sends nothing: a refused upload never reaches the store" test "$(grep -c '^PUT ' <(tail -n +"$((before + 1))" "$log"))" -eq 0
+  # Litestream's own upload from the fixture step may still be arriving, so only a PUT of an artifact counts.
+  sent="$(tail -n +"$((before + 1))" "$log" | grep '^PUT ' || :)"
+  no "and sends nothing: a refused upload never reaches the store" grep -q '^PUT q13-refusals/run7/artifacts/' <<<"$sent"
+  [[ $sent != *"PUT q13-refusals/run7/artifacts/"* ]] || printf 'PUTs logged since the refused upload began:\n%s\n' "$sent"
   no "an artifact past its request allowance fails" "$P" artifact 7 2 attempt-result 1048576 2000000 64 1
   no "an artifact past its write allowance fails" "$P" artifact 7 3 attempt-result 1048576 2000000 0 2048
-  # Litestream's own background requests (listings, compaction) share whichever step is open, so a step's
-  # use is at least, not exactly, its own.
-  ok "an artifact inside its allowance succeeds and reports its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes >= 1048576 and .writes >= 1 and .requests >= 2'"
+  # Litestream's own background requests (listings, compaction) are charged to the lane, so an upload's use is exactly
+  # its own and a lane step's is at least its own.
+  ok "an artifact inside its allowance succeeds and reports exactly its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes == 1048576 and .writes == 1 and .requests == 2'"
   no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
   no "a commit out of sequence is refused" "$P" commit 7 2 1 $A
   no "a commit for a command with no uploaded artifact is refused" "$P" commit 7 1 2 $A
@@ -191,13 +206,13 @@ if group refusals; then
   ok "Litestream runs with no operator variable in its environment" sh -c "test -n '$lpid' && ! tr '\\0' '\\n' </proc/$lpid/environ | grep -q '^Q13_'"
   ok "the probe binary is built with CGO_ENABLED=0" sh -c "go version -m '$TMPDIR/prifly-q13-probe-$(sed -n 's/^SOURCES=//p' "$P")' | grep -q 'CGO_ENABLED=0'"
   # The gateway itself, with a step open on its control socket and a request a probe step would never send.
-  # Litestream's background requests may share the step, so what is pinned here is the refusal and that the
+  # Litestream's background requests share the lane step, so what is pinned here is the refusal and that the
   # refused key never arrived; the charging rule is pinned in probe/gateway_test.go.
   port=$(cat "$work/run7/port")
   gw() { python3 - "$work/run7/m.sock" "$port" "$@" <<'EOF'
 import socket, sys, urllib.request
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
-f.write("open 1000000 10 10\n"); f.flush(); assert f.readline().strip() == "ok"
+f.write("open lane 1000000 10 10\n"); f.flush(); assert f.readline().startswith("ok lane-")
 req = urllib.request.Request("http://127.0.0.1:%s%s" % (sys.argv[2], sys.argv[4]), method=sys.argv[3], data=(b"x" if sys.argv[3] in ("PUT", "POST") else None))
 try: code = urllib.request.urlopen(req).status
 except urllib.error.HTTPError as e: code = e.code
@@ -214,6 +229,18 @@ EOF
   ok "the gateway refuses a PUT with a query it does not name" gw PUT "/q13-bucket/q13-refusals/run7/x?partNumber=1"
   ok "the gateway refuses a listing outside the run prefix" gw GET "/q13-bucket?list-type=2&prefix=q13-refusals/"
   no "none of the refused requests reached the store" grep -qE '(run6|other-bucket|run7/x|^DELETE|^POST)' <(tail -n +"$((before + 1))" "$log")
+  # An audit of the fixture's position, beside a lane step that has no room for a request.
+  audit() { python3 - "$work/run7/m.sock" "$P" audit 7 0 "$(jq -r .txid "$work/f7")" "$1" 0 0 2048 <<'EOF' >"$work/audit7"
+import socket, subprocess, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
+f.write("open lane 0 0 0\n"); f.flush(); assert f.readline().startswith("ok lane-")
+rc = subprocess.run(sys.argv[2:]).returncode
+f.write("close\n"); f.flush(); sys.exit(rc or f.readline().strip() != "used 0 0 0")
+EOF
+  }
+  ok "an audit beside a lane step restores the published image" audit "$(jq -r .image "$work/f7")"
+  ok "and it alone is charged" jq -e '.restoredImage == .expectedImage and .requests >= 2 and .writes == 0' "$work/audit7"
+  no "an audit that is given another digest fails" audit "$(printf '%064d' 0)"
   "$P" stop
   ok "stop ends the run daemon and its Litestream" test ! -e "$work/run7/port"
   # A scratch tree holding exactly what probe.sh binds: a copy runs (control), and an edit to any part refuses.
@@ -284,6 +311,8 @@ if group image; then
   ok "the image tests on Litestream's files pass" test "$rc" -eq 0
   ok "the image equalled a stock restore at each position" grep -q -- '^--- PASS: TestImageEqualsAStockRestoreAtEachLitestreamPosition ' "$work/imagetest"
   ok "each fault in a file that Litestream wrote was refused" grep -q -- '^--- PASS: TestImageRefusesDamageToLitestreamFiles ' "$work/imagetest"
+  ok "the whole-database file that Litestream writes after a VACUUM was refused" grep -q -- '^--- PASS: TestImageRefusesLitestreamsWholeDatabaseFile ' "$work/imagetest"
+  ok "a lineage that Litestream replicates opens only on the source copy's rows" grep -q -- '^--- PASS: TestImageOpensALitestreamLineageOnlyOnTheSourceCopysRows ' "$work/imagetest"
   grep -E 'files end inside the run|positions equal' "$work/imagetest" || :
   ((rc == 0)) || tail -n 40 "$work/imagetest"
 fi

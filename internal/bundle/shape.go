@@ -46,6 +46,8 @@ var shapes = map[string][]field{
 	"Estimate/v1": estimate,
 
 	// shape_planning.go
+	"PlanningGraph/v1":    planningGraph,
+	"ValidationTarget/v1": validationTarget,
 
 	// shape_work.go
 }

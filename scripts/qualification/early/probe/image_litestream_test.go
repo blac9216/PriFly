@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ type replica struct {
 	seq int64
 }
 
-func newReplica(t *testing.T) *replica {
+func newReplica(t *testing.T, before ...func(*replica)) *replica {
 	t.Helper()
 	ls := os.Getenv("Q13_LITESTREAM")
 	if ls == "" {
@@ -63,11 +64,15 @@ func newReplica(t *testing.T) *replica {
 	}
 	t.Cleanup(func() { r.db.Close() })
 	_, r.st.FixtureSeq, _, err = readState(r.db)
-	if _, cerr := r.db.Exec("CREATE TABLE churn (b)"); err != nil || cerr != nil {
+	if _, cerr := r.db.Exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM; CREATE TABLE churn (b)"); err != nil || cerr != nil {
 		t.Fatal(err, cerr)
 	}
+	for _, f := range before { // on the writer's file, before Litestream first reads it
+		f(r)
+	}
 	m := &meter{}
-	_ = m.begin(math.MaxInt64, math.MaxInt64, math.MaxInt64)
+	s, _ := m.begin(lane, math.MaxInt64, math.MaxInt64, math.MaxInt64)
+	r.st.step = s.name
 	srv := serveGateway(newGateway(m, up, r.st.Bucket, r.st.Prefix, http.DefaultClient, func(string, ...any) {}))
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
@@ -106,7 +111,7 @@ func (r *replica) write(i int) uint64 {
 	r.t.Helper()
 	q := map[int]string{1: "INSERT INTO churn SELECT randomblob(3000) FROM sqlite_schema LIMIT 30", 3: "DELETE FROM churn WHERE rowid % 3 = 1"}[i%5]
 	if i%50 == 49 {
-		q = "VACUUM"
+		q = "PRAGMA incremental_vacuum"
 	}
 	var err error
 	if q == "" {
@@ -157,58 +162,25 @@ func openImmutable(t *testing.T, path string) *sql.DB {
 	return db
 }
 
-// ends lists the last position of every file that Litestream wrote at a level.
-func (r *replica) ends(level string) (txids []uint64) {
+// ends is the last position of every file that Litestream wrote at a level, by the file's key.
+func (r *replica) ends(level string) map[string]uint64 {
 	r.t.Helper()
 	port, _ := os.ReadFile(filepath.Join(r.st.Dir, "port"))
-	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s/%s?list-type=2&prefix=%s", port, r.st.Bucket, url.QueryEscape(r.st.Prefix+level+"/")))
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%s/%s?list-type=2&prefix=%s", port, r.st.Bucket, url.QueryEscape(r.st.Prefix+level+"/")), nil)
+	resp, err := http.DefaultClient.Do(inLane(req))
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	if err != nil || bytes.Contains(body, []byte("<IsTruncated>true")) {
+	if err != nil || resp.StatusCode != http.StatusOK || bytes.Contains(body, []byte("<IsTruncated>true")) {
 		r.t.Fatalf("level %s listing: %v %.200s", level, err, body)
 	}
+	txids := map[string]uint64{}
 	for _, m := range regexp.MustCompile(level+`/[0-9a-f]{16}-([0-9a-f]{16})\.ltx`).FindAllSubmatch(body, -1) {
-		txid, _ := strconv.ParseUint(string(m[1]), 16, 64)
-		txids = append(txids, txid)
+		txids[string(m[0])], _ = strconv.ParseUint(string(m[1]), 16, 64)
 	}
 	return txids
-}
-
-// rows digests every row of every table, the schema among them, as SQLite returns it.
-func rows(t *testing.T, db *sql.DB) map[string]string {
-	t.Helper()
-	tables := []string{"sqlite_schema"}
-	digests := map[string]string{}
-	for i := 0; i < len(tables); i++ {
-		rs, err := db.Query(`SELECT * FROM "` + tables[i] + `"`)
-		if err != nil {
-			t.Fatal(tables[i], err)
-		}
-		cols, _ := rs.Columns()
-		row, to, h, n := make([]any, len(cols)), make([]any, len(cols)), sha256.New(), 0
-		for j := range row {
-			to[j] = &row[j]
-		}
-		for ; rs.Next(); n++ {
-			if err := rs.Scan(to...); err != nil {
-				t.Fatal(tables[i], err)
-			}
-			for _, v := range row {
-				fmt.Fprintf(h, "%T %x|", v, v)
-			}
-			if i == 0 && row[0] == "table" {
-				tables = append(tables, row[1].(string))
-			}
-		}
-		if err := rs.Err(); err != nil {
-			t.Fatal(tables[i], err)
-		}
-		digests[tables[i]] = fmt.Sprintf("%d rows, %x", n, h.Sum(nil))
-	}
-	return digests
 }
 
 // V03d: the image equals a stock restore at every one of at least 500 positions, across compactions at each level
@@ -266,17 +238,19 @@ func TestImageEqualsAStockRestoreAtEachLitestreamPosition(t *testing.T) {
 	}
 	db := openImmutable(t, im.path)
 	defer db.Close()
-	got, want := rows(t, db), rows(t, r.db)
-	if !maps.Equal(got, want) {
-		t.Errorf("the image's rows differ from the writer's:\n%v\n%v", got, want)
+	got, err := content(db, "")
+	want, werr := content(r.db, "")
+	if err != nil || werr != nil || !maps.Equal(got, want) {
+		t.Errorf("the image's rows differ from the writer's (%v, %v):\n%v\n%v", err, werr, got, want)
 	}
-	if _, err := r.db.Exec("UPDATE churn SET b = 'x' WHERE rowid = (SELECT max(rowid) FROM churn)"); err != nil || maps.Equal(got, rows(t, r.db)) {
-		t.Errorf("a changed row goes unseen: %v", err)
+	_, err = r.db.Exec("UPDATE churn SET b = 'x' WHERE rowid = (SELECT max(rowid) FROM churn)")
+	if want, werr = content(r.db, ""); err != nil || werr != nil || maps.Equal(got, want) {
+		t.Errorf("a changed row goes unseen: %v %v", err, werr)
 	}
-	t.Logf("%d positions equal, %d to %d; %d commands; shrank %d times; %d tables equal the writer's", im.at-start, start+1, im.at, seq, shrank, len(got))
+	t.Logf("%d positions equal, %d to %d; %d commands; shrank %d times; %d objects equal the writer's", im.at-start, start+1, im.at, seq, shrank, len(got))
 }
 
-// V03c and V03g on files that Litestream wrote: every case of refusesDamage, with Litestream's own local copy of
+// V03c, V03e and V03g on files that Litestream wrote: every case of refusesDamage and of reseeds, with Litestream's own local copy of
 // each file intact.
 func TestImageRefusesDamageToLitestreamFiles(t *testing.T) {
 	r := newReplica(t)
@@ -295,4 +269,100 @@ func TestImageRefusesDamageToLitestreamFiles(t *testing.T) {
 		}
 	}
 	refusesDamage(t, c)
+	reseeds(t, c)
+}
+
+// The reseed and the audit with the pinned Litestream. The audit passes at a position that is no longer the last, and
+// fails once each compacted file is damaged, which is what a stock restore of that position reads.
+func TestImageReseedAndAuditWithLitestream(t *testing.T) {
+	r := newReplica(t)
+	st := r.st
+	st.Factory, st.BucketRef = "fac_"+randomID("x")[2:], "bucket:example"
+	for i := 0; len(r.ends("0002")) == 0; i += 5 {
+		r.write(i % 45)
+	}
+	at := r.write(0)
+	body, _ := r.stock(at, 0)
+	chosen := &position{r.seq, at, fmt.Sprintf("%x", sha256.Sum256(body))}
+	st.Published = chosen
+	_, _ = r.o.put(coordinationKey, recordOf(t, st, *chosen), nil)
+	audit := func(p *position, sum, reason string) {
+		t.Helper()
+		out, err := auditStep(st, []string{fmt.Sprint(p.Seq), fmt.Sprintf("%016x", p.TXID), sum})
+		if (err == nil) != (reason == "") || err != nil && !strings.Contains(err.Error(), reason) || err == nil && out["restoredImage"] != p.SHA256 {
+			t.Errorf("audit of %+v: %v %v, want a failure naming %q", p, out, err, reason)
+		}
+	}
+	audit(chosen, chosen.SHA256, "")
+	if _, err := group(st, []string{fmt.Sprint(r.seq + 1), "0"}); err != nil { // and no image: verify must reseed
+		t.Fatal(err)
+	}
+	to, _, err := litestreamSync(st)
+	args := []string{fmt.Sprint(r.seq + 1), fmt.Sprintf("%016x", to)}
+	out, verr := verify(st, args)
+	_, perr := publish(st, args)
+	body, _ = r.stock(to, 0)
+	if want := fmt.Sprintf("%x", sha256.Sum256(body)); errors.Join(err, verr, perr) != nil || out["image"] != want || out["reseeded"] == "" {
+		t.Fatalf("a save without an image: %v %v, want %s", out, errors.Join(err, verr, perr), want)
+	}
+	audit(chosen, chosen.SHA256, "")
+	sound := map[string][]byte{}
+	for _, level := range []string{"0001", "0002", "0003", "0009"} {
+		for key := range r.ends(level) {
+			sound[key], _, _ = r.o.get(key)
+			_, _ = r.o.put(key, sound[key][:len(sound[key])/2], nil)
+		}
+	}
+	audit(chosen, chosen.SHA256, "failed: litestream restore: exit status 1")
+	for key, b := range sound {
+		_, _ = r.o.put(key, b, nil)
+	}
+	audit(chosen, strings.Repeat("0", 64), "restores as "+chosen.SHA256)
+	_, _ = r.o.put(coordinationKey, recordOf(t, st, position{st.Published.Seq, st.Published.TXID, chosen.SHA256}), nil)
+	audit(st.Published, st.Published.SHA256, "digest of sequence")
+}
+
+// A VACUUM makes Litestream write every page into one level-0 file, and the image refuses it.
+func TestImageRefusesLitestreamsWholeDatabaseFile(t *testing.T) {
+	r := newReplica(t)
+	start := r.write(0)
+	body, _ := r.stock(start, 0)
+	im := &image{path: filepath.Join(t.TempDir(), "image.db"), at: start, sha256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	if err := os.WriteFile(im.path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec("VACUUM"); err != nil {
+		t.Fatal(err)
+	}
+	to, _, err := litestreamSync(r.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := im.verify(r.o, r.st, to, r.seq+1, nil); !errors.Is(err, errWholeDatabase) {
+		t.Fatalf("a VACUUM's file at position %d: %v", to, err)
+	}
+}
+
+// V10e on files that Litestream wrote: a sound writer's file opens with a FULL receipt, and one that rotted before
+// Litestream first read it is refused with no record.
+func TestImageOpensALitestreamLineageOnlyOnTheSourceCopysRows(t *testing.T) {
+	for _, rot := range []string{"", "UPDATE record_content SET bytes = CAST(bytes || ' ' AS BLOB) WHERE rowid = 1"} {
+		r := newReplica(t, func(r *replica) {
+			r.st.Factory, r.st.BucketRef = "fac_"+testLineage, "bucket:example"
+			_, err := r.db.Exec("VACUUM INTO ?", r.st.sourcePath())
+			_, rerr := r.db.Exec(rot)
+			var serr error
+			if r.st.SourceSHA256, serr = fileSHA256(r.st.sourcePath()); err != nil || rerr != nil || serr != nil {
+				t.Fatal(err, rerr, serr)
+			}
+		})
+		out, err := fixtureRemote(r.st, nil)
+		body, _, gerr := r.o.get(coordinationKey)
+		if rot == "" && (err != nil || gerr != nil || out["verification"] != "FULL" || !bytes.Contains(body, []byte(`"kind":"FULL"`))) {
+			t.Errorf("a sound file: %v %v, record %s %v", out, err, body, gerr)
+		}
+		if rot != "" && (err == nil || !strings.Contains(err.Error(), `["table record_content"]`) || gerr == nil) {
+			t.Errorf("a rotted file: %v %v, record %s", out, err, body)
+		}
+	}
 }
