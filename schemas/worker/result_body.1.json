@@ -1,0 +1,64 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_result_body:1",
+ "description": "The body of a Worker's result message, the same for every job. It holds claims and proposals, never stored records: each new item has a local ID, which other items of the body name, and Factory alone gives record IDs and provenance. The job and its subject are in the outer message only. Every number, in contents too, is a whole one of at most 64 bits: write any other value in a smaller unit, such as cents, or as text.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema_version", "artifacts", "evidence", "findings", "usage", "limitations", "contents"],
+ "properties": {
+  "schema_version": {"const": 1},
+  "artifacts": {"type": "array", "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["id", "artifact"],
+   "properties": {"id": {"$ref": "#/$defs/local"}, "artifact": {"$ref": "#/$defs/artifact_ref"}}
+  }},
+  "evidence": {"type": "array", "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["id", "statement", "basis", "source", "artifacts"],
+   "properties": {
+    "id": {"$ref": "#/$defs/local"},
+    "statement": {"$ref": "#/$defs/text"},
+    "basis": {"description": "How the Worker came to the statement. SUPPLIED was given to it and not checked again.", "enum": ["EXECUTED", "READ", "SUPPLIED", "INFERRED", "ASSUMED"]},
+    "source": {"description": "The Worker's own account: the command, or the path or record with its revision.", "$ref": "#/$defs/text"},
+    "observed_at": {"$ref": "#/$defs/timestamp"},
+    "artifacts": {"$ref": "#/$defs/locals"}
+   }
+  }},
+  "findings": {"description": "Proposed Findings about the outer message's subject.", "type": "array", "uniqueItems": true, "items": {
+   "type": "object", "additionalProperties": false, "required": ["id", "proposal", "claim", "violated", "scenario", "evidence", "severity", "impact", "affected"],
+   "properties": {
+    "id": {"$ref": "#/$defs/local"},
+    "proposal": {"enum": ["CURRENT_CORRECTION", "FOLLOW_UP", "PLANNING_CHANGE"]},
+    "claim": {"$ref": "#/$defs/text"},
+    "violated": {"description": "The existing records whose obligations are violated.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {
+     "type": "object", "additionalProperties": false, "required": ["id", "revision"],
+     "properties": {"id": {"$ref": "#/$defs/id"}, "revision": {"$ref": "#/$defs/revision"}}
+    }},
+    "scenario": {"$ref": "#/$defs/text"},
+    "evidence": {"$ref": "#/$defs/locals", "minItems": 1},
+    "severity": {"type": "object", "additionalProperties": false, "required": ["assessment", "reason"], "properties": {"assessment": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}},
+    "impact": {"$ref": "#/$defs/text"},
+    "affected": {"description": "The areas affected, such as paths.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}}
+   }
+  }},
+  "usage": {"description": "A count that was not observed is left out, which means UNKNOWN, never zero. wall_seconds is rounded to whole seconds.", "type": "object", "additionalProperties": false, "properties": {"input_tokens": {"type": "integer", "minimum": 0}, "output_tokens": {"type": "integer", "minimum": 0}, "wall_seconds": {"type": "integer", "minimum": 0}}},
+  "limitations": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
+  "contents": {"description": "The job's own result, checked against the schema registered for the job.", "type": "object"}
+ },
+ "$defs": {
+  "local": {"description": "An ID that means something only inside this body. It has no underscore, so it can't be a record's ID.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+  "locals": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/local"}},
+  "text": {"type": "string", "minLength": 1},
+  "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"},
+  "revision": {"type": "integer", "minimum": 1},
+  "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+  "timestamp": {"description": "A UTC time, RFC 3339 with Z and up to nanoseconds.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$"},
+  "artifact_ref": {
+   "description": "An external artifact (schemas.md common rules): content identity, size, media type, location, access conditions, required or optional, retention or root treatment.",
+   "type": "object", "additionalProperties": false,
+   "required": ["digest", "size", "media_type", "location", "access", "requirement", "retention"],
+   "properties": {
+    "digest": {"$ref": "#/$defs/digest"}, "size": {"type": "integer", "minimum": 0}, "media_type": {"$ref": "#/$defs/text"},
+    "location": {"$ref": "#/$defs/text"}, "access": {"$ref": "#/$defs/text"},
+    "requirement": {"enum": ["REQUIRED", "OPTIONAL"]}, "retention": {"$ref": "#/$defs/text"}
+   }
+  }
+ }
+}

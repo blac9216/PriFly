@@ -1,0 +1,25 @@
+{
+ "schema_version": 1,
+ "artifacts": [
+  {"id": "test-log", "artifact": {
+   "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "size": 2048, "media_type": "text/plain",
+   "location": "example/test.log", "access": "example: this attempt", "requirement": "REQUIRED", "retention": "example: with the Work Item"
+  }}
+ ],
+ "evidence": [
+  {"id": "e1", "statement": "Example: the test for an empty name fails.", "basis": "EXECUTED", "source": "go test ./example", "observed_at": "2027-01-01T12:00:00Z", "artifacts": ["test-log"]},
+  {"id": "e2", "statement": "Example: the requirement asks for a refusal.", "basis": "READ", "source": "the requirement, revision 2", "artifacts": []}
+ ],
+ "findings": [
+  {
+   "id": "f1", "proposal": "FOLLOW_UP", "claim": "Example: an empty name is accepted.",
+   "violated": [{"id": "req_00000000000000000000000000000001", "revision": 2}],
+   "scenario": "Example: create a project with an empty name.", "evidence": ["e1", "e2"],
+   "severity": {"assessment": "low", "reason": "Example: nothing is lost."},
+   "impact": "Example: a project without a name.", "affected": ["example/name.go"]
+  }
+ ],
+ "usage": {"input_tokens": 1200, "output_tokens": 340},
+ "limitations": ["Example with made-up identities. wall_seconds was not observed, so it is UNKNOWN."],
+ "contents": {"example": true}
+}
