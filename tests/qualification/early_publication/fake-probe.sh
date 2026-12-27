@@ -1,47 +1,72 @@
 #!/usr/bin/env bash
 # Local fake probe for test-publication.sh: no Litestream, R2, network or credential. It appends each call's
-# argv and the ledger file it sees ($FAKE_STATE/../ledger.json) to $FAKE_STATE/calls. FAKE_MODE lists faults
-# MODE@RUN:SEQ: lineage, short-txid, over-use, garbage (sync reports another lineage, a 1-digit T, use past
-# its reservation, a use that is not a count), hang (sync ignores TERM and sleeps 3s), restore-txid, restore-seq, integrity, payload (restore
-# reports another T, sequence, integrity or payload), cas-seq, cas-txid (CAS reads back another sequence or
-# T), cas-lost (CAS exits 1), exit1 (commit reports, then exits 1), ledger, ledger-dir (commit makes the
-# ledger file unwritable, or a directory), term (commit signals the runner), stall (commit moves the virtual
-# clock 700 s); MODE@RUN:0 at the fixture: trace (makes the trace unwritable), no-lineage, fixture-over (use
-# past its plan); MODE@RUN:KIND at a plan (KIND fixture or renewal, or a command kind): huge (bound past the
-# ticket maxima), badplan (a bound that is not a count), greedy (use past the declared), plan-write, stall (the virtual clock moves 700 s);
+# argv and the ledger file it sees ($FAKE_STATE/../ledger.json) to $FAKE_STATE/calls, and the use of each call but
+# declare that ends to $FAKE_STATE/received. FAKE_MODE lists faults MODE@RUN:KEY. KEY is a sequence at sync, verify and publish:
+# lineage, short-txid, over-use, garbage (sync reports another lineage, a 1-digit T, use past its reservation, a use
+# that is not a count), hang (sync ignores TERM and sleeps 3s), restore-txid, restore-seq, integrity, payload (verify
+# reports another T, sequence, integrity or payload), cas-seq, cas-txid, cas-image (publish reads back another
+# sequence, T or image), cas-lost (publish exits 1). At group it is the first command N (0: a renewal): exit1 (reports,
+# then exits 1), ledger, ledger-dir (makes the ledger file unwritable, or a directory), term (signals the runner), and
+# no-commit is keyed by any member that does not commit. KEY 0 at the fixture: trace (makes the trace unwritable),
+# no-lineage, fixture-over (use past its plan). KEY fixture, renewal or groupK (the run's K-th group) at a plan: huge
+# (bound past the ticket maxima), badplan (a bound that is not a count), greedy (use past the declared), plan-write.
+# Any of N at group, pN at command N's upload and these plan keys take slow (FAKE_SLOW s of real time, 0.6 unless set),
+# jump (0.3 s, then moves the virtual clock FAKE_JUMP ms, 700 s unless set) and die (0.3 s, then is killed). Such an
+# upload uses 1 request, not 2. put-over, put-twice and put-thrice@RUN:pN use a byte, a write
+# or a request past the reservation of N's upload.
 # plan-writes@0:declare and bigplan@0:declare declare a plan write, or 200 MiB of plan use; heavy@RUN:K declares
-# 110 MiB of plan use and spends it on that run's first K plans; bulk@RUN:K gives its first K uploads 200 MiB.
+# 110 MiB of plan use and spends it on that run's first K plans; bulk@RUN:K gives its first K groups FAKE_BULK bytes, 200 MiB
+# unless set, and until then plans a renewal as large.
 set -euo pipefail
-st="$FAKE_STATE" mode=" ${FAKE_MODE:-} " verb="$1" run="${2:-0}"
+st="$FAKE_STATE" mode=" ${FAKE_MODE:-} " verb="$1" run="${2:-0}" gets=2
 echo "$* $(tr -d '\n' 2>/dev/null <"$st/../ledger.json")" >>"$st/calls"
-use() { printf '"bytes":%d,"writes":%d,"requests":%d}\n' "$@"; }
+use() { printf '"bytes":%d,"writes":%d,"requests":%d}\n' "$@"; [[ $verb == declare ]] || echo "$1 $3" >>"$st/received"; }
 hit() { [[ "$mode" == *" $1@$run:$2 "* ]]; }
 alt() { if hit "$1" "$2"; then echo "$3"; else echo "$4"; fi; }  # MODE KEY FAULTY NORMAL
-stall() { ! hit stall "$1" || echo $(($(cat "$VCLOCK") + 700000)) >"$VCLOCK"; }
+timing() {  # KEY: the faults of time and death
+  hit slow "$1" || hit jump "$1" || hit die "$1" || return 0
+  gets=1; command -p sleep "$(hit slow "$1" && echo "${FAKE_SLOW:-0.6}" || echo 0.3)"
+  ! hit jump "$1" || echo $(($(cat "$VCLOCK") + ${FAKE_JUMP:-700000})) >"$VCLOCK"
+  ! hit die "$1" || kill -KILL $$
+}
+count() { local k; k=$(($(cat "$st/$1-$run" 2>/dev/null || echo 0) + 1)); echo "$k" | tee "$st/$1-$run"; }
 first() { local k="${mode#* "$1"@"$run":}"; [[ "$k" != "$mode" && $(cat "$st/$1-$run" 2>/dev/null || echo 0) -lt "${k%% *}" ]]; }  # MODE: this run's first K
-heavy=0 bulk=0; ! first heavy || heavy=$((110 << 20)); ! first bulk || bulk=$((200 << 20))
-count() { echo $(($(cat "$st/$1-$run" 2>/dev/null || echo 0) + 1)) >"$st/$1-$run"; }
+heavy=0 bulk=0; ! first heavy || heavy=$((110 << 20)); ! first bulk || bulk=${FAKE_BULK:-$((200 << 20))}
+sum() { sha256sum <<<"$1" | cut -d' ' -f1; }
 case "$verb" in
   declare) printf '{'; use "$(alt bigplan declare $((200 << 20)) "$([[ "$mode" == *" heavy@"* ]] && echo $((110 << 20)) || echo 0)")" "$(alt plan-writes declare 1 0)" 1 ;;
-  plan) stall "$3"; ((heavy == 0)) || count heavy
-    case "$3" in fixture) b=52494336 w=2 r=9 ;; renewal) b=8192 w=4 r=20 ;; *) b=$((bulk + $4 + 65536)) w=8 r=40 ;; esac
-    printf '{"planBytes":%d,"planWrites":%d,"planRequests":%d,' "$(alt huge "$3" 268435457 "$(alt badplan "$3" -1 "$b")")" "$w" "$r"; use "$heavy" "$(alt plan-write "$3" 1 0)" "$(alt greedy "$3" 2 1)" ;;
-  fixture) lineage="lineage-$(sha256sum <<<"$4" | cut -c1-12)"; echo "$lineage" >"$st/lineage-$run"
+  plan) key="$3"; [[ $key != group ]] || key="group$(count group)"
+    timing "$key"; ((heavy == 0)) || count heavy >/dev/null
+    case "$3" in fixture) b=52494336 w=2 r=9 ;; renewal) b=$((bulk + 8192)) w=4 r=20 ;; *) b=$((bulk + 65536)) w=8 r=40 ;; esac
+    printf '{"planBytes":%d,"planWrites":%d,"planRequests":%d,' "$(alt huge "$key" 268435457 "$(alt badplan "$key" -1 "$b")")" "$w" "$r"; use "$heavy" "$(alt plan-write "$key" 1 0)" "$(alt greedy "$key" 2 1)" ;;
+  fixture) lineage="lineage-$(sum "$4" | cut -c1-12)"; echo "$lineage" >"$st/lineage-$run"
     ! hit trace 0 || { rm "$st/../work/trace.jsonl" && mkdir "$st/../work/trace.jsonl"; }
-    printf '{"generator":"fake-gen-v1","seed":%d,"litestream":"0.5.20","dbBytes":52428800,"lineage":"%s",' "$5" "$(alt no-lineage 0 "" "$lineage")"
+    printf '{"generator":"fake-gen-v1","seed":%d,"litestream":"0.5.20","dbBytes":52428800,"txid":"0000000000000001","verification":"FULL","image":"%s","lineage":"%s",' \
+      "$5" "$(sum "$4")" "$(alt no-lineage 0 "" "$lineage")"
     use "$(alt fixture-over 0 52494337 52494336)" 2 9 ;;
-  artifact) sha="$(sha256sum <<<"$run-$3" | cut -d' ' -f1)"; echo "$sha" >"$st/payload"
-    ((bulk == 0)) || count bulk; printf '{"payloadSha256":"%s","payloadBytes":%d,' "$sha" "$5"; use $((bulk + $5)) 1 2 ;;
-  commit) ! hit ledger "$3" || mkdir "$st/../ledger.json.new"
-    ! hit ledger-dir "$3" || { rm "$st/../ledger.json" && mkdir "$st/../ledger.json"; }
-    ! hit term "$3" || kill -TERM "$PPID"
-    stall "$3"; printf '{"before":"s%d","after":"s%d","dbBytes":%d,' $(($4 - 1)) "$4" $((52428800 + $3 * 4096)); use 0 0 0; ! hit exit1 "$3" || exit 1 ;;
+  artifact) timing "p$3"; sum "$run-$3" >"$st/payload-$run-$3"
+    printf '{"payloadSha256":"%s","payloadBytes":%d,' "$(sum "$run-$3")" "$5"; use "$(alt put-over "p$3" $(($5 + 1)) "$5")" "$(alt put-twice "p$3" 2 1)" "$(alt put-thrice "p$3" 3 "$gets")" ;;
+  group) seq=$3 n1="${4%%,*}" list=""
+    ! hit ledger "$n1" || mkdir "$st/../ledger.json.new"
+    ! hit ledger-dir "$n1" || { rm "$st/../ledger.json" && mkdir "$st/../ledger.json"; }
+    ! hit term "$n1" || { read -r _ _ _ runner _ <"/proc/$PPID/stat"; kill -TERM "$runner"; }  # this call's parent is the runner's child
+    timing "$n1"; : >"$st/members"; [[ $n1 == 0 ]] || ((bulk == 0)) || count bulk >/dev/null
+    for n in ${4//,/ }; do
+      if hit no-commit "$n"; then list+=",{\"n\":$n,\"error\":\"refused\"}"; continue; fi
+      s="$(cat "$st/state-$run" 2>/dev/null || echo 0)"; ((n == 0)) || echo $((s + 1)) >"$st/state-$run"  # a renewal changes no state
+      list+=",{\"n\":$n,\"seq\":$seq,\"before\":\"s$s\",\"after\":\"s$((s + 1))\",\"dbBytes\":$((52428800 + seq * 4096))}" seq=$((seq + 1))
+      echo "\"$(cat "$st/payload-$run-$n" 2>/dev/null)\"" >>"$st/members"
+    done
+    ((seq > $3)) || exit 1
+    printf '{"commands":[%s],' "${list:1}"; use "$([[ $n1 == 0 ]] && echo 0 || echo "$bulk")" 0 0; ! hit exit1 "$n1" || exit 1 ;;
   sync) hit hang "$3" && { trap '' TERM; sleep 3; }
     printf '{"txid":"%s","lineage":"%s",' "$(alt short-txid "$3" 5 "$(printf %016x "$3")")" "$(alt lineage "$3" other-lineage "$(cat "$st/lineage-$run")")"
     use 4096 1 "$(alt over-use "$3" 100000 "$(alt garbage "$3" -1 3)")" ;;
-  restore) printf '{"restoreTxid":"%s","restoredSeq":%d,"restoredPayloadSha256":"%s","integrity":"%s",' "$(alt restore-txid "$3" 0000000000000000 "$4")" \
-      "$(alt restore-seq "$3" $(($3 - 1)) "$3")" "$(alt payload "$3" "$(sha256sum <<<other | cut -d' ' -f1)" "$(cat "$st/payload")")" "$(alt integrity "$3" corrupt ok)"
+  verify) sum "$run-$3" >"$st/image"
+    printf '{"restoreTxid":"%s","restoredSeq":%d,"verification":"INCREMENTAL","image":"%s","payloads":[%s],"integrity":"%s",' "$(alt restore-txid "$3" 0000000000000000 "$4")" \
+      "$(alt restore-seq "$3" $(($3 - 1)) "$3")" "$(cat "$st/image")" "$(alt payload "$3" '"other"' "$(paste -sd, "$st/members")")" "$(alt integrity "$3" corrupt ok)"
     use 0 0 10 ;;
-  cas) hit cas-lost "$3" && exit 1
-    printf '{"casSeq":%d,"casTxid":"%s",' "$(alt cas-seq "$3" $(($3 - 1)) "$3")" "$(alt cas-txid "$3" 0000000000000000 "$4")"; use 256 1 2 ;;
+  publish) hit cas-lost "$3" && exit 1
+    printf '{"casSeq":%d,"casTxid":"%s","casImage":"%s",' "$(alt cas-seq "$3" $(($3 - 1)) "$3")" "$(alt cas-txid "$3" 0000000000000000 "$4")" "$(alt cas-image "$3" other "$(cat "$st/image")")"
+    use 256 1 2 ;;
 esac

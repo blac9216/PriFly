@@ -34,6 +34,7 @@ it does not pretend that unimplemented commands can be run.
 - [Attack profiles](reference/attack-profiles.md) — adversarial review techniques and code traps.
 - [Acceptance contract](reference/acceptance-contract.md) — exact subjects, credible evidence and durable certificates.
 - [Provider operation profiles](reference/provider-operation-profiles.md) — possible-send safety and PR-only merge admission.
+- [Bundle inspection output](reference/bundle-inspection.md) — the JSON object `bundle inspect --json` prints.
 - [Product acceptance](reference/product-acceptance.md) — nonfunctional requirements and eighty acceptance scenarios.
 - [Implementation conformance](reference/conformance.md) — failure-injection oracles, not completed runtime tests.
 - [Unselected parameters](reference/deployment-parameters.md) — twenty-three choices/qualifications and release dependencies.

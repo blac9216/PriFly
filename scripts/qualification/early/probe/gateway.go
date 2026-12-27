@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,10 +31,13 @@ import (
 // The run daemon: one per fixture copy, started by the fixture step in its own session, so a step's bound
 // does not end it. It runs the Litestream daemon and the only path to the object store, a gateway on
 // 127.0.0.1 that every remote request of this run goes through (Litestream's replication and restores, and
-// the probe's own artifact and CAS requests). The gateway forwards a request only while a probe step holds
-// an allowance open on the control socket, and only when the request fits what is left of it: it charges
+// the probe's own artifact and CAS requests). Probe steps hold allowances open on the control socket: one lane
+// step, one audit and any number of uploads at once. A request names its step in the access key ID of its
+// Authorization header, the one field that a stock Litestream lets the probe set. The gateway forwards it only
+// while that step is open, and only when it fits what is left of that step's allowance: it charges
 // the whole body, one write and one request before it sends (P12b: the full body before send, including
-// compaction, snapshots and retries). It refuses, unsent and uncharged: any request outside this run's
+// compaction, snapshots and retries). Litestream's replication always gives the name laneName, which means the lane
+// step that is open when the request arrives. The gateway refuses, unsent and uncharged: any request outside this run's
 // bucket and prefix (P12a's isolated named prefix), any DELETE or POST (retain-all, so no deletion; no
 // multipart), any object over 128 MiB (P12b's single-object cap), any request with a query it does not
 // name or a list query key given twice, and any request with an x-amz- header it does not name (a PUT with
@@ -43,7 +47,9 @@ import (
 // At most two PUTs are in flight (P12b's 2 forwarded writes): a PUT takes one of two write slots before its body
 // is read and gives it back when its handling ends (its body was short, it did not fit the step, the upstream
 // call failed, or the upstream's answer has been relayed), and a third PUT waits for a slot rather than being
-// refused. GET, HEAD, and a PUT refused before its body is read (scope, size), take no slot. A waiting PUT waits
+// refused. Every step shares the two slots. GET, HEAD, and a PUT refused before its body is read (scope, size, step),
+// take no slot. A PUT belongs to the step that it named when it arrived: if that step ends while the PUT waits, the
+// PUT is refused, whatever step is open by then. A waiting PUT waits
 // only while its client's connection is open both ways: the wait ends, with nothing read, forwarded or charged,
 // when the request's context ends (net/http ends it for a request with no body, such as a PUT of length 0) or,
 // checked every goneEvery, the TCP connection is no longer established (the client closed it, half-closed it
@@ -60,54 +66,82 @@ const (
 	goneEvery = 50 * time.Millisecond // how often a PUT waiting for a write slot checks that its client is there
 )
 
-// meter is one step's allowance and its use. Between steps nothing is admitted.
-type meter struct {
-	mu                  sync.Mutex
-	open                bool
-	allowB, allowW      int64
-	allowR              int64
-	usedB, usedW, usedR int64
-	last                time.Time
+// The kinds of step. At most one lane step and one audit are open at a time.
+const lane, upload, audit = "lane", "upload", "audit"
+
+// laneName is the access key ID in Litestream's configuration, so the name its replication gives.
+const laneName = "probe-gateway"
+
+// allowance is one step's allowance and its use, under a name that no other step of the daemon has.
+type allowance struct {
+	kind, name             string
+	allowB, allowW, allowR int64
+	usedB, usedW, usedR    int64
 }
 
-var errNoRoom = errors.New("no open step, or the request does not fit its remaining allowance")
+// meter holds the open steps. A request of no open step is not admitted.
+type meter struct {
+	mu     sync.Mutex
+	steps  []*allowance
+	opened int
+	last   time.Time // when a step last opened or ended
+}
 
-// admit charges one request, and a write with its body bytes, before it is sent.
-func (m *meter) admit(write bool, body int64) error {
+var errNoRoom = errors.New("its step is not open, or the request does not fit that step's remaining allowance")
+
+// find returns the open step that a request names, or nil.
+func (m *meter) find(name string) *allowance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.steps {
+		if s.name == name || s.kind == lane && name == laneName {
+			return s
+		}
+	}
+	return nil
+}
+
+// admit charges one request, and a write with its body bytes, to s before it is sent.
+func (m *meter) admit(s *allowance, write bool, body int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w := int64(0)
 	if write {
 		w = 1
 	}
-	if !m.open || m.usedR+1 > m.allowR || m.usedW+w > m.allowW || m.usedB+body > m.allowB {
+	if !slices.Contains(m.steps, s) || s.usedR+1 > s.allowR || s.usedW+w > s.allowW || s.usedB+body > s.allowB {
 		return errNoRoom
 	}
-	m.usedR, m.usedW, m.usedB = m.usedR+1, m.usedW+w, m.usedB+body
+	s.usedR, s.usedW, s.usedB = s.usedR+1, s.usedW+w, s.usedB+body
 	return nil
 }
 
-func (m *meter) begin(b, w, r int64) error {
+func (m *meter) begin(kind string, b, w, r int64) (*allowance, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.open {
-		return errors.New("a step is already open")
+	if kind != lane && kind != upload && kind != audit {
+		return nil, fmt.Errorf("unknown kind of step %q", kind)
 	}
-	m.open, m.allowB, m.allowW, m.allowR, m.usedB, m.usedW, m.usedR, m.last = true, b, w, r, 0, 0, 0, time.Now()
-	return nil
+	if kind != upload && slices.ContainsFunc(m.steps, func(s *allowance) bool { return s.kind == kind }) {
+		return nil, fmt.Errorf("a step of kind %s is already open", kind)
+	}
+	m.opened++
+	s := &allowance{kind: kind, name: fmt.Sprintf("%s-%d", kind, m.opened), allowB: b, allowW: w, allowR: r}
+	m.steps, m.last = append(m.steps, s), time.Now()
+	return s, nil
 }
 
-func (m *meter) end() (b, w, r int64) {
+func (m *meter) end(s *allowance) (b, w, r int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.open, m.last = false, time.Now()
-	return m.usedB, m.usedW, m.usedR
+	m.steps, m.last = slices.DeleteFunc(m.steps, func(o *allowance) bool { return o == s }), time.Now()
+	return s.usedB, s.usedW, s.usedR
 }
 
 func (m *meter) idle() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return !m.open && time.Since(m.last) > idleLimit
+	return len(m.steps) == 0 && time.Since(m.last) > idleLimit
 }
 
 // upstream is the object store the gateway forwards to and the key it signs with.
@@ -228,6 +262,17 @@ func amzRefusal(r *http.Request) string {
 	return ""
 }
 
+// credential finds the access key ID in a SigV4 Authorization header.
+var credential = regexp.MustCompile(`^AWS4-HMAC-SHA256 Credential=([^/, ]+)/`)
+
+// stepName is the name of the step that a request says it belongs to, or empty.
+func stepName(r *http.Request) string {
+	if m := credential.FindStringSubmatch(r.Header.Get("Authorization")); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // forwarded are the request headers passed upstream and signed; everything else is dropped.
 var forwarded = []string{"Content-Type", "Content-Md5", "If-Match", "If-None-Match", "Range", "Cache-Control", "Content-Encoding", "Content-Disposition"}
 
@@ -269,6 +314,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s3Error(w, http.StatusForbidden, "AccessDenied", "probe gateway refused: "+refusal)
 		return
 	}
+	step := g.meter.find(stepName(r))
+	if step == nil {
+		g.unadmitted(w, r, errNoRoom)
+		return
+	}
 	if r.Method == http.MethodPut {
 		if !g.writeSlot(r) {
 			g.logf("abandoned %s %s: its connection closed while it waited for a write slot; nothing read, forwarded or charged", r.Method, r.URL)
@@ -282,9 +332,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s3Error(w, http.StatusBadRequest, "IncompleteBody", "body does not match its Content-Length")
 		return
 	}
-	if err := g.meter.admit(r.Method == http.MethodPut, int64(len(body))); err != nil {
-		g.logf("unadmitted %s %s: %v", r.Method, r.URL, err)
-		s3Error(w, http.StatusServiceUnavailable, "SlowDown", "probe gateway: "+err.Error())
+	if err := g.meter.admit(step, r.Method == http.MethodPut, int64(len(body))); err != nil {
+		g.unadmitted(w, r, err)
 		return
 	}
 	u := *g.up.endpoint
@@ -337,15 +386,21 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.record(r, len(body), resp, n, time.Since(start), first, err)
 }
 
+func (g *gateway) unadmitted(w http.ResponseWriter, r *http.Request, err error) {
+	g.logf("unadmitted %s %s of step %q: %v", r.Method, r.URL, stepName(r), err)
+	s3Error(w, http.StatusServiceUnavailable, "SlowDown", "probe gateway: "+err.Error())
+}
+
 func s3Error(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
 	fmt.Fprintf(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>%s</Code><Message>%s</Message></Error>", code, msg)
 }
 
-// control serves the step protocol on a Unix socket: "open B W R" → "ok", "close" → "used B W R", "quit" →
-// "bye". A connection that ends with its step open closes that step.
-func control(ln net.Listener, m *meter, quit func()) {
+// control serves the step protocol on a Unix socket: "open KIND B W R" → "ok NAME", "close" → "used B W R", "quit"
+// → "bye". A connection that ends with its step open ends that step. Every step's end is logged with its use, so the
+// use of a step whose probe was killed is not lost.
+func control(ln net.Listener, m *meter, quit func(), logf func(string, ...any)) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -353,35 +408,40 @@ func control(ln net.Listener, m *meter, quit func()) {
 		}
 		go func() {
 			defer c.Close()
-			r, opened := bufio.NewScanner(c), false
+			r := bufio.NewScanner(c)
+			var s *allowance
+			end := func(how string) (b, w, rr int64) {
+				b, w, rr = m.end(s)
+				logf("step %s %s: used %d %d %d", s.name, how, b, w, rr)
+				s = nil
+				return b, w, rr
+			}
 			defer func() {
-				if opened {
-					m.end()
+				if s != nil {
+					end("ended with its connection")
 				}
 			}()
 			for r.Scan() {
 				f := strings.Fields(r.Text())
 				switch {
-				case len(f) == 4 && f[0] == "open" && !opened:
+				case len(f) == 5 && f[0] == "open" && s == nil:
 					var v [3]int64
 					var bad error
 					for i := range v {
-						if v[i], err = strconv.ParseInt(f[i+1], 10, 64); err != nil || v[i] < 0 {
-							bad = fmt.Errorf("allowance %q is not a count", f[i+1])
+						if v[i], err = strconv.ParseInt(f[i+2], 10, 64); err != nil || v[i] < 0 {
+							bad = fmt.Errorf("allowance %q is not a count", f[i+2])
 						}
 					}
 					if bad == nil {
-						bad = m.begin(v[0], v[1], v[2])
+						s, bad = m.begin(f[1], v[0], v[1], v[2])
 					}
 					if bad != nil {
 						fmt.Fprintf(c, "err %v\n", bad)
 						continue
 					}
-					opened = true
-					fmt.Fprintln(c, "ok")
-				case len(f) == 1 && f[0] == "close" && opened:
-					b, w, rr := m.end()
-					opened = false
+					fmt.Fprintln(c, "ok", s.name)
+				case len(f) == 1 && f[0] == "close" && s != nil:
+					b, w, rr := end("closed")
 					fmt.Fprintf(c, "used %d %d %d\n", b, w, rr)
 				case len(f) == 1 && f[0] == "quit":
 					fmt.Fprintln(c, "bye")
@@ -397,7 +457,8 @@ func control(ln net.Listener, m *meter, quit func()) {
 
 // litestreamConfig replicates DIR/q13.db through the gateway: retention off (retain-all remote, P4), a part
 // size above the 128 MiB cap so every object it may send is one PUT (C3), R2's concurrency, signed payloads,
-// a placeholder key.
+// a placeholder secret. The access key ID is the step's name: PROBE_STEP for a restore (stockRestore), and laneName
+// for the replication, which starts without that variable.
 func litestreamConfig(dir string, port int, bucket, prefix string) string {
 	return fmt.Sprintf(`socket:
   enabled: true
@@ -416,11 +477,11 @@ dbs:
       region: auto
       force-path-style: true
       sign-payload: true
-      access-key-id: probe-gateway
+      access-key-id: ${PROBE_STEP:-%s}
       secret-access-key: probe-gateway
       part-size: 256MiB
       concurrency: 2
-`, filepath.Join(dir, "l.sock"), filepath.Join(dir, "q13.db"), bucket, strings.TrimSuffix(prefix, "/"), port)
+`, filepath.Join(dir, "l.sock"), filepath.Join(dir, "q13.db"), bucket, strings.TrimSuffix(prefix, "/"), port, laneName)
 }
 
 // serve logs the settings read back from the run's database, then one line per request (gateway.record), and
@@ -465,7 +526,7 @@ func serve(dir string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
 	go func() { _ = g.server().Serve(ln) }()
-	go control(ctl, m, stop)
+	go control(ctl, m, stop, logger.Printf)
 	ls := exec.Command(st.Litestream, "replicate", "-config", filepath.Join(dir, "litestream.yml"))
 	ls.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
 	ls.Dir = dir

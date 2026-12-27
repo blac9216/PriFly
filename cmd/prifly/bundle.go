@@ -9,29 +9,13 @@ import (
 	"github.com/blac9216/PriFly/internal/bundle"
 )
 
-// inspectionSchema names the shape inspection documents. A change that removes,
-// renames or changes the meaning of a field, or adds one, needs a new version.
+// inspectionSchema names the shape of inspection. The page that inspection points
+// to says which changes need a new version.
 const inspectionSchema = "BundleInspection/v1"
 
-// inspection is what "bundle inspect --json" prints: one object on one line of
-// printable ASCII, then a newline. It carries what the text form carries, and
-// the exit codes are the same. A usage error prints no object.
-//
-//   - schema is always "BundleInspection/v1".
-//   - result is "ok" when there are no diagnostics (exit 0), else "invalid"
-//     (exit 1).
-//   - effect is always "none": the inspection staged and started nothing, so
-//     this object is no record of an import or a release.
-//   - manifest_sha256 is the lowercase hex SHA-256 of bundle.json's exact
-//     bytes. It is present only when result is "ok".
-//   - complete is false when the inspection stopped at a bound, so that there may
-//     be findings it does not list. The last diagnostic then has the code
-//     incomplete-diagnostics and says so. True means only that no bound was
-//     reached. A finding can still end or skip later checks (an unsupported
-//     manifest schema ends the inspection), so correcting the listed findings
-//     may bring out others.
-//   - diagnostics is always an array, empty when result is "ok". Its entries are
-//     the text form's diagnostic lines, in the same order.
+// inspection is what "bundle inspect --json" prints.
+// docs/reference/bundle-inspection.md is the one description of the object and
+// its fields: change the two together.
 type inspection struct {
 	Schema         string                 `json:"schema"`
 	Result         string                 `json:"result"`
@@ -41,11 +25,7 @@ type inspection struct {
 	Diagnostics    []inspectionDiagnostic `json:"diagnostics"`
 }
 
-// inspectionDiagnostic is one finding: a JSON path into bundle.json, which
-// continues into an artifact's content after .content, a code, and a detail for
-// a person to read. A consumer decides on code and path, not on the wording of
-// detail. A code this version did not have before may appear without a new
-// version.
+// inspectionDiagnostic is one finding, described on the same page.
 type inspectionDiagnostic struct {
 	Path   string `json:"path"`
 	Code   string `json:"code"`
