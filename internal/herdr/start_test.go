@@ -117,7 +117,7 @@ func TestBadReplies(t *testing.T) {
 		}
 	}
 	_, err, _ := start("layout.apply", say(""), func(*Client) {}, "/bin/x", strings.Repeat("a", replyLimit))
-	if err == nil || err.Call != "layout.apply" || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") {
+	if err == nil || err.Call != "layout.apply" || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") || strings.Contains(err.Error(), "aa") {
 		t.Errorf("dropped during the request: %v", err)
 	}
 	for _, f := range faults {

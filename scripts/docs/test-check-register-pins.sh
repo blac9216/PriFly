@@ -139,7 +139,7 @@ reset_fixture; sub "$reg" "$LS_S" "$(flip "$LS_S")" '| Litestream (separate repl
 check_case 'Litestream row archive SHA-256 changed' 1 "$m Litestream row archive SHA-256 $(flip "$LS_S") != scripts/live/litestream-install.sh SHA256"
 reset_fixture; sub "$reg" "$LS_X" "$(flip "$LS_X")" '| Litestream (separate replication daemon; run by'
 check_case 'Litestream row executable SHA-256 changed' 1 "$m Litestream row executable SHA-256 $(flip "$LS_X") != scripts/qualification/early/probe/main.go litestreamSHA256"
-reset_fixture; sub "$reg" "| HerdR (\`go-suite\` job: \`test-launcher.sh\` through \`host.sh\`) | $HD_V," "| HerdR (\`go-suite\` job: \`test-launcher.sh\` through \`host.sh\`) | $(bump "$HD_V"),"
+reset_fixture; sub "$reg" "| $HD_V," "| $(bump "$HD_V")," '| HerdR (`go-suite` job'
 check_case 'HerdR row version changed' 1 "$m HerdR row version $(bump "$HD_V") != scripts/qualification/early/launcher/env.sh HERDR_VERSION"
 reset_fixture; sub "$reg" "protocol $HD_P;" "protocol $(bump "$HD_P");" '| HerdR (`go-suite` job'
 check_case 'HerdR row protocol changed' 1 "$m HerdR row protocol $(bump "$HD_P") != scripts/qualification/early/launcher/env.sh HERDR_PROTOCOL"
