@@ -98,7 +98,7 @@ func TestOnlyTheFirstFileMayHoldEveryPage(t *testing.T) {
 		}
 		im := &image{path: filepath.Join(t.TempDir(), "rebuild.db")}
 		_ = os.WriteFile(im.path, nil, 0o600)
-		err := im.apply(serveFiles(t, c.files), 2)
+		err := im.apply(serveFiles(t, c.files, nil), 2)
 		got, _ := os.ReadFile(im.path)
 		if !whole && (err != nil || !bytes.Equal(got, c.db[1])) || whole && (err == nil || !strings.Contains(err.Error(), errWholeDatabase.Error()) || len(got) != 0) {
 			t.Errorf("position 2 with every page %v: %v, %d bytes", whole, err, len(got))

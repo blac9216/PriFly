@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +24,21 @@ func serveControl(t *testing.T, g *gateway, dir string, logf func(string, ...any
 	}
 	t.Cleanup(func() { ln.Close() })
 	go control(ln, g.meter, func() {}, logf)
+}
+
+// serveRun serves st as run 1 to the probe's verbs, through a gateway to the store at u.
+func serveRun(t *testing.T, st *runState, u *url.URL) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("Q13_PROBE_STATE", root)
+	g := newGateway(&meter{}, upstream{endpoint: u, region: "auto", keyID: "KID", secret: "SECRET"}, st.Bucket, st.Prefix, http.DefaultClient, t.Logf)
+	srv := serveGateway(g)
+	t.Cleanup(srv.Close)
+	serveControl(t, g, st.Dir, t.Logf)
+	if err := errors.Join(st.save(), os.WriteFile(filepath.Join(root, "run1"), []byte(st.Dir), 0o600),
+		os.WriteFile(filepath.Join(st.Dir, "port"), []byte(srv.URL[strings.LastIndex(srv.URL, ":")+1:]), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mustOpen(t *testing.T, dir, kind string, b, w, r int64) *stepConn {
