@@ -121,9 +121,6 @@ var errUnclear = errors.New("commit failed, so whether the command committed is 
 
 const renewalType = "qualification.grant.renew"
 
-// oneCommand stands for the published sequence on the one-command path, which does not track it.
-const oneCommand = -1
-
 // commandTypes is the command each P13 kind is: the record family it changes and how.
 var commandTypes = map[string]string{"package-revision": "package_annotation.revise", "attempt-result": "worker_attempt.advance",
 	"finding-review": "finding.triage", "target-reconciliation": "validation_target.reconcile", "renewal": renewalType}
@@ -140,20 +137,9 @@ func stateToken(q interface {
 	return token, err
 }
 
-// commit RUN SEQ N: apply command n on the one-command path.
-func commit(st *runState, a []string) (map[string]any, error) {
-	v, err := counts(a)
-	if err != nil {
-		return nil, err
-	}
-	out, _, err := apply(st, v[0], v[1], oneCommand)
-	return out, err
-}
-
 // apply commits command n (0: a renewal) as the runner's sequence seq, one application transaction after seq-1: a
 // Verification Evidence record carrying the command's artifact reference, the domain change its kind makes, a
-// Ledger event for each, and its command result. published is the last published application sequence, or
-// oneCommand.
+// Ledger event for each, and its command result. published is the last published application sequence.
 func apply(st *runState, seq, n, published int64) (map[string]any, *member, error) {
 	kind, sum, size := "renewal", "none", int64(0)
 	if n > 0 {
@@ -216,8 +202,8 @@ func apply(st *runState, seq, n, published int64) (map[string]any, *member, erro
 }
 
 // change writes command n's records: its artifact's Verification Evidence and the next revision of one record of
-// the family its kind changes, so no command is a no-op. On the group path (published is not oneCommand) at most
-// two Worker Attempts are ever unfinished (P13), and none advances from a state that is not published yet.
+// the family its kind changes, so no command is a no-op. At most two Worker Attempts are ever unfinished (P13), and
+// none advances from a state that is not published yet.
 func change(st *runState, w *writer, kind string, n int64, sum string, size, published int64) error {
 	f := &fixture{w: w, seed: st.Seed}
 	var integrated, req string
@@ -262,9 +248,7 @@ func change(st *runState, w *writer, kind string, n int64, sum string, size, pub
 	case "attempt-result": // one step of a Worker Attempt's lifecycle, with its evidence; a new attempt after a terminated one
 		var id string
 		var unfinished int
-		if published == oneCommand {
-			_ = w.tx.QueryRow("SELECT id FROM worker_attempt WHERE state <> 'TERMINATED' ORDER BY id LIMIT 1").Scan(&id)
-		} else if err := w.tx.QueryRow("SELECT count(*) FROM worker_attempt WHERE state <> 'TERMINATED'").Scan(&unfinished); err != nil {
+		if err := w.tx.QueryRow("SELECT count(*) FROM worker_attempt WHERE state <> 'TERMINATED'").Scan(&unfinished); err != nil {
 			return err
 		} else if unfinished >= 2 {
 			if err := w.tx.QueryRow(`SELECT a.id FROM worker_attempt a JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
@@ -338,7 +322,7 @@ func change(st *runState, w *writer, kind string, n int64, sum string, size, pub
 // syncStep RUN SEQ: sync and wait for the remote, after checking the database is at SEQ. The replica may be
 // ahead of the local TXID the sync reports, because Litestream writes to the database too (_litestream_seq) and
 // can replicate its own transaction before the sync answers; it may not be behind. The TXID reported is the
-// local one, which holds SEQ, and the restore step reads it back.
+// local one, which holds SEQ, and verify proves the image there.
 func syncStep(st *runState, a []string) (map[string]any, error) {
 	v, err := counts(a)
 	if err != nil {
@@ -380,63 +364,6 @@ func readState(db *sql.DB) (seq, fixtureSeq int64, lineage string, err error) {
 
 var txidShape = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
-// restore RUN SEQ TXID: restore exactly TXID from the remote into a new file and read it: integrity, the runner's
-// sequence, the payload hash the command at that sequence recorded, and the lineage, which must be this run's in
-// the restored database's provenance record and in the coordination record's replica identity.
-func restore(st *runState, a []string) (map[string]any, error) {
-	v, err := counts(a[:1])
-	if err != nil {
-		return nil, err
-	}
-	if !txidShape.MatchString(a[1]) {
-		return nil, fmt.Errorf("TXID %q is not 16 lowercase hex digits", a[1])
-	}
-	o, err := st.objects()
-	if err != nil {
-		return nil, err
-	}
-	body, _, err := o.get(coordinationKey)
-	if err != nil {
-		return nil, err
-	}
-	co, err := decodeCoordination(body)
-	if err != nil {
-		return nil, err
-	}
-	out := filepath.Join(st.Dir, fmt.Sprintf("restore-%d.db", v[0]))
-	defer func() {
-		for _, s := range []string{"", "-wal", "-shm"} {
-			_ = os.Remove(out + s)
-		}
-	}()
-	restored, err := stockRestore(st, a[1], out)
-	if err != nil {
-		return nil, err
-	}
-	db, err := openDB(out)
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	integrity := ""
-	if err := db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil {
-		return nil, err
-	}
-	seq, fixtureSeq, lineage, err := readState(db)
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case integrity != "ok":
-	case lineage != st.Lineage:
-		integrity = "lineage " + lineage
-	case co.Replica.Lineage != st.Lineage:
-		integrity = "coordination record lineage " + co.Replica.Lineage
-	}
-	sum, err := payloadAt(db, fixtureSeq+seq)
-	return map[string]any{"restoreTxid": restored, "restoredSeq": seq, "restoredPayloadSha256": sum, "integrity": integrity}, err
-}
-
 // payloadAt is the artifact digest that the command at an application sequence recorded, or "none" for a renewal.
 func payloadAt(db *sql.DB, seq int64) (string, error) {
 	sum := "none"
@@ -467,19 +394,6 @@ func stockRestore(st *runState, txid, out string) (string, error) {
 	return res.TXID, nil
 }
 
-// cas RUN SEQ TXID: move the coordination record from SEQ-1 to (SEQ, TXID) on the one-command path, with no receipt.
-func cas(st *runState, a []string) (map[string]any, error) {
-	seq, _, err := frontier(a)
-	if err != nil {
-		return nil, err
-	}
-	got, err := update(st, seq-1, seq, a[1], nil)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"casSeq": got.Sequence - st.FixtureSeq, "casTxid": got.Position.TXID}, nil
-}
-
 // frontier parses the SEQ TXID arguments.
 func frontier(a []string) (seq int64, txid uint64, err error) {
 	v, err := counts(a[:1])
@@ -493,9 +407,9 @@ func frontier(a []string) (seq int64, txid uint64, err error) {
 	return v[0], txid, err
 }
 
-// update moves the coordination record from sequence from to seq at txid with If-Match on the ETag it read, then
-// reads it back. A lost race or any other answer fails the step; nothing retries. A group's update has a receipt
-// r, and then the record it replaces and the one it reads back must carry theirs too.
+// update moves the coordination record from sequence from to seq at txid, with receipt r, by If-Match on the ETag it
+// read, then reads it back. The record it replaces must carry the published image's receipt, and the read-back must
+// be the bytes it wrote. A lost race or any other answer fails the step; nothing retries.
 func update(st *runState, from, seq int64, txid string, r map[string]any) (*coordination, error) {
 	o, err := st.objects()
 	if err != nil {
@@ -509,13 +423,11 @@ func update(st *runState, from, seq int64, txid string, r map[string]any) (*coor
 	if err != nil || cur.Sequence != st.FixtureSeq+from || cur.Replica.Lineage != st.Lineage || cur.Factory.ID != st.Factory || etag == "" {
 		return nil, fmt.Errorf("coordination record is %s (ETag %q, %v), not sequence %d of this run", body, etag, err, from)
 	}
-	rec := coordinationRecord(st, st.FixtureSeq+seq, txid)
-	if r != nil {
-		if cur.Receipt == nil || cur.Receipt.Image != st.Published.SHA256 {
-			return nil, fmt.Errorf("coordination record %s has no receipt of the published image %s", body, st.Published.SHA256)
-		}
-		rec["receipt"] = r
+	if cur.Receipt == nil || cur.Receipt.Image != st.Published.SHA256 {
+		return nil, fmt.Errorf("coordination record %s has no receipt of the published image %s", body, st.Published.SHA256)
 	}
+	rec := coordinationRecord(st, st.FixtureSeq+seq, txid)
+	rec["receipt"] = r
 	next, err := encodeCoordination(rec)
 	if err != nil {
 		return nil, err
@@ -527,7 +439,7 @@ func update(st *runState, from, seq int64, txid string, r map[string]any) (*coor
 		return nil, err
 	}
 	got, err := decodeCoordination(body)
-	if err != nil || got.Replica.Lineage != st.Lineage || got.Factory.ID != st.Factory || r != nil && !bytes.Equal(body, next) {
+	if err != nil || !bytes.Equal(body, next) {
 		return nil, fmt.Errorf("coordination record read-back %s (%v)", body, err)
 	}
 	return got, nil

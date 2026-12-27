@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Evaluator-level proof for fixture.go: jq crafts one valid three-run trace from publication.json
-# (serial lane, grant renewals as ticketed publications), then each case edits it for one rule and
-# asserts the exit code AND one whole output line. Each edited trace is then judged again as a v2 trace, lifted to
-# groups of one with audits, so every bad v1 trace has a v2 counterpart. The v2 cases edit a trace whose burst is
-# one group, and each bad one must be accepted by a copy of the evaluator without the check it is for.
+# Evaluator-level proof for fixture.go: jq crafts one valid three-run draft from publication.json
+# (serial lane, grant renewals as ticketed publications, one cmd line for each publication), then each case edits
+# the draft for one rule, lifts it to a trace of groups of one with audits, and asserts the exit code AND one whole
+# output line. The edit2 cases edit a trace whose burst is one group, and each bad one must be accepted by a copy of
+# the evaluator without the check it is for.
 # No runner, probe, network or object store is used.
 # EARLY may name a scratch copy of scripts/qualification/early (mutant pass).
 # shellcheck disable=SC2016  # jq filters expand inside jq
@@ -22,7 +22,7 @@ def lane($t): {ticket: $t, commitStart: ($t + 100), commitEnd: ($t + 200), syncS
   restoreStart: ($t + 500), restoreEnd: ($t + 800), casStart: ($t + 800), casEnd: ($t + 1000), ack: ($t + 1100), outcome: "published"};
 $p[0] as $p | [range(0; $p.warmupMs + $p.durationMs; $p.cadenceMs) as $a
   | $a, (if $a == $p.warmupMs + $p.burst.atMs then range($p.burst.count) | $a else empty end)] as $arr
-| {ev: "trace", schema: "prifly/qualification/early-publication-trace/v1", procedureSha256: $ps,
+| {ev: "trace", schema: "prifly/qualification/early-publication-trace/v2", procedureSha256: $ps,
    runnerSha256: ("1" * 64), evaluatorSha256: $es, probeSha256: ("2" * 64), manifestSha256: ("3" * 64), priorBytes: 0, priorRequests: 0},
   (range(1; $p.runs + 1) as $r
   | {ev: "run", run: $r, t0: 1000000, grant: 0, prefix: "q13/run\($r)/", lineage: "lineage-\($r)", generator: "gen-v1",
@@ -44,7 +44,7 @@ $p[0] as $p | [range(0; $p.warmupMs + $p.durationMs; $p.cadenceMs) as $a
           txid: "t\($n)", lineage: "lineage-\($r)", restoreTxid: "t\($n)", restoredSeq: ($n + .k), restoredPayloadSha256: hx("\($n)"),
           integrity: "ok", casSeq: ($n + .k), casTxid: "t\($n)"}]; .out[]))
 JQ
-# lift: a v1 trace as v2, each lane entry a group of one, one unit of its use moved to an upload at its ticket.
+# lift: a draft as a trace, each command a group of one, one unit of its use moved to an upload at its ticket.
 # merge(a; b; t): run 1's commands a..b as one group ticketed at clock t, their uploads one after another before it.
 # audits: a passing audit after each 18th command's group, one request of the group's use moved to it.
 cat >"$work/v2.jq" <<'JQ'
@@ -53,8 +53,7 @@ def laneKeys: ["ticket", "commitStart", "commitEnd", "syncStart", "syncEnd", "re
 def less($max): if . <= 1 or . >= $max then . else . - 1 end;
 def uncommitted: map(if .ev == "cmd" and .outcome == "failed" then .[laneKeys[1:][]] = 0 else . end);  # each failed command failed before its commit
 def lift: map(select(.ev == "grant" and .ticket)) as $ren | map(select(.ev == "cmd" and .commitEnd == 0)) as $none | map(
-  if .ev == "trace" then .schema |= sub("v1$"; "v2")
-  elif .ev == "run" then . + {txid: "t0", verification: "FULL", image: hx("a\(.run)")}
+  if .ev == "run" then . + {txid: "t0", verification: "FULL", image: hx("a\(.run)")}
   elif .ev == "grant" and .ticket then hx("b\(.ticket)") as $i | . as $g | ($none | map(select(.run == $g.run and .submit < $g.ticket)) | length) as $h
     | . + {verification: "INCREMENTAL", image: $i, casImage: $i} | .restoredSeq -= $h | .casSeq -= $h
   elif .ev == "cmd" then . as $c | ($none | map(select(.run == $c.run and .n < $c.n)) | length) as $h | .restoredSeq -= $h | .casSeq -= $h
@@ -99,11 +98,8 @@ verdict() {  # name, want exit, want whole output line, procedure, trace
     echo "FAIL $1: exit $rc (want $2), want line: $3"; grep -E "^(REJECT|RUN|VERDICT|fixture)" "$out" | head -n 8 | sed 's/^/     | /' || true; fails=$((fails + 1)); fi
 }
 edit() { local id; printf -v id %04d $((++cases)); edited "$@" >"$work/r.$id" & ((cases % 8)) || wait; }  # eight cases at a time, reported in order at the end
-edited() {  # name, want exit, want whole output line, filter[, filter before the lift[, v2's own line]]
-  jq -c "$4 | .[]" -s "$good" >"$work/${1// /-}.jsonl"; verdict "$1" "$2" "$3" "$EARLY/publication.json" "$work/${1// /-}.jsonl"
-  local want="${6:-$3}"; want="${want/VERDICT: trace rejected/VERDICT: trace v2: trace rejected}"; want="${want/VERDICT: every/VERDICT: trace v2: every}" want="${want/VERDICT: a run/VERDICT: trace v2: a run}"
-  [[ "$1" == "trace schema" || "$3" == TRACE* ]] || { jq -L "$work" -sc 'include "v2"; '"${5:-.}"' | lift | audits | .[]' "$work/${1// /-}.jsonl" >"$work/v2-${1// /-}.jsonl"
-    verdict "v2 $1" "$2" "${want/Q13 PASS/V12a PASS}" "$EARLY/publication.json" "$work/v2-${1// /-}.jsonl"; }; }
+edited() {  # name, want exit, want whole output line, filter of the draft[, filter before the lift]
+  jq -L "$work" -sc 'include "v2"; '"$4 | ${5:-.}"' | lift | audits | .[]' "$good" >"$work/${1// /-}.jsonl"; verdict "$1" "$2" "$3" "$EARLY/publication.json" "$work/${1// /-}.jsonl"; }
 at() { echo "map(if .ev == \"cmd\" and .run == $1 and .n == $2 then $3 else . end)"; }
 runfield() { echo "map(if .ev == \"run\" and .run == $1 then $2 else . end)"; }
 renewal='(map(select(.ev == "grant" and .run == 1))[1]) as $g | map(if . == $g then '
@@ -112,21 +108,20 @@ cmd() { echo "(map(select(.ev == \"cmd\" and .run == $1 and .n == $2))[0])"; }
 unticketed='.ticket = 0 | .commitStart = 0 | .commitEnd = 0 | .syncStart = 0 | .syncEnd = 0 | .restoreStart = 0 | .restoreEnd = 0 | .casStart = 0 | .casEnd = 0 | .ack = 0 | .outcome = "failed" | .reason = "no-ticket" | .bytes = 0 | .writes = 0 | .requests = 0 | .reservedBytes = 0 | .reservedWrites = 0 | .reservedRequests = 0'
 charged='.reservedBytes = .bytes | .reservedWrites = .writes | .reservedRequests = .requests'  # a failure keeps its whole charge
 failed='.outcome = "failed" | .reason = "cas-conflict" | '"$charged"
-PASS="VERDICT: every run meets the fixed publication thresholds; feasibility evidence only, not a Q13 PASS"
-MISS="VERDICT: a run misses a fixed publication threshold; feasibility evidence only"
+PASS="VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS"
+MISS="VERDICT: trace v2: a run misses a fixed publication threshold; feasibility evidence only"
 edit "valid trace" 0 "$PASS" '.'
-edit "v1 trace says it cannot count" 0 "TRACE v1: one command per publication, judged by the v1 rules; it cannot count toward D4 V12a" '.'
 edit "burst drains through the serial lane" 0 "RUN 1 measured 130 failures 0 p95 6600 max 13200 burst 13200 meets true" '.'
-wait; "$work/fixture" "$EARLY/publication.json" "$good" >"$work/again.out" 2>&1 || true
+wait; "$work/fixture" "$EARLY/publication.json" "$work/valid-trace.jsonl" >"$work/again.out" 2>&1 || true
 if cmp -s "$work/valid-trace.out" "$work/again.out"; then echo "ok   deterministic output"; else echo "FAIL deterministic output"; fails=$((fails + 1)); fi
-NEXT="member's sequence is not the next in commit order, or not 0 though it never committed"  # v2: a command may overtake another, but takes the next sequence
+NEXT="member's sequence is not the next in commit order, or not 0 though it never committed"  # a command may overtake another, but takes the next sequence
 # Frontier and lane order (C3 step 2: no N+1 before N resolves)
 edit "old frontier" 1 "REJECT OLD-FRONTIER run 1 n 7: restore or frontier at sequence 6" "$(at 1 7 '.restoredSeq = 6')"
 edit "later frontier" 1 "REJECT LATER-FRONTIER run 2 n 8: restore or frontier at sequence 9" "$(at 2 8 '.casSeq = 9')"
-edit "command runs after its successor" 1 "REJECT OLD-FRONTIER run 1 n 30: command entered the lane after command 31; the frontier moved backwards" \
-  "($(cmd 1 31).ack - $(cmd 1 30).ticket) as \$d | $(at 1 30 "$shift")" "" "REJECT SEQUENCE run 1 n 31: $NEXT"
-edit "burst commands swapped" 1 "REJECT OLD-FRONTIER run 1 n 84: command entered the lane after command 85; the frontier moved backwards" \
-  "($(cmd 1 85).ticket - $(cmd 1 84).ticket) as \$d | $(at 1 84 "$shift") | (-\$d) as \$d | $(at 1 85 "$shift")" "" "REJECT SEQUENCE run 1 n 85: $NEXT"
+edit "command runs after its successor" 1 "REJECT SEQUENCE run 1 n 31: $NEXT" \
+  "($(cmd 1 31).ack - $(cmd 1 30).ticket) as \$d | $(at 1 30 "$shift")"
+edit "burst commands swapped" 1 "REJECT SEQUENCE run 1 n 85: $NEXT" \
+  "($(cmd 1 85).ticket - $(cmd 1 84).ticket) as \$d | $(at 1 84 "$shift") | (-\$d) as \$d | $(at 1 85 "$shift")"
 edit "burst lane overlap" 1 "REJECT LANE run 1 n 84: step clock out of lane order; commands run one at a time" "$(at 1 84 '(.submit - .ticket) as $d | '"$shift")"
 edit "ticket before the previous ack" 1 "REJECT LANE run 1 n 31: step clock out of lane order; commands run one at a time" "$(at 1 30 '.ack += 20000')"
 edit "step clock 1 ms early" 1 "REJECT LANE run 1 n 30: step clock out of lane order; commands run one at a time" "$(at 1 30 '.commitStart = .ticket - 1')"
@@ -135,8 +130,8 @@ edit "failed entry clock after a step not reached" 1 "REJECT LANE run 2 n 150: s
   "$(at 2 150 '.outcome = "failed" | .reason = "restore-exit1" | .restoreEnd = 0 | '"$charged")"
 edit "ticket inside a failed predecessor step" 1 "REJECT LANE run 1 n 6: step clock out of lane order; commands run one at a time" \
   "$(at 1 5 '.outcome = "failed" | .reason = "sync-exit1" | .syncStart = 1080000 | .syncEnd = 0 | .restoreStart = 0 | .restoreEnd = 0 | .casStart = 0 | .casEnd = 0 | .ack = 0 | '"$charged")"
-edit "commands swapped across a renewal" 1 "REJECT OLD-FRONTIER run 1 n 40: command entered the lane after command 41; the frontier moved backwards" \
-  "($(cmd 1 41).ticket - $(cmd 1 40).ticket) as \$d | $(at 1 40 "$shift") | (-\$d) as \$d | $(at 1 41 "$shift")" "" "REJECT SEQUENCE run 1 n 41: $NEXT"
+edit "commands swapped across a renewal" 1 "REJECT SEQUENCE run 1 n 41: $NEXT" \
+  "($(cmd 1 41).ticket - $(cmd 1 40).ticket) as \$d | $(at 1 40 "$shift") | (-\$d) as \$d | $(at 1 41 "$shift")"
 edit "renewal CAS not numbered as a published command" 1 "REJECT OLD-FRONTIER run 1 n 0: restore or frontier at sequence 40" "$renewal"'.casSeq = 40 else . end)'
 edit "renewal restore past its sequence" 1 "REJECT LATER-FRONTIER run 1 n 0: restore or frontier at sequence 42" "$renewal"'.restoredSeq = 42 else . end)'
 edit "renewal T differs" 1 "REJECT WRONG-T run 1 n 0: grant 1: renewal restore or frontier T/lineage is not the synced T" "$renewal"'.casTxid = "r0" else . end)'
@@ -144,11 +139,12 @@ edit "renewal restores another T" 1 "REJECT WRONG-T run 1 n 0: grant 1: renewal 
 edit "renewal lineage differs" 1 "REJECT WRONG-T run 1 n 0: grant 1: renewal restore or frontier T/lineage is not the synced T" "$renewal"'.lineage = "lineage-2" else . end)'
 edit "renewal integrity failed" 1 "REJECT WRONG-RESULT run 1 n 0: grant 1: renewal restore integrity is not ok" "$renewal"'.integrity = "corrupt" else . end)'
 edit "command numbered as if no renewal came before it" 1 "REJECT OLD-FRONTIER run 1 n 41: restore or frontier at sequence 41" "$(at 1 41 '.casSeq = 41')"
-edit "failed command keeps its sequence number" 0 "$PASS" "$(at 1 10 "$failed") | $(at 1 11 '.before = "s9"')" uncommitted  # #252 ruling 5714969372 item 3: n is never reused
-edit "command after a failed command reuses its sequence number" 1 "REJECT OLD-FRONTIER run 1 n 11: restore or frontier at sequence 10" \
-  "$(at 1 10 "$failed") | $(at 1 11 '.before = "s9" | .restoredSeq -= 1 | .casSeq -= 1')" uncommitted "REJECT OLD-FRONTIER run 1 n 11: restore or frontier at sequence 9"
+edit "failed command that never committed takes no sequence number" 0 "$PASS" "$(at 1 10 "$failed") | $(at 1 11 '.before = "s9"')" uncommitted
+edit "command after a failed command numbered below the next sequence" 1 "REJECT OLD-FRONTIER run 1 n 11: restore or frontier at sequence 9" \
+  "$(at 1 10 "$failed") | $(at 1 11 '.before = "s9" | .restoredSeq -= 1 | .casSeq -= 1')" uncommitted
 edit "renewal after a failed command takes the next sequence number" 3 "$MISS" "$(at 1 40 "$failed") | $(at 1 41 '.before = "s39"')" uncommitted
 edit "ack before CAS result" 1 "REJECT EARLY-ACK run 1 n 30: acknowledged before the frontier CAS result" "$(at 1 30 '.ack = .casEnd - 1')"
+edit "renewal ack before its CAS result" 1 "REJECT EARLY-ACK run 1 n 0: acknowledged before the frontier CAS result" "$renewal"'.ack = .casEnd - 1 else . end)'
 edit "zero latency everywhere" 1 "REJECT EARLY-ACK run 1 n 1: acknowledged before the frontier CAS result" 'map(if .ev == "cmd" then .ack = .submit else . end)'
 edit "CAS pacing under 1.1 s" 1 "REJECT PACING run 1 n 83: CAS write under 1100ms after the previous one" \
   "$(at 1 83 '.ticket as $t | .commitStart = $t | .commitEnd = $t | .syncStart = $t | .syncEnd = $t | .restoreStart = $t | .restoreEnd = $t | .casStart = $t')"
@@ -378,9 +374,10 @@ BOUND="REJECT IDENTITY run 0 n 0: trace is not bound to this procedure file and 
 edit "procedure not bound" 1 "$BOUND" 'map(if .ev == "trace" then .procedureSha256 = ("0" * 64) else . end)'
 edit "evaluator not bound" 1 "$BOUND" 'map(if .ev == "trace" then .evaluatorSha256 = ("0" * 64) else . end)'
 mkdir "$work/no-source" && cp "$EARLY/publication.json" "$work/no-source/"  # no fixture.go beside it: the trace claims the empty file
-jq -c '(if .ev == "trace" then .evaluatorSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" else . end)' "$good" >"$work/no-source.jsonl"
+jq -c '(if .ev == "trace" then .evaluatorSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" else . end)' "$good2" >"$work/no-source.jsonl"
 verdict "evaluator source missing" 1 "$BOUND" "$work/no-source/publication.json" "$work/no-source.jsonl"
 edit "trace schema" 1 "$BOUND" 'map(if .ev == "trace" then .schema = "other" else . end)'
+edit "trace schema v1" 1 "$BOUND" 'map(if .ev == "trace" then .schema |= sub("v2$"; "v1") else . end)'
 edit "runner identity not a SHA-256" 1 "REJECT IDENTITY run 0 n 0: subject identity is not a SHA-256" 'map(if .ev == "trace" then .runnerSha256 = ("1" * 63) else . end)'
 RUNID="run missing, reused prefix/lineage, or fixture identity/size differs from the procedure"
 edit "missing run" 1 "REJECT IDENTITY run 3 n 0: $RUNID" 'map(select(.ev != "run" or .run != 3))'
@@ -391,8 +388,7 @@ edit "seed differs" 1 "REJECT IDENTITY run 1 n 0: $RUNID" "$(runfield 1 '.seed =
 edit "litestream differs" 1 "REJECT IDENTITY run 1 n 0: $RUNID" "$(runfield 1 '.litestream = "0.5.16"')"
 edit "undersized database" 1 "REJECT IDENTITY run 1 n 0: $RUNID" "$(runfield 1 '.dbBytes = 41943040')"
 edit "oversized initial database" 1 "REJECT IDENTITY run 1 n 0: $RUNID" "$(runfield 1 '.dbBytes = 54525953')"
-# V2: groups, uploads, releases and receipts. edit2 edits the grouped trace; its bad traces also feed the removal pass below.
-PASS2="VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS" MISS2="VERDICT: trace v2: a run misses a fixed publication threshold; feasibility evidence only"
+# Groups, uploads, releases and receipts. edit2 edits the grouped trace; its bad traces also feed the removal pass below.
 sed 's/if bad {/if bad \&\& !slices.ContainsFunc(strings.Split(os.Getenv("DROP"), "|"), func(d string) bool { return strings.Contains(code+" "+reason, d) }) {/' "$EARLY/fixture.go" >"$work/drop.go" && go build -o "$work/drop" "$work/drop.go"
 edit2() { local id; printf -v id %04d $((++cases)); edited2 "$@" >"$work/r.$id" & ((cases % 8)) || wait; }
 # Also: without the check the wanted REJECT line names, the trace is accepted; ALSO lists later checks that see its consequences too.
@@ -404,18 +400,25 @@ edited2() {  # name, want exit, want whole output line, filter[, ALSO[, base tra
 }
 g() { echo "map(if .ev == \"group\" and .run == 1 and any(.members[]; . == $1) then $2 else . end)"; }  # run 1's group holding a command
 audit() { echo "(map(select(.ev == \"audit\" and .run == 1))[$1]) as \$a | map(if . == \$a then $2 else . end)"; }
-edit2 "grouped trace" 0 "$PASS2" '.'
+edit2 "grouped trace" 0 "$PASS" '.'
 edit2 "group latency runs from each submission" 0 "LATENCY run 1 n 91 kind finding-review arrival 1200000 ms 3100" '.'
 fail5="$(at 1 5 "$failed") | $(at 1 6 '.before = "s4"')"
 edit2 "limits line with failures of the warm-up" 0 "LIMITS run 1 failed commands 1 p95 3100 of 10000 max 3100 of 30000 burst 3100 of 120000 audits 8" "$fail5 | uncommitted | lift | merge(81; 91; 2202000) | audits" "" "$good"
 edit2 "failed group is reported" 0 "FAILURE run 1 group 5 kind group reason cas-conflict" "$fail5 | uncommitted | lift | audits" "" "$good"
 edit2 "publication after a failed committed group" 1 "REJECT LANE run 1 n 6: entry published after a failed committed group blocked the lane" "$fail5 | lift | audits" "" "$good"
+for f in "|with its end" " | .syncEnd = 0|with no end"; do  # a committed group whose sync failed; after command 40 comes a renewal
+  for n in 5:6:group 40:0:renewal; do
+    IFS=: read -r k next what <<<"$n"
+    edit2 "later $what after a failed sync ${f##*|}" 1 "REJECT LANE run 1 n $next: entry published after a failed committed group blocked the lane" \
+      "$(at 1 "$k" "$reached${f%|*}") | $(at 1 $((k + 1)) ".before = \"s$((k - 1))\"") | lift | audits" "" "$good"
+  done
+done
 edit2 "sequence left for a command that never committed" 1 "REJECT SEQUENCE run 1 n 5: $NEXT" "$fail5 | uncommitted | lift | audits | $(at 1 5 '.seq = 5')" "" "$good"
 burst() { echo "lift | merge(81; 91; 2202000) | split([$1]; [$2,87,88,89,90,91]) | audits"; }
-edit2 "small commands overtake a larger one" 0 "$PASS2" "$(burst 81,83,84,85,86 82)" "" "$good"
+edit2 "small commands overtake a larger one" 0 "$PASS" "$(burst 81,83,84,85,86 82)" "" "$good"
 edit2 "members out of arrival order" 1 "REJECT OLD-FRONTIER run 1 n 83: command entered the lane after command 84; the frontier moved backwards" "$(burst 81,84,83,85,86 82)" "" "$good"
 edit2 "command in two groups" 1 "REJECT DUPLICATE-RELEASE run 1 n 85: command is a member twice" "$(burst 81,82,83,84,85 85,86)" "MEMBER|SEQUENCE|FRONTIER|NO-OP|EARLY-ACK" "$good"
-edit2 "group of sixteen" 3 "$MISS2" 'lift | merge(81; 96; 2276000) | audits' "" "$good"
+edit2 "group of sixteen" 3 "$MISS" 'lift | merge(81; 96; 2276000) | audits' "" "$good"
 edit2 "group of seventeen" 1 "REJECT GROUP-SIZE run 1 n 81: group of 17 members, not 1 to 16" 'lift | merge(81; 97; 2291000) | audits' "" "$good"
 edit2 "group of none" 1 "REJECT GROUP-SIZE run 1 n 0: group of 0 members, not 1 to 16" "$(g 85 '.members = []')" "MEMBER|SEQUENCE|WRONG-T|WRONG-RESULT|FRONTIER|NO-OP"
 edit2 "early release of one member" 1 "REJECT EARLY-ACK run 1 n 85: acknowledged before the frontier CAS result" "$(at 1 85 '.ack -= 101')"
@@ -447,8 +450,8 @@ STATE="upload state and clocks disagree" OUTSIDE="command released or numbered o
 edit2 "member whose upload failed" 1 "REJECT UPLOAD run 1 n 85: artifact not read-verified before its group's ticket" "$(at 1 85 '.upload = "failed"')"
 alone() { echo "gap(5) | (map(select(.ev == \"group\" and .run == 1 and .members == [5]))[0].ticket) as \$t | map(select((.ev == \"group\" and .run == 1 and .members == [5] or .ev == \"plan\" and .run == 1 and .t == \$t) | not))
   | $(at 1 5 ".outcome = \"failed\" | .reason = \"x\" | .ack = 0 | .group = 0 | .seq = 0 | $1") | $(at 1 6 '.before = "s4"')"; }  # command 5 uploaded but never in a group
-edit2 "uploaded command that never entered a group" 0 "$PASS2" "$(alone .)"
-edit2 "failed upload" 0 "$PASS2" "$(alone '.upload = "failed"')"
+edit2 "uploaded command that never entered a group" 0 "$PASS" "$(alone .)"
+edit2 "failed upload" 0 "$PASS" "$(alone '.upload = "failed"')"
 edit2 "failed upload short of its reservation" 1 "REJECT LEDGER run 1 n 5: $FAILUSE" "$(alone '.upload = "failed" | .reservedBytes = 2')"
 edit2 "upload without use" 1 "REJECT LEDGER run 1 n 5: publication records no remote use" "$(alone '.bytes = 0')"
 edit2 "unknown upload state" 1 "REJECT UPLOAD run 1 n 5: $STATE" "$(alone '.upload = "done"')"
@@ -460,11 +463,11 @@ edit2 "groupless command published" 1 "REJECT MEMBER run 1 n 5: $OUTSIDE" "$(alo
 # the grouped trace has one upload beside a sync all along: the renewal before the burst syncs from 200 to 500 ms after it, with its CAS from 800 to 1000
 edit2 "two uploads beside a sync" 1 "REJECT WRITES run 1 n 86: 3 writes in flight, over 2" "$(at 1 86 '.uploadStart -= 50')"
 edit2 "two uploads beside a CAS" 1 "REJECT WRITES run 1 n 82: 3 writes in flight, over 2" "$(move 850 81,82)"
-edit2 "two uploads" 0 "$PASS2" "$(move 1200 81,82)"
+edit2 "two uploads" 0 "$PASS" "$(move 1200 81,82)"
 edit2 "three uploads" 1 "REJECT WRITES run 1 n 82: 3 writes in flight, over 2" "$(move 1200 81,82,83)"
 edit2 "sync with no recorded end stays in flight" 1 "REJECT WRITES run 1 n 85: 3 writes in flight, over 2" "$(at 1 5 '.outcome = "failed" | .reason = "x" | .ack = 0') | $(at 1 6 '.before = "s4"')
   | $(g 5 "$failed | .syncEnd = 0 | .restoreStart = 0 | .restoreEnd = 0 | .casStart = 0 | .casEnd = 0 | .ack = 0")" "after a failed committed group"
-# V2: audits, after commands 18, 36 and so on to 144
+# Audits, after commands 18, 36 and so on to 144
 AUDIT="VERDICT: trace v2: a failed or overdue audit, so the run misses V12a" NONE="VERDICT: trace v2: a due audit has no record, which is not a pass and not shown to be a miss"
 FAILED2="failed, or its T or image digest is not the recorded one"
 noaudits='map(select(.ev != "audit" or .run != 1))'
@@ -479,25 +482,25 @@ edit2 "no audits" 1 "$NONE" "$noaudits"
 edit2 "no audits names what was due" 1 "REJECT AUDIT-MISSING run 1 n 0: no audit recorded after sequence 0, though one was due at 1286000" "$noaudits"
 DUE2="REJECT AUDIT-MISSING run 1 n 0: no audit started after sequence 0 before a second was due at"
 second() { echo "$(audit 0 empty) | $(audit 0 ".t = $1 | .end = .t + 2000")"; }  # run 1's first audit skipped, the next started at this clock
-edit2 "audit at the fortieth publication" 0 "$PASS2" "$(second 1586000)"
+edit2 "audit at the fortieth publication" 0 "$PASS" "$(second 1586000)"
 edit2 "audit skipped past the fortieth publication" 1 "$DUE2 1586000" "$(second 1586001)"
-edit2 "audit at ten minutes" 0 "$PASS2" "$(alone .) | $(second 1600000)"  # command 5 unpublished, so the fortieth publication is later
+edit2 "audit at ten minutes" 0 "$PASS" "$(alone .) | $(second 1600000)"  # command 5 unpublished, so the fortieth publication is later
 edit2 "audit skipped past ten minutes" 1 "$DUE2 1600000" "$(alone .) | $(second 1602000)"
 edit2 "failed audit and a late retry" 1 "$AUDIT" "$(audit 0 "$failaudit") | $(audit 1 '.t = 1602000 | .end = .t')"
-edit2 "second due point after the run" 0 "$PASS2" "$(audit 7 '.t = 3327000 | .end = .t')"
-edit2 "audit still running at the second due point" 0 "$PASS2" "$(audit 2 empty) | $(audit 1 '.end = .t + 620000') | $(audit 2 '.t = 2146100 | .end = .t')"
-edit2 "audit ends after its grant" 0 "$PASS2" "$(audit 7 '.end = 3401101')"
+edit2 "second due point after the run" 0 "$PASS" "$(audit 7 '.t = 3327000 | .end = .t')"
+edit2 "audit still running at the second due point" 0 "$PASS" "$(audit 2 empty) | $(audit 1 '.end = .t + 620000') | $(audit 2 '.t = 2146100 | .end = .t')"
+edit2 "audit ends after its grant" 0 "$PASS" "$(audit 7 '.end = 3401101')"
 edit2 "audit without use" 1 "REJECT LEDGER run 1 n 0: publication records no remote use" "$(audit 0 '.requests = 0')"
 edit2 "audit without a reservation" 1 "REJECT LEDGER run 1 n 0: $FLOOR" "$(audit 0 '.reservedRequests = 0')"
 lastaudit() { echo "(map(select(.ticket and .run == 1 and (.casSeq == $1)))[0]) as \$g | $(audit 7 '.t = $g.ack | .end = $g.ack | .seq = $g.casSeq | .txid = $g.txid | .image = $g.image')"; }  # run 1's last audit is of this sequence, not of command 144; 133 is its last renewal
-edit2 "nineteen publications after the last audit" 0 "$PASS2" "$(lastaudit 134)"
+edit2 "nineteen publications after the last audit" 0 "$PASS" "$(lastaudit 134)"
 edit2 "twenty publications after the last audit" 1 "REJECT AUDIT-MISSING run 1 n 0: no audit recorded after sequence 133, though one was due at 3086000" "$(lastaudit 133)"
-edit2 "five minutes after the last audit" 0 "$PASS2" "$(lastaudit 134) | $(at 1 150 '.ack += 16000') | $(g 150 '.ack += 16000')"
+edit2 "five minutes after the last audit" 0 "$PASS" "$(lastaudit 134) | $(at 1 150 '.ack += 16000') | $(g 150 '.ack += 16000')"
 edit2 "over five minutes after the last audit" 1 "REJECT AUDIT-MISSING run 1 n 0: no audit recorded after sequence 134, though one was due at 3102100" "$(lastaudit 134) | $(at 1 150 '.ack += 16001') | $(g 150 '.ack += 16001')"
 edit2 "position audited again" 1 "REJECT AUDIT-MISSING run 1 n 0: no audit recorded after sequence 128, though one was due at 3011000" '(map(select(.ev == "audit" and .run == 1))) as $x | map(if . == $x[7] then $x[6] + {t, end} else . end)'
 over() { echo "(map(select(.ev == \"audit\" and .run == 1))) as \$a | map(select(.ev != \"audit\" or .run != 1 or .t < \$a[3].t or .t > \$a[5].t)) | (map(select(.ev == \"group\" and .run == 1 and .first > \$a[2].seq)) | min_by(.first)) as \$o
   | . + [\$a[4] | .end = \$o.casEnd + 900000 + $1 | if .end < .t then error(\"end\") else . end]"; }
-edit2 "publication uncovered for fifteen minutes" 0 "$PASS2" "$(over 0)"
+edit2 "publication uncovered for fifteen minutes" 0 "$PASS" "$(over 0)"
 edit2 "overdue audit" 1 "$AUDIT" "$(over 1)"
 edit2 "saving goes on after a failed audit and a repeat of the one before" 1 "REJECT AUDIT-OVERDUE run 1 n 0: sequence 19 uncovered for over 900000ms" \
   "(map(select(.ev == \"audit\" and .run == 1))[0]) as \$b | $(audit 1 "($failaudit), (\$b + {t: (.t + 5000), end: (.t + 6000)})") | map(select(.ev != \"audit\" or .run != 1 or .t <= \$a.t + 5000))" AUDIT-FAILED
@@ -510,7 +513,7 @@ edit2 "last audit missing after a retried one" 1 "REJECT AUDIT-MISSING run 1 n 0
 edit2 "audit and another finding" 1 "$AUDIT; the trace is also rejected for other findings" "$(audit 2 "$failaudit") | $(at 1 85 '.seq += 1')"
 edit2 "audits overlap" 1 "REJECT AUDIT-OVERLAP run 1 n 0: audit at 1796101 ends before it starts, or starts before the one before it ended" "$(audit 2 '., (.t += 1)')"
 edit2 "audit ends before it starts" 1 "REJECT AUDIT-OVERLAP run 1 n 0: audit at 2996100 ends before it starts, or starts before the one before it ended" "$(audit 7 '.end = .t - 1')"
-edit2 "audit starts as the last one ends" 0 "$PASS2" "$(audit 2 '., (.t += 2000 | .end = .t)')"
+edit2 "audit starts as the last one ends" 0 "$PASS" "$(audit 2 '., (.t += 2000 | .end = .t)')"
 edit2 "audit of a position not yet published" 1 "REJECT AUDIT-POSITION run 1 n 0: audit at 1700000 names no position published before it" "$(audit 2 '.t = 1700000')"
 edit2 "audit outside a grant" 1 "REJECT EXPIRED-PERMIT run 1 n 0: audit at 3401101 outside a live grant" "$(audit 7 '.t = 3401101 | .end = .t')"
 for f in writes reservedWrites; do edit2 "audit with one of $f" 1 "REJECT LEDGER run 1 n 0: audit records writes" "$(audit 0 ".$f = 1")"; done

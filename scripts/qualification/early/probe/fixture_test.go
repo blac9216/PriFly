@@ -531,7 +531,8 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 		n    int64
 		kind string
 		size int64
-	}{{1, "package-revision", 262144}, {0, "", 0}, {2, "attempt-result", 1 << 20}, {3, "finding-review", 65536}, {4, "target-reconciliation", 16384}, {5, "attempt-result", 1 << 20}}
+	}{{1, "package-revision", 262144}, {0, "", 0}, {2, "attempt-result", 1 << 20}, {3, "finding-review", 65536}, {4, "target-reconciliation", 16384},
+		{5, "attempt-result", 1 << 20}, {6, "attempt-result", 1 << 20}} // the first two of these admit an attempt each, and the third advances one
 	for seq, c := range commands { // every artifact is staged before the first commit; each command records its own
 		if c.n > 0 {
 			sums[int64(seq+1)] = stagePayload(st, c.n, c.kind, c.size)
@@ -544,8 +545,8 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 		}
 		results = append(results, out)
 	}
-	if _, err := commit(st, []string{"6", "5"}); err == nil {
-		t.Fatal("sequence 6 committed twice")
+	if _, err := commit(st, []string{"7", "6"}); err == nil {
+		t.Fatal("sequence 7 committed twice")
 	}
 	// Commands chain through a renewal: the renewal keeps the token, the next command moves it.
 	r := results
@@ -553,10 +554,10 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 		r[2]["before"] != r[0]["after"] || r[2]["after"] == r[2]["before"] || r[3]["before"] != r[2]["after"] {
 		t.Fatalf("state chain %v", r)
 	}
-	if seq, fs, lineage, err := localState(path); err != nil || seq != 6 || fs != 6830 || lineage != testLineage {
+	if seq, fs, lineage, err := localState(path); err != nil || seq != 7 || fs != 6830 || lineage != testLineage {
 		t.Fatalf("database at %d (fixture %d) %q %v", seq, fs, lineage, err)
 	}
-	for seq := int64(1); seq <= 6; seq++ { // each command's artifact reference, in Verification Evidence, at its sequence
+	for seq := int64(1); seq <= 7; seq++ { // each command's artifact reference, in Verification Evidence, at its sequence
 		var got string
 		var size int64
 		err := db.QueryRow(`SELECT e.artifact_digest, e.artifact_size FROM verification_evidence e JOIN record_revision r ON r.record_id = e.id
@@ -575,14 +576,14 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 	}
 	for q, want := range map[string]int64{
 		"SELECT count(*) FROM worker_attempt WHERE state = 'RUNNING'":               1,
-		"SELECT count(*) FROM worker_attempt":                                       601,
+		"SELECT count(*) FROM worker_attempt":                                       602,
 		"SELECT count(*) FROM finding WHERE treatment = 'HELD'":                     1,
 		"SELECT count(*) FROM finding WHERE treatment = 'AWAITING_TRIAGE'":          199,
 		"SELECT count(*) FROM validation_target WHERE state = 'PENDING_VALIDATION'": 1,
-		"SELECT count(*) FROM application_transaction":                              6836,
+		"SELECT count(*) FROM application_transaction":                              6837,
 		"SELECT count(*) FROM pragma_foreign_key_check":                             0,
 		// one Ledger event per revision; the renewal's one event is on its own result
-		"SELECT count(*) FROM ledger_event WHERE application_sequence > 6830":                                                                 2 + 1 + 2 + 2 + 2 + 2,
+		"SELECT count(*) FROM ledger_event WHERE application_sequence > 6830":                                                                 2 + 1 + 2 + 2 + 2 + 2 + 2,
 		"SELECT count(*) FROM ledger_event e JOIN command_result c ON c.id = e.subject_id WHERE c.command_type = 'qualification.grant.renew'": 1,
 	} {
 		if got := query(t, db, q); got != want {
@@ -602,11 +603,11 @@ func TestCommitAppliesOneSequenceAfterAnother(t *testing.T) {
 	// A command that would leave the database over the in-run ceiling is refused and rolled back.
 	defer func(c int64) { dbCeilingBytes = c }(dbCeilingBytes)
 	dbCeilingBytes = dbMinBytes
-	if _, err := commit(st, []string{"7", "0"}); err == nil {
+	if _, err := commit(st, []string{"8", "0"}); err == nil {
 		t.Fatal("a command over the database ceiling committed")
 	}
-	if seq, _, _, err := localState(path); err != nil || seq != 6 {
-		t.Fatalf("after the refused command the database is at %d %v, want 6", seq, err)
+	if seq, _, _, err := localState(path); err != nil || seq != 7 {
+		t.Fatalf("after the refused command the database is at %d %v, want 7", seq, err)
 	}
 }
 
@@ -663,79 +664,5 @@ func TestCommitWaitsForAnotherWriter(t *testing.T) {
 	}
 	if seq, _, _, err := localState(filepath.Join(st.Dir, "q13.db")); err != nil || seq != 1 {
 		t.Fatalf("database at %d %v, want 1", seq, err)
-	}
-}
-
-// coordinationServer serves one coordination record for restore to read.
-func coordinationServer(t *testing.T, st *runState, body []byte) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/b/p/"+coordinationKey {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	u, _ := url.Parse(srv.URL)
-	st.Bucket = "b"
-	if err := os.WriteFile(filepath.Join(st.Dir, "port"), []byte(u.Port()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRestoreReadsTheRestoredDatabase(t *testing.T) {
-	st := fixtureRun(t)
-	st.Factory = "fac_" + strings.Repeat("1", 32)
-	sum := stagePayload(st, 1, "attempt-result", 1<<20)
-	if _, err := commit(st, []string{"1", "1"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := commit(st, []string{"2", "0"}); err != nil {
-		t.Fatal(err)
-	}
-	fakeRestore(t, st, st.Dir)
-	good, _ := store.Canonical(coordinationRecord(st, 6831, "000000000000000b"))
-	coordinationServer(t, st, good)
-	out, err := restore(st, []string{"2", "000000000000000b"})
-	if err != nil || out["restoreTxid"] != "000000000000000b" || out["restoredSeq"] != int64(2) || out["integrity"] != "ok" || out["restoredPayloadSha256"] != "none" {
-		t.Fatalf("restore of a renewal %v %v", out, err)
-	}
-	// The restored database at sequence 1: its command's artifact digest.
-	other := fixtureRun(t)
-	other.Factory = st.Factory
-	stagePayload(other, 1, "attempt-result", 1<<20)
-	if _, err := commit(other, []string{"1", "1"}); err != nil {
-		t.Fatal(err)
-	}
-	fakeRestore(t, st, other.Dir)
-	if out, err := restore(st, []string{"1", "000000000000000b"}); err != nil || out["restoredSeq"] != int64(1) || out["restoredPayloadSha256"] != sum || out["integrity"] != "ok" {
-		t.Fatalf("restore of command 1 %v %v", out, err)
-	}
-	st.Lineage = strings.Repeat("f", 32)
-	coordinationServer(t, st, good)
-	if out, err := restore(st, []string{"1", "000000000000000b"}); err != nil || out["integrity"] != "lineage "+testLineage {
-		t.Fatalf("a restore of another lineage reads integrity %v (%v)", out["integrity"], err)
-	}
-	st.Lineage = testLineage
-	otherLineage := map[string]any{}
-	for k, v := range coordinationRecord(st, 6831, "000000000000000b") {
-		otherLineage[k] = v
-	}
-	otherLineage["replica"] = map[string]any{"adapter": "litestream 0.5.20", "lineage": strings.Repeat("f", 32), "bucket_ref": "bucket:example", "prefix": "p/"}
-	b, _ := store.Canonical(otherLineage)
-	coordinationServer(t, st, b)
-	if out, err := restore(st, []string{"1", "000000000000000b"}); err != nil || out["integrity"] != "coordination record lineage "+strings.Repeat("f", 32) {
-		t.Fatalf("a coordination record of another lineage reads integrity %v (%v)", out["integrity"], err)
-	}
-	coordinationServer(t, st, []byte(`{"kind":"coordination_record"}`))
-	if _, err := restore(st, []string{"1", "000000000000000b"}); err == nil {
-		t.Fatal("a restore beside a coordination record its schema refuses succeeded")
-	}
-	coordinationServer(t, st, good)
-	if _, err := restore(st, []string{"1", "B"}); err == nil {
-		t.Fatal("a malformed TXID was restored")
-	}
-	if left, _ := filepath.Glob(filepath.Join(st.Dir, "restore-*")); len(left) != 0 {
-		t.Fatalf("restored files left behind: %v", left)
 	}
 }
