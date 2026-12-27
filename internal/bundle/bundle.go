@@ -400,12 +400,12 @@ func (c *checker) closure(artifacts, refs []identity) {
 
 // Inspect reads and validates the bundle in dir without writing, trusting only
 // the external producer/reviewer pairs in trusted (provenance.go); a nil
-// profile trusts none. It returns diagnostics as checker.done lists them, and
-// the manifest's SHA-256.
-func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 string) {
-	var c checker
+// profile trusts none. It returns diagnostics as checker.done lists them, notices,
+// which reject nothing, listed the same way, and the manifest's SHA-256.
+func Inspect(dir string, trusted Profile) (diags, notices []Diagnostic, manifestSHA256 string) {
+	var c, noted checker
 	complete := true
-	defer func() { diags = c.done(complete) }()
+	defer func() { diags, notices = c.done(complete), noted.done(true) }()
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		c.add("$", "unreadable-bundle", "bundle directory cannot be opened")
@@ -443,6 +443,7 @@ func Inspect(dir string, trusted Profile) (diags []Diagnostic, manifestSHA256 st
 	c.closure(artifacts, slices.Concat(refs, w.refs, parents))
 	c.graph(w)
 	c.parents(parents, w)
+	noted = c.sizes(w)
 	complete = w.left >= 0 && w.values <= MaxValues
 	return
 }

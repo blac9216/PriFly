@@ -2,7 +2,7 @@
 
 Kind: reference
 
-`prifly bundle inspect --json <bundle-dir>` prints one `BundleInspection/v1` object: one line of
+`prifly bundle inspect --json <bundle-dir>` prints one `BundleInspection/v2` object: one line of
 printable ASCII, then a newline. It reports the same findings as the text form, with the same exit
 codes. It is the inspection part of the versioned JSON output that
 [Operator experience](../explanation/operator-experience.md#initial-supported-control-surface)
@@ -21,20 +21,21 @@ release.
 
 | Field | Meaning |
 |---|---|
-| `schema` | Always `BundleInspection/v1`. |
+| `schema` | Always `BundleInspection/v2`. |
 | `result` | `ok` when there are no diagnostics, else `invalid`. |
 | `effect` | Always `none`: nothing was staged or started. |
 | `manifest_sha256` | Lowercase hex SHA-256 of the exact bytes of `bundle.json`. Present only when `result` is `ok`. |
 | `complete` | `false` when one of four limits cut the inspection or its list short. See [What complete means](#what-complete-means). |
 | `diagnostics` | Always an array, empty when `result` is `ok`: the text form's diagnostic lines, in the same order. |
+| `notices` | Always an array: what is reported and not refused, in the same order as the text form's lines that start with `notice:`. A notice changes neither `result` nor the exit code. |
 
-Each diagnostic has three strings:
+Each diagnostic and each notice has three strings:
 
 | Field | Meaning |
 |---|---|
 | `path` | Where the finding is: a JSON path into `bundle.json`, which continues into an artifact's content after `$.artifacts[n].content`. `$` alone names no place inside it. It can be cut: see [Cut text](#cut-text). |
-| `code` | What kind of finding it is. New codes can appear within v1, so treat an unknown code as a finding. |
-| `detail` | An explanation for a person. Its wording can change within v1. |
+| `code` | What kind of finding it is. New codes can appear within v2, so treat an unknown code as a finding. |
+| `detail` | An explanation for a person. Its wording can change within v2. |
 
 Decide on `code` and `path`, not on `detail`.
 
@@ -43,12 +44,12 @@ Decide on `code` and `path`, not on `detail`.
 `false` means that one of these four limits cut the inspection or its list short, so there may be
 findings that the list does not hold:
 
-- the number of diagnostics;
+- the number of diagnostics, or of notices;
 - the work spent on repeated keys and malformed strings in `bundle.json`;
 - the total number of bytes read from artifact files;
 - the number of JSON values in the bundle, when an artifact's content takes it past the limit.
 
-The last diagnostic then has the code `incomplete-diagnostics` and the path `$`.
+The last entry of the list that was cut, or the last diagnostic for the other three, then has the code `incomplete-diagnostics` and the path `$`.
 
 `true` means only that none of those four did so, not that every fault is listed. A finding can
 end the inspection or skip later checks, and nothing else in the object says so. An unsupported
@@ -56,6 +57,20 @@ manifest schema ends it, and so does a `bundle.json` that is missing, too large,
 holds too many values by itself. An artifact file that is missing or too large by itself is not
 checked further. Correcting the listed findings may therefore bring out others, whatever `complete`
 says.
+
+## Predicted sizes
+
+These checks run once a Review Package in the bundle proposes `EXECUTION`, with or without a release
+([PF-PLAN-11](../explanation/delivery-planning.md#the-change-size-limit)). When several such packages
+state limits, the lowest counts.
+
+| Code | Meaning |
+|---|---|
+| `missing-size-limit` | Such a package states no `change_size_limit`. |
+| `missing-size` | A Work Item states no `predicted_size`. |
+| `missing-size-basis` | Its size names neither the code read nor another Work Item that will create it. Naming only the item itself counts as naming none. Two items that name only each other are not refused. |
+| `oversized-work-item` | The upper end of its net lines or files is over the limit, and it names no `exception`. |
+| `size-exception` | A notice: the Work Item gives a reason to be over the limit. It still needs a size and a basis. Whether the owner released the exception is not checked here. |
 
 ## Cut text
 
