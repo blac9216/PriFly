@@ -25,7 +25,7 @@ release.
 | `result` | `ok` when there are no diagnostics, else `invalid`. |
 | `effect` | Always `none`: nothing was staged or started. |
 | `manifest_sha256` | Lowercase hex SHA-256 of the exact bytes of `bundle.json`. Present only when `result` is `ok`. |
-| `complete` | `false` when one of four limits cut the inspection or its list short. See [What complete means](#what-complete-means). |
+| `complete` | `false` when one of four limits cut the inspection or a list short. See [What complete means](#what-complete-means). |
 | `diagnostics` | Always an array, empty when `result` is `ok`: the text form's diagnostic lines, in the same order. |
 | `notices` | Always an array: what is reported and not refused, in the same order as the text form's lines that start with `notice:`. A notice changes neither `result` nor the exit code. |
 
@@ -41,15 +41,17 @@ Decide on `code` and `path`, not on `detail`.
 
 ## What complete means
 
-`false` means that one of these four limits cut the inspection or its list short, so there may be
-findings that the list does not hold:
+`false` means that one of these four limits cut the inspection or a list short, so there may be
+findings or notices that the lists do not hold:
 
-- the number of diagnostics, or of notices;
+- the number of diagnostics, or of notices, which are counted apart;
 - the work spent on repeated keys and malformed strings in `bundle.json`;
 - the total number of bytes read from artifact files;
 - the number of JSON values in the bundle, when an artifact's content takes it past the limit.
 
-The last entry of the list that was cut, or the last diagnostic for the other three, then has the code `incomplete-diagnostics` and the path `$`.
+A list of notices that was cut ends with the code `incomplete-notices`, which says nothing about
+diagnostics. For every other cause the last diagnostic has the code `incomplete-diagnostics`. Both
+entries have the path `$`.
 
 `true` means only that none of those four did so, not that every fault is listed. A finding can
 end the inspection or skip later checks, and nothing else in the object says so. An unsupported
@@ -71,6 +73,11 @@ state limits, the lowest counts.
 | `missing-size-basis` | Its size names neither the code read nor another Work Item that will create it. Naming only the item itself counts as naming none. Two items that name only each other are not refused. |
 | `oversized-work-item` | The upper end of its net lines or files is over the limit, and it names no `exception`. |
 | `size-exception` | A notice: the Work Item gives a reason to be over the limit. It still needs a size and a basis. Whether the owner released the exception is not checked here. |
+
+A Work Item whose pull request changes only documentation is held to the same checks, because the
+bundle does not say which items those are. Such a change is planned and reviewed by section, not by
+this limit. The item still needs a size and a basis. When it is over the limit, its author gives that
+reason as the `exception`, and the item is reported and not refused.
 
 ## Cut text
 

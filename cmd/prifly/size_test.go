@@ -161,34 +161,38 @@ func TestSizesOfFaultyItems(t *testing.T) {
 	}
 }
 
-// TestExceptionsCutShort pins that more exceptions than a list holds end it with
-// the incomplete entry and make complete false, and that the bundle stays valid.
+// TestExceptionsCutShort pins that a list of notices is in order and ends with an
+// entry of its own once it is cut, whether or not the diagnostics are cut too, and
+// that this makes complete false and refuses nothing.
 func TestExceptionsCutShort(t *testing.T) {
-	list := make([]bundle.Diagnostic, bundle.MaxDiagnostics)
-	if !whole(nil) || !whole(list) {
-		t.Error("a list that was not cut reads as cut")
-	}
-	dir := bundleCopy(t, "valid")
-	const size = `"SLICE", "predicted_size": {"net_lines": {"low": 0, "expected": 0, "high": 999}, "files": {"low": 0, "expected": 0, "high": 1}, "basis": {"planned": ["wi_95dbf730a48380c035df32a112c222ba"]}, "exception": "e"}`
-	items := make([]string, bundle.MaxDiagnostics+1)
-	for i := range items { // each its own bytes, so its own envelope
-		items[i] = strings.Replace(slice(), `"SLICE"`, size, 1) + strings.Repeat(" ", i)
-	}
-	fits := strings.Replace(size[len(`"SLICE", `):], `, "exception": "e"`, "", 1)
-	fits = strings.Replace(fits, "999", "9", 1) + ", "
+	const read = `"basis": {"code": [{"path": "p", "commit": "5555555555555555555555555555555555555555"}]}, `
+	const cut, size = "notice: incomplete-notices $: more notices were found than are listed", `"predicted_size": {"net_lines": {"low": 0, "expected": 0, "high": 9}, ` + read + `"files": {"low": 0, "expected": 0, "high": 1}}, `
 	rpk, err := os.ReadFile("../../tests/fixtures/bundles/all-schemas/artifacts/rpk.json")
 	inputs := regexp.MustCompile(`"inputs": \[.*?\]`).ReplaceAllString(string(rpk), `"inputs": [{"id": "`+xenID+`", "revision": 1, "sha256": "`+xenSHA+`"}]`)
-	enabler := strings.Replace(fits, `"planned": ["wi_95dbf730a48380c035df32a112c222ba"]`, `"planned": ["`+wiN(-1)+`"]`, 1)
-	if err = errors.Join(err, insertIn(dir, "work-item.json", fits), insertIn(dir, "enabler.json", enabler), addItems(dir, items...), addArtifacts(dir, "rpk", "ReviewPackage/v1", inputs)); err != nil {
-		t.Fatal(err)
-	}
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"bundle", "inspect", dir}, &stdout, &stderr)
-	text := stdout.String()
-	stdout.Reset()
-	code += run([]string{"bundle", "inspect", "--json", dir}, &stdout, &stderr)
-	lines := textOf(t, stdout.Bytes())
-	if n := len(lines); code != 0 || n != bundle.MaxDiagnostics+2 || !strings.HasPrefix(lines[n-2], "notice: incomplete-diagnostics $: ") || !strings.HasPrefix(lines[n-1], "result: ok ") || !strings.Contains(stdout.String(), `"complete":false`) || text != strings.Join(lines, "\n")+"\n" {
-		t.Errorf("exit=%d, %d lines ending %q", code, n, lines[max(0, n-2):])
+	for _, c := range []struct {
+		items      int
+		basis, end string // of every item, and how the result line starts
+		marks      []string
+	}{
+		{bundle.MaxDiagnostics, read, "result: ok ", nil},
+		{bundle.MaxDiagnostics + 1, read, "result: ok ", []string{cut}},
+		{bundle.MaxDiagnostics + 1, "", "result: invalid diagnostics-listed=1001 (list incomplete", []string{incomplete, cut}},
+	} {
+		dir, items := bundleCopy(t, "valid"), make([]string, c.items)
+		for i := range items { // each its own bytes, so its own envelope
+			items[i] = strings.Replace(slice(), "{", "{"+strings.Replace(size, read, c.basis+`"exception": "e", `, 1), 1) + strings.Repeat(" ", i)
+		}
+		if err = errors.Join(err, insertIn(dir, "work-item.json", size), insertIn(dir, "enabler.json", size), addItems(dir, items...), addArtifacts(dir, "rpk", "ReviewPackage/v1", inputs)); err != nil {
+			t.Fatal(err)
+		}
+		var text, asJSON, stderr bytes.Buffer
+		run([]string{"bundle", "inspect", dir}, &text, &stderr)
+		run([]string{"bundle", "inspect", "--json", dir}, &asJSON, &stderr)
+		lines := textOf(t, asJSON.Bytes())
+		notices := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !strings.HasPrefix(line, "notice: size-exception ") })
+		marks := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !strings.Contains(line, " $: ") })
+		if len(notices) != bundle.MaxDiagnostics || !slices.IsSorted(notices) || !slices.Equal(marks, c.marks) || !strings.HasPrefix(lines[len(lines)-1], c.end) || strings.Contains(asJSON.String(), `"complete":true`) != (len(marks) == 0) || text.String() != strings.Join(lines, "\n")+"\n" {
+			t.Errorf("%d items: %d notices, entries at $ %q, ending %q", c.items, len(notices), marks, lines[len(lines)-1])
+		}
 	}
 }
