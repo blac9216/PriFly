@@ -1,7 +1,8 @@
 // Contents that are each well formed and still contradict themselves or the
 // manifest: a Planning Graph's nodes, concerns and edges, an Estimate's ranges,
 // the Project, Initiative, profiles and jobs a Work Item or an evaluation names, a
-// Work Item its Estimate does not name, and a parent Baseline of another kind
+// Work Item its Estimate does not name, a Work Item with no supported size within
+// the change size limit, and a parent Baseline of another kind
 // (schemas.md "cross-record consistency"). A value that is absent or invalid is
 // reported by its shape and not compared. Time and memory are linear in the contents.
 
@@ -97,14 +98,14 @@ func (c *checker) planning(p string, m map[string]any) {
 	}
 }
 
-// ranges rejects each range of the Estimate/v1 content m at p whose low, expected
-// and high are counts out of order.
-func (c *checker) ranges(p string, m map[string]any) {
-	for _, name := range []string{"active_minutes", "review_minutes", "setup_minutes", "tokens"} {
+// ranges rejects each range names gives of the object m, whose fields are at
+// prefix, when its low, expected and high are counts out of order.
+func (c *checker) ranges(prefix string, m map[string]any, names ...string) {
+	for _, name := range names {
 		o, _ := m[name].(map[string]any)
 		low, expected, high := numberText(o["low"]), numberText(o["expected"]), numberText(o["high"])
 		if countRE.MatchString(low) && countRE.MatchString(expected) && countRE.MatchString(high) && (less(expected, low) || less(high, expected)) {
-			c.add(p+".content."+name, "unordered-range", "want low <= expected <= high, got %s, %s and %s", Quote(o["low"]), Quote(o["expected"]), Quote(o["high"]))
+			c.add(prefix+name, "unordered-range", "want low <= expected <= high, got %s, %s and %s", Quote(o["low"]), Quote(o["expected"]), Quote(o["high"]))
 		}
 	}
 }
@@ -168,6 +169,115 @@ func (c *checker) estimates(w workItems) {
 			c.add(it.path+".content.estimate", "unestimated-work-item", "Estimate/v1 artifact %s does not name Work Item %s", Quote(id), Quote(it.id))
 		}
 	}
+}
+
+// sizeUnits are the fields of a predicted size and of the limit on it.
+var sizeUnits = [2]string{"net_lines", "files"}
+
+// predicted is the size one Work Item content states: the upper end of each of
+// sizeUnits, "" when it is not a valid count, whether the size and its basis are
+// stated, the one Work Item the basis rests on, "" when it rests on more or on
+// code, and the reason it gives for being an exception, "" for none.
+type predicted struct {
+	high          [2]string
+	stated, based bool
+	sole          string
+	exception     string
+}
+
+// sizeLimit is the change size limit of the Review Package content at path: each
+// of sizeUnits, "" when it is not a valid count.
+type sizeLimit struct {
+	path   string
+	most   [2]string
+	stated bool
+}
+
+// sized reads the predicted size of the WorkItem/v1 content m into b, with the
+// Work Items its basis names, and rejects a range out of order.
+func (c *checker) sized(b *body, m map[string]any) {
+	v, stated := m["predicted_size"]
+	o, _ := v.(map[string]any)
+	b.size = &predicted{stated: stated}
+	b.size.exception, _ = o["exception"].(string)
+	c.ranges(b.path+".content.predicted_size.", o, sizeUnits[:]...)
+	for i, unit := range sizeUnits {
+		span, _ := o[unit].(map[string]any)
+		b.size.high[i] = countRE.FindString(numberText(span["high"]))
+	}
+	basis, _ := o["basis"].(map[string]any)
+	_, read := basis["code"]
+	_, planned := basis["planned"]
+	b.size.based = read || planned
+	items, _ := basis["planned"].([]any)
+	for k, v := range items {
+		id := typed(v, "wi")
+		if id != "" {
+			b.artifacts = append(b.artifacts, edge{"planned", k, id})
+		}
+		if k == 0 && !read {
+			b.size.sole = id
+		} else if id != b.size.sole {
+			b.size.sole = ""
+		}
+	}
+}
+
+// limited returns the change size limit of the ReviewPackage/v1 content m at p.
+func limited(p string, m map[string]any) sizeLimit {
+	v, stated := m["change_size_limit"]
+	o, _ := v.(map[string]any)
+	l := sizeLimit{path: p, stated: stated}
+	for i, unit := range sizeUnits {
+		l.most[i] = revisionRE.FindString(numberText(o[unit]))
+	}
+	return l
+}
+
+// sizes rejects, once a Review Package proposes execution, such a package with no
+// change size limit, a Work Item with no size or no basis for it, and one whose
+// upper end is over the limit, the lowest when packages differ (PF-PLAN-11). It
+// returns a notice, not a rejection, for each Work Item that names itself an
+// exception; the limit alone is not held against that one. Whether the owner
+// released the exception is for admission to decide.
+func (c *checker) sizes(w workItems) (notices checker) {
+	if len(w.packages) == 0 {
+		return nil
+	}
+	var most [2]string
+	for _, l := range w.packages {
+		if !l.stated {
+			c.add(l.path+".content.change_size_limit", "missing-size-limit", "a package proposed for execution states no change size limit")
+		}
+		for i, n := range l.most {
+			if n != "" && (most[i] == "" || less(n, most[i])) {
+				most[i] = n
+			}
+		}
+	}
+	for _, it := range w.items {
+		if it.body < 0 || w.bodies[it.body].size == nil {
+			continue // unread or not an object, and reported as that
+		}
+		s, p := w.bodies[it.body].size, it.path+".content.predicted_size"
+		if !s.stated {
+			c.add(p, "missing-size", "Work Item %s is proposed for execution and states no predicted size", Quote(it.id))
+			continue
+		}
+		if !s.based || s.sole != "" && s.sole == it.id {
+			c.add(p+".basis", "missing-size-basis", "Work Item %s names neither the code its size was read against nor another Work Item that will create it", Quote(it.id))
+		}
+		if s.exception != "" {
+			notices.add(p+".exception", "size-exception", "Work Item %s names itself an exception to the change size limit: %s", Quote(it.id), Quote(s.exception))
+			continue
+		}
+		for i, unit := range sizeUnits {
+			if high := s.high[i]; most[i] != "" && less(most[i], high) {
+				c.add(p+"."+unit+".high", "oversized-work-item", "Work Item %s predicts up to %s %s, over the change size limit of %s", Quote(it.id), high, strings.ReplaceAll(unit, "_", " "), most[i])
+			}
+		}
+	}
+	return notices
 }
 
 // parents rejects a parent the manifest names whose Baseline is of another kind.
