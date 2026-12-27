@@ -126,7 +126,7 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 		c.envelope(p, m)
 	case "QualityEvaluation/v1":
 		w.refs = append(w.refs, c.evaluation(p, m, w.trusted)...)
-		c.profile(m["profile"], p+".content.profile", w.top)
+		c.undeclared("profile", m["profile"], p+".content.profile", w.top.profiles)
 	}
 	w.digest[schema+" "+digest] = b
 	return b
