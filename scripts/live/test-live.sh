@@ -361,7 +361,7 @@ done
 M MF_PREFIX=prifly-221-9
 check "manifest: a malformed prefix is invalid, not guessed" 4 "$rc" "" "$work/out"
 
-# --- r2-mint.sh: the two R2 key sets, signed locally (#429) ---
+# --- r2-mint.sh: the three R2 key sets, signed locally (#429) ---
 # Each want is what Cloudflare's published createTempCredentials example (source register S74), run with jose
 # 6.3.1, gives for the same inputs and clock. The secret is the SHA-256 of the signed JWT, so it pins every
 # byte of the JWT, its key and signature included. python3 is shimmed to record its argv; curl, to show no request.
@@ -376,10 +376,10 @@ MINT() {  # name, want exit, want line, scope, hours [, assignment]
     --out "$work/mint.env" >"$work/out" 2>&1; rc=$?; set -e
   check "r2-mint: $1" "$2" "$rc" "$3" "$work/out"
 }
-MINTED() {  # scope, prefix, exp, secret -> the file, the claims and the job log of the set just signed
+MINTED() {  # scope, prefix, exp, secret [, access] -> the file, the claims and the job log of the set just signed
   local tok jwt; tok="$(sed -n 's/^R2_SESSION_TOKEN=//p' "$work/mint.env")"; jwt="$(base64 -d <<<"$tok")"
   same "r2-mint: the $1 set's claims" \
-    '{"bucket":"prifly-live","scope":"object-read-write","paths":{"prefixPaths":["'"$2"'"],"objectPaths":[]},"sub":"acct4e1","iss":"kid-4e1","aud":"acct4e1.r2.cloudflarestorage.com","iat":1798149600,"exp":'"$3"'}' \
+    '{"bucket":"prifly-live","scope":"'"${5:-object-read-write}"'","paths":{"prefixPaths":["'"$2"'"],"objectPaths":[]},"sub":"acct4e1","iss":"kid-4e1","aud":"acct4e1.r2.cloudflarestorage.com","iat":1798149600,"exp":'"$3"'}' \
     "$(jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d' <<<"$jwt")"
   same "r2-mint: the $1 set's session token is jwt/ and the JWT its secret digests" "jwt/ $4" \
     "${jwt:0:4} $(printf %s "${jwt#jwt/}" | sha256sum | cut -c1-64)"
@@ -393,6 +393,8 @@ MINT "the job set is signed" 0 "r2-mint: job credentials signed for prifly-ledge
 MINTED job prifly-ledger/ 1798156800 363541067f3c50b4804eb6c679ada934a107132192970c2b632de78ba73d40c3
 MINT "the host set is signed" 0 "r2-mint: host credentials signed for prifly-221-7/, TTL 3h" host 3
 MINTED host prifly-221-7/ 1798160400 8dda07165134205f3b2e18ac9fcad97e5fc105b6ace2bee782927060d058f9a4
+MINT "the read set is signed" 0 "r2-mint: read credentials signed for prifly-221-7/, TTL 1h" read 1
+MINTED read prifly-221-7/ 1798153200 79745f909334423fce2ac3d9d305b6983385e203243f6244f04850f34f26717f object-read-only
 same "r2-mint: neither the parent token nor its S3 secret reaches python3's argv, and no request is sent" "prifly-live|0|absent" \
   "$(sed -n 3p "$work/mint-argv")|$(grep -cF -e parent-token-4e1 -e "$(printf %s parent-token-4e1 | sha256sum | cut -c1-64)" "$work/mint-argv" || true)|$([[ -e "$work/mint-curl" ]] && echo present || echo absent)"
 for v in R2_PARENT_TOKEN R2_ACCOUNT_ID R2_BUCKET R2_PARENT_ACCESS_KEY_ID; do
