@@ -7,7 +7,8 @@ cd "$(dirname "$0")/../.."
 export ENGINE="${ENGINE:-/var/run/docker.sock}" RUN="$$" IMAGE
 work="$(mktemp -d)"
 sudo=; [ "$(id -u)" = 0 ] || sudo="sudo -n"
-# The stack: the test is the controller, user 10003. The launcher is 10002. They exist only as numbers.
+# The stack: the test is the controller, user 10003. The launcher is 10002. They exist only as numbers. sudo passes
+# no variable on, so the test's are named below.
 export PRIFLY_HOME="$work/home" LAUNCHER_BUILD="$work/build" ATTEMPT_FIRST=64100 ATTEMPT_LAST=64109 ENGINE_GROUP
 stack() { docker --host "unix://$ENGINE" compose --project-name "prifly-test-$RUN" --file deploy/runtime/compose.yaml "$@"; }
 trap 'stack down --volumes --rmi local >/dev/null 2>&1 || true
@@ -27,6 +28,7 @@ stack up --detach --build --quiet-build
 go test -c -tags engine -o "$work/launcher.test" ./tests/launcher
 "$work/launcher.test" -test.timeout 5m -test.v -test.skip Stack | tee "$work/log"
 $sudo setpriv --reuid 10003 --regid 64203 --groups "$ENGINE_GROUP" env "PATH=$PATH" HOME=/tmp \
+  "ENGINE=$ENGINE" "RUN=$RUN" "IMAGE=$IMAGE" "PRIFLY_HOME=$PRIFLY_HOME" "ENGINE_GROUP=$ENGINE_GROUP" \
   "$work/launcher.test" -test.timeout 5m -test.v -test.run Stack | tee --append "$work/log"
 for t in TestRealCreateAndList TestRealMisspelledSetting TestRealSettingsHold TestRealInputStaysOut TestRealStart \
   TestStackRefusesOthers TestStackLauncherGoesAway TestStackSettings; do

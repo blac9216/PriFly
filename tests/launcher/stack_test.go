@@ -35,17 +35,23 @@ func attempt(t *testing.T, name, user string) launcher.Container {
 	return made
 }
 
-// pane runs the attach mode as this user, as HerdR would, and returns its output line by line. Something is typed in it.
+// pane runs the attach mode as this user, as HerdR would, and returns its output line by line. Something is typed in it
+// all the time, and until looks for that.
 func pane(t *testing.T, name, user, attempt, id string) (chan string, *exec.Cmd) {
 	t.Helper()
 	run := exec.Command("docker", "--host", "unix://"+socket, "run", "--rm", "--interactive", "--name", prefix+name, "--user", user, "--network", "none",
 		"--volume", home+"/launcher:/run/launcher", prefix+"launcher", "attach", "-socket=/run/launcher/s", "-launcher=10002", attempt, id)
-	run.Stdin = strings.NewReader("typed\n")
+	in, _ := run.StdinPipe()
 	out, _ := run.StdoutPipe()
 	run.Stderr = run.Stdout
 	if err := run.Start(); err != nil {
 		t.Fatal(err)
 	}
+	go func() {
+		for err := error(nil); err == nil; time.Sleep(10 * time.Millisecond) {
+			_, err = in.Write([]byte("typed\n"))
+		}
+	}()
 	lines := make(chan string, 1<<16)
 	go func() {
 		for in := bufio.NewScanner(out); in.Scan(); {
@@ -57,16 +63,19 @@ func pane(t *testing.T, name, user, attempt, id string) (chan string, *exec.Cmd)
 	return lines, run
 }
 
-// until reads lines up to the first that has want in it, and returns them all.
-func until(t *testing.T, lines chan string, want string) string {
+// until reads lines up to the first that has want in it. None may show that the attempt received what was typed.
+func until(t *testing.T, lines chan string, want string) {
 	t.Helper()
 	all, late := "", time.After(30*time.Second)
 	for {
 		select {
 		case line, more := <-lines:
 			all += line + "\n"
+			if strings.Contains(line, "typed") {
+				t.Fatalf("the attempt received what was typed: %q", all)
+			}
 			if strings.Contains(line, want) {
-				return all
+				return
 			}
 			if !more {
 				t.Fatalf("no %q in %q", want, all)
@@ -88,6 +97,9 @@ func TestStackRefusesOthers(t *testing.T) {
 	}
 	lines, _ := pane(t, "early", herdr, "refuses", made.ID)
 	until(t, lines, "nothing was started now")
+	if state := docker(t, "inspect", "--format", "{{.State.Status}}", made.ID); state != "created" {
+		t.Errorf("without a permit it is %s", state)
+	}
 	docker(t, "rm", "--force", made.ID)
 	until(t, lines, "is gone")
 	// The program ends before it listens if one of its groups is in the range for attempts, or without its permits.
@@ -115,8 +127,8 @@ func TestStackLauncherGoesAway(t *testing.T) {
 	// Killed: the supervisor starts it again.
 	pid := docker(t, "inspect", "--format", "{{.State.Pid}}", stack)
 	docker(t, "run", "--rm", "--pid", "host", "--network", "none", os.Getenv("IMAGE"), "/standin", "kill", pid)
-	shown := until(t, lines, "Output may be missing")
-	shown += until(t, lines, "tick")
+	until(t, lines, "Output may be missing")
+	until(t, lines, "tick")
 	if docker(t, "inspect", "--format", "{{.RestartCount}}", stack) != "1" {
 		t.Error("the supervisor did not start the launcher again")
 	}
@@ -125,10 +137,7 @@ func TestStackLauncherGoesAway(t *testing.T) {
 	until(t, lines, "Output may be missing")
 	time.Sleep(3 * time.Second)
 	docker(t, "start", stack)
-	shown += until(t, lines, "tick")
-	if strings.Contains(shown, "typed") {
-		t.Errorf("the attempt received what was typed: %q", shown)
-	}
+	until(t, lines, "tick")
 	if docker(t, "inspect", "--format", "{{.State.StartedAt}}", made.ID) != started || docker(t, "inspect", "--format", "{{.State.StartedAt}}", prefix+"away-pane") != again {
 		t.Error("the attempt or its pane was started again")
 	}
