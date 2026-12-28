@@ -70,6 +70,8 @@ func (p Program) differs(now Program) string {
 type State string
 
 const (
+	StateRunning State = "running" // the server that started it still shows it in the same terminal
+	StateEnded   State = "ended"   // that server still runs, and the program's process is gone. What it started may run on.
 	StateLost    State = "lost"    // what HerdR shows is not the program
 	StateUnknown State = "unknown" // it could not be read, or two looks at it disagree
 )
@@ -83,7 +85,7 @@ type Observation struct {
 	ClosePane bool
 }
 
-// look asks what the pane shows now. gone means that HerdR has no such pane.
+// look asks what the pane shows now. gone means that HerdR has no such pane; now then holds only the server.
 func (c *Client) look(ctx context.Context, pane string) (now Program, gone bool, err error) {
 	var at struct {
 		Pane struct {
@@ -95,7 +97,7 @@ func (c *Client) look(ctx context.Context, pane string) (now Program, gone bool,
 		return at.Pane.ID == pane && at.Pane.Terminal != ""
 	})
 	if e != nil {
-		return Program{}, e.code == "pane_not_found", e
+		return Program{Server: server}, e.code == "pane_not_found", e
 	}
 	var runs struct {
 		Info struct {
