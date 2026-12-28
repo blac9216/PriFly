@@ -13,6 +13,7 @@ import (
 type request struct {
 	Do          string // "create", "list", "permit" or "attach"
 	Spec        *Spec  `json:",omitempty"`
+	Item, View  string `json:",omitempty"` // see Create
 	Attempt, ID string
 }
 
@@ -22,7 +23,7 @@ func (r request) failed(outcome Outcome, err error) *Error {
 
 // valid refuses what JSON would change.
 func (r request) valid() error {
-	if r.Spec != nil && !utf8.ValidString(fmt.Sprint(*r.Spec)) || !utf8.ValidString(r.Attempt) {
+	if r.Spec != nil && !utf8.ValidString(fmt.Sprint(*r.Spec)) || !utf8.ValidString(r.Item+r.View+r.Attempt) {
 		return r.failed(Refused, errors.New("a value is not valid UTF-8"))
 	}
 	return nil
@@ -88,9 +89,11 @@ func (l Launcher) call(ctx context.Context, r request) ([]Container, error) {
 	return got.Containers, nil
 }
 
-// Create asks for a container, as Client.Create does. The launcher refuses some users and places for mounts.
-func (l Launcher) Create(ctx context.Context, spec Spec) (Container, error) {
-	ask := request{Do: "create", Spec: &spec}
+// Create asks for a container, as Client.Create does, for a user in the range for attempts. It names no path of the
+// host, so spec has no Mounts. The launcher adds the attempt's own folder, and those of the Work Item that item names,
+// or of the attempt's view if view names the attempt. Either may be empty.
+func (l Launcher) Create(ctx context.Context, spec Spec, item, view string) (Container, error) {
+	ask := request{Do: "create", Spec: &spec, Item: item, View: view}
 	made, err := l.call(ctx, ask)
 	if err == nil && len(made) != 1 {
 		err = ask.failed(Unknown, errors.New("the reply names no container"))

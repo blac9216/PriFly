@@ -14,6 +14,8 @@ type Service struct {
 	Engine  *Client
 	Permits Permits
 	Users
+	// Folders builds the mounts for an attempt and its user, and checks each path. See Launcher.Create.
+	Folders func(item, view, attempt string, user int) ([]Mount, error)
 }
 
 // peerLimit is the time to send the request, and to take a reply: 10 seconds.
@@ -43,6 +45,14 @@ func (s *Service) answer(conn net.Conn) reply {
 	done := reply{Done: true}
 	switch {
 	case r.Do == "create" && r.Spec != nil:
+		if len(r.Spec.Mounts) > 0 {
+			return refuse("a request can't name a path of the host")
+		}
+		var user int
+		fmt.Sscanf(r.Spec.User, "%d:", &user) // allow refuses all but two plain numbers
+		if r.Spec.Mounts, err = s.Folders(r.Item, r.View, r.Spec.Labels[AttemptLabel], user); err != nil {
+			return refuse("%w", err)
+		}
 		if err = s.allow(*r.Spec); err == nil {
 			var made Container
 			made, err = s.Engine.Create(context.Background(), *r.Spec)

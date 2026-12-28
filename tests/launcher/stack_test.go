@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +27,11 @@ var (
 func attempt(t *testing.T, name, user string) launcher.Container {
 	t.Helper()
 	s := spec(t, name, "tick")
-	s.User, s.Mounts = user, []launcher.Mount{{Source: t.TempDir(), Target: "/run/prifly/given", ReadOnly: true}}
-	made, err := service.Create(ctx, s)
+	s.User, s.Mounts = user, nil
+	if err := os.Mkdir(home+"/given/"+name, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	made, err := service.Create(ctx, s, "i1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +44,7 @@ func attempt(t *testing.T, name, user string) launcher.Container {
 func pane(t *testing.T, name, user, attempt, id string) (chan string, *exec.Cmd) {
 	t.Helper()
 	run := exec.Command("docker", "--host", "unix://"+socket, "run", "--rm", "--interactive", "--name", prefix+name, "--user", user, "--network", "none",
-		"--volume", home+"/launcher:/run/launcher", prefix+"launcher", "attach", "-socket=/run/launcher/s", "-launcher=10002", attempt, id)
+		"--volume", home+"/launcher:/run/launcher", "--entrypoint", "prifly-launcher", prefix+"herdr", "attach", "-socket=/run/launcher/s", "-launcher=10002", attempt, id)
 	in, _ := run.StdinPipe()
 	out, _ := run.StdoutPipe()
 	run.Stderr = run.Stdout
@@ -104,7 +108,7 @@ func TestStackRefusesOthers(t *testing.T) {
 	until(t, lines, "is gone")
 	// The program ends before it listens if one of its groups is in the range for attempts, or without its permits.
 	for group, want := range map[string]string{"64105": "group 64105 is in the range", "64205": "the permits can't be read"} {
-		out, err := exec.Command("docker", "--host", "unix://"+socket, "run", "--rm", "--user", "10002:64201", "--group-add", group, "--network", "none", prefix+"launcher",
+		out, err := exec.Command("docker", "--host", "unix://"+socket, "run", "--rm", "--user", "10002:64201", "--group-add", group, "--cap-add", "DAC_READ_SEARCH", "--network", "none", prefix+"launcher",
 			"serve", "-socket=/none/s", "-engine=/e", "-host-engine=/e", "-host-herdr=/h", "-host-socket=/s", "-controller=10003", "-herdr=10001", "-first=64100", "-last=64109").CombinedOutput()
 		if err == nil || !strings.Contains(string(out), want) {
 			t.Errorf("with group %s: %v, %s", group, err, out)
@@ -156,9 +160,9 @@ func TestStackLauncherGoesAway(t *testing.T) {
 
 // The whole stack runs here, HerdR's service too.
 func TestStackSettings(t *testing.T) {
-	for _, name := range []string{"herdr", "launcher"} {
-		got := docker(t, "inspect", "--format", "{{.State.Running}} {{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.Privileged}} {{.HostConfig.SecurityOpt}}", prefix+name+"-1")
-		if got != "true none true [ALL] [] false [no-new-privileges:true]" {
+	for name, settings := range map[string]string{"herdr": "[] false [no-new-privileges:true]", "launcher": "[CAP_DAC_READ_SEARCH] false [no-new-privileges:true] / false"} {
+		got := docker(t, "inspect", "--format", "{{.State.Running}} {{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.Privileged}} {{.HostConfig.SecurityOpt}}{{range .Mounts}}{{if eq .Source \"/\"}} / {{.RW}}{{end}}{{end}}", prefix+name+"-1")
+		if want := "true none true [ALL] " + settings; got != want {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
@@ -171,10 +175,48 @@ func TestStackSettings(t *testing.T) {
 		for _, source := range strings.Fields(docker(t, "inspect", "--format", "{{range .Mounts}}{{.Source}} {{end}}", id)) {
 			if source == socket || strings.HasPrefix(socket, strings.TrimSuffix(source, "/")+"/") {
 				holders += docker(t, "inspect", "--format", "{{.Name}} {{.Config.User}}", id)
+				break // the launcher has the host's / too
 			}
 		}
 	}
 	if want := "/" + stack + " " + "10002:" + os.Getenv("ENGINE_GROUP"); holders != want {
 		t.Errorf("the engine's socket is open to %q", holders)
+	}
+}
+
+func TestStackFolders(t *testing.T) {
+	made := attempt(t, "folders", "64100:64109")
+	got := docker(t, "inspect", "--format", "{{range .HostConfig.Mounts}}{{.Source}} {{.Target}} {{.ReadOnly}} {{end}}", made.ID)
+	if got != home+"/given/folders /run/prifly/given true "+home+"/work/i1/tree /work/tree false "+home+"/work/i1/cache /work/cache false" {
+		t.Errorf("the attempt got %s", got)
+	}
+	user := "64100:64109"
+	refused := func(why, item, view string, mounts ...launcher.Mount) {
+		t.Helper()
+		s := spec(t, "folders", "tick")
+		s.Name, s.User, s.Mounts = s.Name+"2", user, mounts
+		_, err := service.Create(ctx, s, item, view)
+		if e, ok := err.(*launcher.Error); !ok || e.Outcome != launcher.Refused || !strings.Contains(e.Error(), why) {
+			t.Errorf("want %q, got %v", why, err)
+		}
+	}
+	for _, path := range []string{"/run/containerd/containerd.sock", "/run/containerd", home + "/work/i1/tree"} {
+		refused("can't name a path", "", "", launcher.Mount{Source: path, Target: "/work/tree"})
+	}
+	refused("can't name a folder", "../given", "")
+	refused("is not for folders", "", "a2")
+	for n, why := range []string{"is not in the range", "is not in the range", "is not an attempt's user"} { // PriFly's own users
+		user = strconv.Itoa(10001+n) + ":64109"
+		refused(why, "", "")
+	}
+	user = "64100:64109"
+	// The check is made for each request, not when the launcher starts.
+	os.Chmod(home+"/given", 0o777)
+	refused("others than its owner may write to "+home+"/given", "i1", "")
+	os.Chmod(home+"/given", 0o755)
+	// The capability is on the program's file, and reaches it although no-new-privileges is on.
+	status, _ := os.ReadFile("/proc/" + docker(t, "inspect", "--format", "{{.State.Pid}}", stack) + "/status")
+	if !strings.Contains(string(status), "CapEff:\t0000000000000004\n") || !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
+		t.Errorf("the launcher runs with %s", status)
 	}
 }
