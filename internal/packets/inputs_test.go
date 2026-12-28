@@ -30,7 +30,15 @@ var emptiable = map[string]string{
 
 var contents = map[string]Content{} // what the reader called records holds, by ID
 
-var records = map[string]Reader{"records": func(_ context.Context, args map[string]string) Content { return contents[args["first"]+args["rest"]] }}
+var inAttempt = context.WithValue(context.Background(), attempt{}, true)
+
+// The reader called records answers only in the attempt's context.
+var records = map[string]Reader{"records": func(ctx context.Context, args map[string]string) Content {
+	if ctx.Value(attempt{}) == nil {
+		return Content{Unavailable: true}
+	}
+	return contents[args["first"]+args["rest"]]
+}}
 
 // about returns a reference to content of its own, through the reader for every second one.
 func about(id string, n int) Reference {
@@ -69,9 +77,9 @@ func complete(t *testing.T, who string) map[string]Input {
 
 func resolveFor(who string, given map[string]Input) (map[string]ResolvedInput, error) {
 	if who == pilot {
-		return PilotInputs(context.Background(), given, records)
+		return PilotInputs(inAttempt, given, records)
 	}
-	return JobInputs(context.Background(), who, given, records)
+	return JobInputs(inAttempt, who, given, records)
 }
 
 func refusedInput(t *testing.T, who string, given map[string]Input, name string, want Reason) {
@@ -96,25 +104,34 @@ func each(t *testing.T, check func(who, name string, given map[string]Input)) {
 	}
 }
 
+// TestEveryInputIsResolved gives every input, and then marks all that may be empty at once, as
+// a first review can.
 func TestEveryInputIsResolved(t *testing.T) {
-	for who := range emptiable {
+	for who, names := range emptiable {
 		given := complete(t, who)
-		// A collection keeps its order.
+		// A collection keeps its order, and may name the same content twice.
 		first := slices.Sorted(maps.Keys(given))[0]
 		many := given[first].References
-		for i := range 200 {
+		for i := range 400 {
 			many = append(many, about(strconv.Itoa(999-i), i))
 		}
-		given[first] = Input{References: many}
-		got, err := resolveFor(who, given)
-		if err != nil || len(got) != len(given) {
-			t.Fatalf("%s: %d inputs of %d, %v", who, len(got), len(given), err)
-		}
-		for name, in := range given {
-			for i, r := range in.References {
-				want, _ := r.resolve(context.Background(), records)
-				if len(got[name].References) != len(in.References) || !reflect.DeepEqual(got[name].References[i], want) || want.ID != r.ID {
-					t.Errorf("%s: %s became %+v", who, name, got[name])
+		given[first] = Input{References: append(many, many[0])}
+		for range 2 {
+			got, err := resolveFor(who, given)
+			if err != nil || len(got) != len(given) {
+				t.Fatalf("%s: %d inputs of %d, %v", who, len(got), len(given), err)
+			}
+			for name, in := range given {
+				if got[name].Empty != in.Empty || len(got[name].References) != len(in.References) {
+					t.Fatalf("%s: %s became %+v", who, name, got[name])
+				}
+				for i, r := range in.References {
+					if want, _ := r.resolve(inAttempt, records); !reflect.DeepEqual(got[name].References[i], want) || want.ID != r.ID {
+						t.Errorf("%s: %s became %+v", who, name, got[name])
+					}
+				}
+				if slices.Contains(strings.Fields(names), name[strings.LastIndex(name, ".")+1:]) {
+					given[name] = Input{Empty: "there is no " + name}
 				}
 			}
 		}
@@ -172,16 +189,18 @@ func TestOtherContentIsNamed(t *testing.T) {
 func TestUndeclaredInputs(t *testing.T) {
 	for who := range emptiable {
 		for _, name := range []string{"inputs.task.producer_transcript", "inputs.common.producer_transcript", "inputs.memories",
-			"inputs.task", "governing", "common.governing", "inputs.common.governin", "inputs.common.governing2", "inputs.common.work_item", "inputs.task.release_candidates"} {
+			"inputs.task", "governing", "common.governing", "inputs.common.governin", "inputs.common.governing2", "inputs.common.work_item", "inputs.task.release_candidates", strings.Repeat("a_1.z", 12)} {
 			for _, in := range []Input{{References: []Reference{about(name, 1)}}, {Empty: "there are none"}, {}} {
 				given := complete(t, who)
 				given[name] = in
 				refusedInput(t, who, given, name, "undeclared")
 			}
 		}
-		given := complete(t, who)
-		given["a Secret value"] = Input{}
-		refusedInput(t, who, given, "an input whose name is not plain", "undeclared")
+		for _, name := range []string{"a Secret value", "a secret value", "inputs.Token", "sk-1", "1-sk", "größe", "", strings.Repeat("a", 61)} {
+			given := complete(t, who)
+			given[name] = Input{}
+			refusedInput(t, who, given, "an input whose name is not plain", "undeclared")
+		}
 	}
 	given := complete(t, "implementer.implementation/v1")
 	given["inputs.task.diff"] = complete(t, reviewer)["inputs.task.diff"]
@@ -191,7 +210,7 @@ func TestUndeclaredInputs(t *testing.T) {
 	}
 }
 
-// TestNothingIsReadForARefusedSet gives one input out of order and counts the reads.
+// TestNothingIsReadForARefusedSet leaves out the input that comes last.
 func TestNothingIsReadForARefusedSet(t *testing.T) {
 	given := complete(t, reviewer)
 	delete(given, "inputs.task.work_item")
