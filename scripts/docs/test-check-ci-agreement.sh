@@ -1469,7 +1469,7 @@ check_case "q13-probe's toolchain install changed fails" 1 "of .github/workflows
 probe='      - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)'
 reset_fixture
 sed -i "/^$probe\$/,+1d" "$wf_go"
-check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 3) has no step in .github/workflows/go-checks.yml job q13-probe"
+check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 4) has no step in .github/workflows/go-checks.yml job q13-probe"
 printf '%s\n' "$probe" '        run: bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
 check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 24) has no row"
 also_expect 'the move names the row it left behind' "row 'Q13 probe proof' in the Q13 probe job table"
