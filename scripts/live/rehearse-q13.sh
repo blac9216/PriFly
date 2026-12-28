@@ -60,6 +60,7 @@ A
 rc=0; bash "$L/host-run.sh" --probe q13-setup --out "$OUT/host" || rc=$?
 echo "host-run q13-setup: exit $rc"
 ((rc == 0)) || void "the host's setup refused"
+[[ -z "${SETUP_ONLY:-}" ]] || exit 0  # TRIAL ONLY
 echo '{"bytes":0,"requests":0}' >"$OUT/ledger/p12a.json"
 bash "$L/ledger.sh" precharge-p12a --store "$OUT/ledger" --procedure "$P/tree/scripts/qualification/early/publication.json" --prior "$P/ledger.json"
 (umask 077; cat >"$P/secrets.env" <<A
