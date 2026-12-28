@@ -137,7 +137,7 @@ func run(t *testing.T, c *launcher.Client, name string, argv ...string) string {
 }
 
 func TestRealSettingsHold(t *testing.T) {
-	want := "first line\n/x false\n/secret/x false\n/work/x true\n/tmp/x true\ntmpfs /tmp tmpfs rw,nosuid,nodev,relatime,size=1048576k 0 0\nfrom /tmp: first line\n"
+	want := "first line\n/x open /x: read-only file system\n/secret/x open /secret/x: read-only file system\n/work/x <nil>\n/tmp/x <nil>\ntmpfs /tmp tmpfs rw,nosuid,nodev,relatime,size=1048576k 0 0\nfrom /tmp: first line\n"
 	got := strings.Replace(run(t, client(t, socket), "look", "look"), ",inode64", "", 1) // some kernels show it
 	if got != want {
 		t.Errorf("got %q", got)

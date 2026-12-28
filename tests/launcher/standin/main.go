@@ -25,8 +25,7 @@ func main() {
 	case "look": // it tries what its settings allow, and what they do not
 		self, _ := os.ReadFile(os.Args[0])
 		for _, path := range []string{"/x", "/secret/x", "/work/x", "/tmp/x"} {
-			err := os.WriteFile(path, self, 0o700)
-			fmt.Println(path, err == nil)
+			fmt.Println(path, os.WriteFile(path, self, 0o700)) // the reason tells a read-only mount from file permissions
 		}
 		mounts, _ := os.ReadFile("/proc/self/mounts")
 		for line := range strings.Lines(string(mounts)) {
