@@ -6,12 +6,14 @@ package workspaces
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/blac9216/PriFly/internal/launcher"
@@ -30,6 +32,8 @@ type Folders struct {
 	Root    string // as the host's engine sees it
 	Host    string // where this process sees the host's own "/", such as "/host". Only then are all folders above Root seen.
 	Trusted []int  // the users, besides root, that may own a folder above an attempt's: PriFly's own
+
+	table string // for tests: a list of mounts to read instead of this process's own
 }
 
 // Place is the two folders of one Work Item, or of one attempt that reviews.
@@ -49,6 +53,19 @@ func (f Folders) path(p Place) (string, error) {
 		return "", fmt.Errorf("%q is not a folder of its own, written in full", f.Root)
 	}
 	return filepath.Join(f.Root, p.kind, p.name), nil
+}
+
+// For is Mounts for a request to the launcher, which names a Work Item, a view or neither.
+func (f Folders) For(item, view, attempt string, user int) ([]launcher.Mount, error) {
+	switch {
+	case item != "" && view != "":
+		return nil, errors.New("an attempt can't get a Work Item's folders and a view")
+	case item != "":
+		return f.Mounts(Work(item), attempt, user)
+	case view != "":
+		return f.Mounts(View(view), attempt, user)
+	}
+	return f.Mounts(Place{}, attempt, user)
 }
 
 // Mounts returns the only mounts of the host's folders that this attempt may get, after checking that no attempt can put
@@ -93,6 +110,9 @@ func (f Folders) Mounts(p Place, attempt string, user int) ([]launcher.Mount, er
 
 // above checks path and every folder above it, from "/" down.
 func (f Folders) above(path string) error {
+	if err := f.seen(path); err != nil {
+		return err
+	}
 	for i := range len(path) + 1 {
 		if i > 0 && i < len(path) && path[i] != '/' {
 			continue
@@ -123,3 +143,35 @@ func (f Folders) folder(path string) (owner int, mode fs.FileMode, err error) {
 	}
 	return int(info.Sys().(*syscall.Stat_t).Uid), info.Mode().Perm(), nil
 }
+
+// seen refuses a view of the host in which a folder above path isn't the host's own. In a container that got only path
+// itself, the engine made the folders above it: they are root's, and say nothing about the host's.
+func (f Folders) seen(path string) error {
+	data, err := os.ReadFile(cmp.Or(f.table, "/proc/self/mountinfo"))
+	if err != nil {
+		return err
+	}
+	full, found := filepath.Join(f.Host, path), false
+	for line := range strings.Lines(string(data)) {
+		field := strings.Fields(line)
+		if len(field) < 5 {
+			return errors.New("the list of mounts can't be read")
+		}
+		root, at := field[3], unescape.Replace(field[4])
+		if at == filepath.Join("/", f.Host) {
+			found = true
+		}
+		if at != "/" && full != at && !strings.HasPrefix(full, at+"/") {
+			continue
+		}
+		if root != "/" && len(at) >= len(filepath.Join("/", f.Host)) {
+			return fmt.Errorf("%s is only a part of a file system here, so the folders above it are not the host's", at)
+		}
+	}
+	if !found {
+		return fmt.Errorf("the host's \"/\" is not mounted at %q", f.Host)
+	}
+	return nil
+}
+
+var unescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)

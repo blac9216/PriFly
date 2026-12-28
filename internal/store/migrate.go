@@ -1,6 +1,10 @@
 // Package store holds PriFly's canonical SQLite layout: the migration lineage under
-// migrations/, a migration applier for disposable and test databases, and the schema
-// fingerprint. docs/adr/0032-implement-migrations-without-a-library.md records the choices.
+// migrations/, the call that opens a database of exactly that layout, a migration applier for
+// disposable and test databases, and the schema fingerprint.
+// docs/adr/0032-implement-migrations-without-a-library.md records the choices.
+//
+// Open checks a database's settings and schema, and does not check its migration history yet.
+// Until it does, no product code may open a database with it.
 //
 // The applier is for disposable and test databases only (ADR-0020 §7). It is not the
 // Factory migration runner: it does not quiesce authoritative work, check ACTIVE, or take

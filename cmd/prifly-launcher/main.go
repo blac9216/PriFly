@@ -18,6 +18,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/buildinfo"
 	"github.com/blac9216/PriFly/internal/launcher"
+	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
 const pause = 2 * time.Second // between two tries to reach the launcher
@@ -61,6 +62,9 @@ func run(args []string) error {
 		flags.StringVar(&seen.Engine, "host-engine", "", "the engine's socket, as the engine sees it")
 		flags.StringVar(&seen.HerdR, "host-herdr", "", "HerdR's socket, as the engine sees it")
 		flags.StringVar(&seen.Launcher, "host-socket", "", "the launcher's socket, as the engine sees it")
+		var folders workspaces.Folders
+		flags.StringVar(&folders.Root, "folders", "", "PriFly's folder, with what attempts get, as the engine sees it")
+		flags.StringVar(&folders.Host, "host", "", "where the host's own / is mounted")
 		var users launcher.Users
 		user(&users.Controller, "controller", "the controller's user")
 		user(&users.HerdR, "herdr", "HerdR's user")
@@ -71,11 +75,12 @@ func run(args []string) error {
 		} else if flags.NArg() > 0 {
 			return fmt.Errorf("%q is not a setting", flags.Arg(0))
 		}
+		folders.Trusted = []int{int(users.Controller)} // it makes the folders
 		client, err := launcher.New(*engine, seen)
 		if err != nil {
 			return err
 		}
-		s := &launcher.Service{Engine: client, Permits: launcher.Permits(*permits), Users: users}
+		s := &launcher.Service{Engine: client, Permits: launcher.Permits(*permits), Users: users, Folders: folders.For}
 		groups, err := os.Getgroups()
 		if err != nil {
 			return err
