@@ -52,20 +52,26 @@ type Client struct {
 	socket                            string
 	dirOwner, socketOwner, serverUser uint32        // one user, held apart so that each check can be tested alone
 	limit                             time.Duration // for each call
+	inspect                           func(pid int) (Process, []string, error)
 }
 
 // New returns a client for the server that user uid runs on socket. The checks are made at each call.
-func New(socket string, uid uint32) *Client { return &Client{socket, uid, uid, uid, callLimit} }
+func New(socket string, uid uint32) *Client {
+	return &Client{socket, uid, uid, uid, callLimit, inspect}
+}
 
 type object = map[string]any // marshalled with its keys sorted, so a request's bytes are fixed
 
-// call sends one request, once. A reply that usable refuses is unknown, except to ping, which changes nothing.
-func (c *Client) call(ctx context.Context, method string, params object, result any, usable func() bool) *Error {
-	fail := func(o Outcome, err error) *Error { return &Error{Call: method, Outcome: o, Err: err} }
+// call sends one request, once, and says which server took it. A reply that usable refuses is unknown, except to
+// ping, which changes nothing.
+func (c *Client) call(ctx context.Context, method string, params object, result any, usable func() bool) (Process, *Error) {
+	fail := func(o Outcome, err error) (Process, *Error) {
+		return Process{}, &Error{Call: method, Outcome: o, Err: err}
+	}
 	request, _ := json.Marshal(object{"id": method, "method": method, "params": params}) // strings and bools cannot fail
 	ctx, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
-	conn, err := c.connect(ctx)
+	conn, server, err := c.connect(ctx)
 	if err != nil {
 		return fail(Refused, err)
 	}
@@ -88,7 +94,7 @@ func (c *Client) call(ctx context.Context, method string, params object, result 
 	case err == nil && reply.ID == method && reply.Error != nil && reply.Error.Code != "timeout":
 		return fail(Refused, fmt.Errorf("%.50q: %.200q", reply.Error.Code, reply.Error.Message))
 	case err == nil && reply.ID == method && reply.Error == nil && usable():
-		return nil
+		return server, nil
 	case method == "ping":
 		return fail(Refused, fmt.Errorf("not HerdR %s, protocol %d: %.200q", Version, Protocol, line))
 	}
@@ -97,25 +103,25 @@ func (c *Client) call(ctx context.Context, method string, params object, result 
 
 // connect refuses a socket or directory that others can use, by its own mode and owner, and a server that
 // another user runs. A link fails too: its own type is not a socket's, and its own mode is 777.
-func (c *Client) connect(ctx context.Context) (net.Conn, error) {
+func (c *Client) connect(ctx context.Context) (net.Conn, Process, error) {
 	path := c.socket
 	if filepath.Clean(path) != path { // its directory, as the system finds it, could be one not checked here
-		return nil, fmt.Errorf("%q is not a clean path", path)
+		return nil, Process{}, fmt.Errorf("%q is not a clean path", path)
 	}
 	dir, dirErr := os.Lstat(filepath.Dir(path))
 	sock, sockErr := os.Lstat(path)
 	if err := errors.Join(dirErr, sockErr); err != nil {
-		return nil, err
+		return nil, Process{}, err
 	}
 	if dir.Mode().Perm()&0o077 != 0 || dir.Sys().(*syscall.Stat_t).Uid != c.dirOwner {
-		return nil, fmt.Errorf("%s is not a private directory of user %d", filepath.Dir(path), c.dirOwner)
+		return nil, Process{}, fmt.Errorf("%s is not a private directory of user %d", filepath.Dir(path), c.dirOwner)
 	}
 	if sock.Mode() != fs.ModeSocket|0o600 || sock.Sys().(*syscall.Stat_t).Uid != c.socketOwner {
-		return nil, fmt.Errorf("%s is not a private socket of user %d", path, c.socketOwner)
+		return nil, Process{}, fmt.Errorf("%s is not a private socket of user %d", path, c.socketOwner)
 	}
 	conn, err := new(net.Dialer).DialContext(ctx, "unix", path)
 	if err != nil {
-		return nil, err
+		return nil, Process{}, err
 	}
 	var peer *syscall.Ucred // stays nil if it cannot be read
 	if raw, err := conn.(*net.UnixConn).SyscallConn(); err == nil {
@@ -125,7 +131,12 @@ func (c *Client) connect(ctx context.Context) (net.Conn, error) {
 	}
 	if peer == nil || peer.Uid != c.serverUser {
 		conn.Close()
-		return nil, fmt.Errorf("the server on %s is not run by user %d", path, c.serverUser)
+		return nil, Process{}, fmt.Errorf("the server on %s is not run by user %d", path, c.serverUser)
 	}
-	return conn, nil
+	server, _, err := c.inspect(int(peer.Pid)) // read before the request, so a reply shows that it was still this process
+	if server == (Process{}) {
+		conn.Close()
+		return nil, server, fmt.Errorf("the server on %s cannot be identified: %v", path, err)
+	}
+	return conn, server, nil
 }

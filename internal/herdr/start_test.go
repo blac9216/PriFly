@@ -4,12 +4,15 @@ package herdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -39,7 +42,19 @@ func must[T any](v T, err error) T {
 
 // start runs Start against a fake server, which answers as good does except that fault answers method at.
 // prepare may change the client or its socket first. The last result is what the server received.
-func start(at string, fault func(net.Conn), prepare func(*Client), argv ...string) (Started, *Error, string) {
+func start(at string, fault func(net.Conn), prepare func(*Client), argv ...string) (started Started, e *Error, sent string) {
+	sent = serve(at, fault, func(c *Client) {
+		prepare(c)
+		allowed := Allowed{"/bin/x", []func(string) bool{func(arg string) bool { return arg[0] != '-' }}}
+		var err error
+		started, err = c.Start(context.Background(), allowed, argv, "one")
+		e, _ = err.(*Error)
+	})
+	return started, e, sent
+}
+
+// serve runs use with a client of the fake server, and returns what the server received.
+func serve(at string, fault func(net.Conn), use func(*Client)) string {
 	dir := must(os.MkdirTemp("", "h")) // t.TempDir can pass the 107 bytes a socket's path may have
 	defer os.RemoveAll(dir)
 	socket := filepath.Join(dir, "s")
@@ -64,17 +79,20 @@ func start(at string, fault func(net.Conn), prepare func(*Client), argv ...strin
 	}()
 	c := New(socket, uint32(os.Getuid()))
 	c.limit = 2 * time.Second
-	prepare(c)
-	allowed := Allowed{"/bin/x", []func(string) bool{func(arg string) bool { return arg[0] != '-' }}}
-	started, err := c.Start(context.Background(), allowed, argv, "one")
+	use(c)
 	server.Close()
-	e, _ := err.(*Error)
-	return started, e, <-received
+	return <-received
 }
 
 func TestStartSendsTheseBytes(t *testing.T) {
-	started, err, sent := start("", nil, func(*Client) {}, "/bin/x", "a <b>")
-	if err != nil || fmt.Sprintf("%q", started) != `{"w2" "w2:p2" ["/bin/x" "a <b>"]}` || sent != strings.Join(requests, "\n")+"\n" {
+	var last Process // each call finds another server, so the one that took the last call must be returned
+	started, err, sent := start("", nil, func(c *Client) {
+		c.inspect = func(pid int) (Process, []string, error) {
+			last = Process{last.PID + 1, "boot 5"}
+			return last, nil, nil
+		}
+	}, "/bin/x", "a <b>")
+	if err != nil || !reflect.DeepEqual(started, Started{"w2", "w2:p2", []string{"/bin/x", "a <b>"}, Process{3, "boot 5"}}) || sent != strings.Join(requests, "\n")+"\n" {
 		t.Errorf("got %v, %v after\n%s", started, err, sent)
 	}
 }
@@ -136,6 +154,8 @@ func TestBadReplies(t *testing.T) {
 }
 
 func TestRefusedBeforeAnyRequest(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1)) // a collection would close, and so hide, a connection left open
+	open := len(must(os.ReadDir("/proc/self/fd")))
 	chmod := func(up string, mode os.FileMode) func(*Client) {
 		return func(c *Client) { must(0, os.Chmod(filepath.Join(c.socket, up), mode)) }
 	}
@@ -159,11 +179,20 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 		{"is not a private directory", func(c *Client) { c.dirOwner++ }},
 		{"/s is not a private socket", func(c *Client) { c.socketOwner++ }},
 		{"is not run by user", func(c *Client) { c.serverUser++ }},
+		{"cannot be identified: unreadable", func(c *Client) {
+			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, errors.New("unreadable") }
+		}},
+		{"cannot be identified", func(c *Client) { // it runs in a PID namespace that this one cannot see
+			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, nil }
+		}},
 	} {
 		_, err, sent := start("", nil, refused.prepare, "/bin/x", "a <b>")
 		if err == nil || err.Outcome != Refused || err.Call != "ping" || !strings.Contains(err.Error(), refused.why) || sent != "" {
 			t.Errorf("%s: %v after %q", refused.why, err, sent)
 		}
+	}
+	if now := len(must(os.ReadDir("/proc/self/fd"))); now > open {
+		t.Errorf("%d files or connections left open", now-open)
 	}
 	for _, argv := range [][]string{nil, {"/bin/x"}, {"/bin/y", "a"}, {"/bin/x", "-a"}, {"/bin/x", "a", "b"}, {"/bin/x", "a\x00"}, {"/bin/x", "\xff"}} {
 		if _, err, sent := start("", nil, func(*Client) {}, argv...); err == nil || err.Outcome != Refused || err.Call != "allowlist" || sent != "" {
