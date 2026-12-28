@@ -44,10 +44,10 @@ const (
 
 // Error is every error that a call returns.
 type Error struct {
-	Call    string // "create", "inspect", "list", "attach" or "start"
+	Call    string // "create", "inspect", "list", "attach", "start" or "permit"
 	Outcome Outcome
 	ID      string // the container the call was about. From Create: one that was made.
-	Setting string // from Create: the first setting that was not read back as asked for
+	Setting string // the first setting that may not be asked for, or that Create did not read back as asked for
 	Status  int    // the engine's HTTP status, or 0 if none came. 404 means that there is no such container or image.
 	Err     error
 }
