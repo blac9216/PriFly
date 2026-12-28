@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,8 +43,8 @@ func fixtureRemote(st *runState, _ []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if code, err := o.put(coordinationKey, b, map[string]string{"If-None-Match": "*", "Content-Type": "application/json"}); err != nil || code != http.StatusOK {
-		return nil, fmt.Errorf("coordination record create: status %d %v", code, err)
+	if err := o.create(coordinationKey, b, "application/json"); err != nil {
+		return nil, err
 	}
 	size, err := fileSize(st)
 	if err != nil {
@@ -65,7 +64,7 @@ func fileSize(st *runState) (int64, error) {
 }
 
 // artifact RUN N KIND PAYLOAD_BYTES: upload command n's content-addressed payload, never over an existing
-// object, and read it back.
+// object, and read it back. One that is there already counts if it holds the same bytes.
 func artifact(st *runState, a []string) (map[string]any, error) {
 	v, err := counts([]string{a[0], a[2]})
 	if err != nil {
@@ -82,15 +81,8 @@ func artifact(st *runState, a []string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if code, err := o.put("artifacts/"+sum, body, map[string]string{"If-None-Match": "*"}); err != nil || code != http.StatusOK {
-		return nil, fmt.Errorf("artifact upload: status %d %v", code, err)
-	}
-	back, _, err := o.get("artifacts/" + sum)
-	if err != nil {
+	if err := o.create("artifacts/"+sum, body, "application/octet-stream"); err != nil {
 		return nil, err
-	}
-	if !bytes.Equal(back, body) {
-		return nil, errors.New("artifact read-back differs from the upload")
 	}
 	if err := st.stage(&pending{N: n, Kind: kind, PayloadSha256: sum, PayloadBytes: size}); err != nil {
 		return nil, err
@@ -409,7 +401,7 @@ func frontier(a []string) (seq int64, txid uint64, err error) {
 
 // update moves the coordination record from sequence from to seq at txid, with receipt r, by If-Match on the ETag it
 // read, then reads it back. The record it replaces must carry the published image's receipt, and the read-back must
-// be the bytes it wrote. A lost race or any other answer fails the step; nothing retries.
+// be the bytes it wrote. A lost race, or an outcome that stays unknown, fails the step.
 func update(st *runState, from, seq int64, txid string, r map[string]any) (*coordination, error) {
 	o, err := st.objects()
 	if err != nil {
@@ -432,8 +424,8 @@ func update(st *runState, from, seq int64, txid string, r map[string]any) (*coor
 	if err != nil {
 		return nil, err
 	}
-	if code, err := o.put(coordinationKey, next, map[string]string{"If-Match": etag, "Content-Type": "application/json"}); err != nil || code != http.StatusOK {
-		return nil, fmt.Errorf("coordination record CAS: status %d %v", code, err)
+	if err := o.replace(coordinationKey, next, etag); err != nil {
+		return nil, err
 	}
 	if body, _, err = o.get(coordinationKey); err != nil {
 		return nil, err
