@@ -126,23 +126,32 @@ func TestRealPathStaysTheSame(t *testing.T) {
 	for _, dir := range []string{h.Root + "/given/a2", h.Root + "/given", h.Root + "/work/i1", h.Root + "/work", h.Root, filepath.Dir(h.Root)} {
 		was := must(os.Stat(dir)).Sys().(*syscall.Stat_t)
 		must(0, os.Chown(dir, first, 0))
-		refused("belongs to user 71001")
+		refused(dir + " belongs to user 71001")
 		must(0, os.Chown(dir, int(was.Uid), int(was.Gid)))
 		for _, mode := range []os.FileMode{0o775, 0o757, 0o777 | os.ModeSticky} {
 			must(0, os.Chmod(dir, mode))
-			refused("others than its owner may write")
+			refused("others than its owner may write to " + dir + ",")
 		}
 		must(0, os.Chmod(dir, 0o755))
 		must(0, os.Rename(dir, dir+".old"))
-		refused("can't be seen")
+		refused("can't be seen: lstat " + dir + ":")
 		must(0, os.Symlink(dir+".old", dir))
-		refused("is not a folder itself")
+		refused(dir + " is not a folder itself")
 		must(0, os.Remove(dir))
 		must(0, os.Rename(dir+".old", dir))
 	}
-	must(0, os.Chown(h.Root+"/work/i1/cache", first, first))
-	refused("belongs to user 71001, not to 71002")
-	must(0, os.Chown(h.Root+"/work/i1/cache", second, second))
+	for _, dir := range []string{source, h.Root + "/work/i1/cache"} {
+		must(0, os.Chown(dir, first, first))
+		refused(dir + " belongs to user 71001, not to 71002")
+		must(0, os.Chown(dir, second, second))
+	}
+	for _, bad := range []string{"", ".", "..", "../work/i1", "a2/..", "a2/", "a.2"} { // it becomes a part of a path too
+		for _, p := range []workspaces.Place{{}, item} {
+			if got, err := h.Mounts(p, bad, second); err == nil || !strings.Contains(err.Error(), "can't name a folder") {
+				t.Errorf("attempt %q got %v, %v", bad, got, err)
+			}
+		}
+	}
 	for user, why := range map[int]string{0: "is not an attempt's user", -1: "is not an attempt's user", factory: "is not an attempt's user", first: "not to 71001"} {
 		if _, err := h.Mounts(item, "a2", user); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("user %d: want %q, got %v", user, why, err)
