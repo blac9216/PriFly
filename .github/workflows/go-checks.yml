@@ -73,7 +73,8 @@
 #   and checks it against the SHA-256 pinned there before extracting it. Each command
 #   restores the 50 MiB fixture database and checks it, and since #415 the proof also builds
 #   that fixture through the record schemas and runs the probe's fixture tests, so it takes
-#   about 20 minutes. It needs neither the namespace setting nor age.
+#   about 20 minutes. It needs neither the namespace setting nor age. Before it, test-check-stored.sh
+#   runs check-stored.sh against the same stand-in, with the same download, in under a minute.
 # - timeout-minutes is 45 on both long jobs: each takes about 20 minutes, and runs of nearly
 #   the same tree have differed by a third. The bound is a backstop against a hang, not a budget.
 # - The Q12 launcher proof (#221) runs in go-suite after those: test-launcher.sh runs the real launcher
@@ -140,6 +141,8 @@ jobs:
           key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
       - name: go mod verify (cached modules match go.sum)
         run: go mod verify
+      - name: Stored-files check local proof (S3 stand-in, pinned Litestream)
+        run: bash scripts/live/test-check-stored.sh
       - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)
         run: bash tests/qualification/early_publication/test-probe.sh
   go-suite:
