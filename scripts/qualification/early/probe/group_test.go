@@ -55,9 +55,8 @@ func TestPublishMovesTheRecordOnceWithTheReceipt(t *testing.T) {
 		"a record its schema refuses": {func(st *runState, f *fakeStore) {
 			f.body = coordinationAt(t, st, 4, "0000000000000001", func(r map[string]any) { r["receipt"], _ = receipt(st, st.Published, nil); r["generation"] = 1 })
 		}, 0},
-		"a store that gives no ETag":           {func(_ *runState, f *fakeStore) { f.noETag = true }, 0},
-		"a lost race":                          {func(_ *runState, f *fakeStore) { f.afterGet = func(f *fakeStore) { f.version++ } }, 1},
-		"an error after the write was applied": {func(_ *runState, f *fakeStore) { f.putStatus = 500 }, 1},
+		"a store that gives no ETag": {func(_ *runState, f *fakeStore) { f.noETag = true }, 0},
+		"a lost race":                {func(_ *runState, f *fakeStore) { f.afterGet = func(f *fakeStore) { f.version++ } }, 1},
 		"a read-back that is another writer's": {func(st *runState, f *fakeStore) { // valid, and its receipt agrees with it
 			f.afterPut = func(f *fakeStore) {
 				f.body = coordinationAt(t, st, 6, args[1], func(r map[string]any) {

@@ -89,13 +89,19 @@ report() {  # DIR: the accept group's directory
 if group accept; then
   before=$fails
   d="$work/accept"; mkdir -p "$d"; echo 1789000000000 >"$d/clock"; echo '{"bytes":0,"requests":0}' >"$d/ledger.json"
-  [[ -z "${FAIL_EVERY:-}" ]] || echo "$FAIL_EVERY" >"$work/s3/fail-every"  # by hand: a storage failure (s3-standin.go)
+  # Storage that fails briefly at every kind of request, in every schedule: the first and then every 40th of its kind.
+  kinds=('PUT .*/artifacts/' 'GET .*/artifacts/' 'PUT .*/coordination.json' 'GET .*/coordination.json' 'PUT .*/0000/' 'GET [^?]*/0000/[0-9a-f-]*[.]ltx( |$)')  # the last: verify's own reads, not Litestream's
+  if [[ -n "${FAIL_EVERY:-}" ]]; then echo "$FAIL_EVERY"; else printf '40 %s\n' "${kinds[@]}"; fi >"$work/s3/fail-every"
   set +e
   timeout -k 5 1500 env TZ=UTC0 PATH="$work/vclock:$PATH" VCLOCK="$d/clock" bash "$EARLY/publication.sh" --manifest "$HERE/manifest.json" \
     --probe "$P" --ledger "$d/ledger.json" --work "$d/work" 2>&1 >"$d/out" | stamp >"$d/err"; echo "${PIPESTATUS[0]}" >"$d/rc"
   set -e
   rm -f "$work/s3/fail-every"
   t="$d/work/trace.jsonl"
+  for r in 1 2 3; do for k in "${kinds[@]}"; do  # twice: once not applied and once applied
+    ok "schedule $r: storage failed at a request like $k, at least twice" test "$(grep -cE " forwarded $k.* ?status=503 " "$d/work/run$r/serve.log")" -ge 2
+  done; done
+  no "no failed read made verify discard its image" grep -q '"reseeded":"[^"]' "$d"/work/probe.*
   ok "the runner's trace with the probe is accepted (exit 0)" grep -qx 0 "$d/rc"
   ok "the verdict is feasibility evidence, never a V12a PASS" grep -qxF "VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS" "$d/out"
   ok "at least 6 audits in each run, every one equal" jq -se 'map(select(.ev == "audit")) | group_by(.run) | length == 3 and all(length >= 6 and all(.[]; .outcome == "passed"))' "$t"
@@ -195,7 +201,7 @@ EOF
   # Litestream's own background requests (listings, compaction) are charged to the lane, so an upload's use is exactly
   # its own and a lane step's is at least its own.
   ok "an artifact inside its allowance succeeds and reports exactly its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes == 1048576 and .writes == 1 and .requests == 2'"
-  no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
+  ok "the same artifact again is accepted by reading it back: one refused write, nothing stored" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | jq -e '.writes == 1 and .requests == 2' && tail -n 9 '$log' | grep -q '^PUT q13-refusals/run7/artifacts/.* 412 '"
   no "a group out of sequence is refused" "$P" group 7 2 1 $A
   no "a command with no uploaded artifact does not commit" "$P" group 7 1 2 $A
   ok "command 2's artifact is uploaded before command 1 commits" sh -c "'$P' artifact 7 2 finding-review 65536 $A >'$work/a2'"

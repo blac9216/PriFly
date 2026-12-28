@@ -388,8 +388,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (g *gateway) unadmitted(w http.ResponseWriter, r *http.Request, err error) {
 	g.logf("unadmitted %s %s of step %q: %v", r.Method, r.URL, stepName(r), err)
+	w.Header().Set(refusedHeader, "1")
 	s3Error(w, http.StatusServiceUnavailable, "SlowDown", "probe gateway: "+err.Error())
 }
+
+// refusedHeader marks the gateway's own refusal, which it never sent on, so that the probe does not send it again.
+const refusedHeader = "X-Probe-Refused"
 
 func s3Error(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/xml")
