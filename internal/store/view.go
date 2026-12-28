@@ -32,8 +32,12 @@ func (d *DB) After(ctx context.Context, after int64) (out []Pending, err error) 
 }
 
 // Copy writes a copy of the database, as it is now, to a new file at path. Like the database,
-// only its owner can read it.
+// only its owner can read it. If it fails, it leaves nothing of the copy.
 func (d *DB) Copy(ctx context.Context, path string) error {
+	path, err := absolute(path) // SQLite would read "file:x" and ":memory:" in its own way
+	if err != nil {
+		return err
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -43,6 +47,7 @@ func (d *DB) Copy(ctx context.Context, path string) error {
 	}
 	if err != nil {
 		os.Remove(path)
+		os.Remove(path + "-journal") // SQLite leaves it when it can't write
 	}
 	return err
 }

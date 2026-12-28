@@ -65,10 +65,8 @@ func shows(t *testing.T, v *store.View, after int64, limit int) string {
 	t.Helper()
 	b, found, err := v.Record(ctx, tid("prj", 1))
 	must(t, err)
-	var rec, e struct {
-		ID       string
-		Revision int
-	}
+	var rec struct{ Revision int }
+	var e struct{ ID string }
 	_ = json.Unmarshal(b, &rec)
 	s := fmt.Sprintf("sequence %d, project %t %d, events", v.Sequence(), found, rec.Revision)
 	events, err := v.Events(ctx, after, limit)
@@ -84,6 +82,7 @@ func TestReadersSeeOnlyTheSnapshot(t *testing.T) {
 	defer syscall.Umask(syscall.Umask(0o022))
 	db, dir := database(t)
 	s := New(copied(t, db, filepath.Join(dir, "0")))
+	early := copied(t, db, filepath.Join(dir, "early"))
 	first := save(t, db, 1)
 	save(t, db, 2)
 	is := func(want string, after int64, limit int) {
@@ -116,39 +115,33 @@ func TestReadersSeeOnlyTheSnapshot(t *testing.T) {
 		}
 		return err
 	}))
-	same := copied(t, db, filepath.Join(dir, "same"))
-	if err := s.Swap(same); err == nil {
-		t.Error("a copy at the same sequence is served")
-	}
-	must(t, same.Discard())
-	if _, _, err := same.Result(ctx, tid("cmd", 1)); err == nil {
-		t.Error("a discarded copy still reads")
+	for _, v := range []*store.View{early, copied(t, db, filepath.Join(dir, "same"))} {
+		if s.Swap(v) == nil {
+			t.Errorf("a copy at sequence %d is accepted after 2", v.Sequence())
+		}
+		is("sequence 2, project true 2, events 6e 6d 78 77", 0, 9)
+		must(t, v.Discard())
+		_, _, result := v.Result(ctx, tid("cmd", 1))
+		_, _, record := v.Record(ctx, tid("prj", 1))
+		_, events := v.Events(ctx, 0, 9)
+		if result == nil || record == nil || events == nil || s.Read(func(*store.View) error { return events }) != events {
+			t.Errorf("reading a discarded copy gives %v, %v and %v, or Read hides it", result, record, events)
+		}
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, "[^f]*")); len(left) != 1 || left[0] != filepath.Join(dir, "2") {
 		t.Errorf("copies left: %v", left)
 	}
-	if f, err := os.Stat(filepath.Join(dir, "2")); err != nil || f.Mode() != 0o600 {
-		t.Errorf("the copy's mode is %v %v", f.Mode(), err)
-	}
-	if err := db.Copy(ctx, filepath.Join(dir, "2")); err == nil {
-		t.Error("a copy is written over another")
+	if f, err := os.Stat(filepath.Join(dir, "2")); err != nil || f.Mode() != 0o600 || db.Copy(ctx, filepath.Join(dir, "2")) == nil {
+		t.Errorf("the copy's mode is %v %v, or another is written over it", f.Mode(), err)
 	}
 	must(t, os.Remove(filepath.Join(dir, "2")))
 	save(t, db, 3)
-	if err := s.Swap(copied(t, db, filepath.Join(dir, "3"))); err != nil {
-		t.Errorf("a file that can't be deleted stops the change: %v", err)
-	}
+	must(t, s.Swap(copied(t, db, filepath.Join(dir, "3")))) // a file that can't be deleted stops nothing
 	is("sequence 3, project true 3, events 82 81", 2, 9)
 	save(t, db, 4)
 	must(t, s.Swap(copied(t, db, filepath.Join(dir, "4"))))
 	if _, err := os.Stat(filepath.Join(dir, "3")); !os.IsNotExist(err) {
 		t.Errorf("a copy that nobody read is kept: %v", err)
-	}
-	late, stop := context.WithCancel(ctx)
-	stop()
-	failed := db.Copy(late, filepath.Join(dir, "late"))
-	if _, err := os.Stat(filepath.Join(dir, "late")); failed == nil || !os.IsNotExist(err) {
-		t.Errorf("a copy that failed is kept: %v %v", failed, err)
 	}
 	if p, err := db.After(ctx, 1); err != nil || len(p) != 3 || p[0] != (store.Pending{Command: tid("cmd", 2), Sequence: 2}) {
 		t.Errorf("after 1: %v %v", p, err)

@@ -44,7 +44,7 @@ func (s *Snapshot) Read(f func(*store.View) error) error {
 	return f(h.view)
 }
 
-// Swap serves v from now on. It refuses a copy that is not newer. It waits for no reader: the
+// Swap serves v from now on. It refuses a copy that is not newer, which the caller then discards. It waits for no reader: the
 // copy before it is deleted after its last one, and a file that can't be deleted is left behind.
 // Only the publication lane may call it, after v's sequence was published.
 func (s *Snapshot) Swap(v *store.View) error {
