@@ -1,0 +1,19 @@
+# PriFly's stack. Each service that belongs to it adds its own entry here.
+name: prifly
+services:
+  # Runs the private HerdR server. It is not the controller, and outlives the controller's restarts.
+  herdr:
+    build:
+      context: ../..
+      dockerfile: deploy/runtime/herdr.Dockerfile
+    user: "10001:10001" # HerdR's own; no other service may use it
+    init: true # collects what the programs in the panes leave behind
+    restart: always
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/var/lib/prifly-herdr:uid=10001,gid=10001,mode=0700"] # HerdR's socket and home: private, and empty at each start
+    volumes: ["herdr:/run/prifly-herdr"]
+volumes:
+  herdr: # shared with the controller, for prifly-herdr's own socket
