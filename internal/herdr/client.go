@@ -41,6 +41,7 @@ type Error struct {
 	WorkspaceID    string // the new workspace, if its reply was usable
 	ShellMayRemain bool   // a workspace, perhaps unnamed, may still hold a shell running as the server's user
 	Err            error
+	code           string // HerdR's own, if it answered with an error
 }
 
 func (e *Error) Error() string {
@@ -92,7 +93,9 @@ func (c *Client) call(ctx context.Context, method string, params object, result 
 	err = json.Unmarshal(line, &reply)
 	switch {
 	case err == nil && reply.ID == method && reply.Error != nil && reply.Error.Code != "timeout":
-		return fail(Refused, fmt.Errorf("%.50q: %.200q", reply.Error.Code, reply.Error.Message))
+		_, e := fail(Refused, fmt.Errorf("%.50q: %.200q", reply.Error.Code, reply.Error.Message))
+		e.code = reply.Error.Code
+		return Process{}, e
 	case err == nil && reply.ID == method && reply.Error == nil && usable():
 		return server, nil
 	case method == "ping":
