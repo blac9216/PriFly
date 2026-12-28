@@ -7,7 +7,7 @@ Kind: reference
 **Audience:** the owner, independent design reviewers, implementation planners, and future contributors\
 **Status:** Accepted\
 **Accepted by:** Justin Black, product owner, on 16 September 2026\
-**Later additions:** Sections 8.7, 11.7, 12.7, 17.7 and 18.8 with their requirements, scenarios and parameters, by the [owner's approval](https://github.com/blac9216/PriFly/issues/38#issuecomment-8125730612) of change package L1; and Section 11.8 with its requirements, scenarios and parameter, by change package E1; [traceability](traceability.md) marks each one\
+**Later additions:** Sections 8.7, 11.7, 12.7, 17.7 and 18.8 with their requirements, scenarios and parameters, by the [owner's approval](https://github.com/blac9216/PriFly/issues/38#issuecomment-8125730612) of change package L1; and Section 11.8 with its requirements, scenarios and parameter, by the [owner's approval](https://github.com/blac9216/PriFly/issues/38#issuecomment-8160931880) of change package E1; [traceability](traceability.md) marks each one\
 **Authority:** canonical product requirements baseline; not implementation certification, delivery-planning release, execution release, or blanket repository-mutation authority
 
 > **Big orchestration system, small cognitive jobs. Owner-controlled phase releases.**
