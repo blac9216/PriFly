@@ -48,7 +48,7 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("herdr: %s %s (workspace %q, shell may remain: %t): %v", e.Call, e.Outcome, e.WorkspaceID, e.ShellMayRemain, e.Err)
 }
 
-// Client uses the server on one socket. It never starts, stops or configures that server.
+// Client uses the server on one socket. It never starts, stops or configures that server: Launch does.
 type Client struct {
 	socket                            string
 	dirOwner, socketOwner, serverUser uint32        // one user, held apart so that each check can be tested alone
