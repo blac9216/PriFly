@@ -66,14 +66,12 @@ func at(v any, path string) any {
 // blobs is the location of an artifact whose bytes are in artifact_blob, before its digest.
 const blobs = "sqlite:artifact_blob/"
 
-// inline is the digest of the evidence body that the database itself holds, or "". No other
-// kind has an artifact of its own.
-func (r row) inline() string {
+// inline is the digest in the location of evidence that says the database itself holds its body,
+// and whether it says so. Only evidence is checked: an artifact that another kind names, such as
+// a Worker Attempt's manifest, is not.
+func (r row) inline() (string, bool) {
 	location, _ := at(r.value, "artifact/location").(string)
-	if d, ok := strings.CutPrefix(location, blobs); ok {
-		return d
-	}
-	return ""
+	return strings.CutPrefix(location, blobs)
 }
 
 // current writes the record's current row and its links, in place of the previous revision's.
@@ -86,7 +84,7 @@ func (r row) current(exec func(string, ...any) error) error {
 	for _, c := range k.columns {
 		add(c.name, at(r.value, c.path))
 	}
-	if d := r.inline(); d != "" {
+	if d, ok := r.inline(); ok {
 		add("inline_digest", d)
 	}
 	if err := exec(insert(r.Kind, names)+" ON CONFLICT (id) DO UPDATE SET "+strings.Join(set, ", "), values...); err != nil {

@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -152,12 +153,28 @@ func TestEveryKindReadsBack(t *testing.T) {
 
 func TestEveryKindRefuses(t *testing.T) {
 	d, _ := opened(t)
+	for i, rec := range everyKind(t).Records {
+		if rec["kind"] == "verification_evidence" {
+			continue
+		}
+		w := everyKind(t)
+		w.Events = slices.DeleteFunc(w.Events, func(e Event) bool { return e.Subject.ID == rec["id"] })
+		if _, err := d.Write(ctx, w); !errors.Is(err, ErrUnnamed) {
+			t.Fatalf("record %d, a %s without an event: %v", i, rec["kind"], err)
+		}
+	}
 	must(t, d, everyKind(t))
 	before := dump(t, d.db) + each(t, d, "digest", "artifact_blob") + each(t, d, "id", "verification_evidence")
 	with := func(w Write, bodies ...[]byte) Write { w.Bodies = bodies; return w }
 	other := []byte("another body")
 	wrong := evidence(t, tid("evd", 4), other, len(other))
 	wrong["artifact"].(map[string]any)["digest"] = digest(body)
+	nameless := evidence(t, tid("evd", 4), body, len(body))
+	nameless["artifact"].(map[string]any)["location"] = blobs
+	third := []byte("a third body")
+	good := evidence(t, tid("evd", 4), other, len(other))
+	rejected := change(2, evidence(t, tid("evd", 4), body, len(body)))
+	rejected.Rejected = &Rejection{"STALE_REVISION", "d", "n"}
 	for name, c := range map[string]struct {
 		w    Write
 		want error // nil: the schema refuses it
@@ -165,11 +182,6 @@ func TestEveryKindRefuses(t *testing.T) {
 		"a second Delivery Baseline":    {change(2, fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 1), 2, nil)), nil},
 		"a second Review Result":        {change(2, fixtureRecord(t, "review_result", 0, tid("rvr", 1), 2, nil)), nil},
 		"a second revision of evidence": {change(2, fixtureRecord(t, "verification_evidence", 0, tid("evd", 1), 2, nil)), nil},
-		"a requirement without event": {func() Write {
-			w := change(2, fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil))
-			w.Events = change(2).Events
-			return w
-		}(), ErrUnnamed},
 		"a command result":              {change(2, sample(t, "command_result", tid("cmd", 9), 1)), ErrKind},
 		"evidence without its body":     {change(2, evidence(t, tid("evd", 4), other, len(other))), ErrBody},
 		"another body":                  {with(change(2, evidence(t, tid("evd", 4), other, len(other))), []byte("something else")), ErrBody},
@@ -177,6 +189,10 @@ func TestEveryKindRefuses(t *testing.T) {
 		"a stored body of another size": {change(2, evidence(t, tid("evd", 4), body, len(body)+1)), ErrBody},
 		"two digests in one record":     {with(change(2, wrong), other), ErrBody},
 		"a body that nothing names":     {with(change(2), other), ErrBody},
+		"a second body, not named":      {with(change(2, good), other, third), ErrBody},
+		"second evidence without body":  {with(change(2, good, evidence(t, tid("evd", 5), third, len(third))), other), ErrBody},
+		"a body without its digest":     {change(2, nameless), ErrBody},
+		"evidence with a rejection":     {rejected, ErrRejected},
 	} {
 		if _, err := d.Write(ctx, c.w); err == nil || c.want != nil && !errors.Is(err, c.want) || c.want == nil && !strings.Contains(err.Error(), "jsonschema") {
 			t.Errorf("%s: %v", name, err)
@@ -201,5 +217,5 @@ func TestEveryKindRefuses(t *testing.T) {
 	// A stored body may be named again, or handed in again, and one body may have two records.
 	must(t, d, change(2, evidence(t, tid("evd", 4), body, len(body))))
 	must(t, d, with(change(3, evidence(t, tid("evd", 5), other, len(other)), evidence(t, tid("evd", 6), other, len(other))), other))
-	must(t, d, with(change(4, evidence(t, tid("evd", 7), body, len(body))), body))
+	must(t, d, with(change(4, evidence(t, tid("evd", 7), body, len(body)), evidence(t, tid("evd", 8), third, len(third))), body, third))
 }

@@ -37,8 +37,9 @@ var (
 	// ErrBody is returned for evidence whose body the database should hold, when that body is
 	// missing or does not match, and for a body that no evidence names.
 	ErrBody = errors.New("the evidence body is not the one its record names")
-	// ErrReference is returned when a repository's project or an event's subject is not stored.
-	// No other reference is checked: not a command's cause or target, nor one inside a record.
+	// ErrReference is returned when a column or link of a record, or an event's subject, names
+	// something that is not stored. Only what the tables tie by a foreign key is checked: not a
+	// command's cause or target, nor a reference that is only in a record's bytes.
 	ErrReference = errors.New("a reference names nothing")
 	// ErrUnclear is returned when the commit itself fails: the write may or may not have
 	// taken effect. Result with the command's ID settles it.
@@ -363,8 +364,8 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 // claim checks the body that r names, if the database is to hold one, and marks it as named.
 // The body is handed in with the write, or an earlier command stored it.
 func claim(ctx context.Context, q queryer, r row, handed map[string]int, named map[string]bool) error {
-	d := r.inline()
-	if d == "" {
+	d, held := r.inline()
+	if !held {
 		return nil
 	}
 	size, ok := handed[d]
