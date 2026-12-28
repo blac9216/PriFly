@@ -740,7 +740,9 @@ func TestCanonicalEncoding(t *testing.T) {
 			t.Errorf("number %s: want ErrNotCanonical, got %v", n, err)
 		}
 	}
-	if _, err := Canonical(map[string]any{"a": 1.0}); !errors.Is(err, ErrNotCanonical) {
-		t.Errorf("float64: want ErrNotCanonical, got %v", err)
+	for name, v := range map[string]any{"float64": 1.0, "invalid UTF-8": "a\xffb", "invalid UTF-8 in a key": map[string]any{"a\xffb": 1}, "another type": []string{"a\xffb"}} {
+		if _, err := Canonical(map[string]any{"a": []any{v}}); !errors.Is(err, ErrNotCanonical) {
+			t.Errorf("%s: want ErrNotCanonical, got %v", name, err)
+		}
 	}
 }
