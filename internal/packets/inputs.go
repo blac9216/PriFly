@@ -95,8 +95,8 @@ func PilotInputs(ctx context.Context, given map[string]Input, readers map[string
 }
 
 // resolveInputs checks given against declared, which says for each input whether it may be
-// empty. Nothing is read unless every declared input, and no other, is given or allowed to
-// be empty. Each reference is then checked in turn, after the ones before it were read.
+// empty. Nothing is read unless every declared input, and no other, is given or rightly marked
+// empty. Each reference is then checked in turn, after the ones before it were read.
 func resolveInputs(ctx context.Context, declared map[string]bool, given map[string]Input, readers map[string]Reader) (map[string]ResolvedInput, error) {
 	for _, name := range slices.Sorted(maps.Keys(given)) {
 		if _, ok := declared[name]; !ok {
