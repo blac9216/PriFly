@@ -158,13 +158,14 @@ func TestPaneEnds(t *testing.T) {
 		{"a2", id, running1, "", "not this attempt's", me},
 		{"", id, strings.Replace(running1, `"a1"`, `""`, 1), "", "not this attempt's", me},
 		{"a1", id[:12], running1, "", "not an exact", me},
+		{"\xff", id, never1, "", "not valid UTF-8", me},
 		{"a1", id, never1, "", errStranger.Error(), me + 1}, // another user runs the launcher
 	} {
 		s := set(t, me+1, me)
 		s.state.Store(c.state)
 		s.User = c.owner
 		err := ends(t, s.show(t, c.attempt, c.id))
-		if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) || !strings.Contains(s.screen.String(), c.shows) || strings.Contains(s.sent(), "/start") {
+		if (err == nil) != (c.err == "") || err != nil && (!refused(err, "attach") || !strings.Contains(err.Error(), c.err)) || !strings.Contains(s.screen.String(), c.shows) || strings.Contains(s.sent(), "/start") {
 			t.Errorf("%+v: got %v and %q", c, err, s.screen.String())
 		}
 	}
