@@ -35,7 +35,17 @@ func TestObserve(t *testing.T) {
 	noPane := say(`{"id":"pane.get","error":{"code":"pane_not_found"}}` + "\n")
 	older := func(p *Program) { p.Server.Start = "boot 4" }
 	other := func(p *Program) { p.TerminalID = "term_0" }
-	exited := false
+	afterExit := func(then func(int) (Process, []string, error)) func(int) (Process, []string, error) {
+		exited := false // once the program's process has been read, it is gone, and then answers for the server
+		return func(pid int) (Process, []string, error) {
+			if exited = exited || pid == 7; pid == 7 {
+				return ended(pid)
+			} else if exited {
+				return then(pid)
+			}
+			return shows(pid)
+		}
+	}
 	for _, c := range []struct {
 		name    string
 		fault   func(net.Conn)
@@ -59,12 +69,8 @@ func TestObserve(t *testing.T) {
 		{"another terminal, process gone", nil, after(0, 7, reused), other, StateLost, "another terminal", true, false},
 		{"became another program", nil, shows, func(p *Program) { p.Argv = []string{"/bin/x"} }, StateLost, "does not run", true, true},
 		{"process unreadable", noPane, after(0, 7, unreadable), nil, StateUnknown, "unreadable", false, false},
-		{"server gone after the look", noPane, func(pid int) (Process, []string, error) {
-			if exited = exited || pid == 7; exited { // both end once the process is read
-				return Process{}, nil, nil
-			}
-			return shows(pid)
-		}, nil, StateUnknown, "both gone", false, false},
+		{"server gone after the look", noPane, afterExit(ended), nil, StateUnknown, "both gone", false, false},
+		{"server gone after the look, ID used again", noPane, afterExit(reused), nil, StateUnknown, "both gone", false, false},
 	} {
 		sent := serve("pane.get", c.fault, func(client *Client) {
 			client.inspect = c.inspect
@@ -115,7 +121,7 @@ func TestWatch(t *testing.T) {
 // A bad reply or a cancelled call spoils a look, but never makes a program ended or lost.
 func TestSpoiledWatching(t *testing.T) {
 	for at, reply := range seen {
-		for _, f := range append(badReplies(at, reply, Unknown), fault{at, "cancelled", nil, Unknown}) {
+		for _, f := range append(badReplies(at, reply, Unknown), fault{at, "cancelled", nil, Unknown}, fault{at, "cancelled in Watch", nil, Unknown}) {
 			t.Run(at+" "+f.name, func(t *testing.T) {
 				t.Parallel()
 				ctx, cancel := context.WithCancel(t.Context())
@@ -126,17 +132,16 @@ func TestSpoiledWatching(t *testing.T) {
 				}
 				serve(at, f.answer, func(c *Client) {
 					c.inspect = shows
-					if f.name == "cancelled" {
+					if strings.HasPrefix(f.name, "cancelled") {
 						c.limit = 20 * time.Second
 					}
-					if o := c.Observe(ctx, program); o.State != StateUnknown || !strings.Contains(o.Reason, at) || o.ClosePane || !o.StillRuns {
+					if f.name == "cancelled in Watch" {
+						c.Watch(ctx, program, 0, func(o Watched) { t.Errorf("reported after the cancel: %+v", o) })
+					} else if o := c.Observe(ctx, program); o.State != StateUnknown || !strings.Contains(o.Reason, at) || o.ClosePane || !o.StillRuns {
 						t.Errorf("%+v", o)
 					}
 					if ctx.Err() != nil && time.Since(began) > 10*time.Second {
 						t.Errorf("a cancel was answered after %v", time.Since(began))
-					}
-					if ctx.Err() != nil {
-						c.Watch(ctx, program, 0, func(o Watched) { t.Errorf("reported after the cancel: %+v", o) })
 					}
 				})
 			})

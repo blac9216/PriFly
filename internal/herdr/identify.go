@@ -80,7 +80,7 @@ const (
 type Observation struct {
 	State  State
 	Reason string
-	// ClosePane: the pane is there but does not show the program. It may be a shell that runs as HerdR's user,
+	// ClosePane: the program is lost, but its pane is there. It may be a shell that runs as HerdR's user,
 	// so it must be closed, and nothing may be typed into it. This package does neither.
 	ClosePane bool
 }

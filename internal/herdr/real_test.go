@@ -188,7 +188,11 @@ func run(t *testing.T, c *Client, what string) (Started, Program, func()) {
 	if !ok {
 		t.Fatalf("first reading: %+v", o)
 	}
-	t.Cleanup(func() { syscall.Kill(p.Process.PID, syscall.SIGKILL) })
+	t.Cleanup(func() {
+		if now, _, _ := inspect(p.Process.PID); now == p.Process {
+			syscall.Kill(p.Process.PID, syscall.SIGKILL)
+		}
+	})
 	return started, p, func() { must(0, os.WriteFile(file, nil, 0o600)) }
 }
 
@@ -263,6 +267,11 @@ func TestRealRestart(t *testing.T) {
 			})
 			if now, _, err := c.look(t.Context(), p.PaneID); err != nil || now.Argv[0] != "/bin/bash" {
 				t.Errorf("not a fresh shell in a pane with the same ID: %+v, %v", now, err)
+			}
+			var old struct{ Workspace struct{ Label string } }
+			_, e := c.call(t.Context(), "workspace.get", object{"workspace_id": started.WorkspaceID}, &old, func() bool { return true })
+			if e != nil || old.Workspace.Label != "same label" {
+				t.Errorf("not the same label: %+v, %v", old, e)
 			}
 		}
 		if o := c.Observe(t.Context(), p); o.State != StateLost || o.ClosePane == killed || killed && !o.StillRuns {
