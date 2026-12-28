@@ -43,6 +43,7 @@ func TestRealStart(t *testing.T) {
 		if server, argv, _ := inspect(started.Server.PID); server != started.Server || !slices.Equal(argv[1:], []string{"server"}) {
 			t.Errorf("started by %+v, which is %q", started.Server, argv)
 		}
+		found, o, ok := firstReading(t, real, started)
 		var process struct {
 			Info struct {
 				Root int                 `json:"shell_pid"`
@@ -51,6 +52,9 @@ func TestRealStart(t *testing.T) {
 		}
 		ask("pane.process_info", object{"pane_id": started.PaneID}, &process)
 		pid := process.Info.Root
+		if !ok || found.Process.PID != pid || found.TerminalID == "" || found.Server != started.Server {
+			t.Errorf("first reading: %+v, %+v", found, o)
+		}
 		cmdline := must(os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)))
 		if string(cmdline) != strings.Join(argv, "\x00")+"\x00" || len(process.Info.All) != 1 || process.Info.All[0].PID != pid {
 			t.Errorf("the pane runs %q, with %v", cmdline, process.Info.All)
@@ -75,6 +79,14 @@ func TestRealStart(t *testing.T) {
 	if len(focused) != 2 || focused[0] != focused[1] {
 		t.Errorf("focused after each start: %v", focused)
 	}
+	script := t.TempDir() + "/script"
+	must(0, os.WriteFile(script, []byte("#!/bin/sh\nread line\n"), 0o700))
+	for _, program := range []string{script, "/bin/true"} { // neither can be recorded: a script, and a program that ends
+		started := must(real.Start(t.Context(), Allowed{Path: program}, []string{program}, ""))
+		if _, o, ok := firstReading(t, real, started); ok || o.State != StateLost {
+			t.Errorf("%s: recorded %t, %+v", program, ok, o)
+		}
+	}
 	_, err := real.Start(t.Context(), Allowed{Path: "/no/such/program"}, []string{"/no/such/program"}, "")
 	if e, _ := err.(*Error); e == nil || e.Outcome != Refused || !e.ShellMayRemain || e.WorkspaceID == "" {
 		t.Errorf("a missing program: %v", err)
@@ -86,6 +98,24 @@ func TestRealStart(t *testing.T) {
 	}
 	if real.limit != 10*time.Second {
 		t.Errorf("each call may take %v", real.limit)
+	}
+}
+
+// firstReading reads again while the result is unknown, because Linux may not show the argument list yet.
+// After 10 seconds the test fails.
+func firstReading(t *testing.T, c *Client, started Started) (Program, Observation, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for last := ""; ; {
+		p, o, ok := c.Recognize(ctx, started)
+		if o.State != StateUnknown {
+			return p, o, ok
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("%q is still unknown after 10 seconds: %s; the result before that: %s", started.Argv, o.Reason, last)
+		}
+		last = o.Reason
 	}
 }
 

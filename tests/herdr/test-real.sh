@@ -22,7 +22,8 @@ for _ in $(seq 100); do [[ ! -S "$T/s" ]] || break; sleep 0.1; done
 go vet -tags herdr ./internal/herdr
 go test -c -tags herdr -o "$T/herdr.test" ./internal/herdr
 SUDO=(); (($(id -u) == 0)) || SUDO=(sudo -n)
-# -test.run passes when it matches nothing, so each test's own PASS line is required.
-PRIFLY_TEST_HERDR_SOCKET="$T/s" "$T/herdr.test" -test.v -test.run '^TestRealStart$' | tee "$T/log"
-"${SUDO[@]}" "$T/herdr.test" -test.v -test.run '^TestRealOtherUser$' | tee -a "$T/log"
+# -test.run passes when it matches nothing, so each test's own PASS line is required. A compiled test has no time
+# limit unless it is given one.
+PRIFLY_TEST_HERDR_SOCKET="$T/s" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^TestRealStart$' | tee "$T/log"
+"${SUDO[@]}" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^TestRealOtherUser$' | tee -a "$T/log"
 grep -q '^--- PASS: TestRealStart ' "$T/log" && grep -q '^--- PASS: TestRealOtherUser ' "$T/log"
