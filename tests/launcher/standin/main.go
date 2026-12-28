@@ -4,9 +4,12 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -17,6 +20,16 @@ func main() {
 	switch append(os.Args, "")[1] {
 	case "stay":
 		time.Sleep(time.Hour)
+	case "tick": // it says who it is, then a new number at intervals, and what it receives
+		fmt.Println("I am", os.Getuid(), os.Getgid())
+		go io.Copy(os.Stdout, os.Stdin)
+		for i := range 1 << 20 {
+			fmt.Println("tick", i)
+			time.Sleep(100 * time.Millisecond)
+		}
+	case "kill":
+		pid, _ := strconv.Atoi(os.Args[2])
+		syscall.Kill(pid, syscall.SIGKILL)
 	case "read": // it prints what it receives
 		go func() {
 			for in := bufio.NewScanner(os.Stdin); in.Scan(); {
