@@ -1,6 +1,7 @@
-// Package packets puts together the inputs of a Worker job and of Pilot. So far it holds one
-// part of that: a reference to one exact piece of content, and the check that what was read
-// is that content. A refusal is a fixed word, so it never quotes a value it was handed.
+// Package packets resolves the inputs of a Worker job and of Pilot: every input that the job
+// declares becomes the exact content that was assigned, or the job is refused with the
+// input's name and the reason. A refusal never quotes a value it was handed. What this
+// returns is not yet everything that a Worker is given.
 package packets
 
 import (
