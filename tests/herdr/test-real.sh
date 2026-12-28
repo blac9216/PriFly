@@ -104,7 +104,8 @@ inside herdr pane send-keys "$typed" ctrl+c ctrl+s >"$T/out"
 as 10003 StackBack
 for user in 64009 10001 10002; do as "$user" StackRefuses; done
 mounts() { docker inspect -f "{{range .Mounts}}$2{{println}}{{end}}" "$("${STACK[@]}" ps -q "$1")" | sort | xargs; }
-sockets="$(inside sh -c 'find / -path /proc -prune -o -type s -print 2>/dev/null || true' | grep -v '^/var/lib/prifly-herdr/' | sort | xargs)"
+# -xtype looks at each file itself. -type overlooks a socket that is mounted on a file.
+sockets="$(inside sh -c 'find / -path /proc -prune -o -xtype s -print 2>/dev/null || true' | grep -v '^/var/lib/prifly-herdr/' | sort | xargs)"
 [[ "$sockets" == "/run/launcher/s /run/prifly-herdr/s" ]] || fail "herdr reaches other sockets: $sockets"
 [[ "$(mounts herdr '{{.Destination}} {{.RW}}')" == "/run/launcher false /run/prifly-herdr true" ]] || fail "herdr has other mounts: $(mounts herdr '{{.Destination}} {{.RW}}')"
 echo "ok   only the controller can start, look at, list and close a pane, and the pane reaches the launcher and not the engine"
