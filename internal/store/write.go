@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -19,8 +20,8 @@ import (
 var (
 	// ErrStoredCommand is returned for a command that already has a stored result.
 	ErrStoredCommand = errors.New("the command already has a stored result")
-	// ErrKind is returned for a record of a kind that this writer does not write.
-	ErrKind = errors.New("this kind of record is not written here")
+	// ErrKind is returned for a record of a kind that only the writer itself makes.
+	ErrKind = errors.New("the writer makes this kind of record itself")
 	// ErrProvenance is returned for a record that brings its own provenance.
 	ErrProvenance = errors.New("a record's provenance is the writer's to set")
 	// ErrRevision is returned for a revision that does not follow the current one.
@@ -33,6 +34,9 @@ var (
 	ErrUnnamed = errors.New("no event names this change")
 	// ErrRejected is returned for a rejected command that changes a record.
 	ErrRejected = errors.New("a rejected command changes no record")
+	// ErrBody is returned for evidence whose body the database should hold, when that body is
+	// missing or does not match, and for a body that no evidence names.
+	ErrBody = errors.New("the evidence body is not the one its record names")
 	// ErrReference is returned when a repository's project or an event's subject is not stored.
 	// No other reference is checked: not a command's cause or target, nor one inside a record.
 	ErrReference = errors.New("a reference names nothing")
@@ -73,11 +77,13 @@ type Event struct {
 }
 
 // Write is everything one command saves, in one transaction. Records are whole new
-// revisions without their provenance.
+// revisions without their provenance. Bodies are the evidence bodies that the database itself
+// is to hold: evidence whose location is "sqlite:artifact_blob/" and its digest.
 type Write struct {
 	Command  Command
 	Rejected *Rejection // nil: the command is RELEASED
 	Records  []map[string]any
+	Bodies   [][]byte
 	Events   []Event
 }
 
@@ -89,26 +95,10 @@ type Stored struct {
 
 // row is one record revision that passed every rule, ready to be written.
 type row struct {
-	header
+	Ref
+	value  any // the decoded record
 	bytes  []byte
 	digest string
-}
-
-// header is the part of a record that has columns.
-type header struct {
-	Ref
-	SchemaVersion      int64  `json:"schema_version"`
-	Project            Ref    `json:"project"`
-	CommandType        string `json:"command_type"`
-	CommandTypeVersion int64  `json:"command_type_version"`
-	Disposition        string `json:"disposition"`
-	EventType          string `json:"event_type"`
-	EventTypeVersion   int64  `json:"event_type_version"`
-	Subject            Ref    `json:"subject"`
-	Index              int64  `json:"event_index"`
-	Provenance         struct {
-		Actor Ref `json:"actor"`
-	} `json:"provenance"`
 }
 
 // queryer is a connection, inside or outside a transaction.
@@ -163,28 +153,41 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 		if err := schemas.ValidateRecord(b); err != nil {
 			return row{}, err
 		}
-		sum := sha256.Sum256(b)
-		r := row{bytes: b, digest: hex.EncodeToString(sum[:])}
-		err = json.Unmarshal(b, &r.header)
+		r := row{bytes: b, digest: digestOf(b)}
+		if err := json.Unmarshal(b, &r.Ref); err != nil {
+			return row{}, err
+		}
+		r.value, err = decodeRecord(b)
 		return r, err
 	}
-	unnamed := map[Ref]bool{}
+	handed, claimed := map[string]int{}, map[string]bool{}
+	for _, b := range w.Bodies {
+		handed[digestOf(b)] = len(b)
+	}
+	written, unnamed := map[Ref]bool{}, map[Ref]bool{}
 	for i, rec := range w.Records {
 		r, err := add(rec)
 		if err != nil {
 			return 0, nil, fmt.Errorf("record %d: %w", i, err)
 		}
-		if r.Kind != "project" && r.Kind != "repository" {
+		k := recordKinds[r.Kind]
+		if k.own {
 			return 0, nil, fmt.Errorf("record %d, %s: %w", i, r.Kind, ErrKind)
+		}
+		if err := claim(ctx, q, r, handed, claimed); err != nil {
+			return 0, nil, fmt.Errorf("%s: %w", r.ID, err)
 		}
 		current, err := currentRevision(ctx, q, r.ID)
 		if err != nil {
 			return 0, nil, err
 		}
-		if r.Revision != current+1 || unnamed[r.Ref] {
+		if r.Revision != current+1 || written[r.Ref] {
 			return 0, nil, fmt.Errorf("%s revision %d, where %d is stored: %w", r.ID, r.Revision, current, ErrRevision)
 		}
-		unnamed[r.Ref] = true
+		written[r.Ref] = true
+		if !k.exempt {
+			unnamed[r.Ref] = true
+		}
 		rows = append(rows, r)
 	}
 	seen := map[string]bool{}
@@ -208,11 +211,21 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	for ref := range unnamed {
 		return 0, nil, fmt.Errorf("%s revision %d: %w", ref.ID, ref.Revision, ErrUnnamed)
 	}
+	for d := range handed {
+		if !claimed[d] {
+			return 0, nil, fmt.Errorf("no evidence names body %s: %w", d, ErrBody)
+		}
+	}
 	var err error
 	if rows[0], err = add(w.result(rows[1:])); err != nil {
 		return 0, nil, fmt.Errorf("command result: %w", err)
 	}
 	return seq, rows, nil
+}
+
+func digestOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // result is the command's result record.
@@ -294,7 +307,7 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 		return Stored{}, err
 	}
 	d.at("begin")
-	if err := d.save(ctx, conn, w.Command.ID, seq, rows); err != nil {
+	if err := d.save(ctx, conn, w.Command.ID, seq, rows, w.Bodies); err != nil {
 		return Stored{}, err
 	}
 	if err := d.commit(context.WithoutCancel(ctx), conn); err != nil {
@@ -315,7 +328,7 @@ func commitNow(ctx context.Context, conn *sql.Conn) error {
 }
 
 // save writes the rows. The foreign keys are checked at the commit, so the order is free.
-func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64, rows []row) error {
+func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64, rows []row, bodies [][]byte) error {
 	exec := func(query string, args ...any) error {
 		_, err := conn.ExecContext(ctx, query, args...)
 		return err
@@ -324,9 +337,14 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 		return err
 	}
 	d.at("sequence")
+	for _, b := range bodies {
+		if err := exec("INSERT INTO artifact_blob (digest, size, bytes) VALUES (?, ?, ?) ON CONFLICT (digest) DO NOTHING", digestOf(b), len(b), b); err != nil {
+			return err
+		}
+	}
 	for _, r := range rows {
 		if err := exec("INSERT INTO record_content (digest, kind, schema_version, bytes) VALUES (?, ?, ?, ?)",
-			r.digest, r.Kind, r.SchemaVersion, r.bytes); err != nil {
+			r.digest, r.Kind, at(r.value, "schema_version"), r.bytes); err != nil {
 			return err
 		}
 		if err := exec("INSERT INTO record_revision (record_id, revision, kind, content, application_sequence) VALUES (?, ?, ?, ?, ?)",
@@ -334,25 +352,32 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 			return err
 		}
 		d.at("history of a " + r.Kind)
-		var err error
-		switch r.Kind {
-		case "project":
-			err = exec("INSERT INTO project (id, revision) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET revision = excluded.revision", r.ID, r.Revision)
-		case "repository":
-			err = exec(`INSERT INTO repository (id, revision, project_id) VALUES (?, ?, ?)
-				ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, project_id = excluded.project_id`, r.ID, r.Revision, r.Project.ID)
-		case "command_result":
-			err = exec("INSERT INTO command_result (id, revision, command_type, command_type_version, disposition) VALUES (?, ?, ?, ?, ?)",
-				r.ID, r.Revision, r.CommandType, r.CommandTypeVersion, r.Disposition)
-		case "ledger_event":
-			err = exec(`INSERT INTO ledger_event (id, revision, application_sequence, event_index, event_type, event_type_version,
-				subject_id, subject_revision, actor, causation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				r.ID, r.Revision, seq, r.Index, r.EventType, r.EventTypeVersion, r.Subject.ID, r.Subject.Revision, r.Provenance.Actor.ID, command)
-		}
-		if err != nil {
+		if err := r.current(exec); err != nil {
 			return err
 		}
 		d.at("current row of a " + r.Kind)
 	}
+	return nil
+}
+
+// claim checks the body that r names, if the database is to hold one, and marks it as named.
+// The body is handed in with the write, or an earlier command stored it.
+func claim(ctx context.Context, q queryer, r row, handed map[string]int, named map[string]bool) error {
+	d := r.inline()
+	if d == "" {
+		return nil
+	}
+	size, ok := handed[d]
+	if !ok {
+		if err := q.QueryRowContext(ctx, "SELECT size FROM artifact_blob WHERE digest = ?", d).Scan(&size); errors.Is(err, sql.ErrNoRows) {
+			return ErrBody
+		} else if err != nil {
+			return err
+		}
+	}
+	if at(r.value, "artifact/digest") != any(d) || at(r.value, "artifact/size") != any(json.Number(strconv.Itoa(size))) {
+		return ErrBody
+	}
+	named[d] = true
 	return nil
 }
