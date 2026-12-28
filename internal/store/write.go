@@ -33,7 +33,8 @@ var (
 	ErrUnnamed = errors.New("no event names this change")
 	// ErrRejected is returned for a rejected command that changes a record.
 	ErrRejected = errors.New("a rejected command changes no record")
-	// ErrReference is returned for a reference to a record that is not stored.
+	// ErrReference is returned when a repository's project or an event's subject is not stored.
+	// No other reference is checked: not a command's cause or target, nor one inside a record.
 	ErrReference = errors.New("a reference names nothing")
 	// ErrUnclear is returned when the commit itself fails: the write may or may not have
 	// taken effect. Result with the command's ID settles it.
@@ -274,8 +275,9 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 		return Stored{}, err
 	}
 	defer conn.Close()
-	defer func() {
-		if err == nil {
+	saved := false
+	defer func() { // a panic comes through here too
+		if saved {
 			return
 		}
 		if _, e := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); e != nil {
@@ -302,6 +304,7 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 		}
 		return Stored{}, fmt.Errorf("%w: %w", ErrUnclear, err)
 	}
+	saved = true
 	d.at("commit")
 	return Stored{seq, rows[0].bytes}, nil
 }
@@ -322,7 +325,7 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 	}
 	d.at("sequence")
 	for _, r := range rows {
-		if err := exec("INSERT INTO record_content (digest, kind, schema_version, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (digest) DO NOTHING",
+		if err := exec("INSERT INTO record_content (digest, kind, schema_version, bytes) VALUES (?, ?, ?, ?)",
 			r.digest, r.Kind, r.SchemaVersion, r.bytes); err != nil {
 			return err
 		}

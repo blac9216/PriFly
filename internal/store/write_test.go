@@ -121,9 +121,11 @@ func TestWriteReadsBack(t *testing.T) {
 	d, _ := opened(t)
 	first := change(1, project(t, 1), repository(t, 1))
 	first.Command.Attempt, first.Command.Route = tid("att", 1), tid("rte", 1)
-	first.Command.Cause, first.Command.Target = &Ref{Kind: "ledger_event", ID: tid("evt", 9)}, &Ref{"project", tid("prj", 1), 1}
+	first.Command.Cause, first.Command.Target = &Ref{Kind: "ledger_event", ID: tid("evt", 9)}, &Ref{"project", tid("prj", 1), 4}
 	one := must(t, d, first)
-	two := must(t, d, change(2, project(t, 2), repository(t, 2)))
+	other, moved := sample(t, "project", tid("prj", 2), 1), repository(t, 2)
+	moved["project"] = named("project", tid("prj", 2))
+	two := must(t, d, change(2, project(t, 2), moved, other))
 	rejected := change(3)
 	rejected.Rejected = &Rejection{"STALE_REVISION", "revision 1 is not current", "read it again"}
 	three := must(t, d, rejected)
@@ -132,12 +134,12 @@ func TestWriteReadsBack(t *testing.T) {
 	}
 	state := dump(t, d.db)
 	holds(t, state, "ok", "1 "+tid("cmd", 1), "2 "+tid("cmd", 2), "3 "+tid("cmd", 3),
-		"project "+tid("prj", 1)+" 2", "repository "+tid("repo", 1)+" 2 "+tid("prj", 1),
+		"project "+tid("prj", 1)+" 2", "project "+tid("prj", 2)+" 1", "repository "+tid("repo", 1)+" 2 "+tid("prj", 2),
 		tid("cmd", 1)+" 1 project.change 3 RELEASED", tid("cmd", 3)+" 1 project.change 3 REJECTED",
 		tid("evt", 100)+" 1 1 0 record.changed 2 "+tid("prj", 1)+" 1 "+tid("act", 1)+" "+tid("cmd", 1),
 		tid("evt", 101)+" 1 1 1 record.changed 2 "+tid("repo", 1)+" 1 "+tid("act", 1)+" "+tid("cmd", 1),
 		tid("evt", 300)+" 1 3 0 record.changed 2 "+tid("cmd", 3)+" 1 "+tid("act", 1)+" "+tid("cmd", 3))
-	if n := strings.Count(state, "\n"); n != 1+3+12+12+1+1+3+5 {
+	if n := strings.Count(state, "\n"); n != 1+3+14+14+2+1+3+6 {
 		t.Errorf("%d rows:\n%s", n, state)
 	}
 	// Every stored record is valid, is under its own digest, and has this command's provenance.
@@ -160,15 +162,22 @@ func TestWriteReadsBack(t *testing.T) {
 			t.Errorf("%s revision %d under %s: %s", id, revision, under, b)
 		}
 	}
+	same := func(got, want any) {
+		t.Helper()
+		if g, w := canonical(t, got), canonical(t, want); !bytes.Equal(g, w) {
+			t.Errorf("%s, not %s", g, w)
+		}
+	}
 	r := decode(t, one.Result)
-	if got := string(canonical(t, get(r, "/released/changed"))); strings.Count(got, `"id"`) != 4 || !strings.Contains(got, tid("repo", 1)) ||
-		get(r, "/causation/id") != tid("evt", 9) || get(r, "/target/id") != tid("prj", 1) ||
-		get(r, "/provenance/worker_attempt/id") != tid("att", 1) || get(r, "/provenance/route/id") != tid("rte", 1) {
-		t.Errorf("first result %s", one.Result)
-	}
-	if get(decode(t, three.Result), "/rejected/next_action") != "read it again" {
-		t.Errorf("rejected result %s", three.Result)
-	}
+	same(get(r, "/causation"), named("ledger_event", tid("evt", 9)))
+	same(get(r, "/target"), Ref{"project", tid("prj", 1), 4}.json())
+	same([]any{get(r, "/provenance/worker_attempt/id"), get(r, "/provenance/route/id")}, []any{tid("att", 1), tid("rte", 1)})
+	same(get(decode(t, two.Result), "/released/changed"), []any{Ref{"project", tid("prj", 1), 2}.json(), Ref{"repository", tid("repo", 1), 2}.json(), Ref{"project", tid("prj", 2), 1}.json(),
+		Ref{"ledger_event", tid("evt", 200), 1}.json(), Ref{"ledger_event", tid("evt", 201), 1}.json(), Ref{"ledger_event", tid("evt", 202), 1}.json()})
+	same(decode(t, three.Result), map[string]any{"kind": "command_result", "schema_version": 1, "id": tid("cmd", 3), "revision": 1,
+		"command_type": "project.change", "command_type_version": 3, "correlation": "test", "request_digest": strings.Repeat("a", 64),
+		"disposition": "REJECTED", "rejected": map[string]any{"reason": "STALE_REVISION", "detail": "revision 1 is not current", "next_action": "read it again"},
+		"provenance": map[string]any{"actor": named("actor", tid("act", 1)), "causation": named("command_result", tid("cmd", 3)), "application_sequence": 3}})
 	for n, want := range []Stored{one, two, three} {
 		if got, found, err := d.Result(ctx, tid("cmd", n+1)); err != nil || !found || got.Sequence != want.Sequence || !bytes.Equal(got.Result, want.Result) {
 			t.Errorf("command %d reads back %v %t %v", n+1, got, found, err)
@@ -179,9 +188,6 @@ func TestWriteReadsBack(t *testing.T) {
 	}
 	if _, changed := first.Records[0]["provenance"]; changed {
 		t.Error("the caller's own record was changed")
-	}
-	if p := string(canonical(t, get(decode(t, two.Result), "/provenance"))); strings.Contains(p, "attempt") || strings.Contains(p, "route") {
-		t.Errorf("a command from no Worker Attempt has the provenance %s", p)
 	}
 	d.Close()
 	if _, _, err := d.Result(ctx, tid("cmd", 1)); err == nil {
@@ -255,6 +261,28 @@ func TestWriteRefuses(t *testing.T) {
 	}
 }
 
+// A save stops at the first row that cannot be written, or at a panic.
+func TestWriteStopsPartWay(t *testing.T) {
+	d, _ := opened(t)
+	before := dump(t, d.db)
+	for _, table := range []string{"application_transaction", "record_content", "record_revision", "project", "repository", "command_result", "ledger_event"} {
+		if _, err := d.db.Exec("DROP TRIGGER IF EXISTS temp.stop; CREATE TEMP TRIGGER stop BEFORE INSERT ON main." + table + " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Write(ctx, change(1, project(t, 1), repository(t, 1))); err == nil || !strings.Contains(err.Error(), "stopped here") || dump(t, d.db) != before {
+			t.Errorf("%s: %v", table, err)
+		}
+	}
+	d, _ = opened(t)
+	func() {
+		defer func() { _ = recover() }()
+		d.at = func(string) { panic("here") }
+		_, _ = d.Write(ctx, change(1))
+	}()
+	d.at = func(string) {}
+	must(t, d, change(1))
+}
+
 func TestAnUnclearCommit(t *testing.T) {
 	d, path := opened(t)
 	late, cancel := context.WithCancel(ctx)
@@ -274,7 +302,7 @@ func TestAnUnclearCommit(t *testing.T) {
 	} else if _, err := d.Write(ctx, change(2)); err == nil || errors.Is(err, ErrUnclear) || d.Close() != nil {
 		t.Errorf("a file that cannot be written: %v", err)
 	}
-	broken := errors.New("the disk went away")
+	_, broken := d.db.Exec("INSERT INTO schema_migration (id) VALUES ('')") // SQLite's error, but not for a reference
 	for _, took := range []bool{true, false} {
 		d, _ := opened(t)
 		d.commit = func(ctx context.Context, conn *sql.Conn) error {
