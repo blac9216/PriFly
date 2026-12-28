@@ -95,7 +95,7 @@ func (c *Client) call(ctx context.Context, method string, params object, result 
 	case err == nil && reply.ID == method && reply.Error != nil && reply.Error.Code != "timeout":
 		_, e := fail(Refused, fmt.Errorf("%.50q: %.200q", reply.Error.Code, reply.Error.Message))
 		e.code = reply.Error.Code
-		return Process{}, e
+		return server, e
 	case err == nil && reply.ID == method && reply.Error == nil && usable():
 		return server, nil
 	case method == "ping":

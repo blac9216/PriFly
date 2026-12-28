@@ -24,6 +24,6 @@ go test -c -tags herdr -o "$T/herdr.test" ./internal/herdr
 SUDO=(); (($(id -u) == 0)) || SUDO=(sudo -n)
 # -test.run passes when it matches nothing, so each test's own PASS line is required. A compiled test has no time
 # limit unless it is given one.
-PRIFLY_TEST_HERDR_SOCKET="$T/s" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^TestRealStart$' | tee "$T/log"
+PRIFLY_TEST_HERDR_SOCKET="$T/s" PRIFLY_TEST_HERDR="$T/herdr" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^TestReal(Start|Watch|Restart)$' | tee "$T/log"
 "${SUDO[@]}" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^TestRealOtherUser$' | tee -a "$T/log"
-grep -q '^--- PASS: TestRealStart ' "$T/log" && grep -q '^--- PASS: TestRealOtherUser ' "$T/log"
+for test in Start Watch Restart OtherUser; do grep -q "^--- PASS: TestReal$test " "$T/log"; done
