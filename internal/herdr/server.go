@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -40,8 +42,8 @@ type Server struct {
 }
 
 // Launch starts program, a copy of the pinned HerdR, as this process's user, and returns once its client accepts it.
-// ctx ends the start, not the server.
-// dir is a private directory of that user, with no server left on it by an earlier process. log gets what HerdR prints.
+// ctx ends the start, not the server. dir is a private directory of that user. A server that an earlier process left
+// on it is stopped first; anything else on its socket is refused and left alone. log gets what HerdR prints.
 func Launch(ctx context.Context, program, dir string, log *os.File) (*Server, error) {
 	return launch(ctx, program, Digest, dir, log, callLimit)
 }
@@ -64,6 +66,9 @@ func launch(ctx context.Context, program, digest, dir string, log *os.File, limi
 	}
 	socket := filepath.Join(dir, "s")
 	c := New(socket, uint32(os.Getuid()))
+	if err := c.stopOld(ctx, digest, limit); err != nil {
+		return nil, fmt.Errorf("the server that is already on %s: %w", socket, err)
+	}
 	// HerdR brings back the panes it finds in its home, so each server gets an empty one.
 	home := filepath.Join(dir, "home")
 	config := filepath.Join(home, ".config", "herdr")
@@ -73,11 +78,23 @@ func launch(ctx context.Context, program, digest, dir string, log *os.File, limi
 	cmd := exec.Command(program, "server")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = home, log, log
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "LANG=C.UTF-8", "HERDR_SOCKET_PATH=" + socket}
-	if err := cmd.Start(); err != nil {
+	// If this process is killed, the server is too: one that is still starting could take the socket from the next.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	s = &Server{Client: c, cmd: cmd, lock: lock, died: make(chan struct{}), limit: limit}
+	started := make(chan error)
+	go func() {
+		runtime.LockOSThread() // the signal comes when the thread that started the server ends
+		defer runtime.UnlockOSThread()
+		err := cmd.Start()
+		started <- err
+		if err == nil {
+			cmd.Wait()
+			close(s.died)
+		}
+	}()
+	if err := <-started; err != nil {
 		return nil, err
 	}
-	s = &Server{Client: c, cmd: cmd, lock: lock, died: make(chan struct{}), limit: limit}
-	go func() { cmd.Wait(); close(s.died) }()
 	if err := s.ready(ctx, digest); err != nil {
 		s.Stop()
 		return nil, err
@@ -100,6 +117,49 @@ func pinned(program, digest string) error {
 		return fmt.Errorf("%s has SHA-256 %s, not HerdR %s's", program, got, Version)
 	}
 	return nil
+}
+
+// stopOld stops a server that an earlier process left on the socket, if its program is the pinned one.
+func (c *Client) stopOld(ctx context.Context, digest string, limit time.Duration) error {
+	// HerdR takes over a socket that a killed server left.
+	free := func(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) }
+	conn, old, err := c.connect(ctx)
+	if free(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	conn.Close()
+	process, err := os.FindProcess(old.PID) // from here on, it is this process or none, even if its ID is used again
+	if err != nil {
+		return err
+	}
+	defer process.Release()
+	if err := pinned(fmt.Sprintf("/proc/%d/exe", old.PID), digest); err != nil {
+		return err
+	}
+	if now, argv, err := c.inspect(old.PID); err != nil || now != old || len(argv) != 2 || argv[1] != "server" {
+		return fmt.Errorf("process %d is not a HerdR server: %q, %v", old.PID, argv, err)
+	}
+	gone := func() bool { // a process that is ending shows nothing of itself a moment before it lets go of the socket
+		conn, _, err := c.connect(ctx)
+		if err == nil {
+			conn.Close()
+		}
+		now, _, _ := c.inspect(old.PID)
+		return free(err) && now != old
+	}
+	for _, sig := range []os.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		process.Signal(sig)
+		for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if gone() {
+				return nil
+			} else if ctx.Err() != nil { // gone cannot tell any more
+				return fmt.Errorf("cancelled while process %d was being stopped: %w", old.PID, ctx.Err())
+			}
+		}
+	}
+	return fmt.Errorf("process %d does not end, or its socket stays in use", old.PID)
 }
 
 // ready waits until the client accepts the server: its version, protocol, user and socket,
