@@ -7,15 +7,18 @@ package launcher
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,16 +33,17 @@ const (
 type Outcome string
 
 const (
-	Refused Outcome = "refused" // it did nothing: it was not sent, or the engine refused it
+	Refused Outcome = "refused" // it did nothing: it was not sent, or the engine refused it. Create can differ: see there.
 	Unknown Outcome = "unknown" // no usable reply came in time: it may have worked, or may yet. Never repeat a change.
 )
 
 // Error is every error that a call returns.
 type Error struct {
-	Call    string // "inspect"
+	Call    string // "create" or "inspect"
 	Outcome Outcome
-	ID      string // the container the call was about
-	Status  int    // the engine's HTTP status, or 0 if none came. 404 means that there is no such container.
+	ID      string // the container the call was about. From Create: one that was made.
+	Setting string // from Create: the first setting that was not read back as asked for
+	Status  int    // the engine's HTTP status, or 0 if none came. 404 means that there is no such container or image.
 	Err     error
 }
 
@@ -63,15 +67,16 @@ func New(engine string) (*Client, error) {
 	return &Client{engine, callLimit}, nil
 }
 
-// send makes one request, once, and returns the body of a reply with status 200.
-func (c *Client) send(ctx context.Context, call, path string) ([]byte, *Error) {
+// send makes one request, once, and returns the body of a reply with the status want.
+func (c *Client) send(ctx context.Context, call, method, path string, body []byte, want int) ([]byte, *Error) {
 	fail := func(o Outcome, status int, err error) ([]byte, *Error) {
 		return nil, &Error{Call: call, Outcome: o, Status: status, Err: err}
 	}
-	request, err := http.NewRequest("GET", "http://engine"+api+path, nil)
+	request, err := http.NewRequest(method, "http://engine"+api+path, bytes.NewReader(body))
 	if err != nil {
 		return fail(Refused, 0, err)
 	}
+	request.Header.Set("Content-Type", "application/json")
 	ctx, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
 	conn, err := new(net.Dialer).DialContext(ctx, "unix", c.engine)
@@ -96,7 +101,7 @@ func (c *Client) send(ctx context.Context, call, path string) ([]byte, *Error) {
 	switch {
 	case err != nil:
 		return fail(Unknown, reply.StatusCode, err)
-	case reply.StatusCode == http.StatusOK:
+	case reply.StatusCode == want:
 		return data, nil
 	}
 	outcome := Unknown
@@ -122,6 +127,7 @@ type Container struct {
 	ID, Name, Image    string
 	Config, HostConfig map[string]any // its settings, by the engine's names
 	Mounts             []map[string]any
+	Networks           []string // their names, sorted
 	State              State
 	Started, Finished  time.Time // zero if it did not happen
 }
@@ -138,7 +144,7 @@ func (c *Client) Inspect(ctx context.Context, id string) (Container, error) {
 	if !exactID.MatchString(id) {
 		return Container{}, &Error{Call: "inspect", Outcome: Refused, ID: id, Err: errors.New("not an exact container ID")}
 	}
-	data, failed := c.send(ctx, "inspect", "/containers/"+id+"/json")
+	data, failed := c.send(ctx, "inspect", "GET", "/containers/"+id+"/json", nil, http.StatusOK)
 	if failed != nil {
 		failed.ID = id
 		return Container{}, failed
@@ -160,15 +166,17 @@ func parse(data []byte) (Container, error) {
 			Running               *bool
 			StartedAt, FinishedAt *time.Time
 		}
+		NetworkSettings struct{ Networks map[string]any }
 	}
 	if err := json.Unmarshal(data, &got); err != nil {
 		return Container{}, err
 	}
 	c, state := got.Container, got.State
-	if state.Running == nil || state.StartedAt == nil || state.FinishedAt == nil || c.Config == nil || c.HostConfig == nil {
+	if state.Running == nil || state.StartedAt == nil || state.FinishedAt == nil || c.Config == nil || c.HostConfig == nil || c.Mounts == nil {
 		return Container{}, errors.New("a part is missing")
 	}
 	c.Name = strings.TrimPrefix(c.Name, "/")
+	c.Networks = slices.Sorted(maps.Keys(got.NetworkSettings.Networks))
 	c.Started, c.Finished = *state.StartedAt, *state.FinishedAt
 	switch {
 	case *state.Running:
