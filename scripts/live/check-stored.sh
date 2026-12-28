@@ -8,16 +8,18 @@
 # Usage: check-stored.sh --subject FILE --keys FILE --litestream EXE --work DIR
 #   subject: "folder FOLDER/", then per round: "round NUMBER POSITION SEQUENCE SHA256" (check-stored.txt)
 #   keys: from r2-mint.sh --scope read. DIR must not exist; it is removed at the end, and nothing is kept.
-# The output holds no key, row or value, and no time. Per round it gives one result: OK; BROKEN (read, but the restore, the digest,
-# the integrity check or the foreign keys are wrong); MISSING (no unbroken chain of files to the position is stored);
-# UNREAD (storage did not answer, or the request limit was reached). A failed round never stops the next one.
+# The output holds no key, row or value, and no time. Nor does it say which files were read: Litestream merges files by
+# fixed periods, so their ranges would show how fast the saves came. Per round it gives one result: OK; BROKEN (read, but
+# the restore, the digest, the integrity check or the foreign keys are wrong); MISSING (no unbroken chain of files to the
+# position is stored); UNREAD (storage did not answer, or the request limit was reached). A failed round never stops the next.
 # Exit: 0 every round OK and the control caught in each; 3 a round BROKEN or MISSING; 4 none of those, but one UNREAD; 5 the
 # control was not caught, so an OK proves nothing; 2 usage; 20 refused before any request.
 set -euo pipefail
 [[ $# -eq 8 && "$1 $3 $5 $7" == "--subject --keys --litestream --work" ]] ||
   { echo "usage: check-stored.sh --subject FILE --keys FILE --litestream EXE --work DIR" >&2; exit 2; }
 SUBJECT="$2" KEYS="$4" LS="$6" WORK="$8"
-MAX_REQUESTS="${MAX_REQUESTS:-400}" PAUSE="${PAUSE:-1.1}"  # P4's repeats: at most 4 sends, 1.1, 2.2 and 4.4 s apart
+# The run's three rounds have 180 positions each. With no merged file at all that is 540 files and three listings, 543 reads.
+MAX_REQUESTS="${MAX_REQUESTS:-600}" PAUSE="${PAUSE:-1.1}"  # P4's repeats: at most 4 sends, 1.1, 2.2 and 4.4 s apart
 refuse() { echo "REFUSED: check-stored: $*"; exit 20; }
 # shellcheck disable=SC1090  # a key file written by r2-mint.sh
 source "$KEYS"
@@ -121,7 +123,7 @@ round() {  # number, position, sequence, digest: sets RESULT, and CONTROL to mis
     fetch "/$key" "$dir/replica/ltx/$((10#$(basename "$(dirname "$key")")))/$(basename "$key")" || return 0
   done <<<"$plan"
   RESULT=BROKEN
-  echo "  files read, as levels and position ranges: $(sed -E 's#.*/([0-9]+)/0*([0-9a-f]+)-0*([0-9a-f]+)\.ltx$#\1:\2-\3#' <<<"$plan" | paste -sd' ')"
+  echo "  an unbroken chain of files from the first position to $2 is read"
   env -i PATH=/usr/bin:/bin HOME="$dir" "$LS" restore -txid "$2" -o "$dir/db" "file://$dir/replica" >"$dir/restore.out" 2>&1 ||
     { echo "  Litestream can't restore position $2 from them"; return 0; }
   sum="$(sha256sum "$dir/db" | cut -c1-64)"  # before anything opens it

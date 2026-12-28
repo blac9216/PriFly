@@ -168,9 +168,9 @@ SQLite's integrity check with the `CHECK` rules in force, which the probe's own 
 copy skips. It is started by hand from `main` and waits for the owner's approval in the `live-probe`
 environment. Its key can only read, only that run's folder, for one hour. It rents nothing, writes
 nothing to R2 (the P12a ledger included) and keeps no copy. The job log is its whole record. It shows the
-requests sent, so that a later inventory can count them. Exit 0 is a pass, 3 a stored copy that is broken
-or missing, 4 one that could not be read, and 5 a control that did not work. The last two say nothing
-about the copies.
+requests sent, so that a later inventory can count them: 320 to 350 are expected, and it stops at 600.
+Exit 0 is a pass, 3 a stored copy that is broken or missing, 4 one that could not be read (the stop
+included), and 5 a control that did not work. The last two say nothing about the copies.
 
 Two more paths of `live-probe` are free: `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,

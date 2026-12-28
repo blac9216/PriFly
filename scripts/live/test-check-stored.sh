@@ -65,8 +65,8 @@ run() {  # [assignment...]: rc, the results per round, the output; every log lin
   kill "$pid"; wait "$pid" 2>/dev/null || :; pid=""
   got="$rc $(sed -nE 's/^  result: ([A-Z]+), requests sent: ([0-9]+)$/\1:\2/p' "$work/out" | paste -sd' ')"
   if [[ "$rc" == 20 ]]; then got="20 $([[ -s "$store/requests.log" ]] && echo sent || echo "none sent")"; return; fi
-  same "  sent equals received, all GET; no key or value shown; nothing kept" "$(sed -nE 's/^requests sent: ([0-9]+), .*/\1/p' "$work/out") 0 0 gone" \
-    "$(wc -l <"$store/requests.log") $(grep -vc '^GET ' "$store/requests.log" || :) $(grep -cE "hidden-1|kid-1|secret-value|NOT A STATE|$(sed -n 's/^R2_SESSION_TOKEN=//p' "$work/keys")" "$work/out" || :) $([[ -e "$work/w" ]] && echo kept || echo gone)"
+  same "  sent equals received, all GET; no key, value or file name shown; nothing kept" "$(sed -nE 's/^requests sent: ([0-9]+), .*/\1/p' "$work/out") 0 0 gone" \
+    "$(wc -l <"$store/requests.log") $(grep -vc '^GET ' "$store/requests.log" || :) $(grep -cE "hidden-1|kid-1|secret-value|NOT A STATE|[.]ltx|:[0-9a-f]+-[0-9a-f]|$(sed -n 's/^R2_SESSION_TOKEN=//p' "$work/keys")" "$work/out" || :) $([[ -e "$work/w" ]] && echo kept || echo gone)"
 }
 says() { same "$1" 1 "$(grep -cxF -- "$2" "$work/out" || :)"; }
 
@@ -76,7 +76,6 @@ says "the last line" "PASS: OK OK OK, control caught in each"
 says "the key's claims are shown" "key: object-read-only $F 3600 s"
 same "position, digest, CHECK rules, foreign keys and control are shown for each round" "3 3 3 3" \
   "$(for l in "  restored position $T (sequence 9): SHA-256 .*, as published" "  integrity check, CHECK rules in force: ok *" "  foreign-key violations: 0" "  control, .*: caught"; do grep -cx "$l" "$work/out"; done | paste -sd' ')"
-same "the files are shown as levels and ranges" "0000:1-1 0000:2-2 0000:3-3|0009:1-3|0000:1-1 0000:2-2 0000:3-3" "$(sed -n 's/^  files read.*ranges: //p' "$work/out" | paste -sd'|')"
 
 sed -i "s/^round 1 .*/round 1 0000000000000002 9 $earlier/" "$work/subject"; run
 same "a round whose files go on past its position is restored at the position" "0 OK:3 OK:2 OK:4" "$got"
