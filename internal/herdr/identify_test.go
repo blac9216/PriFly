@@ -26,9 +26,9 @@ func TestDiffers(t *testing.T) {
 		{"another server answers", func(p *Program) { p.Server.Start = "boot 6" }},
 		{"the pane has another terminal", func(p *Program) { p.TerminalID = "term_2" }},
 		{"the pane does not run the program", func(p *Program) { p.Process.PID = 8 }},
-		{"the pane does not run the program", func(p *Program) { p.Process.Start = "boot 10" }}, // its ID was used again
-		{"the pane does not run the program", func(p *Program) { p.Process.Start = "later 9" }}, // after a reboot
-		{"the pane does not run the program", func(p *Program) { p.Argv = []string{"/bin/x"} }}, // it became another
+		{"the pane does not run the program", func(p *Program) { p.Process.Start = "boot 10" }},      // its ID was used again
+		{"the pane does not run the program", func(p *Program) { p.Process.Start = "later 9" }},      // after a reboot
+		{"the pane does not run the program", func(p *Program) { p.Argv = []string{"/bin/x", "b"} }}, // it became another
 	} {
 		now := program
 		c.change(&now)
@@ -68,33 +68,56 @@ func TestInspect(t *testing.T) {
 	}
 }
 
-// A caller that cancels is answered at once, and hears "refused" only if the call was never sent.
+// A caller that cancels is answered at once. "Refused" means that the call was never sent, so what the server
+// received must agree with the answer, wherever the cancel landed.
 func TestCancel(t *testing.T) {
+	allowed := Allowed{"/bin/x", []func(string) bool{func(string) bool { return true }}}
+	before, cancel := context.WithCancel(t.Context())
+	cancel()
+	if sent := serve("", nil, func(c *Client) {
+		_, err := c.Start(before, allowed, []string{"/bin/x", "a <b>"}, "one")
+		if e, _ := err.(*Error); e == nil || e.Call != "ping" || e.Outcome != Refused {
+			t.Errorf("cancelled before the start: %v", err)
+		}
+	}); sent != "" {
+		t.Errorf("cancelled before the start: sent %s", sent)
+	}
 	methods := []string{"ping", "workspace.create", "layout.apply"}
-	for i, at := range methods {
-		for _, waiting := range []bool{true, false} { // cancel while the call waits, or just as its reply arrives
+	for first, at := range methods {
+		for _, pause := range []time.Duration{-1, 0, 5 * time.Millisecond} { // from the reply to the cancel; -1 is no reply
 			ctx, cancel := context.WithCancel(t.Context())
-			var began time.Time
 			fault := func(conn net.Conn) {
-				if !waiting {
+				if pause >= 0 {
 					io.WriteString(conn, good[at]+"\n")
+					time.Sleep(pause)
 				}
-				began = time.Now()
 				cancel()
 				io.Copy(io.Discard, conn) // until the client closes it
 			}
+			var e *Error
 			sent := serve(at, fault, func(c *Client) {
-				_, err := c.Start(ctx, Allowed{Path: "/bin/x"}, []string{"/bin/x"}, "one")
-				e, _ := err.(*Error)
-				late := time.Since(began) > time.Second
-				atOnce := e != nil && e.Call == at && e.Outcome == Unknown && e.ShellMayRemain == (i > 0)
-				next := !waiting && (i == 2 || e != nil && e.Call == methods[i+1] && e.Outcome == Refused && e.ShellMayRemain == (i == 1))
-				if late || !atOnce && !next {
-					t.Errorf("%s, waiting %t: %v after %v", at, waiting, err, time.Since(began))
+				c.limit = 20 * time.Second
+				began := time.Now()
+				started, err := c.Start(ctx, allowed, []string{"/bin/x", "a <b>"}, "one")
+				e, _ = err.(*Error)
+				if took := time.Since(began); took > 10*time.Second || (err == nil) != (started.PaneID == "w2:p2") {
+					t.Errorf("%s, pause %v: %+v, %v after %v", at, pause, started, err, took)
 				}
 			})
-			if strings.Count(sent, "\n") != i+1 {
-				t.Errorf("%s, waiting %t: sent %s", at, waiting, sent)
+			received := strings.Count(sent, "\n")
+			if e == nil {
+				if pause < 0 || received != 3 {
+					t.Errorf("%s, pause %v: started after %s", at, pause, sent)
+				}
+				continue
+			}
+			stopped := slices.Index(methods, e.Call)
+			ok := e.Outcome == Unknown && (received == stopped+1 || received == stopped) || e.Outcome == Refused && received == stopped
+			if pause < 0 {
+				ok = e.Outcome == Unknown && stopped == first && received == first+1
+			}
+			if !ok || stopped < first || e.ShellMayRemain != (stopped == 2 || stopped == 1 && e.Outcome == Unknown) {
+				t.Errorf("%s, pause %v: %v after %s", at, pause, e, sent)
 			}
 		}
 	}

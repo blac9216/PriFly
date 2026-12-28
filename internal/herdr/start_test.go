@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -84,9 +85,14 @@ func serve(at string, fault func(net.Conn), use func(*Client)) string {
 }
 
 func TestStartSendsTheseBytes(t *testing.T) {
-	started, err, sent := start("", nil, func(*Client) {}, "/bin/x", "a <b>")
-	self, _, _ := inspect(os.Getpid())
-	if err != nil || !reflect.DeepEqual(started, Started{"w2", "w2:p2", []string{"/bin/x", "a <b>"}, self}) || self.PID == 0 || sent != strings.Join(requests, "\n")+"\n" {
+	var last Process // each call finds another server, so the one that took the last call must be returned
+	started, err, sent := start("", nil, func(c *Client) {
+		c.inspect = func(pid int) (Process, []string, error) {
+			last = Process{last.PID + 1, "boot 5"}
+			return last, nil, nil
+		}
+	}, "/bin/x", "a <b>")
+	if err != nil || !reflect.DeepEqual(started, Started{"w2", "w2:p2", []string{"/bin/x", "a <b>"}, Process{3, "boot 5"}}) || sent != strings.Join(requests, "\n")+"\n" {
 		t.Errorf("got %v, %v after\n%s", started, err, sent)
 	}
 }
@@ -148,6 +154,8 @@ func TestBadReplies(t *testing.T) {
 }
 
 func TestRefusedBeforeAnyRequest(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1)) // a collection would close, and so hide, a connection left open
+	open := len(must(os.ReadDir("/proc/self/fd")))
 	chmod := func(up string, mode os.FileMode) func(*Client) {
 		return func(c *Client) { must(0, os.Chmod(filepath.Join(c.socket, up), mode)) }
 	}
@@ -171,14 +179,20 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 		{"is not a private directory", func(c *Client) { c.dirOwner++ }},
 		{"/s is not a private socket", func(c *Client) { c.socketOwner++ }},
 		{"is not run by user", func(c *Client) { c.serverUser++ }},
-		{"cannot be identified: gone", func(c *Client) {
-			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, errors.New("gone") }
+		{"cannot be identified: unreadable", func(c *Client) {
+			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, errors.New("unreadable") }
+		}},
+		{"cannot be identified", func(c *Client) { // it runs in a PID namespace that this one cannot see
+			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, nil }
 		}},
 	} {
 		_, err, sent := start("", nil, refused.prepare, "/bin/x", "a <b>")
 		if err == nil || err.Outcome != Refused || err.Call != "ping" || !strings.Contains(err.Error(), refused.why) || sent != "" {
 			t.Errorf("%s: %v after %q", refused.why, err, sent)
 		}
+	}
+	if now := len(must(os.ReadDir("/proc/self/fd"))); now > open {
+		t.Errorf("%d files or connections left open", now-open)
 	}
 	for _, argv := range [][]string{nil, {"/bin/x"}, {"/bin/y", "a"}, {"/bin/x", "-a"}, {"/bin/x", "a", "b"}, {"/bin/x", "a\x00"}, {"/bin/x", "\xff"}} {
 		if _, err, sent := start("", nil, func(*Client) {}, argv...); err == nil || err.Outcome != Refused || err.Call != "allowlist" || sent != "" {

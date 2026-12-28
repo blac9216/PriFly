@@ -40,6 +40,9 @@ func TestRealStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if server, argv, _ := inspect(started.Server.PID); server != started.Server || !slices.Equal(argv[1:], []string{"server"}) {
+			t.Errorf("started by %+v, which is %q", started.Server, argv)
+		}
 		var process struct {
 			Info struct {
 				Root int                 `json:"shell_pid"`
