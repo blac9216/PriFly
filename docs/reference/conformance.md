@@ -67,6 +67,7 @@ Canonical rules: [Review](../explanation/review.md), [Acceptance contract](accep
 | AI proposal cannot waive its own mandatory planning gate | Remove the applicable policy rule/detector coverage or return UNKNOWN for a protected trigger while a producer proposes `NOT_APPLICABLE`. | Effective applicability remains UNKNOWN/blocking. A reviewed assertion alone cannot establish N/A. |
 | A stopped Project is reported | Leave released work unfinished with each cause in turn: waiting for the owner, no capacity, a hold, and a fault. Keep attempts heartbeating or failing. | One Attention Item names the cause after the idle limit. It is not repeated, and it closes when an item advances. |
 | A failing recurring job is reported | Make a registered job fail, stop running, and become unobservable, in turn. | Each raises one Attention Item at the job's limit and closes after an observed success. |
+| A correction cannot widen authority or relax a check | Supply results whose ratios are below one, a forecast above the envelope, and new results after a release. | The size check is no looser than without the correction. The envelope, the release and every item state are unchanged; the shortfall is stated, and one Attention Item reports the later change. |
 
 Canonical rules: [Pilot](../explanation/pilot.md), [Planning policy](planning-policy.md), [API contract](api-contract.md), ADR-0008, ADR-0010.
 

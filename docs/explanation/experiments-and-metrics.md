@@ -30,6 +30,8 @@ Factory computes counts, distributions, trends, and comparisons from typed recor
 
 For example, Factory can deterministically show that Route A used fewer first-attempt tokens but more current-correction rounds. Whether this proves the model is worse may require consideration of task difficulty, language, reviewer differences, and missing observations. That analysis is evidence-backed judgment, not a magical routing algorithm.
 
+The Estimate Correction in [Learning from earlier predictions](delivery-planning.md#learning-from-earlier-predictions) is a computation of this kind. New results change its figures; only a policy change alters its method.
+
 ### Figure 39 — Measurements to reviewed recommendations
 
 ```mermaid
