@@ -22,7 +22,7 @@ var good = Spec{Name: "one", Labels: map[string]string{AttemptLabel: "a1"}, Imag
 const body = `{"Entrypoint":["/worker","a b"],"Env":["HOME=/tmp/home"],"HostConfig":{"CapDrop":["ALL"],"CgroupnsMode":"private",` +
 	`"ConsoleSize":[0,0],"Init":true,"IpcMode":"private","LogConfig":{"Config":{},"Type":"none"},"Memory":4294967296,"MemorySwap":4294967296,` +
 	`"NanoCpus":2000000000,"NetworkMode":"bridge","PidsLimit":256,"ReadonlyRootfs":true,"RestartPolicy":{"MaximumRetryCount":0,"Name":"no"},` +
-	`"Runtime":"runc","SecurityOpt":["no-new-privileges"],"ShmSize":67108864,"Tmpfs":{"/tmp":"rw,nosuid,nodev,size=1g,mode=1777"}},` +
+	`"Runtime":"runc","SecurityOpt":["no-new-privileges"],"ShmSize":67108864,"Tmpfs":{"/tmp":"rw,exec,nosuid,nodev,size=1g,mode=1777"}},` +
 	`"Hostname":"attempt","Image":"sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b","Labels":{"prifly.attempt":"a1"},` +
 	`"OpenStdin":true,"StdinOnce":false,"Tty":true,"User":"1000:1000","WorkingDir":"/work"}`
 
@@ -100,7 +100,7 @@ func TestEveryDifferenceIsRefusedByName(t *testing.T) {
 		e := fake(t, creating(created, describe(described)))
 		_, err := e.Create(context.Background(), good)
 		failed, ok := err.(*Error)
-		if !ok || failed.Outcome != Refused || failed.Setting != setting || failed.ID != id || !strings.Contains(err.Error(), setting) || e.sent() != requests {
+		if !ok || failed.Outcome != Refused || failed.Setting != setting || failed.ID != id || failed.Err.Error() != setting+" was not read back as asked for" || e.sent() != requests {
 			t.Errorf("%s: got %v after\n%s", setting, err, e.sent())
 		}
 	}
@@ -115,6 +115,8 @@ func TestEveryDifferenceIsRefusedByName(t *testing.T) {
 		}
 		check(part+".New", func(d object) { d[part].(object)["New"] = true })
 	}
+	check("Config.Labels", func(d object) { d["Config"].(object)["Labels"].(object)["x"] = "y" })
+	check("HostConfig.Tmpfs", func(d object) { d["HostConfig"].(object)["Tmpfs"].(object)["/x"] = "" })
 	check("Name", func(d object) { d["Name"] = "/two" })
 	check("Image", func(d object) { d["Image"] = good.Image + "0" })
 	check("Mounts", func(d object) { d["Mounts"] = []any{object{"Type": "volume"}} })
@@ -139,6 +141,9 @@ func TestCreateRefusedBeforeAnyRequest(t *testing.T) {
 		{"not an exact image ID", func(s *Spec) { s.Image = good.Image + "0" }},
 		{"not an exact image ID", func(s *Spec) { s.Image = "x@" + good.Image }},
 		{"no program", func(s *Spec) { s.Argv = nil }},
+		{"not valid UTF-8", func(s *Spec) { s.Argv = []string{"/worker", "\xff"} }},
+		{"not valid UTF-8", func(s *Spec) { s.Env = []string{"A=\xff\xfe"} }},
+		{"not valid UTF-8", func(s *Spec) { s.Labels = map[string]string{AttemptLabel: "\xff"} }},
 		{"mount", func(s *Spec) { s.Mounts = []Mount{{"/srv", "/work", true}} }},
 	} {
 		spec := good
@@ -148,18 +153,13 @@ func TestCreateRefusedBeforeAnyRequest(t *testing.T) {
 			t.Errorf("want %q, got %v after %q", c.why, err, e.sent())
 		}
 	}
-	longest := good
-	longest.Name = id[:63]
-	if err := longest.check(); err != nil {
+	if err := (Spec{Name: id[:63], Labels: good.Labels, Image: good.Image, Argv: good.Argv}).check(); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestCreateLosesAReply(t *testing.T) {
-	cut := func(w http.ResponseWriter, _ *http.Request) {
-		conn, _, _ := http.NewResponseController(w).Hijack()
-		conn.Close()
-	}
+	cut := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) } // closes the connection
 	late := func(http.ResponseWriter, *http.Request) { time.Sleep(1500 * time.Millisecond) }
 	for i, c := range []struct {
 		created, read http.HandlerFunc

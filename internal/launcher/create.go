@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"unicode/utf8"
 )
 
 // AttemptLabel is on every container that this package makes. Its value names the attempt.
@@ -25,7 +26,7 @@ type Spec struct {
 	Labels map[string]string // with an AttemptLabel
 	Image  string            // its exact ID, "sha256:" and 64 digits
 	Argv   []string          // replaces the image's entrypoint and command
-	Env    []string          // NAME=value. HOME must be in /tmp, the only place that can be written to.
+	Env    []string          // NAME=value. HOME must be in /tmp. Only that and /dev/shm can be written to.
 	User   string
 	Dir    string // the working directory
 	Mounts []Mount
@@ -52,6 +53,8 @@ func (s Spec) check() error {
 		return fmt.Errorf("%q is not an exact image ID", s.Image)
 	case len(s.Argv) == 0:
 		return errors.New("no program is named")
+	case !utf8.ValidString(fmt.Sprint(s)): // JSON would change it, also in what is compared
+		return errors.New("a value is not valid UTF-8")
 	case len(s.Mounts) != 0:
 		return errors.New("a mount is not allowed yet")
 	}
@@ -72,12 +75,12 @@ func (s Spec) settings() (config, host object) {
 		"RestartPolicy": object{"Name": "no", "MaximumRetryCount": 0},
 		"CapDrop":       []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges"}, "ReadonlyRootfs": true,
 		"NanoCpus": 2_000_000_000, "Memory": 4 << 30, "PidsLimit": 256,
-		"MemorySwap": 4 << 30, // memory and swap together, so no swap
-		"Tmpfs":      object{"/tmp": "rw,nosuid,nodev,size=1g,mode=1777"}, "ShmSize": 64 << 20,
-		"Init":        true, // else ended processes stay, and count toward PidsLimit
+		"MemorySwap":  4 << 30, // memory and swap together, so no swap
 		"NetworkMode": "bridge", "IpcMode": "private", "CgroupnsMode": "private", "Runtime": "runc",
-		"LogConfig":   object{"Type": "none", "Config": object{}}, // else the engine keeps all output, without a bound
-		"ConsoleSize": []int{0, 0},
+		"Tmpfs":       object{"/tmp": "rw,exec,nosuid,nodev,size=1g,mode=1777"}, // exec, else the engine adds noexec
+		"ConsoleSize": []int{0, 0}, "ShmSize": 64 << 20,
+		"Init":      true,                                       // else ended processes stay, and count toward PidsLimit
+		"LogConfig": object{"Type": "none", "Config": object{}}, // else the engine keeps all output, without a bound
 	}
 	return config, host
 }
@@ -121,6 +124,11 @@ func (c *Client) Create(ctx context.Context, spec Spec) (Container, error) {
 // A setting that they do not mention must be empty, so one that the engine or the image adds is found too.
 func (c Container) Differs(spec Spec) string {
 	config, host := spec.settings()
+	for _, key := range []string{"MaskedPaths", "ReadonlyPaths"} { // the engine's own lists of what it hides in /proc and /sys
+		if host[key] = c.HostConfig[key]; empty(host[key]) {
+			return "HostConfig." + key
+		}
+	}
 	for _, part := range []struct {
 		prefix    string
 		want, got object
@@ -134,17 +142,9 @@ func (c Container) Differs(spec Spec) string {
 		both := maps.Clone(want)
 		maps.Copy(both, got)
 		for _, key := range slices.Sorted(maps.Keys(both)) {
-			if key == "MaskedPaths" || key == "ReadonlyPaths" { // the engine's own lists of what it hides in /proc and /sys
-				continue
-			}
 			if !reflect.DeepEqual(want[key], got[key]) && !(empty(want[key]) && empty(got[key])) {
 				return part.prefix + key
 			}
-		}
-	}
-	for _, key := range []string{"MaskedPaths", "ReadonlyPaths"} {
-		if empty(c.HostConfig[key]) {
-			return "HostConfig." + key
 		}
 	}
 	return ""
