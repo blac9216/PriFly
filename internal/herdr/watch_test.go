@@ -120,8 +120,8 @@ func TestWatch(t *testing.T) {
 
 // A bad reply or a cancelled call spoils a look, but never makes a program ended or lost.
 func TestSpoiledWatching(t *testing.T) {
-	for at, reply := range seen {
-		for _, f := range append(badReplies(at, reply, Unknown), fault{at, "cancelled", nil, Unknown}, fault{at, "cancelled in Watch", nil, Unknown}) {
+	for _, at := range []string{"pane.get", "pane.process_info"} {
+		for _, f := range append(badReplies(at, seen[at], Unknown), fault{at, "cancelled", nil, Unknown}, fault{at, "cancelled in Watch", nil, Unknown}) {
 			t.Run(at+" "+f.name, func(t *testing.T) {
 				t.Parallel()
 				ctx, cancel := context.WithCancel(t.Context())
@@ -142,6 +142,82 @@ func TestSpoiledWatching(t *testing.T) {
 					}
 					if ctx.Err() != nil && time.Since(began) > 10*time.Second {
 						t.Errorf("a cancel was answered after %v", time.Since(began))
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestReadPane(t *testing.T) {
+	good, tail := seen["pane.read"], "[0m é\n" // tail is what is left after "done"
+	says := func(text string) string { return strings.Replace(good, "done", text, 1) }
+	fill := func(n int) string { return strings.Repeat("b", textLimit-len(tail)+n) }
+	lost := func(pid int) (Process, []string, error) { return Process{pid, "boot 99"}, nil, nil }
+	for _, c := range []struct {
+		name, reply, want string
+		cut               bool
+		err               string
+		inspect           func(int) (Process, []string, error)
+	}{
+		{"text", good, "done" + tail, false, "", shows},
+		{"HerdR cut it", strings.Replace(good, "false", "true", 1), "done" + tail, true, "", shows},
+		{"empty", `{"id":"pane.read","result":{"read":{"pane_id":"w2:p2","text":"","truncated":false}}}`, "", false, "", shows},
+		{"at the limit", says(fill(0)), fill(0) + tail, false, "", shows},
+		{"a byte over", says("a" + fill(0)), fill(0) + tail, true, "", shows},
+		{"half a character over", says("é" + fill(-1)), fill(-1) + tail, true, "", shows},
+		{"ended", good, "", false, "the program is ended", after(0, 7, ended)},
+		{"lost", good, "", false, "the program is lost", lost},
+		{"unreadable", good, "", false, "the program is unknown", after(0, 7, unreadable)},
+		{"other pane", strings.Replace(good, "p2", "p3", 1), "", false, "unusable reply", shows},
+		{"no text", strings.Replace(good, "text", "x", 1), "", false, "unusable reply", shows},
+		{"not said whether cut", strings.Replace(good, "truncated", "x", 1), "", false, "unusable reply", shows},
+	} {
+		sent := serve("pane.read", say(c.reply+"\n"), func(client *Client) {
+			client.inspect = c.inspect
+			text, cut, err := client.ReadPane(t.Context(), program)
+			if string(text) != c.want || cut != c.cut || (err != nil) != (c.err != "") || err != nil && !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: %d bytes, %t, %v", c.name, len(text), cut, err)
+			}
+		})
+		ask := `{"id":"pane.read","method":"pane.read","params":{"format":"text","lines":1000,"pane_id":"w2:p2","source":"recent"}}` + "\n"
+		if !strings.HasPrefix(ask+oneLook, sent) || c.name == "text" && sent != ask+oneLook {
+			t.Errorf("%s: sent %s", c.name, sent)
+		}
+	}
+}
+
+// A reading makes three calls: its own, and the two of the look that follows it.
+func TestSpoiledPaneReading(t *testing.T) {
+	for at, reply := range seen {
+		for _, f := range append(badReplies(at, reply, Unknown), fault{at, "cancelled", nil, Unknown}) {
+			t.Run(at+" "+f.name, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if f.answer == nil {
+					f.answer = func(conn net.Conn) { cancel(); io.Copy(io.Discard, conn) }
+				}
+				if at != "pane.read" {
+					f.want = Unknown // HerdR may refuse the look, but the text was read
+				}
+				serve(at, f.answer, func(c *Client) {
+					c.inspect = shows
+					if f.name == "cancelled" {
+						c.limit = 20 * time.Second
+					}
+					began := time.Now()
+					text, cut, err := c.ReadPane(ctx, program)
+					if e, _ := err.(*Error); e == nil || e.Outcome != f.want || !strings.Contains(err.Error(), at) || text != "" || cut {
+						t.Errorf("read %q, %t, %v", text, cut, err)
+					}
+					if took := time.Since(began); ctx.Err() != nil && took > 10*time.Second {
+						t.Errorf("a cancel was answered after %v", took)
+					}
+					if at == "pane.read" {
+						if o := c.Observe(t.Context(), program); o.State != StateRunning {
+							t.Errorf("after the reading: %+v", o)
+						}
 					}
 				})
 			})

@@ -26,8 +26,15 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if len(os.Args) > 2 && os.Args[1] == "wait" { // until the file is there, and then do what is asked
-		if os.Args[3] == "ignore HUP" {
+		switch os.Args[3] {
+		case "ignore HUP":
 			signal.Ignore(syscall.SIGHUP)
+		case "say":
+			fmt.Print("done \x1b[31mred\x1b[0m\a\n")
+		case "flood":
+			for {
+				fmt.Println(strings.Repeat("done ", 30))
+			}
 		}
 		for {
 			if _, err := os.Stat(os.Args[2]); err == nil {
@@ -235,6 +242,18 @@ func TestRealWatch(t *testing.T) {
 		o := c.Observe(t.Context(), p)
 		return o, o.State == StateLost || o.State == StateEnded
 	})
+	_, p, _ = run(t, c, "say")
+	eventually(t, "the text", func() (any, bool) {
+		text, cut, err := c.ReadPane(t.Context(), p)
+		return fmt.Sprintf("%q, %t, %v", text, cut, err), text == "done red\n" && !cut
+	})
+	expect(p, StateRunning, true, false)
+	_, p, _ = run(t, c, "flood")
+	eventually(t, "a full reading", func() (any, bool) {
+		text, cut, err := c.ReadPane(t.Context(), p)
+		return fmt.Sprintf("%d bytes, %t, %v", len(text), cut, err), len(text) == textLimit && cut
+	})
+	expect(p, StateRunning, true, false)
 	expect(other, StateRunning, true, false) // it has the same label as all of them
 }
 
@@ -282,6 +301,9 @@ func TestRealRestart(t *testing.T) {
 		}
 		if _, o, ok := c.Recognize(t.Context(), started); ok || o.State != StateLost {
 			t.Errorf("a first reading only now: %+v", o)
+		}
+		if text, _, err := c.ReadPane(t.Context(), p); err == nil || text != "" {
+			t.Errorf("read a lost pane: %q", text)
 		}
 		if !killed && rawScreen(t, c, p.PaneID) != screen {
 			t.Errorf("the new shell showed %q, and now %q", screen, rawScreen(t, c, p.PaneID))

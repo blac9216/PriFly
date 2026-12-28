@@ -4,7 +4,11 @@ package herdr
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Watched is what one look at a recorded program shows.
@@ -58,4 +62,46 @@ func (c *Client) Watch(ctx context.Context, p Program, pause time.Duration, repo
 		case <-time.After(pause):
 		}
 	}
+}
+
+const textLimit = 64 << 10 // bytes
+
+// Untrusted is text a program wrote. It is for people to read: nothing in it says what the program did.
+type Untrusted string
+
+// ReadPane returns the end of what p's pane shows, without control characters, and whether anything before it was
+// cut. It gives no text unless p, looked at after the reading, is running: a lost pane may show a shell.
+func (c *Client) ReadPane(ctx context.Context, p Program) (text Untrusted, cut bool, err error) {
+	var got struct {
+		Read struct {
+			ID   string `json:"pane_id"`
+			Text *string
+			Cut  *bool `json:"truncated"`
+		}
+	}
+	params := object{"format": "text", "lines": 1000, "pane_id": p.PaneID, "source": "recent"}
+	_, e := c.call(ctx, "pane.read", params, &got, func() bool {
+		return got.Read.ID == p.PaneID && got.Read.Text != nil && got.Read.Cut != nil
+	})
+	if e != nil {
+		return "", false, e
+	}
+	// The server, terminal and process that are still there were there before the reading.
+	if o := c.Observe(ctx, p); o.State != StateRunning {
+		return "", false, &Error{Call: "pane.read", Outcome: Unknown, Err: errors.New("the program is " + string(o.State) + ": " + o.Reason)}
+	}
+	all := strings.Map(func(r rune) rune {
+		if r == '\n' || unicode.IsGraphic(r) {
+			return r
+		}
+		return -1
+	}, *got.Read.Text)
+	if len(all) <= textLimit {
+		return Untrusted(all), *got.Read.Cut, nil
+	}
+	all = all[len(all)-textLimit:]
+	for !utf8.RuneStart(all[0]) {
+		all = all[1:]
+	}
+	return Untrusted(all), true, nil
 }
