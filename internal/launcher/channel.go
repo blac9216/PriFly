@@ -4,12 +4,8 @@ package launcher
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"syscall"
-	"time"
 	"unicode/utf8"
 )
 
@@ -22,6 +18,14 @@ type request struct {
 
 func (r request) failed(outcome Outcome, err error) *Error {
 	return &Error{Call: r.Do, Outcome: outcome, ID: r.ID, Err: err}
+}
+
+// valid refuses what JSON would change.
+func (r request) valid() error {
+	if r.Spec != nil && !utf8.ValidString(fmt.Sprint(*r.Spec)) || !utf8.ValidString(r.Attempt) {
+		return r.failed(Refused, errors.New("a value is not valid UTF-8"))
+	}
+	return nil
 }
 
 // reply answers it. One that neither is Done nor has Failed says nothing.
@@ -56,21 +60,6 @@ func failure(err error) reply {
 	return reply{Failed: e, Why: fmt.Sprint(e.Err)}
 }
 
-// PeerUser says which user runs the other side of a connection.
-func PeerUser(conn net.Conn) (user uint32, err error) {
-	raw, err := conn.(*net.UnixConn).SyscallConn()
-	if err != nil {
-		return 0, err
-	}
-	failed := raw.Control(func(fd uintptr) {
-		var peer *syscall.Ucred
-		if peer, err = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED); err == nil {
-			user = peer.Uid
-		}
-	})
-	return user, errors.Join(err, failed)
-}
-
 // Launcher is the launcher as the other programs reach it: on this socket, and only if this user runs it.
 // Every error of its calls is an *Error. After an unknown outcome, List tells what is there. Never repeat a change.
 type Launcher struct {
@@ -80,37 +69,15 @@ type Launcher struct {
 
 var remoteLimit = 3 * callLimit // more than a create takes, which is two calls of the engine
 
-// dial connects and sends the request. Once ctx ends, nothing waits on the connection any more.
-func (l Launcher) dial(ctx context.Context, r request) (net.Conn, error) {
-	if r.Spec != nil && !utf8.ValidString(fmt.Sprint(*r.Spec)) || !utf8.ValidString(r.Attempt) { // JSON would change it
-		return nil, r.failed(Refused, errors.New("a value is not valid UTF-8"))
-	}
-	conn, err := new(net.Dialer).DialContext(ctx, "unix", l.Socket)
-	if err != nil {
-		return nil, r.failed(Refused, err)
-	}
-	if user, err := PeerUser(conn); err != nil || user != l.User {
-		conn.Close()
-		return nil, r.failed(Refused, fmt.Errorf("%w: user %d runs %s, not %d (%v)", errStranger, user, l.Socket, l.User, err))
-	}
-	context.AfterFunc(ctx, func() { conn.SetDeadline(time.Unix(1, 0)) })
-	json.NewEncoder(conn).Encode(r) // if it fails, there may still be a refusal to read
-	return conn, nil
-}
-
-var errStranger = errors.New("not the launcher")
-
 func (l Launcher) call(ctx context.Context, r request) ([]Container, error) {
-	ctx, cancel := context.WithTimeout(ctx, remoteLimit)
-	defer cancel()
-	conn, err := l.dial(ctx, r)
-	if err != nil {
+	if err := r.valid(); err != nil {
 		return nil, err
 	}
-	defer conn.Close()
 	var got reply
-	if err := json.NewDecoder(conn).Decode(&got); err != nil {
-		return nil, r.failed(Unknown, fmt.Errorf("no whole reply: %w", err))
+	if sent, err := Ask(ctx, remoteLimit, l.Socket, l.User, r, &got); err != nil && !sent {
+		return nil, r.failed(Refused, err)
+	} else if err != nil {
+		return nil, r.failed(Unknown, err)
 	}
 	if e := got.failed(r); e != nil {
 		return nil, e

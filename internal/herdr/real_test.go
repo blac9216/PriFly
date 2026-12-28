@@ -5,6 +5,7 @@ package herdr
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -120,6 +121,14 @@ func TestRealStart(t *testing.T) {
 	cancel()
 	if started, err := real.Start(cancelled, Allowed{self, rules}, argv, ""); err == nil {
 		t.Errorf("a cancelled start ran in %v", started)
+	}
+	// The same through a Service, as the controller starts a pane.
+	socket := filepath.Join(must(os.MkdirTemp("", "h")), "s")
+	defer os.RemoveAll(filepath.Dir(socket))
+	go (&Service{real, me, []string{self, "hold"}}).Serve(must(net.Listen("unix", socket)))
+	pane, err := Remote{socket, me}.Start(t.Context(), "a1", id)
+	if _, runs, _ := inspect(pane.Process.PID); err != nil || pane.State != StateRunning || !slices.Equal(runs, []string{self, "hold", "a1", id}) {
+		t.Errorf("through a service: %+v, %v, which is %q", pane, err, runs)
 	}
 	if real.limit != 10*time.Second {
 		t.Errorf("each call may take %v", real.limit)
