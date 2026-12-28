@@ -1,10 +1,13 @@
 // Package store holds PriFly's canonical SQLite layout: the migration lineage under
-// migrations/, a migration applier for disposable and test databases, and the schema
-// fingerprint. docs/adr/0032-implement-migrations-without-a-library.md records the choices.
+// migrations/, the calls that create and open a database of exactly that layout, a migration
+// applier for disposable and test databases, the schema fingerprint, and the one call that
+// writes records, Write. SQLite's lock keeps each write whole even if a second PriFly process
+// runs. Proving that there is only one writer after a restart is #462's, not this package's.
+// docs/adr/0032-implement-migrations-without-a-library.md records the choices.
 //
-// The applier is for disposable and test databases only (ADR-0020 §7). It is not the
-// Factory migration runner: it does not quiesce authoritative work, check ACTIVE, or take
-// the pre-upgrade checkpoint, so it must never be pointed at a canonical Factory database.
+// Open and Create never upgrade a database. ApplyDisposable is for disposable and test databases
+// only (ADR-0020 §7): it does not quiesce authoritative work, check ACTIVE, or take the
+// pre-upgrade checkpoint, so it must never be pointed at a canonical Factory database.
 package store
 
 import (
@@ -105,30 +108,39 @@ func ApplyDisposable(ctx context.Context, db *sql.DB, lineage []Migration, facto
 	}
 	recorded, err := readLedger(ctx, conn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("apply migrations: %w", err)
 	}
+	if err := orderedPrefix(recorded, lineage); err != nil {
+		return nil, fmt.Errorf("apply migrations: %w", err)
+	}
+	var applied []string
+	for _, m := range lineage[len(recorded):] {
+		if err := applyInOne(ctx, conn, []Migration{m}, factoryVersion, now); err != nil {
+			return applied, err
+		}
+		applied = append(applied, m.ID)
+	}
+	return applied, nil
+}
+
+// orderedPrefix reports whether the recorded migrations are the lineage's first ones, with
+// the same checksums, under Baseline.
+func orderedPrefix(recorded []ledgerRow, lineage []Migration) error {
 	if len(recorded) > len(lineage) {
-		return nil, fmt.Errorf("apply migrations: the ledger records %d migrations but the lineage has %d", len(recorded), len(lineage))
+		return fmt.Errorf("the ledger records %d migrations but the lineage has %d", len(recorded), len(lineage))
 	}
 	for i, r := range recorded {
 		want := lineage[i]
 		switch {
 		case r.baseline != Baseline:
-			return nil, fmt.Errorf("apply migrations: recorded migration %s is under baseline %q, not %q", r.id, r.baseline, Baseline)
+			return fmt.Errorf("recorded migration %s is under baseline %q, not %q", r.id, r.baseline, Baseline)
 		case r.id != want.ID:
-			return nil, fmt.Errorf("apply migrations: recorded migration %d is %s, but the lineage has %s there; the ledger is not an ordered prefix of the lineage", i+1, r.id, want.ID)
+			return fmt.Errorf("recorded migration %d is %s, but the lineage has %s there; the ledger is not an ordered prefix of the lineage", i+1, r.id, want.ID)
 		case r.checksum != want.Checksum:
-			return nil, fmt.Errorf("apply migrations: recorded migration %s has checksum %s, but its contents now have %s", r.id, r.checksum, want.Checksum)
+			return fmt.Errorf("recorded migration %s has checksum %s, but its contents now have %s", r.id, r.checksum, want.Checksum)
 		}
 	}
-	var applied []string
-	for _, m := range lineage[len(recorded):] {
-		if err := applyOne(ctx, conn, m, factoryVersion, now().UTC()); err != nil {
-			return applied, fmt.Errorf("apply migration %s: %w", m.ID, err)
-		}
-		applied = append(applied, m.ID)
-	}
-	return applied, nil
+	return nil
 }
 
 // readLedger reads the migration ledger in ID order. A database without the ledger table
@@ -142,7 +154,7 @@ func readLedger(ctx context.Context, conn *sql.Conn) ([]ledgerRow, error) {
 	}
 	if ledger == 0 {
 		if objects != 0 {
-			return nil, fmt.Errorf("apply migrations: the database has %d schema objects but no migration ledger", objects)
+			return nil, fmt.Errorf("the database has %d schema objects but no migration ledger", objects)
 		}
 		return nil, nil
 	}
@@ -162,12 +174,8 @@ func readLedger(ctx context.Context, conn *sql.Conn) ([]ledgerRow, error) {
 	return out, rows.Err()
 }
 
-func applyOne(ctx context.Context, conn *sql.Conn, m Migration, factoryVersion string, at time.Time) (err error) {
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
-	savepoint := "migration_" + hex.EncodeToString(nonce[:])
+// applyInOne applies ms, each with its ledger row, in one transaction.
+func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVersion string, now func() time.Time) (err error) {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -176,6 +184,21 @@ func applyOne(ctx context.Context, conn *sql.Conn, m Migration, factoryVersion s
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
+	for _, m := range ms {
+		if err := applyOne(ctx, conn, m, factoryVersion, now().UTC()); err != nil {
+			return fmt.Errorf("apply migration %s: %w", m.ID, err)
+		}
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}
+
+func applyOne(ctx context.Context, conn *sql.Conn, m Migration, factoryVersion string, at time.Time) error {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	savepoint := "migration_" + hex.EncodeToString(nonce[:])
 	if _, err := conn.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
 		return err
 	}
@@ -201,8 +224,7 @@ func applyOne(ctx context.Context, conn *sql.Conn, m Migration, factoryVersion s
 	if violations != 0 {
 		return fmt.Errorf("%d foreign key violations", violations)
 	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
-	return err
+	return nil
 }
 
 // Fingerprint is the lowercase hex SHA-256 of the database's schema: every schema object

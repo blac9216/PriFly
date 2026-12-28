@@ -301,7 +301,7 @@ func miniDB(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	lin, err := store.Lineage()
+	lin, err := measuredLineage()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func TestGeneratorRefusesADatabaseThatIsNotNew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lin, err := store.Lineage()
+	lin, err := measuredLineage()
 	if err != nil {
 		t.Fatal(err)
 	}

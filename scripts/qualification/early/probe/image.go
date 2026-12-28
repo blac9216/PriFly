@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 
-	"github.com/blac9216/PriFly/internal/store"
 	"github.com/superfly/ltx"
 )
 
@@ -147,7 +146,7 @@ func checkImage(path, lineage string, first int64, results []string) error {
 	if err := db.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
 		return fmt.Errorf("integrity check: %q %v", integrity, err)
 	}
-	migrations, err := store.Lineage()
+	migrations, err := measuredLineage()
 	if err != nil {
 		return err
 	}

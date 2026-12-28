@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -141,9 +142,10 @@ func decodeRecord(b []byte) (any, error) {
 // Canonical encodes a decoded record value canonically: object keys in byte order, no
 // insignificant whitespace, no HTML escaping, no trailing newline, and only integer
 // numbers, written without a fraction, exponent, leading zero or "-0". It is encoding/json's output for that value, so decoding and re-encoding a
-// canonical record gives the same bytes, and its SHA-256 is its content digest.
+// canonical record gives the same bytes, and its SHA-256 is its content digest. It refuses
+// text that is not valid UTF-8, which encoding/json would change, and types it cannot check.
 func Canonical(v any) ([]byte, error) {
-	if err := integersOnly(v); err != nil {
+	if err := checkValue(v); err != nil {
 		return nil, err
 	}
 	var buf bytes.Buffer
@@ -155,8 +157,13 @@ func Canonical(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-func integersOnly(v any) error {
+func checkValue(v any) error {
 	switch t := v.(type) {
+	case nil, bool, int, int64:
+	case string:
+		if !utf8.ValidString(t) {
+			return fmt.Errorf("%w: text %q is not valid UTF-8", ErrNotCanonical, t)
+		}
 	case json.Number:
 		if !integer.MatchString(t.String()) {
 			return fmt.Errorf("%w: number %s is not an integer in canonical form", ErrNotCanonical, t)
@@ -164,20 +171,20 @@ func integersOnly(v any) error {
 		if _, err := t.Int64(); err != nil {
 			return fmt.Errorf("%w: number %s does not fit 64 bits", ErrNotCanonical, t)
 		}
-	case float64:
-		return fmt.Errorf("%w: number decoded without UseNumber", ErrNotCanonical)
 	case map[string]any:
-		for _, x := range t {
-			if err := integersOnly(x); err != nil {
+		for k, x := range t {
+			if err := errors.Join(checkValue(k), checkValue(x)); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for _, x := range t {
-			if err := integersOnly(x); err != nil {
+			if err := checkValue(x); err != nil {
 				return err
 			}
 		}
+	default: // such as float64, which decoding without UseNumber gives
+		return fmt.Errorf("%w: a %T is not a record value", ErrNotCanonical, v)
 	}
 	return nil
 }
