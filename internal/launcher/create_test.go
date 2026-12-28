@@ -16,11 +16,13 @@ import (
 )
 
 var good = Spec{Name: "one", Labels: map[string]string{AttemptLabel: "a1"}, Image: "sha256:" + strings.Repeat("2b", 32),
-	Argv: []string{"/worker", "a b"}, Env: []string{"HOME=/tmp/home"}, User: "1000:1000", Dir: "/work"}
+	Argv: []string{"/worker", "a b"}, Env: []string{"HOME=/tmp/home"}, User: "1000:1000", Dir: "/work",
+	Mounts: []Mount{{"/srv/work", "/work", false}, {"/srv/secret/", "/run/secret", true}}}
 
 // body is the whole request that good leads to.
 const body = `{"Entrypoint":["/worker","a b"],"Env":["HOME=/tmp/home"],"HostConfig":{"CapDrop":["ALL"],"CgroupnsMode":"private",` +
 	`"ConsoleSize":[0,0],"Init":true,"IpcMode":"private","LogConfig":{"Config":{},"Type":"none"},"Memory":4294967296,"MemorySwap":4294967296,` +
+	`"Mounts":[{"Source":"/srv/work","Target":"/work","Type":"bind"},{"ReadOnly":true,"Source":"/srv/secret","Target":"/run/secret","Type":"bind"}],` +
 	`"NanoCpus":2000000000,"NetworkMode":"bridge","PidsLimit":256,"ReadonlyRootfs":true,"RestartPolicy":{"MaximumRetryCount":0,"Name":"no"},` +
 	`"Runtime":"runc","SecurityOpt":["no-new-privileges"],"ShmSize":67108864,"Tmpfs":{"/tmp":"rw,exec,nosuid,nodev,size=1g,mode=1777"}},` +
 	`"Hostname":"attempt","Image":"sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b","Labels":{"prifly.attempt":"a1"},` +
@@ -35,7 +37,11 @@ func made() object {
 	maps.Copy(config, object{"Cmd": nil, "Volumes": nil, "AttachStdin": false, "Domainname": ""})
 	maps.Copy(host, object{"Binds": nil, "PortBindings": object{}, "CapAdd": nil, "Privileged": false, "PidMode": "", "Devices": nil,
 		"CpuShares": 0.0, "MaskedPaths": []any{"/proc/kcore"}, "ReadonlyPaths": []any{"/proc/sys"}})
-	return object{"Id": id, "Name": "/one", "Image": good.Image, "Config": config, "HostConfig": host, "Mounts": []any{},
+	mount := func(source, target string, writable bool) object {
+		return object{"Type": "bind", "Source": source, "Destination": target, "Mode": "", "RW": writable, "Propagation": "rprivate"}
+	}
+	return object{"Id": id, "Name": "/one", "Image": good.Image, "Config": config, "HostConfig": host,
+		"Mounts":          []any{mount("/srv/work", "/work", true), mount("/srv/secret", "/run/secret", false)},
 		"NetworkSettings": object{"Networks": object{"bridge": object{}}},
 		"State":           object{"Running": false, "StartedAt": never, "FinishedAt": never}}
 }
@@ -78,20 +84,35 @@ func TestCreateSendsTheseBytesAndReadsThemBack(t *testing.T) {
 }
 
 func TestEveryDifferenceIsRefusedByName(t *testing.T) {
-	other := func(v any) any { // a value of the same type, if there is one
+	others := func(v any) []any { // each a value of the same type, if there is one. In a list or map, one part differs.
 		switch v := v.(type) {
 		case bool:
-			return !v
+			return []any{!v}
 		case float64:
-			return v + 1
+			return []any{v + 1}
 		case string:
-			return v + "x"
+			return []any{v + "x"}
 		case object:
-			return object{"x": object{}}
+			more := maps.Clone(v)
+			more["x"] = "y"
+			all := []any{more}
+			for key := range v {
+				less, changed := maps.Clone(v), maps.Clone(v)
+				delete(less, key)
+				changed[key] = "z"
+				all = append(all, less, changed)
+			}
+			return all
 		case []any:
-			return append(slices.Clone(v), "x")
+			all := []any{append(slices.Clone(v), "x")}
+			for i := range v {
+				changed := slices.Clone(v)
+				changed[i] = "z"
+				all = append(all, changed, slices.Delete(slices.Clone(v), i, i+1))
+			}
+			return all
 		}
-		return []any{"x"}
+		return []any{[]any{"x"}}
 	}
 	check := func(setting string, change func(object)) {
 		t.Helper()
@@ -107,7 +128,9 @@ func TestEveryDifferenceIsRefusedByName(t *testing.T) {
 	for _, part := range []string{"Config", "HostConfig"} {
 		for key, value := range made()[part].(object) {
 			if key != "MaskedPaths" && key != "ReadonlyPaths" {
-				check(part+"."+key, func(d object) { d[part].(object)[key] = other(value) })
+				for _, other := range others(value) {
+					check(part+"."+key, func(d object) { d[part].(object)[key] = other })
+				}
 			}
 			if !empty(value) {
 				check(part+"."+key, func(d object) { delete(d[part].(object), key) })
@@ -115,11 +138,16 @@ func TestEveryDifferenceIsRefusedByName(t *testing.T) {
 		}
 		check(part+".New", func(d object) { d[part].(object)["New"] = true })
 	}
-	check("Config.Labels", func(d object) { d["Config"].(object)["Labels"].(object)["x"] = "y" })
-	check("HostConfig.Tmpfs", func(d object) { d["HostConfig"].(object)["Tmpfs"].(object)["/x"] = "" })
 	check("Name", func(d object) { d["Name"] = "/two" })
 	check("Image", func(d object) { d["Image"] = good.Image + "0" })
-	check("Mounts", func(d object) { d["Mounts"] = []any{object{"Type": "volume"}} })
+	check("Mounts", func(d object) { d["Mounts"] = append(d["Mounts"].([]any), object{"Type": "volume"}) })
+	check("Mounts", func(d object) { d["Mounts"] = append(d["Mounts"].([]any), d["Mounts"].([]any)[0]) })
+	check("Mounts", func(d object) { d["Mounts"] = d["Mounts"].([]any)[1:] })
+	for i, mount := range made()["Mounts"].([]any) {
+		for _, other := range others(mount) {
+			check("Mounts", func(d object) { d["Mounts"].([]any)[i] = other })
+		}
+	}
 	check("Networks", func(d object) { d["NetworkSettings"] = object{"Networks": object{"bridge": object{}, "two": object{}}} })
 	check("Networks", func(d object) { d["NetworkSettings"] = object{} })
 	check("State", func(d object) { d["State"].(object)["Running"] = true })
@@ -144,7 +172,8 @@ func TestCreateRefusedBeforeAnyRequest(t *testing.T) {
 		{"not valid UTF-8", func(s *Spec) { s.Argv = []string{"/worker", "\xff"} }},
 		{"not valid UTF-8", func(s *Spec) { s.Env = []string{"A=\xff\xfe"} }},
 		{"not valid UTF-8", func(s *Spec) { s.Labels = map[string]string{AttemptLabel: "\xff"} }},
-		{"mount", func(s *Spec) { s.Mounts = []Mount{{"/srv", "/work", true}} }},
+		{"not valid UTF-8", func(s *Spec) { s.Mounts = []Mount{{"/srv\xff", "/work", true}} }},
+		{"not absolute", func(s *Spec) { s.Mounts = []Mount{{"srv", "/work", true}} }},
 	} {
 		spec := good
 		c.change(&spec)
