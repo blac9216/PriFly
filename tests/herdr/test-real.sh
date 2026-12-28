@@ -28,10 +28,10 @@ go test -c -tags herdr -o "$T/herdr.test" ./internal/herdr
 SUDO=(); (($(id -u) == 0)) || SUDO=(sudo -n)
 # -test.run passes when it matches nothing, so each test's own PASS line is required. A compiled test has no time
 # limit unless it is given one.
-PRIFLY_TEST_HERDR_SOCKET="$T/s" PRIFLY_TEST_HERDR="$T/herdr" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^Test(Real(Start|Watch|Restart)|Launch.*|Died)$' | tee "$T/log"
+PRIFLY_TEST_HERDR_SOCKET="$T/s" PRIFLY_TEST_HERDR="$T/herdr" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^Test(Real(Start|Watch|Restart|Service)|Launch.*|Died)$' | tee "$T/log"
 PRIFLY_TEST_HERDR="$T/herdr" go test -count=1 -v -run '^TestRun$' ./cmd/prifly-herdr | tee -a "$T/log"
 "${SUDO[@]}" "$T/herdr.test" -test.v -test.timeout 2m -test.run '^TestRealOtherUser$' | tee -a "$T/log"
-for test in RealStart RealWatch RealRestart RealOtherUser Launch LaunchRefuses LaunchFindsAServer Died Run; do
+for test in RealStart RealWatch RealRestart RealService RealOtherUser Launch LaunchRefuses LaunchFindsAServer Died Run; do
   grep -q "^--- PASS: Test$test " "$T/log"
 done
 

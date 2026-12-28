@@ -85,8 +85,8 @@ type Observation struct {
 	ClosePane bool
 }
 
-// look asks what the pane shows now. gone means that HerdR has no such pane; now then holds only the server.
-func (c *Client) look(ctx context.Context, pane string) (now Program, gone bool, err error) {
+// terminal asks which terminal the pane has now, and says which server answered.
+func (c *Client) terminal(ctx context.Context, pane string) (string, Process, *Error) {
 	var at struct {
 		Pane struct {
 			ID       string `json:"pane_id"`
@@ -96,6 +96,12 @@ func (c *Client) look(ctx context.Context, pane string) (now Program, gone bool,
 	server, e := c.call(ctx, "pane.get", object{"pane_id": pane}, &at, func() bool {
 		return at.Pane.ID == pane && at.Pane.Terminal != ""
 	})
+	return at.Pane.Terminal, server, e
+}
+
+// look asks what the pane shows now. gone means that HerdR has no such pane; now then holds only the server.
+func (c *Client) look(ctx context.Context, pane string) (now Program, gone bool, err error) {
+	terminal, server, e := c.terminal(ctx, pane)
 	if e != nil {
 		return Program{Server: server}, e.code == "pane_not_found", e
 	}
@@ -112,7 +118,7 @@ func (c *Client) look(ctx context.Context, pane string) (now Program, gone bool,
 		return Program{}, false, e // no pane any more is a second answer that disagrees with the first
 	}
 	process, argv, err := c.inspect(runs.Info.PID)
-	return Program{pane, at.Pane.Terminal, server, process, argv}, false, err
+	return Program{pane, terminal, server, process, argv}, false, err
 }
 
 // Recognize takes the first reading after a start. It records the program only if two looks agree that the server
