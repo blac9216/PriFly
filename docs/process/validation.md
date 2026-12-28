@@ -161,6 +161,17 @@ the manifest alone does not show the owner's approval of the run. Before the dis
    no secret and waits for no approval. A missed time limit there says nothing about R2 or the
    rented host, so it is reported and is no miss.
 
+**After Q20's paid run**, the `check-stored` workflow
+([`check-stored.yml`](../../.github/workflows/check-stored.yml)) reads the files that run 52248711470 left
+in R2 and rebuilds each round's last published copy. It requires the digest the run recorded, and runs
+SQLite's integrity check with the `CHECK` rules in force, which the probe's own read-only check of each
+copy skips. It is started by hand from `main` and waits for the owner's approval in the `live-probe`
+environment. Its key can only read, only that run's folder, for one hour. It rents nothing, writes
+nothing to R2 (the P12a ledger included) and keeps no copy. The job log is its whole record. It shows the
+requests sent, so that a later inventory can count them: 320 to 350 are expected, and it stops at 600.
+Exit 0 is a pass, 3 a stored copy that is broken or missing, 4 one that could not be read (the stop
+included), and 5 a control that did not work. The last two say nothing about the copies.
+
 Two more paths of `live-probe` are free: `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
