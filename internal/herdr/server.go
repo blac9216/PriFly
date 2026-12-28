@@ -40,6 +40,7 @@ type Server struct {
 }
 
 // Launch starts program, a copy of the pinned HerdR, as this process's user, and returns once its client accepts it.
+// ctx ends the start, not the server.
 // dir is a private directory of that user, with no server left on it by an earlier process. log gets what HerdR prints.
 func Launch(ctx context.Context, program, dir string, log *os.File) (*Server, error) {
 	return launch(ctx, program, Digest, dir, log, callLimit)
@@ -129,7 +130,8 @@ func (s *Server) ready(ctx context.Context, digest string) error {
 	}
 }
 
-// Died is closed once the server has ended. Its panes are gone then, and Client must not be used any more.
+// Died is closed once the server has ended. Its panes are gone then, and Client must not be used any more. After a
+// kill, a program that was in a pane and ignores the hang-up signal still runs.
 func (s *Server) Died() <-chan struct{} { return s.died }
 
 // Stop ends the server and the programs in its panes, and says how it ended.

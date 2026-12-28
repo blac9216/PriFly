@@ -93,15 +93,24 @@ func TestLaunch(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "a credential")
 	program, digest, dir := stand(t, "herdr")
 	for range 2 { // the second time, the first server's files are there
-		s, err := launch(t.Context(), program, digest, dir, nil, 5*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
+		s, err := launch(ctx, program, digest, dir, nil, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
+		cancel() // the server outlives the caller's context
 		home := dir + "/home"
 		config := string(must(os.ReadFile(home + "/.config/herdr/config.toml")))
 		for _, off := range []string{"version_check", "manifest_check", "resume_agents_on_restore", "pane_history"} {
 			if !strings.Contains(config, "\n"+off+" = false\n") {
 				t.Errorf("%s is not off: %s", off, config)
+			}
+		}
+		if digest == Digest { // the real HerdR ignores a setting it does not know, and says so only when asked
+			ask := exec.Command(program, "server", "reload-config")
+			ask.Env = []string{"HOME=" + home, "HERDR_SOCKET_PATH=" + dir + "/s"}
+			if said := string(must(ask.CombinedOutput())); !strings.Contains(said, `"diagnostics":[],"status":"applied"`) {
+				t.Errorf("the server does not take its settings: %s", said)
 			}
 		}
 		if _, err := os.Stat(home + "/old"); err == nil {
@@ -117,6 +126,9 @@ func TestLaunch(t *testing.T) {
 		}
 		if by, e := s.Client.ping(t.Context()); e != nil || by != s.Process {
 			t.Errorf("the first of two: %v, %v", by, e)
+		}
+		if _, err := os.Stat(home + "/old"); err != nil {
+			t.Errorf("the refused start changed the first one's home: %v", err)
 		}
 		if how := s.Stop(); how == "signal: killed" || !gone(s.Process) {
 			t.Errorf("stopped: %s", how)
