@@ -30,6 +30,21 @@ type reply struct {
 	Containers []Container `json:",omitempty"`
 	Failed     *Error      `json:",omitempty"`
 	Why        string      `json:",omitempty"` // Failed.Err
+
+	// An attach has many replies. One that is Done, or Refused, ends it. After an Unknown one, the pane asks again.
+	Output []byte `json:",omitempty"` // what the terminal showed, or a note
+}
+
+// failed is the error that a reply to this request reports, or nil if it reports none.
+func (r reply) failed(to request) *Error {
+	e := r.Failed
+	if e == nil || e.Outcome != Refused && e.Outcome != Unknown {
+		return nil
+	}
+	if e.Err = errors.New(r.Why); e.Call == "" { // the launcher did not get to know what was asked
+		e.Call, e.ID = to.Do, to.ID
+	}
+	return e
 }
 
 // failure reports an error. One that does not say what is known is unknown.
@@ -66,7 +81,7 @@ type Launcher struct {
 var remoteLimit = 3 * callLimit // more than a create takes, which is two calls of the engine
 
 // dial connects and sends the request. Once ctx ends, nothing waits on the connection any more.
-func (l Launcher) dial(ctx context.Context, r request) (net.Conn, *Error) {
+func (l Launcher) dial(ctx context.Context, r request) (net.Conn, error) {
 	if r.Spec != nil && !utf8.ValidString(fmt.Sprint(*r.Spec)) || !utf8.ValidString(r.Attempt) { // JSON would change it
 		return nil, r.failed(Refused, errors.New("a value is not valid UTF-8"))
 	}
@@ -88,19 +103,16 @@ var errStranger = errors.New("not the launcher")
 func (l Launcher) call(ctx context.Context, r request) ([]Container, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteLimit)
 	defer cancel()
-	conn, failed := l.dial(ctx, r)
-	if failed != nil {
-		return nil, failed
+	conn, err := l.dial(ctx, r)
+	if err != nil {
+		return nil, err
 	}
 	defer conn.Close()
 	var got reply
 	if err := json.NewDecoder(conn).Decode(&got); err != nil {
 		return nil, r.failed(Unknown, fmt.Errorf("no whole reply: %w", err))
 	}
-	if e := got.Failed; e != nil && (e.Outcome == Refused || e.Outcome == Unknown) {
-		if e.Err = errors.New(got.Why); e.Call == "" { // the launcher did not get to know what was asked
-			e.Call, e.ID = r.Do, r.ID
-		}
+	if e := got.failed(r); e != nil {
 		return nil, e
 	}
 	if !got.Done {
