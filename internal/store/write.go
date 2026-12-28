@@ -112,9 +112,9 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 		if _, brought := rec["provenance"]; brought {
 			return row{}, ErrProvenance
 		}
-		rec = maps.Clone(rec)
-		rec["provenance"] = provenance
-		b, err := Canonical(rec)
+		full := map[string]any{"provenance": provenance}
+		maps.Copy(full, rec)
+		b, err := Canonical(full)
 		if err != nil {
 			return row{}, err
 		}

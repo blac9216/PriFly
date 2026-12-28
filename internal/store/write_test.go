@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +48,7 @@ func change(n int, records ...map[string]any) Write {
 		about = []Ref{{"command_result", w.Command.ID, 1}}
 	}
 	for i, ref := range about {
-		w.Events = append(w.Events, Event{tid("evt", 100*n+i), "record.changed", 1, ref})
+		w.Events = append(w.Events, Event{tid("evt", 100*n+i), "record.changed", 2, ref})
 	}
 	return w
 }
@@ -85,6 +87,8 @@ func TestDecideRefuses(t *testing.T) {
 	extra["surprise"] = true
 	fraction := project(t, 3)
 	fraction["name"] = json.Number("1.5")
+	damaged := project(t, 3)
+	damaged["name"] = "a\xffb"
 	brought := project(t, 3)
 	brought["provenance"] = map[string]any{"causation": named("command_result", tid("cmd", 8))}
 	event := change(3)
@@ -100,6 +104,7 @@ func TestDecideRefuses(t *testing.T) {
 		"no event and no record":         {with(change(3), func(w *Write) { w.Events = nil }), ErrNoEvent},
 		"an event about the result only": {with(change(3, project(t, 3)), other(Ref{"command_result", tid("cmd", 3), 1})), ErrUnnamed},
 		"an event at another revision":   {with(change(3, project(t, 3)), other(Ref{"project", tid("prj", 1), 2})), ErrUnnamed},
+		"an event at a later revision":   {with(change(3, project(t, 3)), other(Ref{"project", tid("prj", 1), 4})), ErrUnnamed},
 		"an event with another kind":     {with(change(3, project(t, 3)), other(Ref{"repository", tid("prj", 1), 3})), nil},
 		"one of two records unnamed":     {with(change(3, project(t, 3), repository(t, 1)), func(w *Write) { w.Events = w.Events[:1] }), ErrUnnamed},
 		"a revision again":               {change(3, project(t, 2)), ErrRevision},
@@ -110,8 +115,11 @@ func TestDecideRefuses(t *testing.T) {
 		"one event twice":                {with(change(3), func(w *Write) { w.Events = append(w.Events, w.Events[0]) }), ErrImmutable},
 		"its own provenance":             {change(3, brought), ErrProvenance},
 		"an event as a record":           {event, ErrKind},
+		"a result as a record":           {change(3, sample(t, "command_result", tid("cmd", 9), 1)), ErrKind},
+		"no record":                      {with(change(3), func(w *Write) { w.Records = []map[string]any{nil} }), ErrUnknownSchema},
 		"another kind":                   {change(3, sample(t, "requirement", tid("req", 1), 1)), ErrKind},
 		"an unknown field":               {change(3, extra), nil},
+		"damaged text":                   {change(3, damaged), ErrNotCanonical},
 		"a fraction":                     {change(3, fraction), nil},
 		"a bad actor":                    {with(change(3), func(w *Write) { w.Command.Actor = "" }), nil},
 		"a bad event":                    {with(change(3), func(w *Write) { w.Events[0].Type = "" }), nil},
@@ -142,7 +150,7 @@ func TestDecideAccepts(t *testing.T) {
 			get(v, "/provenance/application_sequence") != json.Number("3") || get(v, "/provenance/worker_attempt/id") != tid("att", 1) || get(v, "/provenance/route/id") != tid("rte", 1) {
 			t.Errorf("row %d: %s", i, rows[i].bytes)
 		}
-		if i > 1 && get(v, "/event_index") != json.Number(fmt.Sprint(i-2)) {
+		if i > 1 && (get(v, "/event_index") != json.Number(fmt.Sprint(i-2)) || get(v, "/event_type_version") != json.Number("2")) {
 			t.Errorf("event %s", rows[i].bytes)
 		}
 	}
@@ -162,5 +170,30 @@ func TestDecideAccepts(t *testing.T) {
 	d.Close()
 	if _, _, err := d.Result(ctx, tid("cmd", 1)); err == nil {
 		t.Error("a lookup that cannot read says that there is no result")
+	}
+}
+
+// failsAt fails its nth query.
+type failsAt struct {
+	queryer
+	n *int
+}
+
+func (f failsAt) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if *f.n--; *f.n == 0 {
+		query = "SELECT"
+	}
+	return f.queryer.QueryRowContext(ctx, query, args...)
+}
+
+// The four are the command, the sequence, and a record's and an event's current revision.
+func TestDecideStopsAtAFailedQuery(t *testing.T) {
+	d, schemas := opened(t), schemas(t)
+	for n := 1; n <= 5; n++ {
+		left := n
+		_, _, err := change(1, project(t, 1)).decide(ctx, failsAt{d.db, &left}, schemas)
+		if n <= 4 && (err == nil || !strings.Contains(err.Error(), "incomplete input")) || n == 5 && (left != 1 || err != nil) {
+			t.Errorf("query %d fails: %v, with %d left", n, err, left)
+		}
 	}
 }
