@@ -239,7 +239,7 @@ func TestRecognizeAgain(t *testing.T) {
 	})
 }
 
-// A reading that a bad reply spoils, or that the caller cancels, leaves the program unknown and never lost.
+// A reading that a bad reply spoils leaves the program unknown and never lost.
 func TestSpoiledReadings(t *testing.T) {
 	for _, at := range []string{"pane.get", "pane.process_info"} {
 		reply := seen[at]
@@ -249,26 +249,46 @@ func TestSpoiledReadings(t *testing.T) {
 				faults = append(faults, fault{at, changed, say(changed + "\n"), Unknown})
 			}
 		}
-		for _, f := range append(faults, fault{at, "cancelled", nil, Unknown}) {
+		for _, f := range faults {
 			t.Run(at+" "+f.name, func(t *testing.T) {
 				t.Parallel()
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				var cancelled time.Time
-				if f.answer == nil {
-					f.answer = func(conn net.Conn) { cancelled = time.Now(); cancel(); io.Copy(io.Discard, conn) }
-				}
 				serve(at, f.answer, func(c *Client) {
 					c.inspect = shows
-					_, o, ok := c.Recognize(ctx, begun)
+					_, o, ok := c.Recognize(t.Context(), begun)
 					if ok || o.State != StateUnknown || !strings.Contains(o.Reason, at) || o.ClosePane {
 						t.Errorf("%+v", o)
-					}
-					if !cancelled.IsZero() && time.Since(cancelled) > time.Second {
-						t.Errorf("answered %v after the cancel", time.Since(cancelled))
 					}
 				})
 			})
 		}
+	}
+}
+
+// A caller that cancels while any of a first reading's four calls waits is answered at once, with unknown.
+func TestCancelledReading(t *testing.T) {
+	for n, at := range []string{"pane.get", "pane.process_info", "pane.get", "pane.process_info"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		look := 0
+		var cancelled time.Time
+		sent := serve(at, func(conn net.Conn) {
+			if look++; look <= n/2 {
+				say(seen[at] + "\n")(conn)
+				return
+			}
+			cancelled = time.Now()
+			cancel()
+			io.Copy(io.Discard, conn) // until the client closes it
+		}, func(c *Client) {
+			c.inspect, c.limit = shows, 20*time.Second
+			p, o, ok := c.Recognize(ctx, begun)
+			took := time.Since(cancelled)
+			if ok || !reflect.DeepEqual(p, Program{}) || o.State != StateUnknown || !strings.Contains(o.Reason, at) || o.ClosePane || took > 10*time.Second {
+				t.Errorf("cancelled at call %d: %+v, %+v after %v", n+1, p, o, took)
+			}
+		})
+		if strings.Count(sent, "\n") != n+1 {
+			t.Errorf("cancelled at call %d: sent %s", n+1, sent)
+		}
+		cancel()
 	}
 }

@@ -43,10 +43,7 @@ func TestRealStart(t *testing.T) {
 		if server, argv, _ := inspect(started.Server.PID); server != started.Server || !slices.Equal(argv[1:], []string{"server"}) {
 			t.Errorf("started by %+v, which is %q", started.Server, argv)
 		}
-		found, o, ok := real.Recognize(t.Context(), started)
-		for o.State == StateUnknown && t.Context().Err() == nil { // Linux may not show its argument list yet
-			found, o, ok = real.Recognize(t.Context(), started)
-		}
+		found, o, ok := firstReading(t, real, started)
 		var process struct {
 			Info struct {
 				Root int                 `json:"shell_pid"`
@@ -86,11 +83,8 @@ func TestRealStart(t *testing.T) {
 	must(0, os.WriteFile(script, []byte("#!/bin/sh\nread line\n"), 0o700))
 	for _, program := range []string{script, "/bin/true"} { // neither can be recorded: a script, and a program that ends
 		started := must(real.Start(t.Context(), Allowed{Path: program}, []string{program}, ""))
-		for state := StateUnknown; state != StateLost; {
-			_, o, ok := real.Recognize(t.Context(), started)
-			if state = o.State; ok {
-				t.Fatalf("%s was recorded", program)
-			}
+		if _, o, ok := firstReading(t, real, started); ok || o.State != StateLost {
+			t.Errorf("%s: recorded %t, %+v", program, ok, o)
 		}
 	}
 	_, err := real.Start(t.Context(), Allowed{Path: "/no/such/program"}, []string{"/no/such/program"}, "")
@@ -104,6 +98,24 @@ func TestRealStart(t *testing.T) {
 	}
 	if real.limit != 10*time.Second {
 		t.Errorf("each call may take %v", real.limit)
+	}
+}
+
+// firstReading reads again while the result is unknown, because Linux may not show the argument list yet.
+// After 10 seconds the test fails.
+func firstReading(t *testing.T, c *Client, started Started) (Program, Observation, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for last := ""; ; {
+		p, o, ok := c.Recognize(ctx, started)
+		if o.State != StateUnknown {
+			return p, o, ok
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("%q is still unknown after 10 seconds: %s; the result before that: %s", started.Argv, o.Reason, last)
+		}
+		last = o.Reason
 	}
 }
 
