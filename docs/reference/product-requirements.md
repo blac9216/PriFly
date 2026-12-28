@@ -7,7 +7,7 @@ Kind: reference
 **Audience:** the owner, independent design reviewers, implementation planners, and future contributors\
 **Status:** Accepted\
 **Accepted by:** Justin Black, product owner, on 16 September 2026\
-**Later additions:** Sections 8.7, 11.7, 12.7, 17.7 and 18.8 with their requirements, scenarios and parameters, by the [owner's approval](https://github.com/blac9216/PriFly/issues/38#issuecomment-8125730612) of change package L1; [traceability](traceability.md) marks each one\
+**Later additions:** Sections 8.7, 11.7, 12.7, 17.7 and 18.8 with their requirements, scenarios and parameters, by the [owner's approval](https://github.com/blac9216/PriFly/issues/38#issuecomment-8125730612) of change package L1; and Section 11.8 with its requirements, scenarios and parameter, by change package E1; [traceability](traceability.md) marks each one\
 **Authority:** canonical product requirements baseline; not implementation certification, delivery-planning release, execution release, or blanket repository-mutation authority
 
 > **Big orchestration system, small cognitive jobs. Owner-controlled phase releases.**
@@ -541,7 +541,7 @@ Examples such as `W-42`, `F-7`, and `VT-3` are readable notation, not a commitme
 | Domain | Values or conditions used in this baseline | Meaning |
 |---|---|---|
 | Planning phase | `INTAKE`, `ARCHITECTURE`, `DELIVERY_PLANNING`, `EXECUTION_RELEASED`, `CLOSED`, `CANCELLED` | A record advances only through the applicable release. Awaiting-owner and engineering-gate status are recorded separately. |
-| Work Item implementation | `PROPOSED`, `READY`, `IMPLEMENTING`, `IN_REVIEW`, `ACCEPTED`, `MERGE_PENDING`, `INTEGRATED`, `CANCELLED` | Where the implementation/PR stands. `PROPOSED` is planned but not execution-released; `READY` is released and otherwise eligible. Blocking reasons are recorded separately rather than erasing the phase. |
+| Work Item implementation | `PROPOSED`, `READY`, `IMPLEMENTING`, `IN_REVIEW`, `ACCEPTED`, `MERGE_PENDING`, `INTEGRATED`, `CANCELLED` | Where the implementation/PR stands. `PROPOSED` is planned but not execution-released, or in a released plan and still to be divided (Section 11.8); `READY` is released and otherwise eligible. Blocking reasons are recorded separately rather than erasing the phase. |
 | Worker Attempt | `ADMITTED`, `RUNNING`, `DRAINING`, `TERMINATED` | Execution lifecycle; terminal result separately records completed, failed, cancelled, or interrupted. |
 | Validation Target | `NOT_REQUIRED`, `PENDING_VALIDATION`, `VALIDATION_FAILED`, `VALIDATED` | Confidence in the target's integrated intended behavior. |
 | Validation Run | `QUEUED`, `RUNNING`, `COMPLETED`, `INTERRUPTED` | A particular execution. A completed run may contain different outcomes for different targets. |
@@ -1096,7 +1096,7 @@ A Work Item must include a Goal, Required Outcomes, Constraints, and Verificatio
 
 Estimator predicts the effort to execute a **defined Work Item**, not the content of its plan. Planner supplies the scope, acceptance/verification obligations, dependencies, proposed Route, and predicted files/areas touched, supported by Scout and Serena/Git evidence. Estimator consumes those predictors together with comparable historical executions and environment/setup costs.
 
-Every executable Work Item has an estimate record: expected active execution time and range; token usage/range where supportable; method and historical comparables, bucket and sample size; relevant Route/harness context; included/excluded effort; assumptions, confidence/limitations, and main drivers. Unsupported token telemetry is unknown, not zero. With sparse history, an explicitly identified provisional/default estimate and its uncertainty replaces fabricated precision. Original estimates survive later re-estimation so actuals can be compared honestly.
+Every executable Work Item has an estimate record: expected active execution time and range; token usage/range where supportable; method and historical comparables, bucket and sample size; relevant Route/harness context; included/excluded effort; assumptions, confidence/limitations, and main drivers. Unsupported token telemetry is unknown, not zero. With sparse history, an explicitly identified provisional/default estimate and its uncertainty replaces fabricated precision. Original estimates survive later re-estimation so actuals can be compared honestly. Section 11.8 says how those comparisons correct later predictions.
 
 Direct implementation effort is distinguished from separately predicted review/correction and setup overhead. A proposed batch may be estimated after Triage or Planner defines its membership and scope. Estimator returns the cost prediction; Planner/Triage decides whether to split, regroup, or change the proposal. Re-estimation consumes the newly defined scope rather than inventing it.
 
@@ -1116,7 +1116,7 @@ Lanes group work for useful concurrency. Planned area/file overlap is a conserva
 
 ### 11.5 Gate 2 — Delivery Readiness
 
-Factory performs structural checks for complete requirement/design coverage, no unexplained orphan work, valid dependencies, named enabler consumers, explicit verification, authorized scope, and selected quality profiles. They fail a package that has any Work Item without a supported size or over the change size limit in Section 11.7. A fresh Reviewer then evaluates plan quality, baseline fidelity, sequencing, scope size, evidence plans, estimates, negative paths, and early integrated value.
+Factory performs structural checks for complete requirement/design coverage, no unexplained orphan work, valid dependencies, named enabler consumers, explicit verification, authorized scope, and selected quality profiles. They fail a package that has any Work Item without a supported size or over the change size limit in Section 11.7, before or after the correction in Section 11.8. A fresh Reviewer then evaluates plan quality, baseline fidelity, sequencing, scope size, evidence plans, estimates, negative paths, and early integrated value.
 
 A plan is not ready merely because every row has a title and a size. It is ready when an Implementer can know what to do, why, what it must not change, and how completion will be assessed, without making a hidden architecture decision.
 
@@ -1186,7 +1186,7 @@ After Delivery Readiness and owner execution release, Factory publishes the Deli
 
 A change that is too large to review well is found cheaply in planning and expensively in review. Each delivery package therefore names a **change size limit** before decomposition: the most net lines and files that one Work Item's code PR may change, including its tests and fixtures. Net lines are lines added minus lines removed. A PR that changes only documentation is planned and reviewed by section instead. Section 31 holds the initial values.
 
-Each Work Item records its predicted size and the basis for it. A supported basis names the existing code the prediction was read against, or states that the code does not exist yet and which planned item will create it. A prediction whose upper end is over the limit counts as over the limit.
+Each Work Item records its predicted size and the basis for it. A supported basis names the existing code the prediction was read against, or states that the code does not exist yet and which planned item will create it. A prediction whose upper end is over the limit counts as over the limit. Section 11.8 says what else can put an item over it, and when an item may be marked to be divided instead of cut.
 
 A plan is reviewed before most of its code exists, so passing the gate is not enough. The first implementation attempt reads the current code and states the expected net lines and files in a progress message before it changes any. Factory saves that statement against the attempt and the item before acknowledging it, and the attempt changes no code until it has the acknowledgement. If the attempt ends without a saved statement, the next one starts the same way. If the expected size is over the limit, and the release does not name the item as an exception, it stops there with a blocker and an incomplete result, and the item returns to planning. Factory accepts no candidate from an item without that saved statement, or with a code checkpoint older than it. An Implementer who finds later that the limit will be exceeded also stops and reports it. These attempts count against the item's envelope like any other.
 
@@ -1194,9 +1194,56 @@ A split keeps every Required Outcome, Constraint, and verification of the origin
 
 | ID | Requirement |
 |---|---|
-| PF-PLAN-11 | Delivery Readiness fails while any Work Item is over the change size limit or lacks a supported size, unless the released package names it as an exception. |
+| PF-PLAN-11 | Delivery Readiness fails while any Work Item is over the change size limit or lacks a supported size, unless the released package names it as an exception or marks it to be divided (Section 11.8). |
 | PF-PLAN-12 | The first implementation attempt records the expected size against current code before writing any, and an oversized item returns to planning. |
 | PF-PLAN-13 | A split proceeds without a new owner release only under a split rule stated in the execution release, and only when it preserves every outcome and verification and shares the original envelope. |
+
+### 11.8 Learning from earlier predictions
+
+A prediction that is wrong once is a mistake. A series that is wrong in one direction is information, and a plan that ignores it repeats the error for every remaining item. Factory therefore compares each prediction with what happened and corrects later ones by the difference. This is arithmetic on published records under a pinned method. No model does it, and it works the same whether an external planner or Estimator made the prediction.
+
+**Prediction Result.** Factory keeps one for every Work Item that an execution release covered. It joins the size predicted in the item's first release with the net lines, files, code PRs, attempts and active time that the item really took, counted as Section 11.7 and its Execution Envelope count them.
+
+- A result covers everything the prediction covered. When an item is split, the lines and effort of all its pieces, and of their pieces, belong to the original item's result. Each piece also has a result for its own prediction. Pieces are predicted later and often better, so without the original's result the miss would disappear from view.
+- A prediction below the smallest size in Section 31 gets no ratio. That includes one at or below zero, for work that removes code. A few lines more or less would otherwise count as a large miss. Its result stays listed with both sizes, the item is judged by the author's upper end, and totals include it uncorrected. For the others, an actual size below zero counts as zero.
+- Only lines are corrected. A result records files as well, but the limit on files is checked against the author's own upper figure, because file counts have come out close to their predictions. Section 31 says when this is looked at again.
+- An unfinished item whose size is already known to pass its prediction, from merged changes or from its first attempt's saved statement, counts at once as at least that size. Small items finish first, so waiting for the large ones would make the misses look smaller than they are.
+- An item leaves the calculation only when a published change altered its outcomes, when it was cancelled before its size was known, or when it is documentation only. It stays listed with that reason. Rules that plan review adds are part of the miss. Nobody removes a result because it looks unusual.
+- A prediction made after the first release is recorded too, and does not replace the first. The first attempt's statement is compared with the actual size separately, and it is not corrected.
+
+**What a prediction rests on.** Misses differ most by basis, so every predicted size names one of three before the outcome is known, with proof that someone else can check:
+
+| Basis | When it applies | Proof |
+|---|---|---|
+| **Trial** | The complete change, with its tests, was written and counted. A piece cut from a complete draft of a larger item qualifies too. | The saved draft's digest, the commit it was written on, and its count. |
+| **Read** | The prediction was read against all the code that the item builds on, or rests on a draft that lacks some part, such as its tests. | What was read and its commit, or the draft and what it lacks. |
+| **Assumed** | Everything else: some code that the item builds on is not written yet or was not read, or the proof is missing. | None. |
+
+The weakest one that applies counts. An item builds on code when it calls, changes, removes or tests it. Code that can be read counts as written, whether it is merged, on a named commit of an open PR, or in a saved draft. One needed part that a planned item still has to write makes the whole prediction assumed, however much other code was read, because nobody can measure beforehand how much that part matters. Waiting for another item only for its order, its documents or its approval does not count, and neither does writing something new that builds on no unwritten code. Factory checks that the proof is there, and plan review opens it and checks that it shows what is claimed. When a basis proves wrong after release, a recorded correction with its reason moves the result to the group where it belongs. Both names stay visible, and the item is judged again as later results are. A trial during planning needs its own authority and uses the planning envelope.
+
+**The correction.** From the most recent results of one Project with the same basis and kind of predictor, Factory divides actual by predicted size for each and publishes an **Estimate Correction**: the middle ratio, a high ratio that most results stay under, and the ratio of all actual lines to all predicted lines. It lists every result used and left out, and the version of the method. Section 31 holds how many results are used, how few are enough, and which high ratio applies. Results are taken in the order of the last merged change or saved statement that each one counts, and by Work Item ID when those are equal. An at-least result therefore moves when it grows. With too few results no correction is computed, and the package says so and shows those predictions as provisional. When the predictions of a group are all alike although the items differ, the correction says that its ratios describe the group and not one item. Results from work done outside Factory may be imported with their source and are marked as imported. Nothing proves that an imported list is complete: the package says so, and plan review compares the list with the predictions of the released packages before it.
+
+**What is corrected.** The author states an uncorrected prediction and does not add an allowance for earlier misses, because Factory adds it. Every delivery package shows both figures. The corrected size is the predicted middle times the middle ratio, and its upper end is the higher of the author's own upper end and the predicted middle times the high ratio. A Work Item is over the change size limit when the author's upper end is over it, as Section 11.7 says, or when its corrected middle is. A correction can only tighten that check: a ratio below one is treated as one there.
+
+An item over the limit by either figure can be cut, be given a better basis that brings it under, or be named as an exception with its reason. An item that builds on code a planned item still has to write has one more way: the package marks it **to be divided**, because an early cut would be another guess. It makes no difference which of the two figures is over, so a planner gains nothing by stating a lower upper end. The marked item names the planned items it waits for, and the mark is refused when none of them still has code to write that it needs: then the code can be read, and the item can be cut. It also states how many code PRs its forecast expects and the envelope that covers them, and its release states a split rule. That release covers the envelope and the later pieces, not the item itself, which stays `PROPOSED`, and no attempt starts on it.
+
+Once the items it waits for are integrated, a marked item is due for division. Factory then raises one Attention Item for that Delivery Baseline, from a fixed template. It lists the items that are due and the work that waits for them, and it is updated rather than repeated. Planning divides the item as Section 11.7 describes for any split, through the reviewed import while planning is external. The pieces replace it once they pass this check and independent plan review. If one of the items it waits for is cancelled, it is due at once.
+
+**From size to effort.** Attempts follow the number of code PRs more than the lines in each, because every PR needs at least one implementation and one review. For each item Factory asks how many PRs of the limit's size it would need if it missed by each past ratio of its group in turn, takes the average, and multiplies it by the attempts and the active time that one PR has taken in the Project. For that figure every PR and every attempt counts once, under the item it ran for. The results of a divided item and its pieces are not added together. The total for a package is the sum. Its upper figure applies the high ratio to every item together, because the misses of one plan tend to share a cause and do not cancel out. Active time and tokens that were not measured are unknown, not zero.
+
+The package shows this forecast beside the Execution Envelopes it asks for. When a forecast is higher than the envelope, the owner's question for the release says so, by how much, and what is proposed. The question also says how many items are still to be divided and what share of the forecast they are, because the owner approves those without seeing their pieces. The forecast never sets or raises an envelope.
+
+**When later results change the picture.** Each new result updates the correction. A released package keeps the one it was reviewed with. When the current correction puts released items that have not started over the limit, or puts the remaining forecast over the remaining envelope, Factory raises one Attention Item for that Delivery Baseline. It names the items and the difference, and is updated rather than repeated. It changes no state: the items keep their release, and the owner may ask for a new plan or go on, with the first attempt's size check still in place.
+
+An Estimate Correction measures predictions, not people, roles or Routes. It is not a quality score, and no Route, review or acceptance decision reads it. A new result changes the figures under an approved method; changing the method is a policy change.
+
+| ID | Requirement |
+|---|---|
+| PF-PLAN-14 | Each released prediction is kept with its basis and the proof for it, and compared with the actual size and effort of everything it covered, including every piece of a later split and items already known to have passed it. |
+| PF-PLAN-15 | A delivery package shows each prediction uncorrected and corrected by recorded results of the same basis under a pinned method. Delivery Readiness fails for an item that either figure puts over the change size limit, unless the package names it as an exception or, when it builds on code that a named planned item still has to write, marks it to be divided. A basis without its proof counts as assumed. |
+| PF-PLAN-16 | A delivery package shows the effort forecast from corrected sizes and past effort for each code PR beside the envelope it requests, and the release question states any shortfall and how much of the forecast is still to be divided. A forecast never changes an envelope. |
+| PF-PLAN-17 | When new results put released, unstarted work over the change size limit or its remaining envelope, one Attention Item per Delivery Baseline says so, without changing any released state. |
+| PF-PLAN-18 | An item marked to be divided starts no attempt. It names the planned items whose code it waits for, and is raised to the owner, with the work that waits for it, once that is done. |
 
 ---
 
@@ -2460,6 +2507,8 @@ The new records use versioned JSON with JSON Schemas, closed semantic fields/enu
 | Review Package | Package kind, exact inputs and baseline commits, manifest of artifact paths/digests/kinds, rendered/source/diff references, required reviews, annotations/dispositions, unresolved questions, proposed next release. |
 | Design Assignment | Outline revision, concern and output ownership, inputs/shared contracts, dependencies, required outputs, allowed scope and envelope, synthesis destination. |
 | Estimate | Defined Work Item/batch revision, predicted footprint input, Route/comparables/sample size, time/token ranges and units, method, assumptions, exclusions, confidence/limitations, overhead separation, re-estimate predecessor. |
+| Prediction Result | Work Item and first release, predicted size, its basis with proof and any later correction of it, kind of predictor, actual net lines/files/code PRs, attempts by kind, active time and supportable tokens, pieces included, final or at-least, exclusion reason, source when imported. |
+| Estimate Correction | Project, basis and predictor kind, method version, results used in order, results without a ratio or left out with reasons, whether the list is complete, middle/high/total size ratios, the Project's attempts and active time for each code PR, sample size, limitations. |
 | PR Draft | Candidate and Work Item references, template version, title, motivation/summary, outcome coverage, test/evidence/limitation fields, validation expectations, documentation and related-record links. |
 | Review Result | Round and attempt, exact candidate, governing baselines/profiles, quality/conformance results, accepted/new evidence, verdict, Finding IDs, probe outcomes, prior-finding dispositions, limitations. |
 | Correction Submission | Producing attempt, prior Review Result/round, Work Item, before/after candidates, per-Finding response and claimed treatment, commit/location/evidence references, unresolved/disputed points, updated PR Draft. |
@@ -2963,6 +3012,8 @@ Factory computes counts, distributions, trends, and comparisons from typed recor
 
 For example, Factory can deterministically show that Route A used fewer first-attempt tokens but more current-correction rounds. Whether this proves the model is worse may require consideration of task difficulty, language, reviewer differences, and missing observations. That analysis is evidence-backed judgment, not a magical routing algorithm.
 
+The Estimate Correction in Section 11.8 is a computation of this kind. New results change its figures; only a policy change alters its method.
+
 <a id="figure-39"></a>
 ### Figure 39 — Measurements to reviewed recommendations
 
@@ -3326,6 +3377,11 @@ These scenarios define observable product behaviors. They are not claims that te
 | AT-85 | A plan contains an oversized Work Item, and another item grows past the limit once earlier code exists. | Delivery Readiness fails for the first. The second is caught by its first attempt before any code is written and returns to planning. Its pieces share one envelope, and proceed without a new release only if the execution release states a split rule. |
 | AT-86 | A paid run is requested after a rehearsal that used only substitute programs, or whose output cannot decide one criterion. | The run is not admitted, and the missing proof is named. An ordinary validation starts without a rehearsal. |
 | AT-87 | The owner confirms one option, and the same unchanged step is reached again. | The step proceeds without another question. A changed package is asked about again. |
+| AT-88 | A plan's items are all predicted within the change size limit, but earlier items took about twice their prediction. | Both figures are shown. Items whose corrected middle passes the limit fail Delivery Readiness until they are cut, better supported, named as an exception or, when they build on code not yet written, marked to be divided. No attempt starts on a marked one. The release question states by how much the forecast effort passes the requested envelope. |
+| AT-89 | An item is split after its first attempt finds it too large, and each piece then matches its own prediction. | The original item counts as a miss at the summed size of its pieces, and as an at-least result before they finish. The pieces count only for their own predictions, under their own basis. |
+| AT-90 | After a release, new results put several items that have not started over the limit. | One Attention Item names them and the difference and is updated as results arrive. No item, release, or envelope changes by itself. |
+| AT-91 | The code that an item marked to be divided was waiting for is integrated. | The item is raised once as due for division, with the work that waits for it. No attempt starts on it until its reviewed pieces replace it. |
+| AT-92 | A prediction names a trial as its basis, but the saved draft has no tests or cannot be found. | Plan review refuses the claimed basis. The prediction counts as read, or as assumed without any proof, and is corrected and judged as such. |
 
 ### 29.3 Testing layers for PriFly
 
@@ -3410,6 +3466,7 @@ A parameter is not permission to postpone an acceptance requirement indefinitely
 | RP-24 | Attention and progress limits | Early questions, progress alarms, one item per condition, and overdue Integration Holds as Sections 8.7, 12.7, and 17.7 define them. | Owner lead time, reminder interval, idle limit, per-state bounds, recurring-job limits, and maximum hold duration. |
 | RP-25 | Reaching an absent owner | Notices to registered clients; durable Attention Queue; silence is never approval. | Whether notices also leave the machine, by which channel, with what content, and how the owner learns that Factory itself has stopped. |
 | RP-26 | Change size limit | A limit named before decomposition, checked at Delivery Readiness and by the first implementation attempt before it writes code. | Maximum net lines and files per Project, and what is excluded from the count. |
+| RP-27 | Estimate correction | Predictions corrected from recorded results by a pinned calculation, as Section 11.8 defines it; it tightens the size check and never changes an envelope. | How many recent results are used, how few are enough, which high ratio applies, and the smallest prediction that gets a ratio. |
 
 ### 31.2 Main risks and treatment
 
@@ -3425,6 +3482,7 @@ A parameter is not permission to postpone an acceptance requirement indefinitely
 | Validation defects are treated as ordinary low-priority cleanup | Product stays broken while nominal throughput appears high. | Explicit target-blocking links and scheduling contribution, visible failed/pending age, release/closeout gates. |
 | General “UNKNOWN” spreads without actionable routing | Workflow stops with no clear next step. | Typed reason, evidence gap, responsible role, permitted action, and attention/timeout policy for every unresolved condition. |
 | Work stops while every individual state looks valid | Weeks pass before anyone notices. | Progress alarms on idle Projects, items, and recurring jobs; reminders of unanswered questions; questions raised before the work they hold runs out. |
+| Predictions keep missing in one direction | Every later item is too large, and envelopes run out one after another. | Predictions corrected from recorded results, results kept by what each prediction rested on, whole original items compared as well as split pieces, forecast effort shown beside the requested envelope. |
 | Reviewer's test execution recursively spawns more reviewers | Unbounded cost and no final verdict. | Same-review evidence gathering; fresh reviewer only for a changed artifact or a separately justified job. |
 
 ### 31.3 Limits of what is known
@@ -4015,6 +4073,8 @@ Terms are defined in their owning sections first. This glossary provides a singl
 | Integration Hold | Recorded, bounded pause of new merges into one target branch, with a reason and an end condition. |
 | Progress Alarm | Attention Item that Factory raises when released work or a recurring job has stopped advancing beyond its limit. |
 | Change Size Limit | Most net lines and files one Work Item's code PR may change, named before decomposition. |
+| Prediction Result | A Work Item's first released prediction joined with the size and effort its whole original scope took. |
+| Estimate Correction | Ratios computed from Prediction Results under a pinned method and applied to later predictions. |
 | Rehearsal | Free run of a costly run's exact procedure with the real programs, which also shows that every criterion can be judged. |
 | Delegation | Explicit bounded authority for routine decisions/actions without repeated owner confirmation. |
 | Provider Broker | Privileged Factory subsystem performing admitted external operations and reconciliation. |
@@ -4315,7 +4375,7 @@ The following primary/maintainer sources were consulted on **16 September 2026**
 | `PF-INT` | `PF-INT-01`–`PF-INT-15` (15) | [Open](#section-8) |
 | `PF-PLN` | `PF-PLN-01`–`PF-PLN-11` (11) | [Open](#section-9) |
 | `PF-QUAL` | `PF-QUAL-01`–`PF-QUAL-08` (8) | [Open](#section-10) |
-| `PF-PLAN` | `PF-PLAN-01`–`PF-PLAN-13` (13) | [Open](#section-11) |
+| `PF-PLAN` | `PF-PLAN-01`–`PF-PLAN-18` (18) | [Open](#section-11) |
 | `PF-SCH` | `PF-SCH-01`–`PF-SCH-09` (9) | [Open](#section-12) |
 | `PF-RUN` | `PF-RUN-01`–`PF-RUN-13` (13) | [Open](#section-13) |
 | `PF-IMP` | `PF-IMP-01`–`PF-IMP-08` (8) | [Open](#section-14) |
@@ -4334,7 +4394,7 @@ The following primary/maintainer sources were consulted on **16 September 2026**
 | `PF-SEC` | `PF-SEC-01`–`PF-SEC-06` (6) | [Open](#section-27) |
 | `PF-UX` | `PF-UX-01`–`PF-UX-08` (8) | [Open](#section-28) |
 | `NFR` | `NFR-01`–`NFR-12` (12) | [Open](#section-29) |
-| `AT` | `AT-01`–`AT-87` (87) | [Open](#section-29) |
+| `AT` | `AT-01`–`AT-92` (92) | [Open](#section-29) |
 
 The `PF-*` and `NFR-*` identifiers locate requirements in this PRD. The `AT-*` identifiers locate observable acceptance scenarios. The Appendix A IDs locate normalized general quality criteria. They are different namespaces and must not be interpreted as equivalent types of authority.
 
