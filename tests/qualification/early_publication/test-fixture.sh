@@ -246,7 +246,7 @@ edit "publication two entries after a failed renewal" 1 "$BLOCKED" \
 edit "grant active before its renewal ack" 1 "REJECT RENEWAL run 1 n 0: grant 1 is not a ticketed publication reserved inside the grant it renews" "$renewal"'.t = .ack - 1 | .deadline -= 1 else . end)'
 GRANT0="REJECT LEDGER run 1 n 0: grant 0 ticket and plan use exceeds the P12b control/recovery grant maxima"
 grant() {  # field, maximum, excess, plan share[, fixture use]: run 1's fixture step, commands 1-40, renewal and grant-0 plan calls (the renewal's holding the share) sum to maximum + excess
-  echo "(${5:-null} // (map(select(.ev == \"run\" and .run == 1))[0].$1)) as \$f | (($2 - $4 - \$f - 1) / 40 | floor) as \$c | $renewal.$1 = $2 - $4 - \$f - 40 * \$c + $3 elif .ev == \"plan\" and .run == 1 and .grant == 0 then .$1 = (if .t == \$g.ticket then $4 else 0 end) elif .ev == \"cmd\" and .run == 1 and .n <= 40 then .$1 = \$c elif .ev == \"run\" and .run == 1 then .$1 = \$f else . end)"; }
+  echo "(${5:-null} // (map(select(.ev == \"run\" and .run == 1))[0].$1)) as \$f | (($2 - $4 - \$f - 1) / 40 | floor) as \$c | $renewal.$1 = $2 - $4 - \$f - 40 * \$c + $3 | .reserved${1^} = .$1 elif .ev == \"plan\" and .run == 1 and .grant == 0 then .$1 = (if .t == \$g.ticket then $4 else 0 end) elif .ev == \"cmd\" and .run == 1 and .n <= 40 then .$1 = \$c | .reserved${1^} = \$c elif .ev == \"run\" and .run == 1 then .$1 = \$f else . end)"; }
 for f in bytes:805306368 writes:3072 requests:24576; do  # P12b control/recovery grant: tickets are charged to it
   edit "grant ${f%:*} at the maximum" 0 "$PASS" "$(grant "${f%:*}" "${f#*:}" 0 0)"
   edit "grant maxima exceeded (${f%:*})" 1 "$GRANT0" "$(grant "${f%:*}" "${f#*:}" 1 0)"
@@ -452,6 +452,12 @@ alone() { echo "gap(5) | (map(select(.ev == \"group\" and .run == 1 and .members
   | $(at 1 5 ".outcome = \"failed\" | .reason = \"x\" | .ack = 0 | .group = 0 | .seq = 0 | $1") | $(at 1 6 '.before = "s4"')"; }  # command 5 uploaded but never in a group
 edit2 "uploaded command that never entered a group" 0 "$PASS" "$(alone .)"
 edit2 "failed upload" 0 "$PASS" "$(alone '.upload = "failed"')"
+for f in Bytes Writes Requests; do
+  over="REJECT LEDGER run 1 n 85: remote use exceeds its reservation"
+  edit2 "published command using more $f than it reserved" 1 "$over" "$(at 1 85 ".reserved$f = 1 | .${f,,} = 2")"
+  edit2 "published group using more $f than it reserved" 1 "${over/85/81}" "$(g 85 ".reserved$f = 1 | .${f,,} = 2")"
+  edit2 "published renewal using more $f than it reserved" 1 "${over/85/0}" "$renewal.reserved$f = 1 | .${f,,} = 2 else . end)"
+done
 edit2 "failed upload short of its reservation" 1 "REJECT LEDGER run 1 n 5: $FAILUSE" "$(alone '.upload = "failed" | .reservedBytes = 2')"
 edit2 "upload without use" 1 "REJECT LEDGER run 1 n 5: publication records no remote use" "$(alone '.bytes = 0')"
 edit2 "unknown upload state" 1 "REJECT UPLOAD run 1 n 5: $STATE" "$(alone '.upload = "done"')"

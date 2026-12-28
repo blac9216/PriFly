@@ -23,9 +23,10 @@
 # open a grant; send the fixture's plan at t0, the fixture step's ticket; the fixture as one ticket; then the
 # commands, grouped as D4 03 steps 1, 2 and 7 say (ADR-0033).
 # Uploads. From its submission clock each command waits, in arrival order, for its artifact's upload, at most
-# maxWritesInFlight writes at once, a sync and a publish counting as one each and going first. An upload reserves its
-# payload bytes, 1 write and 2 requests. It starts only if the live grant does not end within thresholds.maxMs, and
-# that grant and P12a then still hold a declared plan call and a maximal ticket: one renewal.
+# maxWritesInFlight writes at once, a sync and a publish counting as one each and going first. An upload reserves
+# every send of it: 4 times its payload bytes, 4 writes and 8 requests. It starts only if the live grant does not end
+# within thresholds.maxMs, and that grant and P12a then still hold a declared plan call and a maximal ticket: one
+# renewal.
 # The lane is one step at a time beside the uploads. When it is free it takes every command whose upload has ended, in
 # arrival order, up to group.max, and waits for no more. The members are fixed at the ticket's clock, after every end
 # already reported is recorded. Before the plan call the grant and P12a must hold two such pairs, the second for the
@@ -147,24 +148,24 @@ ended() {  # ID RC: a call's end as reported; an upload is settled into the gran
   now; RC[$1]=$2 ENDED[$1]=$NOW CALLING=$((CALLING - 1))
   case $1 in 0) return ;; "$AID") audited; return ;; esac
   UPLOADS=$((UPLOADS - 1))
-  if result "$1" "payloadSha256 payloadBytes" artifact && { ((b <= SIZE[$1] && w <= 1 && r <= 2)) || { REASON=artifact-over-ticket; false; }; }; then
+  if result "$1" "payloadSha256 payloadBytes" artifact && { ((b <= 4 * SIZE[$1] && w <= 4 && r <= 8)) || { REASON=artifact-over-ticket; false; }; }; then
     STATE[$1]=ready UP[$1]="$b $w $r verified" PUT[$1]=$PICK
-    charge "${GRANT[$1]}" $((b - SIZE[$1])) $((w - 1)) $((r - 2))
+    charge "${GRANT[$1]}" $((b - 4 * SIZE[$1])) $((w - 4)) $((r - 8))
   else
-    STATE[$1]=lost WHY[$1]=$REASON UP[$1]="${SIZE[$1]} 1 2 failed" BLOCKED=1
+    STATE[$1]=lost WHY[$1]=$REASON UP[$1]="$((4 * SIZE[$1])) 4 8 failed" BLOCKED=1
   fi
 }
 drain() { local id rc; while read -t 0 -u 8; do read -r -u 8 id rc; ended "$id" "$rc"; done; }  # every end already reported
 upload() {  # N: start its artifact's upload, or 1: the lane needs the room (P12a without it fails N and blocks the lane)
   local REASON=""
-  if ! room $((1 + PLANNING)) "${SIZE[$1]}" 1 2 || { ((NOW + MAXMS > DEADLINE)) && REASON=grant-headroom; }; then
+  if ! room $((1 + PLANNING)) $((4 * SIZE[$1])) 4 8 || { ((NOW + MAXMS > DEADLINE)) && REASON=grant-headroom; }; then
     [[ $REASON == envelope ]] || FULL=1
     [[ $REASON != envelope ]] || ((PLANNING)) || { WHY[$1]=envelope BLOCKED=1; }
     return 1
   fi
   STATE[$1]=sending SENT[$1]=$NOW GRANT[$1]=$GI UPLOADS=$((UPLOADS + 1))
-  charge "$GI" "${SIZE[$1]}" 1 2
-  start "$1" artifact "$run" "$1" "${KIND[$1]}" "${SIZE[$1]}" "${SIZE[$1]}" 1 2
+  charge "$GI" $((4 * SIZE[$1])) 4 8
+  start "$1" artifact "$run" "$1" "${KIND[$1]}" "${SIZE[$1]}" $((4 * SIZE[$1])) 4 8
 }
 due() {  # DUE: when the next audit falls due, 0 while nothing published is uncovered
   DUE=0; ((${#POS[@]} > COV + 1)) || return 0
@@ -315,7 +316,7 @@ record() {  # OUTCOME REASON GROUP ACK N...: these commands' lines, with what th
     size=0; read -r b w r up <<<"${UP[n]:-0 0 0 none}"; [[ $up == none ]] || size=${SIZE[n]}
     printf '{"ev":"cmd","run":%d,"n":%d,"kind":"%s","arrival":%d,"submit":%d,"outcome":"%s","reason":"%s","bytes":%d,"writes":%d,"requests":%d,"payloadSha256":"none","payloadBytes":0,"before":"none","after":"","dbBytes":0,"restoredPayloadSha256":"","upload":"%s","uploadStart":%d,"uploadEnd":%d,"group":%d,"seq":0,"ack":%d,"reservedBytes":%d,"reservedWrites":%d,"reservedRequests":%d,"put":%s}\n' \
       "$run" "$n" "${KIND[n]}" "${ARR[n - 1]}" "${SUBMIT[n]}" "$o" "${why:-${WHY[n]:-}}" "$b" "$w" "$r" "$up" "${SENT[n]:-0}" "${ENDED[n]:-0}" "$g" "$ack" \
-      "$size" $((size > 0)) $((size ? 2 : 0)) "${PUT[n]:-{\}}"
+      $((4 * size)) $((size ? 4 : 0)) $((size ? 8 : 0)) "${PUT[n]:-{\}}"
   done | jq -c --argjson got "$got" '([$got.commands[]? | select(.seq)] | to_entries | map({key: "\(.value.n)",
     value: (.value + {restoredPayloadSha256: ($got.payloads[.key]? // "")})}) | from_entries) as $m | . + .put + ($m["\(.n)"] // {}) | del(.put)' >>"$TRACE" || halt "trace write failed"
 }

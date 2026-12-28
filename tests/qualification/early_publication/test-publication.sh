@@ -165,6 +165,19 @@ if group overlap; then
     | length > 3 and total[0] > 0.99 * (2 * 52494336 + 1500000))'
   short lone '.ticket.bytes = 52494336 | .control.bytes = 2 * 52494336 + 500000' "bulk@1:9" FAKE_BULK=52428800
   holds "a lone command whose upload lacks room gets a renewal first, then its upload and its group" lone "$defs"' cmds[1] as $c | lane | map(.ev)[0:3] == ["grant", "group", "grant"] and .[2].ack <= $c.uploadStart and .[-1].members == [2] and .[-1].outcome == "published"'
+  # The second upload falls due beside the first group. A run with ample room gives the least grant that holds all four of its
+  # sends beside that group and a renewal. With one byte, write or request less, one send fits and four don't: it waits until
+  # the group has returned what it didn't use.
+  edge='.ticket = {bytes: 52494336, writes: 8, requests: 40} | .cadenceMs = 5000 | .durationMs = 10000'
+  short ample "$edge" "jump@1:1 bulk@1:9" FAKE_JUMP=6000 FAKE_BULK=52428800
+  holds "an upload that falls due beside a group" ample "$defs"' lane[0] as $g | cmds[1] | .uploadStart > $g.ticket and .uploadStart < $g.ack and [.reservedBytes, .reservedWrites, .reservedRequests] == [4194304, 4, 8]'
+  read -r b w r < <(jq -rs "$defs"' cmds[1].uploadStart as $t | [charged[] | select(.from < $t) | if .to <= $t then .use else .held end] | total | "\(.[0] + 4194304 + 52494336) \(.[1] + 4 + 8) \(.[2] + 8 + 1 + 40)"' "$work/ample/work/trace.jsonl")
+  short exact "$edge | .control = {bytes: $b, writes: $w, requests: $r}" "jump@1:1 bulk@1:9" FAKE_JUMP=6000 FAKE_BULK=52428800
+  holds "it starts there if the grant has room for exactly its four sends" exact "$defs"' lane[0] as $g | cmds[1] | .uploadStart > $g.ticket and .uploadStart < $g.ack and .outcome == "published"'
+  for f in bytes writes requests; do
+    short "less-$f" "$edge | .control = {bytes: $b, writes: $w, requests: $r} | .control.$f -= 1" "jump@1:1 bulk@1:9" FAKE_JUMP=6000 FAKE_BULK=52428800
+    holds "and with one of $f less, room for one send but not four, it waits for the group to end" "less-$f" "$defs"' lane as $l | cmds[1] | .uploadStart > $l[0].ack and .outcome == "published"'
+  done
   short expiry '.grant.ms = 40000 | .burst = {atMs: 15000, count: 3}' ""
   holds "a grant about to end at the burst: a renewal alone, then the burst's uploads and groups" expiry "$defs"' cmds as $c | lane | map(.ev)[0:3] == ["group", "grant", "group"] and .[1].ack <= $c[1].uploadStart and all(.[]; .outcome == "published")'
   short sixteen '.burst.count = 20 | .durationMs = 15000' "heavy@1:9 slow@1:0" FAKE_SLOW=4
@@ -173,12 +186,12 @@ if group overlap; then
   holds "an upload that P12a has no room for is never sent, and its command and the lane fail" stopped "$defs"' (lane == []) and (cmds | map(.reason) == ["envelope", "lane-blocked"] and all(.[]; .upload == "none" and .requests == 0))'
   short dead-upload "$tight" "slow@1:1 die@1:p2" FAKE_SLOW=1.5 FAKE_GATE='p2|calls|^group 1 1 '
   holds "an upload killed beside a lane step keeps its whole reservation, and the group settles its own use" dead-upload "$defs"' cmds as $c | lane[0] as $g | $c[1].uploadEnd < $g.commitEnd and $c[1].uploadEnd > $g.commitStart
-    and ($c[1] | .upload == "failed" and .reason == "artifact-exit137" and [.bytes, .writes, .requests] == [.reservedBytes, 1, 2]) and $g.outcome == "published" and $g.requests == 15 and $g.reservedRequests == 40'
+    and ($c[1] | .upload == "failed" and .reason == "artifact-exit137" and [.bytes, .writes, .requests] == [.reservedBytes, 4, 8] and .bytes == 4194304) and $g.outcome == "published" and $g.requests == 15 and $g.reservedRequests == 40'
   holds "after it no group forms and no upload starts" dead-upload "$defs"' (lane | length == 1) and (cmds[3] | .upload == "none" and .reason == "lane-blocked")'
   short dead-lane "$tight" "die@1:1 slow@1:p2"
   holds "a lane step killed beside an upload keeps its whole reservation, and the upload settles its own use" dead-lane "$defs"' cmds as $c | lane[0] as $g | $c[1].uploadEnd > ($g | .commitStart)
     and ($g | .outcome == "failed" and .reason == "group-exit137" and .last == .first - 1 and [.bytes, .writes, .requests] == [.reservedBytes, .reservedWrites, .reservedRequests])
-    and ($c[1] | .upload == "verified" and .requests == 1 and .reservedRequests == 2 and .reason == "lane-blocked") and $c[0].reason == "group-exit137" and $c[0].seq == 0'
+    and ($c[1] | .upload == "verified" and .requests == 1 and .reservedRequests == 8 and .reason == "lane-blocked") and $c[0].reason == "group-exit137" and $c[0].seq == 0'
   # Uploads 2 and 3 end after the first group's ticket. Upload 4 starts before the clock jumps, and dies once the renewal's plan call is sent.
   short blocked '.grant.ms = 40000 | .burst.count = 3' "jump@1:1 die@1:p4" FAKE_JUMP=12000 FAKE_GATE='p2|calls|^group 1 1 ;p3|calls|^group 1 1 ;1|calls|^artifact 1 4 ;p4|calls|^plan 1 renewal '
   holds "an upload that fails beside a renewal: the renewal finishes, and no group forms after it" blocked "$defs"' cmds as $c | lane | map(.ev) == ["group", "grant"] and .[1].outcome == "published"
@@ -196,7 +209,7 @@ if group overlap; then
   holds "a grant short of writes alone is renewed" writes "$defs"' lane | map(.ev) == ["group", "grant", "group"] and all(.outcome == "published")'
   for f in put-twice put-thrice; do
     short "$f" . "$f@1:p1"
-    holds "$f: an upload past its write or request keeps its reservation and fails" "$f" "$defs"' cmds[0] | .reason == "artifact-over-ticket" and .upload == "failed" and [.writes, .requests] == [1, 2]'
+    holds "$f: an upload past its write or request keeps its reservation and fails" "$f" "$defs"' cmds[0] | .reason == "artifact-over-ticket" and .upload == "failed" and [.writes, .requests] == [4, 8]'
   done
   short late '.grant.ms = 40000 | .durationMs = 15000 | .burst.count = 1' "slow@1:p1 jump@1:p2" FAKE_SLOW=4 FAKE_JUMP=15000
   holds "an upload that outlives its grant's renewal" late "$defs"' map(select(.ev == "grant"))[1].t as $t | cmds[0] | .uploadStart < $t and .uploadEnd > $t and .requests == 1 and .outcome == "published"'
@@ -265,6 +278,9 @@ if group accept; then
     'group_by(.run) | map(select(.[0].run)) | length == 3 and all(map(select(.ev != "cmd"))[0:3] | map(.ev) == ["grant", "plan", "run"] and .[0].t < .[1].t and .[1].t == .[2].t0 and .[1].grant == 0 and .[2].grant == 0)'
   holds "CAS writes at least 1100 ms apart, the burst at that bound" accept \
     'map(select(.casStart > 0)) | group_by(.run) | all(sort_by(.casStart) | [range(1; length) as $i | .[$i].casStart - .[$i - 1].casStart] | min >= 1100 and min < 1200)'
+  holds "an upload reserves four sends of its bytes, 4 writes and 8 requests, for each of the four sizes" accept 'map(select(.ev == "cmd") | [.kind, .reservedBytes, .reservedWrites, .reservedRequests]) | unique ==
+    [["attempt-result", 4194304, 4, 8], ["finding-review", 262144, 4, 8], ["package-revision", 1048576, 4, 8], ["target-reconciliation", 65536, 4, 8]]'
+  cond "and the probe is given exactly that" awk '$1 == "artifact" {n++; if ($6 != 4 * $5 || $7 != 4 || $8 != 8) bad = 1} END {exit bad || n != 450}' "$work/accept/state/calls"
   holds "the burst is published in groups, not one by one" accept 'map(select(.ev == "group")) | group_by(.run) | all(map(.members | length) | max > 2)'
   holds "no ack before its CAS result" accept 'all(.[] | select(.ticket and .outcome == "published"); .ack > .casEnd and .casEnd > .casStart)'
   holds "a published group settles under the reservation it was charged" accept 'map(select(.ev == "group" and .outcome == "published"))[0] |
@@ -311,6 +327,8 @@ if group faults; then
     line "$g: run $r n $n fails $why" "$g" "$rc" "FAILURE run $r n $n kind $kind arrival $arrival reason $why"
   done
   whole members
+  holds "after an upload that fails, all 450 commands are accounted for, and it is charged all four sends" members 'map(select(.ev == "cmd")) | length == 450 and
+    (map(select(.run == 1 and .n == 5))[0] | .upload == "failed" and [.bytes, .writes, .requests] == [1048576, 4, 8])'
   cond "a failed upload, a failed member and a group of failed members are failures, not findings" test "$(grep -c '^REJECT' "$work/members/out")" = 0
   holds "the rest of a partly failed group publish, and no later group forms" members "$defs"' map(select(.run > 1)) | group_by(.run) | map(lane[-1]) | (.[0] | .members == [7] and .outcome == "published" and .first == 6 and .last == 6)
     and (.[1] | .members == [6, 7] and .outcome == "failed" and .first == 6 and .last == 5 and .commitEnd == 0)'
