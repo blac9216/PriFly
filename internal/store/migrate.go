@@ -1,6 +1,8 @@
 // Package store holds PriFly's canonical SQLite layout: the migration lineage under
 // migrations/, the calls that create and open a database of exactly that layout, a migration
-// applier for disposable and test databases, and the schema fingerprint.
+// applier for disposable and test databases, the schema fingerprint, and the one call that
+// writes records, Write. SQLite's lock keeps each write whole even if a second PriFly process
+// runs. Proving that there is only one writer after a restart is #462's, not this package's.
 // docs/adr/0032-implement-migrations-without-a-library.md records the choices.
 //
 // Open and Create never upgrade a database. ApplyDisposable is for disposable and test databases
