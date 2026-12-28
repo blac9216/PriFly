@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,11 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -32,7 +35,7 @@ type Spec struct {
 	Mounts []Mount
 }
 
-// Mount is one folder or file of the host. Create refuses it for now: nothing keeps the control sockets out yet.
+// Mount is one folder or file of the host, by the path that the engine sees.
 type Mount struct {
 	Source, Target string
 	ReadOnly       bool
@@ -55,16 +58,55 @@ func (s Spec) check() error {
 		return errors.New("no program is named")
 	case !utf8.ValidString(fmt.Sprint(s)): // JSON would change it, also in what is compared
 		return errors.New("a value is not valid UTF-8")
-	case len(s.Mounts) != 0:
-		return errors.New("a mount is not allowed yet")
 	}
 	return nil
+}
+
+// guard refuses a mount of a control socket, or of a folder that holds one. It is a first guard, not the proof: in a
+// container, this process can't follow the host's links, and other mounts and hard links can lead to a socket too.
+// So can a path that changes later. The engine follows it when the container starts, and reading back does not show it.
+func (c *Client) guard(mounts []Mount) error {
+	for _, mount := range mounts {
+		if !filepath.IsAbs(mount.Source) {
+			return fmt.Errorf("the mounted path %q is not absolute", mount.Source)
+		}
+		source := filepath.Clean(mount.Source) // as it is sent
+		for _, socket := range []string{c.seen.Engine, c.seen.HerdR, c.seen.Launcher} {
+			for _, s := range []string{filepath.Clean(socket), follow(socket)} {
+				if holds(source, s) || holds(follow(source), s) {
+					return fmt.Errorf("mounting %q would give the attempt the socket %q", mount.Source, socket)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func holds(path, socket string) bool {
+	return path == socket || strings.HasPrefix(socket, strings.TrimSuffix(path, "/")+"/")
+}
+
+// follow follows the links in the part of path that exists.
+func follow(path string) string {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil && path != "/" {
+		return filepath.Join(follow(filepath.Dir(path)), filepath.Base(path))
+	}
+	return real
 }
 
 type object = map[string]any
 
 // settings returns the engine's Config and HostConfig: what is sent, and what must be read back.
 func (s Spec) settings() (config, host object) {
+	mounts := []object{}
+	for _, m := range s.Mounts {
+		mount := object{"Type": "bind", "Source": filepath.Clean(m.Source), "Target": m.Target}
+		if m.ReadOnly {
+			mount["ReadOnly"] = true
+		}
+		mounts = append(mounts, mount)
+	}
 	config = object{
 		"Image": s.Image, "Entrypoint": s.Argv, "Env": s.Env, "User": s.User, "WorkingDir": s.Dir, "Labels": s.Labels,
 		"Hostname": "attempt", // else it is a part of the ID
@@ -81,6 +123,7 @@ func (s Spec) settings() (config, host object) {
 		"ConsoleSize": []int{0, 0}, "ShmSize": 64 << 20,
 		"Init":      true,                                       // else ended processes stay, and count toward PidsLimit
 		"LogConfig": object{"Type": "none", "Config": object{}}, // else the engine keeps all output, without a bound
+		"Mounts":    mounts,
 	}
 	return config, host
 }
@@ -91,13 +134,13 @@ func (c *Client) Create(ctx context.Context, spec Spec) (Container, error) {
 	fail := func(o Outcome, status int, err error) (Container, error) {
 		return Container{}, &Error{Call: "create", Outcome: o, Status: status, Err: err}
 	}
-	if err := spec.check(); err != nil {
+	if err := cmp.Or(spec.check(), c.guard(spec.Mounts)); err != nil {
 		return fail(Refused, 0, err)
 	}
 	config, host := spec.settings()
 	config["HostConfig"] = host
 	body, _ := json.Marshal(config) // strings, numbers and bools cannot fail
-	data, failed := c.send(ctx, "create", "POST", "/containers/create?name="+url.QueryEscape(spec.Name), body, http.StatusCreated)
+	data, _, failed := c.send(ctx, "create", "POST", "/containers/create?name="+url.QueryEscape(spec.Name), body, http.StatusCreated)
 	if failed != nil {
 		return Container{}, failed
 	}
@@ -129,12 +172,22 @@ func (c Container) Differs(spec Spec) string {
 			return "HostConfig." + key
 		}
 	}
+	mounts := []object{} // what the engine makes of each one, in any order. A volume of the image appears only here.
+	for _, m := range spec.Mounts {
+		mounts = append(mounts, object{"Type": "bind", "Source": filepath.Clean(m.Source), "Destination": m.Target,
+			"RW": !m.ReadOnly, "Mode": "", "Propagation": "rprivate"})
+	}
+	byTarget := func(a, b object) int {
+		return strings.Compare(fmt.Sprint(a["Destination"]), fmt.Sprint(b["Destination"]))
+	}
+	slices.SortFunc(mounts, byTarget)
+	made := slices.SortedFunc(slices.Values(c.Mounts), byTarget)
 	for _, part := range []struct {
 		prefix    string
 		want, got object
 	}{
-		{"", object{"Name": spec.Name, "Image": spec.Image, "Networks": []any{host["NetworkMode"]}},
-			object{"Name": c.Name, "Image": c.Image, "Mounts": c.Mounts, "Networks": c.Networks}},
+		{"", object{"Name": spec.Name, "Image": spec.Image, "Mounts": mounts, "Networks": []any{host["NetworkMode"]}},
+			object{"Name": c.Name, "Image": c.Image, "Mounts": made, "Networks": c.Networks}},
 		{"Config.", config, c.Config},
 		{"HostConfig.", host, c.HostConfig},
 	} {
