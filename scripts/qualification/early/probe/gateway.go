@@ -346,6 +346,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out, _ := http.NewRequestWithContext(r.Context(), r.Method, u.String(), bytes.NewReader(body))
 	out.URL = &u
 	out.ContentLength = int64(len(body))
+	if r.Method != http.MethodPut { // else net/http sends a read again by itself, uncharged, if a reused connection closes unanswered
+		out.Body, out.GetBody = io.NopCloser(bytes.NewReader(body)), nil
+	}
 	for _, h := range forwarded {
 		if v := r.Header.Values(h); len(v) > 0 {
 			out.Header[h] = v

@@ -843,8 +843,8 @@ RQ() {  # name, want exit, want line, a command that changes the records
   jq -nc 'range(1; 4) as $r | {ev: "run", run: $r, lineage: "l\($r)", litestream: "0.5.20", generator: "g", bytes: 5, writes: 1, requests: 1},
     (range(1; 151) | (if . == 1 then 2 else 1 end) as $w | {ev: "cmd", run: $r, n: ., outcome: "published", bytes: (7 * $w), writes: $w,
       requests: $w, reservedBytes: 28, reservedWrites: 4, reservedRequests: 8}),
-    {ev: "grant", run: $r, ticket: 1, outcome: "published", reservedBytes: 0, reservedWrites: 0, reservedRequests: 0},
-    {ev: "audit", run: $r, outcome: "passed", bytes: 0, writes: 0, requests: 0}' >"$rq/host/publication-trace.jsonl"
+    ({ev: ("grant", "group"), run: $r, ticket: 1, outcome: "published"}, {ev: "audit", run: $r, outcome: "passed"}
+      | . + {bytes: 0, writes: 0, requests: 0, reservedBytes: 0, reservedWrites: 0, reservedRequests: 0})' >"$rq/host/publication-trace.jsonl"
   for r in 1 2 3; do
     echo "PUT p/run$r-a/db 200 5"; echo "PUT p/run$r-a/artifacts/1 503 7"; echo "PUT p/run$r-a/artifacts/1 $((r == 2 ? 412 : 200)) 7"
     for n in $(seq 2 150); do echo "PUT p/run$r-a/artifacts/$n 200 7"; done
@@ -859,12 +859,13 @@ RQ() {  # name, want exit, want line, a command that changes the records
 }
 t=host/publication-trace.jsonl
 RQ "every criterion decided and met" 0 "REHEARSED: time limits met on this machine: true" :
-MEETS=false RQ "a slow machine's missed time limit is reported, and is no miss" 0 "REHEARSED: time limits met on this machine: false" :
+MEETS=false RQ "a slow machine's missed time limit, for which the host script exits 3, is reported, and is no miss" 0 "REHEARSED: time limits met on this machine: false" \
+  "sed -i 's/\"rc\":0/\"rc\":3/' setting.json"
 RQ "a request charged whose client went before an answer is no difference" 0 "REHEARSED: time limits met on this machine: true" \
   "echo 'D T upstream GET /u sent=0 ms=1: context canceled' >>host/logs/run1/serve.log; sed -i '1s/\"requests\":1/\"requests\":2/' $t"
 RQ "the same request, charged to nobody" 3 MISS "echo 'D T upstream GET /u sent=0 ms=1: context canceled' >>host/logs/run1/serve.log"
-# Each criterion with a wrong value (a file and a sed script): a miss.
-while read -r f edit; do RQ "$f with $edit" 3 MISS "sed -i '$edit' $f"; done <<A
+# Each criterion with a wrong value (a file and a sed script), and the host script's exit 3, as for a missed time limit: a miss.
+while read -r f edit; do RQ "$f with $edit" 3 MISS "sed -i 's/\"rc\":0/\"rc\":3/' setting.json; sed -i '$edit' $f"; done <<A
 $t 9s/published/failed/
 $t s/passed/failed/
 $t 9s/"reservedWrites":4/"reservedWrites":0/
@@ -872,28 +873,49 @@ $t /grant/s/published/failed/
 $t s/"l2"/"l1"/
 $t 1s/0.5.20/0.5.21/
 s3/requests.log \$aGET p/x 200 0
-setting.json s/"rc":0/"rc":1/
+setting.json s/"rc":3/"rc":1/
+$t 9s/"reservedBytes":28/"reservedBytes":6/
+$t 9s/"reservedRequests":8/"reservedRequests":0/
+$t /"group"/s/"reservedWrites":0/"reservedWrites":-1/
+$t /"grant"/s/"reservedWrites":0/"reservedWrites":-1/
+$t /"audit"/s/"reservedWrites":0/"reservedWrites":-1/
+$t 1s/"g"/"h"/
+$t 9s/published/failed/;10d
 host/ledger-final.json s/9/100001/2
-host/enforcement.jsonl s/"memory":9/"memory":8/
+host/ledger-final.json s/9/8589934593/1
+host/enforcement.jsonl h;s/"memory":9/"memory":8/p;x
+host/enforcement.jsonl s/"cpus":8/"cpus":7/
+host/enforcement.jsonl s/"swap":0/"swap":1/
+host/enforcement.jsonl s/"c":[^]]*]/"c":[]/
 host/enforcement.jsonl s/"oom_kill":0/"oom_kill":2/
 host/enforcement.jsonl s/true/false/
 host/logs/run1/serve.log s/503/200/
 A
+RQ "a run that stopped at its first failed upload, before any audit or renewal" 3 MISS "sed -i '/audit/d; /grant/d; s/published/failed/' $t"
+RQ "one schedule without a failed upload" 20 "NOT A REHEARSAL: not every schedule recovered a failed upload, or only one kind failed" "sed -i '/run3-/s/ 503 / 200 /' s3/requests.log; sed -i s/503/200/ host/logs/run3/serve.log"
 RQ "no failed upload" 20 "NOT A REHEARSAL: not every schedule recovered a failed upload, or only one kind failed" "sed -i 's/ 503 / 200 /' s3/requests.log; sed -i s/503/200/ host/logs/run?/serve.log"
 RQ "failed uploads, none of them applied" 20 "NOT A REHEARSAL: not every schedule recovered a failed upload, or only one kind failed" "sed -i 's/ 412 / 200 /' s3/requests.log; sed -i s/412/200/ host/logs/run?/serve.log"
-# Each observation removed: undecided.
-while read -r f edit; do RQ "$f without $edit" 20 "NOT A REHEARSAL: a criterion is decided by nothing that was recorded" "sed -i '$edit' $f"; done <<A
-$t 9d
-$t /audit/d
-$t /grant/d
-$t 1d
-host/enforcement.jsonl d
-host/ledger-final.json d
-host/publication.out 1,2d
-host/logs/run?/serve.log d
+# Each observation removed, and each record absent or cut short: undecided, and the record names the criterion.
+while read -r names edit; do RQ "without its record, by $edit" 20 "undecided: ${names//,/ }" "$edit"; done <<A
+published sed -i 9d $t
+audits sed -i /audit/d $t
+renewals sed -i /grant/d $t
+lineages,versions sed -i 1d $t
+resource_limits sed -i d host/enforcement.jsonl
+resource_limits rm host/enforcement.jsonl
+resource_limits truncate -s -9 host/enforcement.jsonl
+resource_limits sed -i s/,.named.*/}/ host/enforcement.jsonl
+ledger rm host/ledger-final.json
+ledger eval echo {} >host/ledger-final.json
+time_limits sed -i 1,2d host/publication.out
+time_limits rm host/publication.out
+use_equals_received sed -i d host/logs/run1/serve.log host/logs/run2/serve.log host/logs/run3/serve.log
+use_equals_received rm host/logs/run2/serve.log
+use_equals_received rm s3/requests.log
+evaluator_verdict,resource_limits rm setting.json
+published,audits,use_equals_received,within_reservations,lineages,renewals,versions rm $t
+published,audits,use_equals_received,within_reservations,renewals,versions truncate -s -9 $t
 A
-RQ "one run daemon's log missing" 20 "NOT A REHEARSAL: a criterion is decided by nothing that was recorded" "rm host/logs/run2/serve.log"
-RQ "the stand-in's log missing" 20 "NOT A REHEARSAL: the runner left no trace or no output, or the stand-in no log" "rm s3/requests.log"
 CG='.effective.memory = 9 | .usage["memory.peak"] = 9' Q13_MEMORY=9 HR "a rehearsal's own memory limit is met" 0 "runner exit: 0" 0 0 0
 same "host-run q13: and both scopes have it" 2 "$(grep -c -- '-p MemoryMax=9 -p MemorySwapMax=0' "$h/scopes")"
 for f in '.usage["memory.events"].oom_kill = 0' '.usage["memory.peak"] = 17000000000' '.usage["memory.peak"] += 1' \

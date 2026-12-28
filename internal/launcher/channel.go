@@ -1,0 +1,113 @@
+//go:build linux
+
+package launcher
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"unicode/utf8"
+)
+
+// request is the one thing that is asked on a connection.
+type request struct {
+	Do          string // "create", "list", "permit" or "attach"
+	Spec        *Spec  `json:",omitempty"`
+	Attempt, ID string
+}
+
+func (r request) failed(outcome Outcome, err error) *Error {
+	return &Error{Call: r.Do, Outcome: outcome, ID: r.ID, Err: err}
+}
+
+// valid refuses what JSON would change.
+func (r request) valid() error {
+	if r.Spec != nil && !utf8.ValidString(fmt.Sprint(*r.Spec)) || !utf8.ValidString(r.Attempt) {
+		return r.failed(Refused, errors.New("a value is not valid UTF-8"))
+	}
+	return nil
+}
+
+// reply answers it. One that neither is Done nor has Failed says nothing.
+type reply struct {
+	Done       bool        `json:",omitempty"`
+	Containers []Container `json:",omitempty"`
+	Failed     *Error      `json:",omitempty"`
+	Why        string      `json:",omitempty"` // Failed.Err
+
+	// An attach has many replies. One that is Done, or Refused, ends it. After an Unknown one, the pane asks again.
+	Output []byte `json:",omitempty"` // what the terminal showed, or a note
+}
+
+// failed is the error that a reply to this request reports, or nil if it reports none.
+func (r reply) failed(to request) *Error {
+	e := r.Failed
+	if e == nil || e.Outcome != Refused && e.Outcome != Unknown {
+		return nil
+	}
+	if e.Err = errors.New(r.Why); e.Call == "" { // the launcher did not get to know what was asked
+		e.Call, e.ID = to.Do, to.ID
+	}
+	return e
+}
+
+// failure reports an error. One that does not say what is known is unknown.
+func failure(err error) reply {
+	e, ok := err.(*Error)
+	if !ok {
+		e = &Error{Outcome: Unknown, Err: err}
+	}
+	return reply{Failed: e, Why: fmt.Sprint(e.Err)}
+}
+
+// Launcher is the launcher as the other programs reach it: on this socket, and only if this user runs it.
+// Every error of its calls is an *Error. After an unknown outcome, List tells what is there. Never repeat a change.
+type Launcher struct {
+	Socket string
+	User   uint32
+}
+
+var remoteLimit = 3 * callLimit // more than a create takes, which is two calls of the engine
+
+func (l Launcher) call(ctx context.Context, r request) ([]Container, error) {
+	if err := r.valid(); err != nil {
+		return nil, err
+	}
+	var got reply
+	if sent, err := Ask(ctx, remoteLimit, l.Socket, l.User, r, &got); err != nil && !sent {
+		return nil, r.failed(Refused, err)
+	} else if err != nil {
+		return nil, r.failed(Unknown, err)
+	}
+	if e := got.failed(r); e != nil {
+		return nil, e
+	}
+	if !got.Done {
+		return nil, r.failed(Unknown, errors.New("the reply does not say what was done"))
+	}
+	return got.Containers, nil
+}
+
+// Create asks for a container, as Client.Create does. The launcher refuses some users and places for mounts.
+func (l Launcher) Create(ctx context.Context, spec Spec) (Container, error) {
+	ask := request{Do: "create", Spec: &spec}
+	made, err := l.call(ctx, ask)
+	if err == nil && len(made) != 1 {
+		err = ask.failed(Unknown, errors.New("the reply names no container"))
+	}
+	if err != nil {
+		return Container{}, err
+	}
+	return made[0], nil
+}
+
+// List is Client.List.
+func (l Launcher) List(ctx context.Context) ([]Container, error) {
+	return l.call(ctx, request{Do: "list"})
+}
+
+// Permit allows one start of this container, for this attempt. The start comes when the attempt's pane attaches.
+func (l Launcher) Permit(ctx context.Context, attempt, id string) error {
+	_, err := l.call(ctx, request{Do: "permit", Attempt: attempt, ID: id})
+	return err
+}

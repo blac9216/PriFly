@@ -115,7 +115,7 @@ func TestARequestIsSentAgainOnlyWhileItMaySucceed(t *testing.T) {
 	for _, c := range []struct{ name, do, there, script, want, seen string }{
 		{"read, three brief failures", "get", "x", "503 429 drop", "", "GET:503 GET:429 GET:503 GET:200"},
 		{"read, no answer in time", "get", "x", "hang", "GET k", "GET:503"},
-		{"read, four failures", "get", "x", "500 502 504 408 ok", "GET k", "GET:500 GET:502 GET:504 GET:408"},
+		{"read, four failures", "get", "x", "500 502 408 504 ok", "GET k", "GET:500 GET:502 GET:408 GET:504"},
 		{"read, cut short", "get", "x", "cut", "", "GET:200 GET:200"},
 		{"read, always cut short", "get", "x", "cut cut cut cut ok", "GET k", "GET:200 GET:200 GET:200 GET:200"},
 		{"create, its read-back cut short", "create", "", "ok cut", "", "PUT:200 GET:200 GET:200"},
@@ -123,6 +123,8 @@ func TestARequestIsSentAgainOnlyWhileItMaySucceed(t *testing.T) {
 		{"create, not applied", "create", "", "503", "", "PUT:503 PUT:200 GET:200"},
 		{"create, applied", "create", "", "lost", "", "PUT:503 PUT:412 GET:200"},
 		{"create, applied, no answer in time", "create", "", "hang", "", "PUT:503 GET:200"},
+		{"create, three brief failures", "create", "", "429 drop cut", "", "PUT:429 PUT:503 PUT:412 PUT:412 GET:200"},
+		{"create, its answer cut short", "create", "", "cut", "", "PUT:200 PUT:412 GET:200"},
 		{"create, last send applied", "create", "", "503 503 503 lost", "", "PUT:503 PUT:503 PUT:503 PUT:503 GET:200"},
 		{"create, never applied", "create", "", "503 503 503 503", "create k", "PUT:503 PUT:503 PUT:503 PUT:503 GET:404"},
 		{"create, the last read fails too", "create", "", "503 503 503 lost 503 ok", "create k", "PUT:503 PUT:503 PUT:503 PUT:503 GET:503"},
@@ -131,6 +133,8 @@ func TestARequestIsSentAgainOnlyWhileItMaySucceed(t *testing.T) {
 		{"create, forbidden", "create", "", "401", "status 401", "PUT:401"},
 		{"update, not applied", "replace", "old", "503", "", "PUT:503 GET:200 PUT:200"},
 		{"update, applied", "replace", "old", "drop", "", "PUT:503 GET:200"},
+		{"update, three brief failures", "replace", "old", "429 ok 503 ok cut", "", "PUT:429 GET:200 PUT:503 GET:200 PUT:200 GET:200"},
+		{"update, applied, no answer in time", "replace", "old", "hang", "", "PUT:503 GET:200"},
 		{"update, lands after the read", "replace", "old", "late", "", "PUT:503 GET:200 PUT:412 GET:200"},
 		{"update, last send applied", "replace", "old", "503 ok 503 ok 503 ok lost", "", "PUT:503 GET:200 PUT:503 GET:200 PUT:503 GET:200 PUT:503 GET:200"},
 		{"update, the reads fail too", "replace", "old", "503 503 503 503 503 ok", "unknown", "PUT:503 GET:503 GET:503 GET:503 GET:503"},
@@ -171,10 +175,11 @@ func TestARequestIsSentAgainOnlyWhileItMaySucceed(t *testing.T) {
 	}
 }
 
-// The gateway's own refusal is not sent again, and every send is charged: one that finds no room is not sent.
+// The gateway's own refusal is not sent again, and every send is charged, also when the store drops a reused connection
+// (net/http would send a read again by itself): one that finds no room is not sent.
 func TestARepeatIsChargedAndARefusalIsNotRepeated(t *testing.T) {
 	quick(t)
-	f := &flaky{script: []string{"503", "503", "503"}}
+	f := &flaky{script: []string{"503", "503", "503", "ok", "drop"}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)

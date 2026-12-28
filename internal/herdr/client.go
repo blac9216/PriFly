@@ -39,25 +39,27 @@ type Error struct {
 	Call           string // the HerdR method it stopped at, or "allowlist"
 	Outcome        Outcome
 	WorkspaceID    string // the new workspace, if its reply was usable
-	ShellMayRemain bool   // a workspace, perhaps unnamed, may still hold a shell running as the server's user
-	Err            error
+	ShellMayRemain bool   // after a start: a workspace, perhaps unnamed, may still hold a shell running as the server's user
+	Err            error  `json:"-"`
+	code           string // HerdR's own, if it answered with an error
 }
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("herdr: %s %s (workspace %q, shell may remain: %t): %v", e.Call, e.Outcome, e.WorkspaceID, e.ShellMayRemain, e.Err)
 }
 
-// Client uses the server on one socket. It never starts, stops or configures that server.
+// Client uses the server on one socket. It never starts, stops or configures that server: Launch does.
 type Client struct {
 	socket                            string
 	dirOwner, socketOwner, serverUser uint32        // one user, held apart so that each check can be tested alone
 	limit                             time.Duration // for each call
 	inspect                           func(pid int) (Process, []string, error)
+	only                              *Process // the server that may get a request, if one is named
 }
 
 // New returns a client for the server that user uid runs on socket. The checks are made at each call.
 func New(socket string, uid uint32) *Client {
-	return &Client{socket, uid, uid, uid, callLimit, inspect}
+	return &Client{socket, uid, uid, uid, callLimit, inspect, nil}
 }
 
 type object = map[string]any // marshalled with its keys sorted, so a request's bytes are fixed
@@ -92,7 +94,9 @@ func (c *Client) call(ctx context.Context, method string, params object, result 
 	err = json.Unmarshal(line, &reply)
 	switch {
 	case err == nil && reply.ID == method && reply.Error != nil && reply.Error.Code != "timeout":
-		return fail(Refused, fmt.Errorf("%.50q: %.200q", reply.Error.Code, reply.Error.Message))
+		_, e := fail(Refused, fmt.Errorf("%.50q: %.200q", reply.Error.Code, reply.Error.Message))
+		e.code = reply.Error.Code
+		return server, e
 	case err == nil && reply.ID == method && reply.Error == nil && usable():
 		return server, nil
 	case method == "ping":
@@ -137,6 +141,10 @@ func (c *Client) connect(ctx context.Context) (net.Conn, Process, error) {
 	if server == (Process{}) {
 		conn.Close()
 		return nil, server, fmt.Errorf("the server on %s cannot be identified: %v", path, err)
+	}
+	if c.only != nil && server != *c.only {
+		conn.Close()
+		return nil, server, errors.New("another server answers")
 	}
 	return conn, server, nil
 }

@@ -47,12 +47,7 @@ func (c *Client) Start(ctx context.Context, allowed Allowed, argv []string, labe
 	if err := allowed.check(argv); err != nil {
 		return Started{}, &Error{Call: "allowlist", Outcome: Refused, Err: err}
 	}
-	var pong struct {
-		Version  string
-		Protocol int
-	}
-	_, e := c.call(ctx, "ping", object{}, &pong, func() bool { return pong.Version == Version && pong.Protocol == Protocol })
-	if e != nil {
+	if _, e := c.ping(ctx); e != nil {
 		return Started{}, e
 	}
 	var created struct {
@@ -61,7 +56,7 @@ func (c *Client) Start(ctx context.Context, allowed Allowed, argv []string, labe
 			Workspace string `json:"workspace_id"`
 		}
 	}
-	_, e = c.call(ctx, "workspace.create", object{"cwd": "/", "focus": false, "label": label}, &created, func() bool {
+	_, e := c.call(ctx, "workspace.create", object{"cwd": "/", "focus": false, "label": label}, &created, func() bool {
 		return created.Tab.ID != "" && created.Tab.Workspace != ""
 	})
 	if e != nil {
@@ -89,4 +84,13 @@ func (c *Client) Start(ctx context.Context, allowed Allowed, argv []string, labe
 		return Started{}, e
 	}
 	return Started{id, got.Root.Pane, got.Root.Command, server}, nil
+}
+
+// ping succeeds only if the pinned version answers, and says which process did.
+func (c *Client) ping(ctx context.Context) (Process, *Error) {
+	var pong struct {
+		Version  string
+		Protocol int
+	}
+	return c.call(ctx, "ping", object{}, &pong, func() bool { return pong.Version == Version && pong.Protocol == Protocol })
 }
