@@ -6,6 +6,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/runtime/herdr.Dockerfile
+      additional_contexts: ["program=${LAUNCHER_BUILD:?}"] # each pane runs the launcher's attach mode, from the same build
     user: "10001:10001" # HerdR's own; no other service may use it
     init: true # collects what the programs in the panes leave behind
     restart: always
@@ -14,7 +15,10 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs: ["/var/lib/prifly-herdr:uid=10001,gid=10001,mode=0700"] # HerdR's socket and home: private, and empty at each start
-    volumes: ["herdr:/run/prifly-herdr"]
+    command: ["-controller=10003", "-launcher=10002"]
+    volumes: # it never gets the engine's socket
+      - herdr:/run/prifly-herdr
+      - {type: bind, source: "${PRIFLY_HOME:?}/launcher", target: /run/launcher, read_only: true, bind: {create_host_path: false}}
   # The only service that reaches the container engine. Before it starts, build its program and make its folders, all
   # out of every attempt's reach:
   #   CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/prifly-launcher" ./cmd/prifly-launcher
@@ -50,4 +54,4 @@ services:
       - {type: bind, source: "${PRIFLY_HOME}/launcher", target: /run/launcher, bind: {create_host_path: false}}
       - {type: bind, source: "${PRIFLY_HOME}/permits", target: /permits, bind: {create_host_path: false}}
 volumes:
-  herdr: # shared with the controller, for prifly-herdr's own socket
+  herdr: # shared with the controller, for prifly-herdr's own socket. The controller needs group 10001 to enter it
