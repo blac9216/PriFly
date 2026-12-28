@@ -78,6 +78,9 @@ func TestOpenSetsEveryConnection(t *testing.T) {
 			t.Fatalf("a connection reads back %q %v", got, err)
 		}
 	}
+	if _, err := d.db.Exec("CREATE TABLE written (a)"); err != nil {
+		t.Fatalf("an opened database can't be written: %v", err)
+	}
 }
 
 func TestOpenNeverCreatesOrConverts(t *testing.T) {
@@ -86,6 +89,7 @@ func TestOpenNeverCreatesOrConverts(t *testing.T) {
 	if left, err := os.ReadDir(filepath.Dir(missing)); err != nil || len(left) != 0 {
 		t.Fatalf("opening a missing path left %v %v", left, err)
 	}
+	refuses(t, approvedProfile(t), made(t, "")+"\x00junk", "NUL byte")
 	refuses(t, approvedProfile(t), made(t, "PRAGMA journal_mode = DELETE"), "PRAGMA journal_mode answers delete")
 }
 
@@ -135,7 +139,10 @@ func TestOpenChecksTheSchema(t *testing.T) {
 		"CREATE TABLE _litestream_seqs (id INTEGER PRIMARY KEY, seq INTEGER)":      `"table _litestream_seqs"`,
 		"CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER, x)":    `"table _litestream_seq"`,
 		"CREATE TABLE _litestream_lock (id INTEGER UNIQUE)":                        "_litestream_lock",
-		"ANALYZE": "sqlite_stat",
+		"ANALYZE":                   "sqlite_stat",
+		"CREATE VIEW v AS SELECT 1": `"view v"`,
+		"PRAGMA writable_schema = ON; INSERT INTO sqlite_schema VALUES ('view', 'sqlite_autoindex_project_1', 'project', 2, '')":               `"view sqlite_autoindex_project_1"`,
+		"PRAGMA writable_schema = ON; INSERT INTO sqlite_schema SELECT * FROM sqlite_schema WHERE name = 'sqlite_autoindex_project_1' LIMIT 1": "twice",
 	} {
 		refuses(t, approvedProfile(t), made(t, stmt), want)
 	}

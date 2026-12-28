@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
@@ -109,6 +110,9 @@ func (p profile) checkDriver() error {
 // would convert a file in another mode. The settings change only the connection, and come first so
 // that reading the mode can already wait for a lock.
 func (p profile) connect(path string) (*sql.DB, error) {
+	if strings.ContainsRune(path, 0) {
+		return nil, errors.New("the path holds a NUL byte, where SQLite would end it")
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -173,7 +177,11 @@ func (p profile) checkSchema(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	for name, text := range got {
-		if w, ok := want[name]; ok && w != text || !ok && litestream[name] != text {
+		w, ok := want[name]
+		if !ok {
+			w, ok = litestream[name]
+		}
+		if !ok || w != text {
 			return fmt.Errorf("its schema has %q, which is not an approved one", name)
 		}
 	}
@@ -197,6 +205,9 @@ func objects(ctx context.Context, db *sql.DB) (map[string]string, error) {
 		var name, text string
 		if err := rows.Scan(&name, &text); err != nil {
 			return nil, err
+		}
+		if _, twice := out[name]; twice {
+			return nil, fmt.Errorf("its schema has %q twice", name)
 		}
 		out[name] = text
 	}
