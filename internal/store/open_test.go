@@ -256,6 +256,28 @@ func TestAFailedCreationLeavesNoFile(t *testing.T) {
 	}
 }
 
+func TestCreateMakesItsOwnChecks(t *testing.T) {
+	for want, change := range map[string]func(*profile){
+		"no build information":                      func(p *profile) { p.build = func() (*debug.BuildInfo, bool) { return nil, false } },
+		"is v1.64.0 (replaced: false), not v1.64.1": func(p *profile) { p.driver = "v1.64.1" },
+		"PRAGMA synchronous answers 1":              func(p *profile) { p.settings = strings.Replace(p.settings, "(FULL)", "(NORMAL)", 1) },
+		// This way of reaching files has no shared memory, so SQLite stays in DELETE mode and reports no error.
+		`the journal mode is "delete"`: func(p *profile) { p.settings += "&vfs=unix-none" },
+	} {
+		p, dir := approvedProfile(t), t.TempDir()
+		change(&p)
+		if err := p.create(ctx, filepath.Join(dir, "d.db"), "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("creating gives %v, want a refusal containing %q", err, want)
+		}
+		if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+			t.Errorf("a creation refused for %q left %v %v", want, left, err)
+		}
+	}
+	if err := Create(ctx, filepath.Join(t.TempDir(), "none", "d.db"), "v-test", fixedNow); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("creating in a folder that doesn't exist gives %v", err)
+	}
+}
+
 // A creation that is killed leaves a complete database, or one that Open refuses.
 func TestAKilledCreation(t *testing.T) {
 	p := approvedProfile(t)
