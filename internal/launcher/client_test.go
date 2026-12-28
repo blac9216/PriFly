@@ -127,7 +127,7 @@ func TestBadReplies(t *testing.T) {
 		{"endless headers", raw("HTTP/1.1 200 OK\r\n", "a: "+many+"\r\n"), Unknown, 0},
 		{"endless body", raw("HTTP/1.1 200 OK\r\n\r\n"+good, strings.ReplaceAll(many, "a", " ")), Unknown, 200},
 	}
-	for _, part := range []string{"Id", "Running", "StartedAt", "FinishedAt", "Config", "HostConfig"} {
+	for _, part := range []string{"Id", "Running", "StartedAt", "FinishedAt", "Config", "HostConfig", "Mounts"} {
 		replies = append(replies, reply{"no " + part, without(part), Unknown, 200})
 	}
 	for code, want := range map[int]Outcome{300: Refused, 303: Refused, 304: Refused, 404: Refused, 409: Refused, 499: Refused, 500: Unknown, 501: Unknown, 599: Unknown} {
@@ -177,7 +177,7 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 func TestCutWhileSending(t *testing.T) {
 	e := fake(t, nil) // it stops reading at 1 MiB, and closes
 	e.limit = 10 * time.Second
-	if _, err := e.send(context.Background(), "inspect", "/"+strings.Repeat("a", 3<<20)); err == nil || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") {
+	if _, err := e.send(context.Background(), "inspect", "GET", "/"+strings.Repeat("a", 3<<20), nil, 200); err == nil || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") {
 		t.Errorf("got %v", err)
 	}
 }
