@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
+	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 var ctx = context.Background()
@@ -23,23 +28,30 @@ func approvedProfile(t *testing.T) profile {
 	return p
 }
 
-// made is a closed database of the lineage, in WAL mode, with stmt run on it.
-func made(t *testing.T, stmt string) string {
+// made is a closed database that Create made, with stmt run on it.
+func made(t *testing.T, stmt string) string { return madeFrom(t, approvedProfile(t), stmt) }
+
+func madeFrom(t *testing.T, p profile, stmt string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "a?b%20 #.db")
-	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?_pragma=journal_mode(WAL)")
-	if err != nil {
+	if err := p.create(ctx, path, "v-test", fixedNow); err != nil {
 		t.Fatal(err)
 	}
+	db := unchecked(t, path)
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if _, err := ApplyDisposable(ctx, db, lineage(t), "v-test", fixedNow); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.Exec(stmt); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func unchecked(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
 }
 
 // refuses fails unless opening path is refused with want and leaves the file as it was.
@@ -58,12 +70,22 @@ func refuses(t *testing.T, p profile, path, want string) {
 	}
 }
 
-func TestOpenSetsEveryConnection(t *testing.T) {
-	d, err := Open(ctx, made(t, ""))
+func TestCreateThenOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "d.db")
+	if err := Create(ctx, path, "v-test", fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	if i, err := os.Stat(path); err != nil || i.Mode().Perm() != 0o600 {
+		t.Fatalf("the new file is %v %v, not private to its user", i, err)
+	}
+	d, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
+	if fp, err := Fingerprint(ctx, d.db); err != nil || fp != wantFingerprint {
+		t.Fatalf("fingerprint %s %v", fp, err)
+	}
 	for range 3 {
 		c, err := d.db.Conn(ctx)
 		if err != nil {
@@ -145,5 +167,125 @@ func TestOpenChecksTheSchema(t *testing.T) {
 		"PRAGMA writable_schema = ON; INSERT INTO sqlite_schema SELECT * FROM sqlite_schema WHERE name = 'sqlite_autoindex_project_1' LIMIT 1": "twice",
 	} {
 		refuses(t, approvedProfile(t), made(t, stmt), want)
+	}
+}
+
+func TestOpenRefusesAnyOtherMigrationHistory(t *testing.T) {
+	p := approvedProfile(t)
+	p.lineage = synthetic(t)
+	last := p.lineage[1]
+	for stmt, want := range map[string]string{
+		"DELETE FROM schema_migration WHERE id = '" + last.ID + "'":  "migration " + last.ID + " is pending",
+		"DELETE FROM schema_migration":                               "holds no layout",
+		"DELETE FROM schema_migration WHERE id <> '" + last.ID + "'": "not an ordered prefix",
+		"INSERT INTO schema_migration SELECT '20270101000000000000_x', checksum, applied_at, factory_version, baseline FROM schema_migration LIMIT 1": "records 3 migrations",
+		"UPDATE schema_migration SET checksum = '" + p.lineage[0].Checksum + "' WHERE id = '" + last.ID + "'":                                         "has checksum",
+		"UPDATE schema_migration SET baseline = 'other'":                                                                                              "under baseline",
+	} {
+		refuses(t, p, madeFrom(t, p, stmt), want)
+	}
+}
+
+func TestCreateRefusesAnExistingPath(t *testing.T) {
+	p, empty := approvedProfile(t), filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{made(t, ""), empty} {
+		before, _ := os.ReadFile(path)
+		if err := p.create(ctx, path, "v-test", fixedNow); !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), cutShort) {
+			t.Fatalf("creating over a file gives %v", err)
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("creating changed the file (%v)", err)
+		}
+	}
+	refuses(t, p, empty, cutShort)
+	if err := p.create(ctx, empty+"2\x00junk", "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), "NUL byte") {
+		t.Fatalf("creating at a path with a NUL byte gives %v", err)
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		path := filepath.Join(t.TempDir(), "d.db")
+		if err := os.WriteFile(path+suffix, []byte("other"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := p.create(ctx, path, "v-test", fixedNow)
+		if left, _ := os.ReadFile(path + suffix); !errors.Is(err, fs.ErrExist) || string(left) != "other" {
+			t.Fatalf("creating beside a %s file gives %v and leaves %q", suffix, err, left)
+		}
+	}
+}
+
+// One transaction for the whole list gives what one for each migration gives.
+func TestCreateMatchesOneMigrationAtATime(t *testing.T) {
+	p := approvedProfile(t)
+	p.lineage = synthetic(t)
+	a, b := unchecked(t, madeFrom(t, p, "")), openDB(t)
+	defer a.Close()
+	if _, err := ApplyDisposable(ctx, b, p.lineage, "v-test", fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	dump := func(db *sql.DB) (out string) {
+		fp, err := Fingerprint(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow("SELECT group_concat(id || checksum || applied_at || factory_version || baseline) FROM schema_migration").Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return fp + out
+	}
+	if dump(a) != dump(b) {
+		t.Fatalf("%s\n%s", dump(a), dump(b))
+	}
+}
+
+func TestAFailedCreationLeavesNoFile(t *testing.T) {
+	p := approvedProfile(t)
+	p.lineage = synthetic(t)
+	p.lineage[1].SQL = "CREATE TABLE t1 (x)"
+	dir := t.TempDir()
+	if err := p.create(ctx, filepath.Join(dir, "d.db"), "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), p.lineage[1].ID) {
+		t.Fatalf("a failing second migration gives %v", err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("a failed creation left %v %v", left, err)
+	}
+	if err := p.create(ctx, filepath.Join(dir, "d.db"), "", fixedNow); err == nil {
+		t.Fatal("a creation without a Factory version is accepted")
+	}
+}
+
+// A creation that is killed leaves a complete database, or one that Open refuses.
+func TestAKilledCreation(t *testing.T) {
+	p := approvedProfile(t)
+	p.lineage = synthetic(t)
+	if path := os.Getenv("STORE_KILLED_CREATION"); path != "" {
+		n := int(os.Getenv("STORE_KILL_AT")[0] - '0')
+		_ = p.create(ctx, path, "v-test", func() time.Time {
+			if n--; n == 0 {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			}
+			return fixedNow()
+		})
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	}
+	for at, want := range map[string]string{"1": "holds no layout" + cutShort, "2": "holds no layout" + cutShort, "9": ""} {
+		path := filepath.Join(t.TempDir(), "d.db")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledCreation$")
+		cmd.Env = append(os.Environ(), "STORE_KILLED_CREATION="+path, "STORE_KILL_AT="+at)
+		if err := cmd.Run(); err == nil || err.Error() != "signal: killed" {
+			t.Fatalf("the child ended with %v", err)
+		}
+		if err := p.create(ctx, path, "v-test", fixedNow); !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("creating over what a kill left gives %v", err)
+		}
+		if want != "" {
+			refuses(t, p, path, want)
+		} else if d, err := p.open(ctx, path); err != nil {
+			t.Fatal(err)
+		} else {
+			d.Close()
+		}
 	}
 }

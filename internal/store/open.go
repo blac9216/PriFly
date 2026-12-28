@@ -6,7 +6,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -55,11 +57,10 @@ func approved() (profile, error) {
 	}, err
 }
 
-// Open opens the existing database at path. It refuses one whose journal mode or schema is not
-// exactly the approved one, a connection whose settings do not read back as P4's, and a SQLite
-// or driver other than the qualified one. It never creates, converts or upgrades a database.
-//
-// It does not check the migration ledger yet, so no product code may call it.
+// Open opens the existing database at path. It refuses one whose journal mode, schema or
+// migrations are not exactly the approved ones, a connection whose settings do not read back as
+// P4's, and a SQLite or driver other than the qualified one. It never creates, converts or
+// upgrades a database.
 func Open(ctx context.Context, path string) (*DB, error) {
 	p, err := approved()
 	if err != nil {
@@ -77,11 +78,11 @@ func (p profile) open(ctx context.Context, path string) (_ *DB, err error) {
 	if err := p.checkDriver(); err != nil {
 		return nil, err
 	}
-	db, err := p.connect(path)
+	db, err := p.connect(path, "wal")
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkSchema(ctx, db); err != nil {
+	if err := p.checkContents(ctx, db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -109,24 +110,32 @@ func (p profile) checkDriver() error {
 // file must exist: mode=rw never creates it. The journal mode is only ever read: asking for WAL
 // would convert a file in another mode. The settings change only the connection, and come first so
 // that reading the mode can already wait for a lock.
-func (p profile) connect(path string) (*sql.DB, error) {
-	if strings.ContainsRune(path, 0) {
-		return nil, errors.New("the path holds a NUL byte, where SQLite would end it")
-	}
-	abs, err := filepath.Abs(path)
+func (p profile) connect(path, journal string) (*sql.DB, error) {
+	abs, err := absolute(path)
 	if err != nil {
 		return nil, err
 	}
 	name := "file:" + (&url.URL{Path: abs}).EscapedPath() + "?mode=rw&" + p.settings
-	return sql.OpenDB(connector{name, [][2]string{
-		{"SELECT sqlite_version()", p.sqlite}, {"PRAGMA journal_mode", "wal"}, {"PRAGMA synchronous", "2"},
-		{"PRAGMA foreign_keys", "1"}, {"PRAGMA busy_timeout", fmt.Sprint(busyTimeout.Milliseconds())},
+	return sql.OpenDB(connector{name, [][3]string{
+		{"SELECT sqlite_version()", p.sqlite}, {"PRAGMA journal_mode", journal, cutShort},
+		{"PRAGMA synchronous", "2"}, {"PRAGMA foreign_keys", "1"},
+		{"PRAGMA busy_timeout", fmt.Sprint(busyTimeout.Milliseconds())},
 	}}), nil
 }
 
+func absolute(path string) (string, error) {
+	if strings.ContainsRune(path, 0) {
+		return "", errors.New("the path holds a NUL byte, where SQLite would end it")
+	}
+	return filepath.Abs(path)
+}
+
+// cutShort is added to the refusals that a killed creation's file gets.
+const cutShort = ": if its creation was cut short, remove it"
+
 type connector struct {
 	name string
-	want [][2]string // a query, and its one accepted answer
+	want [][3]string // a query, its one accepted answer, and what another may mean
 }
 
 func (c connector) Driver() driver.Driver { return &sqlite.Driver{} }
@@ -150,15 +159,33 @@ func (c connector) Connect(ctx context.Context) (_ driver.Conn, err error) {
 		err = rows.Next(got)
 		rows.Close()
 		if err != nil || fmt.Sprint(got[0]) != w[1] {
-			return nil, fmt.Errorf("%s answers %v (%v), not %s", w[0], got[0], err, w[1])
+			return nil, fmt.Errorf("%s answers %v (%v), not %s%s", w[0], got[0], err, w[1], w[2])
 		}
 	}
 	return conn, nil
 }
 
-// checkSchema refuses a database whose schema objects are not exactly those the lineage makes.
-// Litestream's two tables are the only addition.
-func (p profile) checkSchema(ctx context.Context, db *sql.DB) error {
+// checkContents refuses a database whose migrations or schema objects are not exactly those
+// of the lineage. Litestream's two tables are the only addition.
+func (p profile) checkContents(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	recorded, err := readLedger(ctx, conn)
+	if err == nil {
+		err = orderedPrefix(recorded, p.lineage)
+	}
+	if err != nil {
+		return err
+	}
+	if len(recorded) == 0 {
+		return errors.New("it holds no layout" + cutShort)
+	}
+	if n := len(recorded); n < len(p.lineage) {
+		return fmt.Errorf("migration %s is pending, and opening never upgrades", p.lineage[n].ID)
+	}
 	fresh, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		return err
@@ -212,4 +239,69 @@ func objects(ctx context.Context, db *sql.DB) (map[string]string, error) {
 		out[name] = text
 	}
 	return out, rows.Err()
+}
+
+// Create makes a new database at path, with the whole lineage applied in one transaction. It
+// refuses a path where the database or a journal of one already exists. If it fails, it
+// removes what it made. If it is killed, it may leave a file. Create always refuses that one,
+// Open refuses it unless it is complete, and the operator removes it.
+//
+// No product code may call it before the Factory's identity is stored with the layout.
+func Create(ctx context.Context, path, factoryVersion string, now func() time.Time) error {
+	p, err := approved()
+	if err != nil {
+		return err
+	}
+	return p.create(ctx, path, factoryVersion, now)
+}
+
+func (p profile) create(ctx context.Context, path, factoryVersion string, now func() time.Time) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("create database %q: %w", path, err)
+		}
+	}()
+	if err := p.checkDriver(); err != nil {
+		return err
+	}
+	file, err := absolute(path)
+	if err != nil {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(file + suffix); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s%s is in the way: %w", file, suffix, errors.Join(fs.ErrExist, err))
+		}
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w%s", err, cutShort)
+	} else if err != nil {
+		return err
+	}
+	f.Close()
+	defer func() {
+		if err != nil {
+			for _, suffix := range []string{"-wal", "-shm", "-journal", ""} {
+				if e := os.Remove(file + suffix); e != nil && !errors.Is(e, fs.ErrNotExist) {
+					err = errors.Join(err, e)
+				}
+			}
+		}
+	}()
+	db, err := p.connect(file, "delete")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var mode string
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&mode); err != nil || mode != "wal" {
+		return fmt.Errorf("the journal mode is %q (%v), not wal", mode, err)
+	}
+	return applyInOne(ctx, conn, p.lineage, factoryVersion, now)
 }

@@ -129,7 +129,7 @@ func generate(path string, seed int64, lineage string, at time.Time) (generator 
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil || objects != 0 {
 		return "", 0, fmt.Errorf("the fixture database must be new (%d schema objects, %v)", objects, err)
 	}
-	lin, err := store.Lineage()
+	lin, err := measuredLineage()
 	if err != nil {
 		return "", 0, err
 	}
