@@ -195,7 +195,7 @@ func TestFixtureSchemaIsTheMigrationPlusTheProvenanceTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ref.Close()
-	lin, _ := store.Lineage()
+	lin, _ := measuredLineage()
 	if _, err := store.ApplyDisposable(context.Background(), ref, lin, "test", time.Now); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestFixtureSchemaIsTheMigrationPlusTheProvenanceTable(t *testing.T) {
 // the Factory version the probe declares and the baseline.
 func TestFixtureMigrationLedgerRow(t *testing.T) {
 	_, db := openCopy(t)
-	lin, _ := store.Lineage()
+	lin, _ := measuredLineage()
 	var id, sum, at, version, baseline string
 	if n := query(t, db, "SELECT count(*) FROM schema_migration"); n != int64(len(lin)) || n != 1 {
 		t.Fatalf("%d ledger rows", n)
