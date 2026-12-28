@@ -761,12 +761,12 @@ HR() {  # name, want exit, want line, litestream-install exit, build exit [, run
   echo "${BUSY:-none 0 0}" >"$h/apt-busy"; echo "${MF:-0}" >"$h/mf-rc"
   echo "$4" >"$h/li-rc"; echo "$5" >"$h/build-rc"; echo "${6:-0}" >"$h/runner-rc"; echo '{"bytes":0,"requests":0}' >"$h/prifly/ledger.json"
   printf 'LIVE_PROBE=scripts/qualification/early/probe.sh\nMF_WORKSPACE_ROOT=%q\nMF_BUCKET_REF=r2-bucket:prifly\nMF_PREFIX=prifly-400-7/\n' "$h/ws" >"$h/prifly/refs.env"
-  set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13-setup --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
+  set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" ${Q13_MEMORY:+Q13_MEMORY="$Q13_MEMORY"} bash "$T/scripts/live/host-run.sh" --probe q13-setup --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
   ws="$([[ -d "$h/ws" ]] && echo made || echo absent)"
   if [[ $# -lt 6 ]]; then check "host-run q13-setup: $1" "$2" "$rc" "$3" "$work/hr/out/host-setup.out"; return; fi
   check "host-run q13-setup: before $1" 0 "$rc" "setup finished" "$work/hr/out/host-setup.out"
   cp "$h/calls" "$h/setup-calls"; HS
-  set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
+  set +e; env -i PATH="$work/hr/bin:$PATH" HOME="$h" ${Q13_MEMORY:+Q13_MEMORY="$Q13_MEMORY"} bash "$T/scripts/live/host-run.sh" --probe q13 --out "$work/hr/out" >/dev/null 2>&1; rc=$?; set -e
   check "host-run q13: $1" "$2" "$rc" "$3" "$work/hr/out/host-run.out"
 }
 HR "install and build pass, so the runner runs and its exit is host-run's" 0 "runner exit: 0" 0 0 0
@@ -836,6 +836,66 @@ same "host-run q13: the scope is recorded with the volume and the three programs
   "prifly-q13 --disk / --named publication.sh prifly-q13-probe-* litestream|true" \
   "$(grep '^prifly-q13 ' "$h/cg-args" | sort -u)|$(jq -s 'length >= 4 and all(.cgroup == "/system.slice/prifly-q13.scope")' "$work/hr/out/enforcement.jsonl")"
 same "host-run q13: and the measurement is kept" 17179869184 "$(jq '.usage["memory.peak"]' "$work/hr/out/scope-measure.json")"
+# rehearse-q13.sh (Q31) judging a finished rehearsal. Its own run takes about 2 h on a runner (rehearse-q13.yml), so here
+# the records are written by hand: 3 schedules of 150, a failed upload in each, one of them applied.
+RQ() {  # name, want exit, want line, a command that changes the records
+  local rq="$work/rq"; rm -rf "$rq"; mkdir -p "$rq/host" "$rq/s3"
+  jq -nc 'range(1; 4) as $r | {ev: "run", run: $r, lineage: "l\($r)", litestream: "0.5.20", generator: "g", bytes: 5, writes: 1, requests: 1},
+    (range(1; 151) | (if . == 1 then 2 else 1 end) as $w | {ev: "cmd", run: $r, n: ., outcome: "published", bytes: (7 * $w), writes: $w,
+      requests: $w, reservedBytes: 28, reservedWrites: 4, reservedRequests: 8}),
+    {ev: "grant", run: $r, ticket: 1, outcome: "published", reservedBytes: 0, reservedWrites: 0, reservedRequests: 0},
+    {ev: "audit", run: $r, outcome: "passed", bytes: 0, writes: 0, requests: 0}' >"$rq/host/publication-trace.jsonl"
+  for r in 1 2 3; do
+    echo "PUT p/run$r-a/db 200 5"; echo "PUT p/run$r-a/artifacts/1 503 7"; echo "PUT p/run$r-a/artifacts/1 $((r == 2 ? 412 : 200)) 7"
+    for n in $(seq 2 150); do echo "PUT p/run$r-a/artifacts/$n 200 7"; done
+    mkdir -p "$rq/host/logs/run$r"
+    echo "LIMITS run $r failed commands 0" >&3; echo "RUN $r measured 150 meets ${MEETS:-true}" >&3
+  done >"$rq/s3/requests.log" 3>"$rq/host/publication.out"
+  for r in 1 2 3; do awk -v r="run$r-" 'index($2, r) {print "D T forwarded", $1, "/u sent=" $4, "status=" $3, "received=0"}' "$rq/s3/requests.log" >"$rq/host/logs/run$r/serve.log"; done
+  jq -nc '{effective: {memory: 9, cpus: 8, swap: 0}, usage: {"memory.events": {oom_kill: 0}}, named: ({a: 1, b: 2, c: 3} | map_values([{pid: ., inside: true}]))}' >"$rq/host/enforcement.jsonl"
+  echo '{"bytes":9,"requests":9}' >"$rq/host/ledger-final.json"; echo '{"rc":0,"memory":9,"commit":"c","prefix":"p/"}' >"$rq/setting.json"
+  (cd "$rq"; eval "$4"); set +e; bash "$LIVE/rehearse-q13.sh" --out "$rq" --judge >"$work/rq.out" 2>&1; rc=$?; set -e
+  check "rehearse-q13: $1" "$2" "$rc" "$3" "$work/rq.out"
+}
+t=host/publication-trace.jsonl
+RQ "every criterion decided and met" 0 "REHEARSED: time limits met on this machine: true" :
+MEETS=false RQ "a slow machine's missed time limit is reported, and is no miss" 0 "REHEARSED: time limits met on this machine: false" :
+RQ "a request charged whose client went before an answer is no difference" 0 "REHEARSED: time limits met on this machine: true" \
+  "echo 'D T upstream GET /u sent=0 ms=1: context canceled' >>host/logs/run1/serve.log; sed -i '1s/\"requests\":1/\"requests\":2/' $t"
+RQ "the same request, charged to nobody" 3 MISS "echo 'D T upstream GET /u sent=0 ms=1: context canceled' >>host/logs/run1/serve.log"
+# Each criterion with a wrong value (a file and a sed script): a miss.
+while read -r f edit; do RQ "$f with $edit" 3 MISS "sed -i '$edit' $f"; done <<A
+$t 9s/published/failed/
+$t s/passed/failed/
+$t 9s/"reservedWrites":4/"reservedWrites":0/
+$t /grant/s/published/failed/
+$t s/"l2"/"l1"/
+$t 1s/0.5.20/0.5.21/
+s3/requests.log \$aGET p/x 200 0
+setting.json s/"rc":0/"rc":1/
+host/ledger-final.json s/9/100001/2
+host/enforcement.jsonl s/"memory":9/"memory":8/
+host/enforcement.jsonl s/"oom_kill":0/"oom_kill":2/
+host/enforcement.jsonl s/true/false/
+host/logs/run1/serve.log s/503/200/
+A
+RQ "no failed upload" 20 "NOT A REHEARSAL: not every schedule recovered a failed upload, or only one kind failed" "sed -i 's/ 503 / 200 /' s3/requests.log; sed -i s/503/200/ host/logs/run?/serve.log"
+RQ "failed uploads, none of them applied" 20 "NOT A REHEARSAL: not every schedule recovered a failed upload, or only one kind failed" "sed -i 's/ 412 / 200 /' s3/requests.log; sed -i s/412/200/ host/logs/run?/serve.log"
+# Each observation removed: undecided.
+while read -r f edit; do RQ "$f without $edit" 20 "NOT A REHEARSAL: a criterion is decided by nothing that was recorded" "sed -i '$edit' $f"; done <<A
+$t 9d
+$t /audit/d
+$t /grant/d
+$t 1d
+host/enforcement.jsonl d
+host/ledger-final.json d
+host/publication.out 1,2d
+host/logs/run?/serve.log d
+A
+RQ "one run daemon's log missing" 20 "NOT A REHEARSAL: a criterion is decided by nothing that was recorded" "rm host/logs/run2/serve.log"
+RQ "the stand-in's log missing" 20 "NOT A REHEARSAL: the runner left no trace or no output, or the stand-in no log" "rm s3/requests.log"
+CG='.effective.memory = 9 | .usage["memory.peak"] = 9' Q13_MEMORY=9 HR "a rehearsal's own memory limit is met" 0 "runner exit: 0" 0 0 0
+same "host-run q13: and both scopes have it" 2 "$(grep -c -- '-p MemoryMax=9 -p MemorySwapMax=0' "$h/scopes")"
 for f in '.usage["memory.events"].oom_kill = 0' '.usage["memory.peak"] = 17000000000' '.usage["memory.peak"] += 1' \
   '.effective.memory += 1' '.effective.cpus = 7' '.effective.swap = null'; do
   CG="if \$m then $f else . end" HR "a measurement with $f refuses" 20 "REFUSED: host-run: the scope's limits do not hold" 0 0
