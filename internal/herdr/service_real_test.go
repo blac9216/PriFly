@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -83,5 +85,58 @@ func TestRealService(t *testing.T) {
 	}
 	if after := must(r.List(t.Context())); !reflect.DeepEqual(after, before) {
 		t.Errorf("the new server had %+v, and now %+v", before, after)
+	}
+}
+
+// These tests use the stack that test-real.sh started from the Compose file. They run in a container that has only the
+// folder of prifly-herdr's socket, as the user that the script names.
+var stack = Remote{"/run/prifly-herdr/s", 10001}
+
+// attaches waits until the pane, which still runs the attach mode for attempt a1, shows text.
+func attaches(t *testing.T, pane Pane, text string) {
+	container := os.Getenv("PRIFLY_TEST_CONTAINER") // attempt a1's. No permit allows its start.
+	want := []string{"/usr/local/bin/prifly-launcher", "attach", "-socket=/run/launcher/s", "-launcher=10002", "a1", container}
+	if pane.State != StateRunning || !slices.Equal(pane.Argv, want) || pane.Attempt != "a1" || pane.ID != container {
+		t.Fatalf("%+v", pane)
+	}
+	eventually(t, text, func() (any, bool) {
+		now, got, _, err := stack.Look(t.Context(), pane.Program)
+		return fmt.Sprintf("%+v, %q, %v", now, got, err), now.State == StateRunning && strings.Contains(strings.ReplaceAll(string(got), "\n", ""), text)
+	})
+}
+
+// The launcher runs, or is away: then the pane stays for TestStackBack.
+func TestStackPane(t *testing.T) {
+	attaches(t, must(stack.Start(t.Context(), "a1", os.Getenv("PRIFLY_TEST_CONTAINER"))), "no permit allows this attempt")
+}
+func TestStackAway(t *testing.T) {
+	attaches(t, must(stack.Start(t.Context(), "a1", os.Getenv("PRIFLY_TEST_CONTAINER"))), "no connection to the launcher")
+}
+
+// TestStackBack finds the one pane that is there, sees the launcher's answer in it, and closes it.
+func TestStackBack(t *testing.T) {
+	got := must(stack.List(t.Context()))
+	if len(got) != 1 {
+		t.Fatalf("listed %+v", got)
+	}
+	attaches(t, got[0], "no permit allows this attempt")
+	must(0, stack.Close(t.Context(), got[0].Program))
+	eventually(t, "no pane", func() (any, bool) {
+		got, err := stack.List(t.Context())
+		return fmt.Sprint(got, err), err == nil && len(got) == 0
+	})
+}
+
+func TestStackRefuses(t *testing.T) {
+	why := "user " + strconv.Itoa(os.Getuid()) + " may ask nothing here"
+	for name, err := range asks(t, stack) {
+		if !is(err, Refused, why) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, err := range asks(t, Remote{stack.Socket, 10003}) {
+		if !is(err, Refused, "user 10001 runs") {
+			t.Errorf("not the user that was expected, %s: %v", name, err)
+		}
 	}
 }
