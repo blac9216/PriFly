@@ -45,6 +45,17 @@ func TestRealService(t *testing.T) {
 		now, text, cut, err := r.Look(t.Context(), pane.Program)
 		return fmt.Sprintf("%+v, %d bytes, %t, %v", now, len(text), cut, err), now.State == StateRunning && len(text) == textLimit && cut
 	})
+	_, replaced, finish := run(t, c, "become another")
+	finish()
+	eventually(t, "another program in the same process", func() (any, bool) {
+		now, text, _, err := r.Look(t.Context(), replaced)
+		return now, err == nil && now.State == StateLost && now.ClosePane && text == ""
+	})
+	must(0, r.Close(t.Context(), replaced))
+	eventually(t, "that pane closed, and no other", func() (any, bool) {
+		got, err := r.List(t.Context())
+		return got, err == nil && len(got) == 2 && !slices.ContainsFunc(got, func(p Pane) bool { return p.PaneID == replaced.PaneID })
+	})
 	must(0, r.Close(t.Context(), pane.Program))
 	eventually(t, "the pane closed, and only that one", func() (any, bool) {
 		got, err := r.List(t.Context())

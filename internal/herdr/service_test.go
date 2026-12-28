@@ -264,6 +264,23 @@ func TestServiceLook(t *testing.T) {
 }
 
 func TestServiceClose(t *testing.T) {
+	// The recorded process runs another program, or is gone while another process has the pane. HerdR 0.9.5 closes a
+	// pane when its process ends, so only the fake shows the second.
+	for state, was := range map[State]Process{StateLost: inPane.Process, StateEnded: {8, "boot 8"}} {
+		p := inPane
+		p.Process = was
+		sent := remote(me, "pane.close", closed, after(0, 8, ended), func(r Remote) {
+			if now, text, _, err := r.Look(t.Context(), p); err != nil || now.State != state || text != "" {
+				t.Errorf("another program, %s: %+v, %q, %v", state, now, text, err)
+			}
+			if err := r.Close(t.Context(), p); err != nil {
+				t.Errorf("another program, %s, not closed: %v", state, err)
+			}
+		})
+		if strings.Count(sent, `"id":"pane.close"`) != 1 {
+			t.Errorf("another program, %s: %s", state, sent)
+		}
+	}
 	calls := 0
 	replaced := func(pid int) (Process, []string, error) { // the server, once it has said which terminal the pane has
 		if calls++; calls > 1 {
@@ -280,7 +297,6 @@ func TestServiceClose(t *testing.T) {
 		sent    int // closes
 	}{
 		{"exactly this", closed, shows, func(*Program) {}, "", 1},
-		{"another program in it", closed, shows, func(p *Program) { p.Process.Start, p.Argv = "boot 8", nil }, "", 1},
 		{"another pane", closed, shows, func(p *Program) { p.PaneID = "w2:p3" }, Refused, 0},
 		{"another terminal", closed, shows, func(p *Program) { p.TerminalID = "term_2" }, Refused, 0},
 		{"another server", closed, shows, func(p *Program) { p.Server.Start = "boot 4" }, Refused, 0},
