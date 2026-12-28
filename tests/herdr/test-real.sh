@@ -9,6 +9,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source scripts/qualification/early/launcher/env.sh
 T="$(mktemp -d)" SERVER= PROGRAM=
+export PRIFLY_HOME="$T" LAUNCHER_BUILD="$T" ENGINE_GROUP=0 ATTEMPT_FIRST=1 ATTEMPT_LAST=1 # for the launcher, which is not started
 STACK=(docker compose -p "prifly-test-$$" -f deploy/runtime/compose.yaml)
 trap '[[ -z "$PROGRAM" ]] || kill "$PROGRAM" 2>/dev/null || true; [[ -z "$SERVER" ]] || { kill "$SERVER"; wait "$SERVER"; } || true; "${STACK[@]}" down --volumes --rmi local >"$T/out" 2>&1 || cat "$T/out"; rm -rf "$T"' EXIT
 if [[ -n "${HERDR:-}" ]]; then cp "$HERDR" "$T/herdr"; else
@@ -69,7 +70,7 @@ done
 kill "$PROGRAM"; wait "$PROGRAM" || fail "prifly-herdr did not end well"
 echo "ok   prifly-herdr came back with one server after it was killed at any moment"
 
-"${STACK[@]}" up -d --build 2>"$T/out" || { cat "$T/out"; exit 1; }
+"${STACK[@]}" up -d --build herdr 2>"$T/out" || { cat "$T/out"; exit 1; }
 said 1 "ready: HerdR $HERDR_VERSION"
 [[ "$(inside stat -c '%u %a' /var/lib/prifly-herdr /run/prifly-herdr | xargs)" == "10001 700 10001 750" ]] || fail "a folder has another owner or mode"
 n=1

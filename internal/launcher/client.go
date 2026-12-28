@@ -49,7 +49,7 @@ type Error struct {
 	ID      string // the container the call was about. From Create: one that was made.
 	Setting string // the first setting that may not be asked for, or that Create did not read back as asked for
 	Status  int    // the engine's HTTP status, or 0 if none came. 404 means that there is no such container or image.
-	Err     error
+	Err     error  `json:"-"`
 }
 
 func (e *Error) Error() string {
