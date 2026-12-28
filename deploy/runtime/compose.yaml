@@ -20,22 +20,36 @@ services:
       - herdr:/run/prifly-herdr
       - {type: bind, source: "${PRIFLY_HOME:?}/launcher", target: /run/launcher, read_only: true, bind: {create_host_path: false}}
   # The only service that reaches the container engine. Before it starts, build its program and make its folders, all
-  # out of every attempt's reach:
+  # out of every attempt's reach. The commands are only for a build from source: a release brings the image by digest.
   #   CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/prifly-launcher" ./cmd/prifly-launcher
+  #   install -d -m 0700 "$LAUNCHER_BUILD/serve"   # whoever can run the copy in it may look past every permission
+  #   install -t "$LAUNCHER_BUILD/serve" "$LAUNCHER_BUILD/prifly-launcher"
+  #   sudo setcap cap_dac_read_search+ep "$LAUNCHER_BUILD/serve/prifly-launcher"
+  #   tar -C "$LAUNCHER_BUILD/serve" --xattrs --xattrs-include=security.capability -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher
+  #   rm -r "$LAUNCHER_BUILD/serve"
+  #   $PRIFLY_HOME           mode 0700, user 10003's, who makes the folders for attempts in it. It could also replace the
+  #                          two folders below, so the controller's container gets only those for attempts and
+  #                          its own way to the launcher, never all of it. Every folder above is
+  #                          root's, and only root may write there, so it can't be below /tmp. The launcher refuses every
+  #                          attempt if not, and on a host whose / is only a part of a file system (a Btrfs subvolume), or
+  #                          where a folder above is a mount of another folder. Start it again after such a mount changes.
   #   $PRIFLY_HOME/launcher  its socket. User 10002 owns the folder. The controller and HerdR's panes get it too.
   #   $PRIFLY_HOME/permits   only user 10002's. If it is lost, no permit that was given still works.
   # DOCKER_ROOT must be what "docker info --format '{{.DockerRootDir}}'" says, or a mount of HerdR's socket is not refused.
   # No user or group of the host or of the stack may be from ATTEMPT_FIRST to ATTEMPT_LAST.
   launcher:
     build:
-      context: .
-      dockerfile: launcher.Dockerfile
-      additional_contexts: ["program=${LAUNCHER_BUILD:?}"]
+      context: ${LAUNCHER_BUILD:?}
+      dockerfile_inline: | # the program and nothing else, so there is no base to pin. COPY would lose the capability
+        FROM scratch
+        ADD serve.tar /
+        ENTRYPOINT ["/prifly-launcher"]
     user: "10002:${ENGINE_GROUP:?}" # its own user, and the group that may open the engine's socket
     restart: always
     read_only: true
     network_mode: none
     cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH] # to look into $PRIFLY_HOME. It works only for the container's first program, so no "init"
     security_opt: ["no-new-privileges:true"]
     command:
       - serve
@@ -45,6 +59,8 @@ services:
       - -host-socket=${PRIFLY_HOME:?}/launcher/s
       - -socket=/run/launcher/s
       - -permits=/permits
+      - -folders=${PRIFLY_HOME}
+      - -host=/host
       - -controller=10003
       - -herdr=10001
       - -first=${ATTEMPT_FIRST:?}
@@ -53,5 +69,6 @@ services:
       - {type: bind, source: "${ENGINE:-/var/run/docker.sock}", target: /run/engine.sock, bind: {create_host_path: false}}
       - {type: bind, source: "${PRIFLY_HOME}/launcher", target: /run/launcher, bind: {create_host_path: false}}
       - {type: bind, source: "${PRIFLY_HOME}/permits", target: /permits, bind: {create_host_path: false}}
+      - {type: bind, source: /, target: /host, read_only: true} # to check who can change an attempt's paths
 volumes:
   herdr: # shared with the controller, for prifly-herdr's own socket. The controller needs group 10001 to enter it
