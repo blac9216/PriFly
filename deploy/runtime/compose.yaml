@@ -15,5 +15,39 @@ services:
     security_opt: ["no-new-privileges:true"]
     tmpfs: ["/var/lib/prifly-herdr:uid=10001,gid=10001,mode=0700"] # HerdR's socket and home: private, and empty at each start
     volumes: ["herdr:/run/prifly-herdr"]
+  # The only service that reaches the container engine. Before it starts, build its program and make its folders, all
+  # out of every attempt's reach:
+  #   CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/prifly-launcher" ./cmd/prifly-launcher
+  #   $PRIFLY_HOME/launcher  its socket. User 10002 owns the folder. The controller and HerdR's panes get it too.
+  #   $PRIFLY_HOME/permits   only user 10002's. If it is lost, no permit that was given still works.
+  # DOCKER_ROOT must be what "docker info --format '{{.DockerRootDir}}'" says, or a mount of HerdR's socket is not refused.
+  # No user or group of the host or of the stack may be from ATTEMPT_FIRST to ATTEMPT_LAST.
+  launcher:
+    build:
+      context: .
+      dockerfile: launcher.Dockerfile
+      additional_contexts: ["program=${LAUNCHER_BUILD:?}"]
+    user: "10002:${ENGINE_GROUP:?}" # its own user, and the group that may open the engine's socket
+    restart: always
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - serve
+      - -engine=/run/engine.sock
+      - -host-engine=${ENGINE:-/var/run/docker.sock}
+      - -host-herdr=${DOCKER_ROOT:-/var/lib/docker}/volumes/${COMPOSE_PROJECT_NAME}_herdr/_data/s
+      - -host-socket=${PRIFLY_HOME:?}/launcher/s
+      - -socket=/run/launcher/s
+      - -permits=/permits
+      - -controller=10003
+      - -herdr=10001
+      - -first=${ATTEMPT_FIRST:?}
+      - -last=${ATTEMPT_LAST:?}
+    volumes:
+      - {type: bind, source: "${ENGINE:-/var/run/docker.sock}", target: /run/engine.sock, bind: {create_host_path: false}}
+      - {type: bind, source: "${PRIFLY_HOME}/launcher", target: /run/launcher, bind: {create_host_path: false}}
+      - {type: bind, source: "${PRIFLY_HOME}/permits", target: /permits, bind: {create_host_path: false}}
 volumes:
   herdr: # shared with the controller, for prifly-herdr's own socket

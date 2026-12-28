@@ -16,8 +16,8 @@ type Users struct {
 	First, Last       uint32 // the range that is kept for attempts
 }
 
-// Check refuses numbers that would mix the parts. own is the launcher's user.
-func (u Users) Check(own uint32) error {
+// Check refuses numbers that would mix the parts. own is the launcher's user, and groups are all of its groups.
+func (u Users) Check(own uint32, groups ...int) error {
 	if u.First == 0 || u.First > u.Last {
 		return fmt.Errorf("%d to %d is not a range of users for attempts", u.First, u.Last)
 	}
@@ -27,6 +27,11 @@ func (u Users) Check(own uint32) error {
 			return fmt.Errorf("user %d is root, has two parts to play, or is in the range for attempts", user)
 		}
 		users[user] = true
+	}
+	for _, group := range groups {
+		if int64(u.First) <= int64(group) && int64(group) <= int64(u.Last) {
+			return fmt.Errorf("the launcher's group %d is in the range for attempts", group)
+		}
 	}
 	return nil
 }
