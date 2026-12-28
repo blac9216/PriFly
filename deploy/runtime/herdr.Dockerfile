@@ -4,6 +4,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/prifly-herdr cmd/prifly-herdr
 COPY internal/herdr internal/herdr
+COPY internal/launcher internal/launcher
 RUN CGO_ENABLED=0 go build -trimpath -o /prifly-herdr ./cmd/prifly-herdr
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c

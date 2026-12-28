@@ -40,7 +40,7 @@ type Error struct {
 	Outcome        Outcome
 	WorkspaceID    string // the new workspace, if its reply was usable
 	ShellMayRemain bool   // a workspace, perhaps unnamed, may still hold a shell running as the server's user
-	Err            error
+	Err            error  `json:"-"`
 	code           string // HerdR's own, if it answered with an error
 }
 

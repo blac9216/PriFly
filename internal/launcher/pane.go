@@ -39,11 +39,14 @@ func note(text string) []byte { return fmt.Appendf(nil, "\r\n[prifly: %s]\r\n", 
 // show is one connection of Show. It says whether that reached the container, and why the pane must ask again, if so.
 func (l Launcher) show(ctx context.Context, out io.Writer, r request) (attached bool, gap string, err error) {
 	const away = "no connection to the launcher"
-	conn, err := l.dial(ctx, r)
+	if err := r.valid(); err != nil {
+		return false, "", err
+	}
+	conn, err := Dial(ctx, l.Socket, l.User, r)
 	if none := new(net.OpError); errors.As(err, &none) {
 		return false, away, nil
 	} else if err != nil {
-		return false, "", err
+		return false, "", r.failed(Refused, err)
 	}
 	defer conn.Close()
 	for replies := json.NewDecoder(conn); ; attached = true {
