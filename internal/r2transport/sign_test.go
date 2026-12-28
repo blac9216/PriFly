@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// These are the examples of the Amazon S3 API Reference, "Signature Calculations for the Authorization Header", with the
+// These are the examples of the Amazon S3 User Guide, "Signature Calculations for the Authorization Header", with the
 // key pair and the signatures that it publishes, and one with a session token that botocore 1.44.23 signed.
 func TestTheSignatureIsAmazons(t *testing.T) {
 	amazon := Key{ID: Hide("AKIAIOSFODNN7EXAMPLE"), Secret: Hide("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")}
