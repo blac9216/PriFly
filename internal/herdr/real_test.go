@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 
 func TestRealStart(t *testing.T) {
 	ask := func(method string, params object, result any) {
-		if e := real.call(t.Context(), method, params, result, func() bool { return true }); e != nil {
+		if _, e := real.call(t.Context(), method, params, result, func() bool { return true }); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -39,6 +39,9 @@ func TestRealStart(t *testing.T) {
 		started, err := real.Start(t.Context(), Allowed{self, rules}, argv, "same label")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if server, argv, _ := inspect(started.Server.PID); server != started.Server || !slices.Equal(argv[1:], []string{"server"}) {
+			t.Errorf("started by %+v, which is %q", started.Server, argv)
 		}
 		var process struct {
 			Info struct {
