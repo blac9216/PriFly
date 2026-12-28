@@ -38,15 +38,18 @@ type Remote struct {
 	User   uint32
 }
 
-// answerLimit is the time for all that one request makes prifly-herdr ask. The controller waits longer.
-const answerLimit = 4 * callLimit
+// step is the time to send a request or take a reply. The service may work for 4 of them, which is more than the calls
+// of a start take, and the controller waits for 5, so that it hears how that ended.
+var step = callLimit
 
 func (r Remote) call(ctx context.Context, ask request) (got reply, err error) {
-	fail := func(o Outcome, err error) (reply, error) { return reply{}, &Error{Call: ask.Do, Outcome: o, Err: err} }
+	fail := func(o Outcome, err error) (reply, error) {
+		return reply{}, &Error{Call: ask.Do, Outcome: o, ShellMayRemain: o == Unknown, Err: err}
+	}
 	if !utf8.ValidString(ask.Attempt) { // JSON would change it
 		return fail(Refused, errors.New("the attempt is not valid UTF-8"))
 	}
-	if sent, err := launcher.Ask(ctx, answerLimit+callLimit, r.Socket, r.User, ask, &got); err != nil && !sent {
+	if sent, err := launcher.Ask(ctx, 5*step, r.Socket, r.User, ask, &got); err != nil && !sent {
 		return fail(Refused, err)
 	} else if err != nil {
 		return fail(Unknown, err)

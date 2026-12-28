@@ -72,7 +72,7 @@ func TestServiceChecksUsers(t *testing.T) {
 	listener := must(net.Listen("unix", stranger.Socket))
 	defer listener.Close()
 	_, err := stranger.Start(t.Context(), "a1", id)
-	if sent := must(io.ReadAll(must(listener.Accept()))); !is(err, Refused, fmt.Sprint("not ", me+1)) || len(sent) > 0 {
+	if sent := must(io.ReadAll(must(listener.Accept()))); !is(err, Refused, fmt.Sprint("not ", me+1)) || len(sent) > 0 || err.(*Error).ShellMayRemain {
 		t.Errorf("another user's server: %v, and it received %q", err, sent)
 	}
 }
@@ -116,7 +116,7 @@ func TestServiceStart(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got.Program, inPane) || got.Attempt != "a1" || got.ID != id || got.State != StateRunning || !got.StillRuns {
 		t.Errorf("started %+v, %v", got, err)
 	}
-	if want := `"command":["/bin/launcher","attach","-launcher=1","a1","` + id + `"]`; !strings.Contains(sent, want) || strings.Count(sent, "layout.apply") != 2 {
+	if want := `"command":["/bin/launcher","attach","-launcher=1","a1","` + id + `"]`; !strings.Contains(sent, want) || !strings.Contains(sent, `"label":"a1"`) || strings.Count(sent, "layout.apply") != 2 {
 		t.Errorf("HerdR received %s", sent)
 	}
 	remote(me, "", nil, shows, func(r Remote) {
@@ -125,7 +125,7 @@ func TestServiceStart(t *testing.T) {
 		}
 	})
 	starts("layout.apply", applied, runs("/bin/bash"))
-	if err != nil || got.State != StateLost || got.PaneID != "w2:p2" || got.Process != (Process{}) || got.Server != begun.Server {
+	if err != nil || got.State != StateLost || got.StillRuns || got.PaneID != "w2:p2" || got.Process != (Process{}) || got.Server != begun.Server {
 		t.Errorf("not recognized: %+v, %v", got, err)
 	}
 	if sent := starts("layout.apply", say(""), shows); !is(err, Unknown, "") || !err.(*Error).ShellMayRemain || strings.Count(sent, `"id":"layout.apply"`) != 1 {
@@ -135,7 +135,7 @@ func TestServiceStart(t *testing.T) {
 
 // After a reply that is cut or says too little, the outcome is unknown, and nothing was sent again.
 func TestServiceReplies(t *testing.T) {
-	for _, text := range []string{`{"Done":true,"Panes":[{"PaneID"`, `{"Done":true}`, `{"Panes":[{}]}`} {
+	for _, text := range []string{`{"Done":true,"Panes":[{"PaneID"`, `{"Done":true}`, `{"Panes":[{}]}`, `{"Failed":{"Outcome":"x"}}`} {
 		r := Remote{filepath.Join(must(os.MkdirTemp("", "h")), "s"), me}
 		defer os.RemoveAll(filepath.Dir(r.Socket))
 		listener := must(net.Listen("unix", r.Socket))
@@ -146,8 +146,35 @@ func TestServiceReplies(t *testing.T) {
 			asked <- true
 			io.WriteString(conn, text)
 		})
-		if _, err := r.Start(t.Context(), "a1", id); !is(err, Unknown, "") || len(asked) != 1 {
+		if _, err := r.Start(t.Context(), "a1", id); !is(err, Unknown, "") || !err.(*Error).ShellMayRemain || len(asked) != 1 {
 			t.Errorf("%s: %v after %d requests", text, err, len(asked))
 		}
 	}
+}
+
+// The service works for 4 steps at most, and the controller waits for its answer. An allowed user that sends nothing
+// holds up nobody, and is cut off.
+func TestServiceLimits(t *testing.T) {
+	remote(me, "", nil, shows, func(r Remote) {
+		silent := must(net.Dial("unix", r.Socket))
+		if ask(r, "{}").Failed == nil {
+			t.Error("a silent user holds up another one")
+		}
+		silent.(*net.UnixConn).CloseWrite()
+		io.ReadAll(silent) // until its connection is over, so that nothing reads step any more
+	})
+	defer func(was time.Duration) { step = was }(step)
+	step = 500 * time.Millisecond
+	remote(me, "layout.apply", applied, after(0, 7, unreadable), func(r Remote) {
+		silent, began := must(net.Dial("unix", r.Socket)), time.Now()
+		defer silent.Close()
+		got, err := r.Start(t.Context(), "a1", id)
+		if took := time.Since(began); err != nil || got.State != StateUnknown || got.PaneID != "w2:p2" || took < 4*step {
+			t.Errorf("a program that can't be read: %+v, %v after %v", got, err, took)
+		}
+		silent.SetDeadline(time.Now().Add(5 * time.Second))
+		if said, err := io.ReadAll(silent); err != nil || !strings.Contains(string(said), "not a request") {
+			t.Errorf("a silent user: %q, %v", said, err)
+		}
+	})
 }

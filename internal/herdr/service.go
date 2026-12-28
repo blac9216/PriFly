@@ -22,7 +22,7 @@ type Service struct {
 
 // Serve answers until the listener fails. Each connection carries one request.
 func (s *Service) Serve(listener net.Listener) error {
-	return launcher.Serve(listener, func(conn net.Conn) { launcher.Send(conn, callLimit, s.answer(conn)) })
+	return launcher.Serve(listener, func(conn net.Conn) { launcher.Send(conn, step, s.answer(conn)) })
 }
 
 func failure(err error) reply {
@@ -38,13 +38,13 @@ func (s *Service) answer(conn net.Conn) reply {
 	refuse := func(format string, a ...any) reply {
 		return failure(&Error{Call: r.Do, Outcome: Refused, Err: fmt.Errorf(format, a...)})
 	}
-	if _, err := launcher.Receive(conn, callLimit, &r, s.Controller); err != nil {
+	if _, err := launcher.Receive(conn, step, &r, s.Controller); err != nil {
 		return refuse("%w", err)
 	}
 	if r.Do != "start" {
 		return refuse("there is no request %q", r.Do)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), answerLimit) // a controller that goes away changes nothing
+	ctx, cancel := context.WithTimeout(context.Background(), 4*step) // a controller that goes away changes nothing
 	defer cancel()
 	return s.start(ctx, r.Attempt, r.ID)
 }
