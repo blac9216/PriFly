@@ -21,7 +21,7 @@ var good = Spec{Name: "one", Labels: map[string]string{AttemptLabel: "a1"}, Imag
 
 // body is the whole request that good leads to.
 const body = `{"Entrypoint":["/worker","a b"],"Env":["HOME=/tmp/home"],"HostConfig":{"CapDrop":["ALL"],"CgroupnsMode":"private",` +
-	`"ConsoleSize":[0,0],"Init":true,"IpcMode":"private","LogConfig":{"Config":{},"Type":"none"},"Memory":4294967296,"MemorySwap":4294967296,` +
+	`"ConsoleSize":[40,120],"Init":true,"IpcMode":"private","LogConfig":{"Config":{},"Type":"none"},"Memory":4294967296,"MemorySwap":4294967296,` +
 	`"Mounts":[{"Source":"/srv/work","Target":"/work","Type":"bind"},{"ReadOnly":true,"Source":"/srv/secret","Target":"/run/secret","Type":"bind"}],` +
 	`"NanoCpus":2000000000,"NetworkMode":"bridge","PidsLimit":256,"ReadonlyRootfs":true,"RestartPolicy":{"MaximumRetryCount":0,"Name":"no"},` +
 	`"Runtime":"runc","SecurityOpt":["no-new-privileges"],"ShmSize":67108864,"Tmpfs":{"/tmp":"rw,exec,nosuid,nodev,size=1g,mode=1777"}},` +

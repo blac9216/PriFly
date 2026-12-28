@@ -130,7 +130,7 @@ func (s Spec) settings() (config, host object) {
 		"MemorySwap":  4 << 30, // memory and swap together, so no swap
 		"NetworkMode": "bridge", "IpcMode": "private", "CgroupnsMode": "private", "Runtime": "runc",
 		"Tmpfs":       object{"/tmp": "rw,exec,nosuid,nodev,size=1g,mode=1777"}, // exec, else the engine adds noexec
-		"ConsoleSize": []int{0, 0}, "ShmSize": 64 << 20,
+		"ConsoleSize": []int{40, 120}, "ShmSize": 64 << 20,
 		"Init":      true,                                       // else ended processes stay, and count toward PidsLimit
 		"LogConfig": object{"Type": "none", "Config": object{}}, // else the engine keeps all output, without a bound
 		"Mounts":    mounts,
