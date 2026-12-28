@@ -145,6 +145,23 @@ Earlier members of a group count for ordering, revisions and conflicts only, and
 
 Nothing outside the group enters the lane until the group resolves. The group is exactly what committed. If a commit fails or the process stops part-way, the committed members are verified and published together, and the others return to the queue under the same command ID. After a restart this needs proven continuity, a sole writer and both tickets of the [restart rule](#restart-tickets). Otherwise nothing local is promoted or acknowledged and recovery starts from the published position. A failed or unknown later step leaves every member unresolved until that step is resolved. Factory never acknowledges part of a group. One publication ticket covers the group; the preflight bound includes every member. Grant renewal, takeover and lifecycle changes, schema migration, and the upgrade cutoff always publish alone.
 
+#### Repeating a storage request
+
+A storage request can fail for a moment and succeed when it is sent again. Factory repeats its own requests; Litestream repeats those it sends, within what the storage transport lets it use. Factory repeats one only after a *temporary failure*: no answer, an answer cut short, or HTTP 408, 429 or 5xx ([R2 error codes](../reference/source-register.md#source-s83)). [P4](../reference/deployment-parameters.md) bounds the sends. Each send is charged in full before it goes out, one that does not fit what is reserved is not sent, and the time counts towards the publication limits.
+
+A send that failed may still have been applied, so what follows depends on the request:
+
+- **A read** is sent again.
+- **Creating an object** (an artifact, or a new lineage's record) never overwrites. When Factory is told that the object exists, whoever sent it and whenever, it reads it back, and only exactly the intended bytes count as success. After the last failed send it looks once more.
+- **The coordination update** is settled by reading the record, before each repeat and once after the last send. If the record holds this update, it succeeded. If the record is unchanged, the same bytes may be sent again on the same ETag. Only the very first send of an update can lose a race by being told that the record changed; after a restart an update counts as sent. If the record holds anything else, the outcome is *unknown*, not a failure: a successor may have built on this update. Factory then sends no more, reports no rejection, and resolves the command IDs from published history.
+
+While storage requests fail, a command stays unacknowledged under its own ID; a storage failure never rejects it.
+
+- **An upload that runs out of sends** holds back its own command only, and other ready commands go on. Factory checks the command again and starts a new round after a pause, inside the total that P4 allows for one artifact. After that it is held for the owner, by the artifact's digest. A restart forgets the total and the pause, but not a hold whose Attention is published.
+- **A step in the publication lane that fails**, Litestream's sync included, leaves its group unresolved and every other command waiting. Factory takes up the failed step again after the same pauses, from a retry reserve that the ticket holds beside the group's own bound. A later round sends each write once, and the transport refuses Litestream any more. When the rounds or the reserve no longer cover another one, the explicit owner capacity action applies; for a file larger than the reserve that is at once. A full restore is tried again only while the ticket has room for a whole one.
+- **A read that failed only temporarily** is taken up again and is not a reason to discard the verifier image. A missing file, a gap or bytes that fail a check are.
+- **A final answer**, such as a refused credential, or other bytes under an artifact's name, is not repeated. An upload's command is held for the owner while others go on; in the lane the group stays unresolved. Other bytes under a name that published history uses are damage to required evidence and raise Attention.
+
 #### Incremental remote verification
 
 Factory keeps a **verifier image**: a database file, separate from the writer, that began as a stock restore of a published position and matched its recorded digest. For each publication, Factory:

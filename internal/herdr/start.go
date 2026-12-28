@@ -34,6 +34,7 @@ func (a Allowed) check(argv []string) error {
 type Started struct {
 	WorkspaceID, PaneID string
 	Argv                []string
+	Server              Process // the one that started it
 }
 
 // Start checks the server, then runs argv, exactly as given and with no shell, in the only pane of a new
@@ -46,12 +47,7 @@ func (c *Client) Start(ctx context.Context, allowed Allowed, argv []string, labe
 	if err := allowed.check(argv); err != nil {
 		return Started{}, &Error{Call: "allowlist", Outcome: Refused, Err: err}
 	}
-	var pong struct {
-		Version  string
-		Protocol int
-	}
-	e := c.call(ctx, "ping", object{}, &pong, func() bool { return pong.Version == Version && pong.Protocol == Protocol })
-	if e != nil {
+	if _, e := c.ping(ctx); e != nil {
 		return Started{}, e
 	}
 	var created struct {
@@ -60,7 +56,7 @@ func (c *Client) Start(ctx context.Context, allowed Allowed, argv []string, labe
 			Workspace string `json:"workspace_id"`
 		}
 	}
-	e = c.call(ctx, "workspace.create", object{"cwd": "/", "focus": false, "label": label}, &created, func() bool {
+	_, e := c.call(ctx, "workspace.create", object{"cwd": "/", "focus": false, "label": label}, &created, func() bool {
 		return created.Tab.ID != "" && created.Tab.Workspace != ""
 	})
 	if e != nil {
@@ -80,12 +76,21 @@ func (c *Client) Start(ctx context.Context, allowed Allowed, argv []string, labe
 	}
 	id, got := created.Tab.Workspace, &applied.Layout
 	params := object{"focus": false, "root": object{"type": "pane", "command": argv, "cwd": "/"}, "tab_id": created.Tab.ID}
-	e = c.call(ctx, "layout.apply", params, &applied, func() bool {
+	server, e := c.call(ctx, "layout.apply", params, &applied, func() bool {
 		return got.Workspace == id && got.Root.Pane != "" && slices.Equal(got.Root.Command, argv)
 	})
 	if e != nil {
 		e.WorkspaceID, e.ShellMayRemain = id, true
 		return Started{}, e
 	}
-	return Started{id, got.Root.Pane, got.Root.Command}, nil
+	return Started{id, got.Root.Pane, got.Root.Command, server}, nil
+}
+
+// ping succeeds only if the pinned version answers, and says which process did.
+func (c *Client) ping(ctx context.Context) (Process, *Error) {
+	var pong struct {
+		Version  string
+		Protocol int
+	}
+	return c.call(ctx, "ping", object{}, &pong, func() bool { return pong.Version == Version && pong.Protocol == Protocol })
 }

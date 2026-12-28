@@ -38,12 +38,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)" EARLY="$ROOT/scripts/qualification/early"
 [[ $# -eq 4 && "$1 $3" == "--probe --out" && "$2" =~ ^q1[23](-setup)?$ ]] || { echo "usage: host-run.sh --probe q12-setup|q12|q13-setup|q13 --out DIR" >&2; exit 2; }
 PROBE="$2" OUT="$4"
-Q13_MEMORY=$((16 * 1024 ** 3))
+Q13_MEMORY="${Q13_MEMORY:-$((16 * 1024 ** 3))}"  # rehearse-q13.sh sets a lower one; run-live.sh sets none
 Q13_SCOPE=(-p CPUQuota=800% -p "MemoryMax=$Q13_MEMORY" -p MemorySwapMax=0 -p OOMPolicy=continue)
 scoped() {  # NAME COMMAND...: runs COMMAND as this user in a new systemd scope NAME with Q13_SCOPE's limits
   # Without --expand-environment=no, systemd 258 and later expand dollar signs in COMMAND (the host has 255).
   sudo -n systemd-run --scope --quiet --collect --expand-environment=no --unit="$1" "${Q13_SCOPE[@]}" -- \
-    setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups env HOME="$HOME" PATH="$PATH" PRIFLY_SCOPE="$1" "${@:2}"
+    setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups env HOME="$HOME" PATH="$PATH" PRIFLY_SCOPE="$1" Q13_MEMORY="$Q13_MEMORY" "${@:2}"
 }
 if [[ "$PROBE" == q13 && "${PRIFLY_SCOPE:-}" != prifly-q13 ]]; then
   rc=0; scoped prifly-q13 bash "$HERE/host-run.sh" "$@" || rc=$?

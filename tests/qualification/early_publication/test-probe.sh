@@ -89,11 +89,19 @@ report() {  # DIR: the accept group's directory
 if group accept; then
   before=$fails
   d="$work/accept"; mkdir -p "$d"; echo 1789000000000 >"$d/clock"; echo '{"bytes":0,"requests":0}' >"$d/ledger.json"
+  # Storage that fails briefly at every kind of request, in every schedule: the first and then every 40th of its kind.
+  kinds=('PUT .*/artifacts/' 'GET .*/artifacts/' 'PUT .*/coordination.json' 'GET .*/coordination.json' 'PUT .*/0000/' 'GET [^?]*/0000/[0-9a-f-]*[.]ltx( |$)')  # the last: verify's own reads, not Litestream's
+  if [[ -n "${FAIL_EVERY:-}" ]]; then echo "$FAIL_EVERY"; else printf '40 %s\n' "${kinds[@]}"; fi >"$work/s3/fail-every"
   set +e
   timeout -k 5 1500 env TZ=UTC0 PATH="$work/vclock:$PATH" VCLOCK="$d/clock" bash "$EARLY/publication.sh" --manifest "$HERE/manifest.json" \
     --probe "$P" --ledger "$d/ledger.json" --work "$d/work" 2>&1 >"$d/out" | stamp >"$d/err"; echo "${PIPESTATUS[0]}" >"$d/rc"
   set -e
+  rm -f "$work/s3/fail-every"
   t="$d/work/trace.jsonl"
+  for r in 1 2 3; do for k in "${kinds[@]}"; do  # twice: once not applied and once applied
+    ok "schedule $r: storage failed at a request like $k, at least twice" test "$(grep -cE " forwarded $k.* ?status=503 " "$d/work/run$r/serve.log")" -ge 2
+  done; done
+  no "no failed read made verify discard its image" grep -q '"reseeded":"[^"]' "$d"/work/probe.*
   ok "the runner's trace with the probe is accepted (exit 0)" grep -qx 0 "$d/rc"
   ok "the verdict is feasibility evidence, never a V12a PASS" grep -qxF "VERDICT: trace v2: every run meets the fixed publication thresholds; feasibility evidence only, not a V12a PASS" "$d/out"
   ok "at least 6 audits in each run, every one equal" jq -se 'map(select(.ev == "audit")) | group_by(.run) | length == 3 and all(length >= 6 and all(.[]; .outcome == "passed"))' "$t"
@@ -102,19 +110,26 @@ if group accept; then
   ok "the trace binds the probe wrapper's SHA-256" jq -se --arg s "$(sha256sum "$P" | cut -c1-64)" '.[0].probeSha256 == $s' "$t"
   ok "three fresh lineages and prefixes from one generator at 48-52 MiB" jq -se 'map(select(.ev == "run")) | length == 3 and (map(.lineage) | unique | length == 3)
     and (map(.prefix) | unique | length == 3) and (map(.generator) | unique | length == 1) and all(.[]; .dbBytes >= 50331648 and .dbBytes <= 54525952 and .seed == 9216)' "$t"
-  # The stand-in's log is what arrived; the trace is what the probe reported. Plan calls report no use, so the
-  # fixture, upload, group, renewal and audit lines must account every request, every PUT and every uploaded byte.
-  sum='map(select(.ev == "run" or .ev == "cmd" or .ev == "group" or .ev == "grant" or .ev == "plan" or .ev == "audit") | {b: (.bytes // 0), w: (.writes // 0), r: (.requests // 0)})
-    | {b: (map(.b) | add), w: (map(.w) | add), r: (map(.r) | add)}'
-  arrived="$(awk '{r++} $1 == "PUT" {w++; b += $4} END {printf "{\"b\":%d,\"w\":%d,\"r\":%d}", b, w, r}' "$log")"
-  ok "trace use equals what the stand-in received: requests, PUTs, uploaded bytes" jq -se --argjson a "$arrived" "$sum == \$a" "$t"
+  # The fixture, upload, group, renewal and audit lines must account every request, every PUT and every uploaded byte
+  # (accounted.sh). Plan calls report no use.
+  acc() { "$HERE/accounted.sh" "$@"; }
+  cat "$d"/work/run[123]/serve.log >"$work/daemons"
+  acc "$t" "$work/daemons" "$log" || true  # the totals, passing or not
+  ok "trace use equals what the run daemons sent, and what the stand-in received is that: requests, PUTs, uploaded bytes" acc "$t" "$work/daemons" "$log"
+  { cat "$log"; echo "PUT x 200 9"; } >"$work/more"; { cat "$work/more"; echo "PUT x 200 9"; } >"$work/most"; { cat "$log"; echo "PUT x 499 9"; } >"$work/part"
+  sed 1d "$log" >"$work/less"
+  jq -c 'if .ev == "run" and .run == 1 then .requests += 1 | .writes += 1 | .bytes += 9 else . end' "$t" >"$work/charged"
+  { cat "$work/daemons"; echo "- - upstream PUT /x sent=9 ms=1: context canceled"; } >"$work/left"
+  no "a request that arrived uncharged is refused" acc "$t" "$work/daemons" "$work/more"
+  no "a request that was answered and never arrived is refused" acc "$t" "$work/daemons" "$work/less"
+  no "a charge that no daemon logged is refused" acc "$work/charged" "$work/daemons" "$log"
+  no "a request sent without a charge is refused, though its client went" acc "$t" "$work/left" "$log"
+  ok "a charged request whose client went is accepted if it never arrived" acc "$work/charged" "$work/left" "$log"
+  ok "and if it arrived" acc "$work/charged" "$work/left" "$work/more"
+  ok "and if it arrived in part" acc "$work/charged" "$work/left" "$work/part"
+  no "but not if a second one arrived with it" acc "$work/charged" "$work/left" "$work/most"
+  no "a part that arrived uncharged is refused" acc "$t" "$work/daemons" "$work/part"
   ok "plan calls report no remote use" jq -se 'all(.[] | select(.ev == "plan"); .bytes == 0 and .requests == 0)' "$t"
-  # The run daemons' logs: a line for each request that arrived, with its body bytes and the status the stand-in
-  # gave it, and each database's settings as read back. The stand-in logs a listing by its prefix, so the two are
-  # compared by method, status and body bytes; an "upstream" line (no answer) would leave them unequal.
-  answered() { cat "$d"/work/run[123]/serve.log | awk '$3 == "forwarded" {split($6, s, "="); split($7, c, "="); print $4, c[2], s[2]}' | sort | uniq -c; }
-  ok "the run daemons logged every request that arrived, with its status and body bytes" \
-    test "$(answered)" = "$(awk '{print $1, $3, $4}' "$log" | sort | uniq -c)"
   settings="sqlite=3.54.1 journal_mode=wal synchronous=2 foreign_keys=1"
   ok "each run daemon logged its database's settings, read back" test "$(grep -hc " database $settings\$" "$d"/work/run[123]/serve.log | tr -d '\n')" = 111
   no "no run daemon logged the key, its secret or a signature" grep -qE 'probe-key|probe-secret|Signature=' "$d"/work/run[123]/serve.log
@@ -186,7 +201,7 @@ EOF
   # Litestream's own background requests (listings, compaction) are charged to the lane, so an upload's use is exactly
   # its own and a lane step's is at least its own.
   ok "an artifact inside its allowance succeeds and reports exactly its use" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | tee '$work/a1' | jq -e '.bytes == 1048576 and .writes == 1 and .requests == 2'"
-  no "the same artifact again is refused: content-addressed, never overwritten" "$P" artifact 7 1 attempt-result 1048576 $A
+  ok "the same artifact again is accepted by reading it back: one refused write, nothing stored" sh -c "'$P' artifact 7 1 attempt-result 1048576 $A | jq -e '.writes == 1 and .requests == 2' && tail -n 9 '$log' | grep -q '^PUT q13-refusals/run7/artifacts/.* 412 '"
   no "a group out of sequence is refused" "$P" group 7 2 1 $A
   no "a command with no uploaded artifact does not commit" "$P" group 7 1 2 $A
   ok "command 2's artifact is uploaded before command 1 commits" sh -c "'$P' artifact 7 2 finding-review 65536 $A >'$work/a2'"
@@ -237,6 +252,9 @@ EOF
   ok "the gateway refuses a PUT with a query it does not name" gw PUT "/q13-bucket/q13-refusals/run7/x?partNumber=1"
   ok "the gateway refuses a listing outside the run prefix" gw GET "/q13-bucket?list-type=2&prefix=q13-refusals/"
   no "none of the refused requests reached the store" grep -qE '(run6|other-bucket|run7/x|^DELETE|^POST)' <(tail -n +"$((before + 1))" "$log")
+  python3 -c 'import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1]))); s.sendall(b"PUT /q13-bucket/cut HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n" + b"x" * 300)' "$(cat "$work/port")"
+  ok "the stand-in logs an upload cut off halfway as that, with its declared size" timeout 5 sh -c "until grep -qx 'PUT cut 499 1000' '$log'; do sleep 0.1; done"
   # An audit of the fixture's position, beside a lane step that has no room for a request.
   audit() { python3 - "$work/run7/m.sock" "$P" audit 7 0 "$(jq -r .txid "$work/f7")" "$1" 0 0 2048 <<'EOF' >"$work/audit7"
 import socket, subprocess, sys

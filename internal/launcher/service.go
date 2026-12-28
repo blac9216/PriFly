@@ -1,0 +1,64 @@
+//go:build linux
+
+package launcher
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"time"
+)
+
+// Service is the launcher: the only program that reaches the engine. It starts nothing by itself.
+type Service struct {
+	Engine  *Client
+	Permits Permits
+	Users
+}
+
+// peerLimit is the time to send the request, and to take a reply: 10 seconds.
+func (s *Service) peerLimit() time.Duration { return s.Engine.limit / 3 }
+
+// Serve answers until the listener fails. Each connection carries one request.
+func (s *Service) Serve(listener net.Listener) error {
+	return Serve(listener, func(conn net.Conn) { s.send(conn, s.answer(conn)) })
+}
+
+func (s *Service) send(conn net.Conn, r reply) error { return Send(conn, s.peerLimit(), r) }
+
+// refuse is only for before anything is done.
+func refuse(format string, a ...any) reply {
+	return failure(&Error{Outcome: Refused, Err: fmt.Errorf(format, a...)})
+}
+
+func (s *Service) answer(conn net.Conn) reply {
+	var r request
+	user, err := Receive(conn, s.peerLimit(), &r, s.Controller, s.HerdR)
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if (r.Do == "attach") != (user == s.HerdR) {
+		return refuse("user %d may not ask to %q", user, r.Do)
+	}
+	done := reply{Done: true}
+	switch {
+	case r.Do == "create" && r.Spec != nil:
+		if err = s.allow(*r.Spec); err == nil {
+			var made Container
+			made, err = s.Engine.Create(context.Background(), *r.Spec)
+			done.Containers = []Container{made}
+		}
+	case r.Do == "list":
+		done.Containers, err = s.Engine.List(context.Background())
+	case r.Do == "permit":
+		err = s.Permits.Grant(r.Attempt, r.ID)
+	case r.Do == "attach":
+		return s.attach(conn, r.Attempt, r.ID)
+	default:
+		return refuse("there is no request %q", r.Do)
+	}
+	if err != nil {
+		return failure(err)
+	}
+	return done
+}

@@ -85,8 +85,11 @@
 #   stand-in images, so no provider is contacted. It uses the network for HerdR's release
 #   asset (checked against env.sh's SHA-256), npm and Docker Hub, and took about 5 minutes
 #   locally with the images cached.
-# - The HerdR client proof (#536) runs last in go-suite: tests/herdr/test-real.sh downloads the same HerdR
+# - The HerdR client proof (#536) runs in go-suite after that: tests/herdr/test-real.sh downloads the same HerdR
 #   asset, checks the same SHA-256, and runs internal/herdr's real-server tests, one of them through sudo.
+# - The container client proof (#579) runs last in go-suite: tests/launcher/test-real.sh runs internal/launcher on
+#   this runner's Docker, and then the stack from its Compose file (#597). The launcher's image holds only
+#   a program built from this repository; the herdr image is built as in the proof before.
 # - The migration immutability check (ADR-0020 §5 and §12) runs after go build. It fetches
 #   main's tip from origin (depth 1, no tags, no credentials: the repository is public and
 #   checkout keeps none) and fails if a migration main already has is edited, removed or
@@ -208,3 +211,5 @@ jobs:
         run: bash tests/qualification/early_harness/test-launcher.sh
       - name: HerdR client proof (pinned real server)
         run: bash tests/herdr/test-real.sh
+      - name: Container client proof (real Docker)
+        run: bash tests/launcher/test-real.sh

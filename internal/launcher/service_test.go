@@ -1,0 +1,176 @@
+//go:build linux
+
+package launcher
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+var me = uint32(os.Getuid())
+
+// serve runs a launcher on a fake engine.
+func serve(t *testing.T, controller, herdr uint32, answer http.HandlerFunc) (*engine, *Service, Launcher, net.Listener) {
+	e := fake(t, answer)
+	s := &Service{e.Client, Permits(t.TempDir()), Users{controller, herdr, 5000, 5009}}
+	l := Launcher{strings.TrimSuffix(e.engine, "/e") + "/service", me}
+	listener := must(net.Listen("unix", l.Socket))
+	t.Cleanup(func() { listener.Close() })
+	go s.Serve(listener)
+	return e, s, l, listener
+}
+
+func TestOnlyTheRightUserGetsAnAnswer(t *testing.T) {
+	asks := func(l Launcher) map[string]error {
+		_, create := l.Create(context.Background(), good)
+		_, list := l.List(context.Background())
+		_, attach := l.call(context.Background(), request{Do: "attach", Attempt: "a1", ID: "x"})
+		return map[string]error{"create": create, "list": list, "permit": l.Permit(context.Background(), "a1", id), "attach": attach}
+	}
+	for name, c := range map[string]struct {
+		controller, herdr uint32
+		why               string
+	}{
+		"a third user":   {me + 1, me + 2, "may ask nothing"},
+		"HerdR's user":   {me + 1, me, "may not ask to"},
+		"the controller": {me, me + 1, "may not ask to"},
+	} {
+		e, s, l, _ := serve(t, c.controller, c.herdr, status(500, ""))
+		for ask, err := range asks(l) {
+			allowed := c.controller == me && ask != "attach" || c.herdr == me && ask == "attach"
+			if (refused(err, ask) && strings.Contains(err.Error(), c.why) && (err.(*Error).ID == id) == (ask == "permit")) == allowed {
+				t.Errorf("%s, %s: got %v", name, ask, err)
+			}
+		}
+		if permit, _ := os.ReadFile(string(s.Permits) + "/" + id); (string(permit) == "a1") != (c.controller == me) || (e.sent() == "") == (c.controller == me) {
+			t.Errorf("%s: permit %q, sent %q", name, permit, e.sent())
+		}
+	}
+	// A third user is refused before it asks anything.
+	_, _, l, _ := serve(t, me+1, me+2, status(500, ""))
+	conn := must(net.Dial("unix", l.Socket))
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if got, _ := io.ReadAll(conn); !strings.Contains(string(got), "may ask nothing") {
+		t.Errorf("a silent third user got %q", got)
+	}
+	// The other side refuses a launcher that another user runs, and sends it nothing.
+	listener := must(net.Listen("unix", l.Socket+"2"))
+	defer listener.Close()
+	for ask, err := range asks(Launcher{l.Socket + "2", me + 1}) {
+		if sent, _ := io.ReadAll(must(listener.Accept())); !refused(err, ask) || !errors.Is(err, errStranger) || len(sent) > 0 {
+			t.Errorf("another user's launcher, %s: got %v, sent %q", ask, err, sent)
+		}
+	}
+}
+
+func TestChannel(t *testing.T) {
+	read := describe(made())
+	e, _, l, listener := serve(t, me, me+1, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/containers/json") {
+			io.WriteString(w, `[{"Id":"`+id+`"}]`)
+		} else {
+			creating(created, read)(w, r)
+		}
+	})
+	for setting, change := range map[string]func(*Spec){
+		"User":   func(s *Spec) { s.User = "1000:1000" },
+		"Mounts": func(s *Spec) { s.User, s.Mounts = "5000:5000", []Mount{{"/srv", "/tmp", true}} },
+		"":       func(s *Spec) { s.User, s.Mounts, s.Dir = "5000:5000", nil, "/\xff" }, // not UTF-8
+	} {
+		spec := good
+		change(&spec)
+		if _, err := l.Create(context.Background(), spec); !refused(err, "create") || err.(*Error).Setting != setting || e.sent() != "" {
+			t.Errorf("%s: got %v after %q", setting, err, e.sent())
+		}
+	}
+	spec, asked := good, made()
+	spec.User, spec.Mounts = "5000:5000", nil
+	asked["Config"].(object)["User"], asked["HostConfig"].(object)["Mounts"], asked["Mounts"] = spec.User, nil, []any{}
+	read = describe(asked)
+	if got, err := l.Create(context.Background(), spec); err != nil || got.ID != id || got.Differs(spec) != "" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if all, err := l.List(context.Background()); err != nil || len(all) != 1 || all[0].ID != id || all[0].State != NeverStarted || all[0].Label(AttemptLabel) != "a1" {
+		t.Errorf("got %+v, %v", all, err)
+	}
+	odd := l.Permit(context.Background(), "\xff", id) // not UTF-8
+	first, second := l.Permit(context.Background(), "a1", id), l.Permit(context.Background(), "a1", id)
+	if !refused(odd, "permit") || first != nil || !refused(second, "permit") {
+		t.Errorf("three permits: %v, %v, %v", odd, first, second)
+	}
+	for text, why := range map[string]string{"x": "not a request", `{"Do":"start"}`: "no request", `{"Do":"create"}`: "no request", `{"Do":"permit","Id":"x","For":"a1"}`: "not a request", `{"Do":"permit","Attempt":"a1","ID":"` + id: "not a request", `{"Do":"` + strings.Repeat("x", requestLimit) + `"}`: "not a request"} {
+		conn := must(net.Dial("unix", l.Socket))
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		go func() { io.WriteString(conn, text); conn.(*net.UnixConn).CloseWrite() }()
+		if got, _ := io.ReadAll(conn); !strings.Contains(string(got), `"refused"`) || !strings.Contains(string(got), why) {
+			t.Errorf("%.30s: got %q", text, got)
+		}
+	}
+	read = say("[]")
+	if _, err := l.List(context.Background()); err == nil || err.(*Error).Outcome != Unknown || err.(*Error).ID != id || !strings.Contains(err.Error(), "unusable") {
+		t.Errorf("an unknown outcome came as %v", err)
+	}
+	listener.Close()
+	if err := l.Permit(context.Background(), "a1", id); !refused(err, "permit") || err.(*Error).ID != id {
+		t.Errorf("no launcher: %v", err)
+	}
+	// A reply that is cut, or that says nothing, leaves the outcome unknown.
+	listener = must(net.Listen("unix", l.Socket))
+	defer listener.Close()
+	for _, text := range []string{"", `{"Done":true`, `{"Failed":{"Outcome":"refused"}`, "{}", `{"Failed":{}}`, `{"Failed":{"Outcome":"x"},"Done":false}`} {
+		go func() {
+			conn := must(listener.Accept())
+			json.NewDecoder(conn).Decode(new(request))
+			io.WriteString(conn, text)
+			conn.Close()
+		}()
+		if err := l.Permit(context.Background(), "a1", id); err == nil || err.(*Error).Outcome != Unknown || err.(*Error).Call != "permit" || err.(*Error).ID != id {
+			t.Errorf("%q: got %v", text, err)
+		}
+	}
+	go func() { io.WriteString(must(listener.Accept()), `{"Done":true}`) }()
+	if _, err := l.Create(context.Background(), spec); err == nil || err.(*Error).Outcome != Unknown {
+		t.Errorf("a container that is not named: %v", err)
+	}
+	if failure(errors.New("x")).Failed.Outcome != Unknown {
+		t.Error("an error that says nothing is not unknown")
+	}
+}
+
+func TestNoCallHangsOnAFrozenLauncher(t *testing.T) {
+	l := Launcher{t.TempDir() + "/s", me}
+	defer must(net.Listen("unix", l.Socket)).Close() // it never accepts
+	defer func(limit time.Duration) { remoteLimit = limit }(remoteLimit)
+	spec := good
+	for _, spec.Env = range [][]string{nil, {"X=" + strings.Repeat("x", 900_000)}} { // more than the socket holds
+		remoteLimit = time.Minute
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		_, byCaller := l.Create(ctx, spec)
+		cancel()
+		remoteLimit = 100 * time.Millisecond
+		_, byLimit := l.Create(context.Background(), spec)
+		if byCaller == nil || byCaller.(*Error).Outcome != Unknown || byLimit == nil || byLimit.(*Error).Outcome != Unknown {
+			t.Errorf("got %v and %v", byCaller, byLimit)
+		}
+	}
+}
+
+func TestUnknownPermitStaysUnknown(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can open every folder")
+	}
+	_, s, l, _ := serve(t, me, me+1, status(500, ""))
+	must(0, os.Chmod(string(s.Permits), 0o300)) // the permit is made, but can't be flushed
+	defer os.Chmod(string(s.Permits), 0o700)
+	if err := l.Permit(context.Background(), "a1", id); err == nil || err.(*Error).Outcome != Unknown || !strings.Contains(err.Error(), "permission") {
+		t.Errorf("got %v", err)
+	}
+}

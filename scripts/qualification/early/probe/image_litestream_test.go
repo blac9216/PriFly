@@ -285,7 +285,7 @@ func TestImageReseedAndAuditWithLitestream(t *testing.T) {
 	body, _ := r.stock(at, 0)
 	chosen := &position{r.seq, at, fmt.Sprintf("%x", sha256.Sum256(body))}
 	st.Published = chosen
-	_, _ = r.o.put(coordinationKey, recordOf(t, st, *chosen), nil)
+	r.o.do(http.MethodPut, coordinationKey, recordOf(t, st, *chosen), nil)
 	audit := func(p *position, sum, reason string) {
 		t.Helper()
 		out, err := auditStep(st, []string{fmt.Sprint(p.Seq), fmt.Sprintf("%016x", p.TXID), sum})
@@ -310,15 +310,15 @@ func TestImageReseedAndAuditWithLitestream(t *testing.T) {
 	for _, level := range []string{"0001", "0002", "0003", "0009"} {
 		for key := range r.ends(level) {
 			sound[key], _, _ = r.o.get(key)
-			_, _ = r.o.put(key, sound[key][:len(sound[key])/2], nil)
+			r.o.do(http.MethodPut, key, sound[key][:len(sound[key])/2], nil)
 		}
 	}
 	audit(chosen, chosen.SHA256, "failed: litestream restore: exit status 1")
 	for key, b := range sound {
-		_, _ = r.o.put(key, b, nil)
+		r.o.do(http.MethodPut, key, b, nil)
 	}
 	audit(chosen, strings.Repeat("0", 64), "restores as "+chosen.SHA256)
-	_, _ = r.o.put(coordinationKey, recordOf(t, st, position{st.Published.Seq, st.Published.TXID, chosen.SHA256}), nil)
+	r.o.do(http.MethodPut, coordinationKey, recordOf(t, st, position{st.Published.Seq, st.Published.TXID, chosen.SHA256}), nil)
 	audit(st.Published, st.Published.SHA256, "digest of sequence")
 }
 

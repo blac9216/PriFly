@@ -4,12 +4,15 @@ package herdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -39,7 +42,19 @@ func must[T any](v T, err error) T {
 
 // start runs Start against a fake server, which answers as good does except that fault answers method at.
 // prepare may change the client or its socket first. The last result is what the server received.
-func start(at string, fault func(net.Conn), prepare func(*Client), argv ...string) (Started, *Error, string) {
+func start(at string, fault func(net.Conn), prepare func(*Client), argv ...string) (started Started, e *Error, sent string) {
+	sent = serve(at, fault, func(c *Client) {
+		prepare(c)
+		allowed := Allowed{"/bin/x", []func(string) bool{func(arg string) bool { return arg[0] != '-' }}}
+		var err error
+		started, err = c.Start(context.Background(), allowed, argv, "one")
+		e, _ = err.(*Error)
+	})
+	return started, e, sent
+}
+
+// serve runs use with a client of the fake server, and returns what the server received.
+func serve(at string, fault func(net.Conn), use func(*Client)) string {
 	dir := must(os.MkdirTemp("", "h")) // t.TempDir can pass the 107 bytes a socket's path may have
 	defer os.RemoveAll(dir)
 	socket := filepath.Join(dir, "s")
@@ -56,7 +71,7 @@ func start(at string, fault func(net.Conn), prepare func(*Client), argv ...strin
 			if method := strings.Split(line+`""""`, `"`)[3]; fault != nil && method == at {
 				fault(conn)
 			} else {
-				io.WriteString(conn, good[method]+"\n")
+				io.WriteString(conn, good[method]+seen[method]+"\n")
 			}
 			conn.Close()
 		}
@@ -64,51 +79,61 @@ func start(at string, fault func(net.Conn), prepare func(*Client), argv ...strin
 	}()
 	c := New(socket, uint32(os.Getuid()))
 	c.limit = 2 * time.Second
-	prepare(c)
-	allowed := Allowed{"/bin/x", []func(string) bool{func(arg string) bool { return arg[0] != '-' }}}
-	started, err := c.Start(context.Background(), allowed, argv, "one")
+	use(c)
 	server.Close()
-	e, _ := err.(*Error)
-	return started, e, <-received
+	return <-received
 }
 
 func TestStartSendsTheseBytes(t *testing.T) {
-	started, err, sent := start("", nil, func(*Client) {}, "/bin/x", "a <b>")
-	if err != nil || fmt.Sprintf("%q", started) != `{"w2" "w2:p2" ["/bin/x" "a <b>"]}` || sent != strings.Join(requests, "\n")+"\n" {
+	var last Process // each call finds another server, so the one that took the last call must be returned
+	started, err, sent := start("", nil, func(c *Client) {
+		c.inspect = func(pid int) (Process, []string, error) {
+			last = Process{last.PID + 1, "boot 5"}
+			return last, nil, nil
+		}
+	}, "/bin/x", "a <b>")
+	if err != nil || !reflect.DeepEqual(started, Started{"w2", "w2:p2", []string{"/bin/x", "a <b>"}, Process{3, "boot 5"}}) || sent != strings.Join(requests, "\n")+"\n" {
 		t.Errorf("got %v, %v after\n%s", started, err, sent)
 	}
 }
 
 func TestPins(t *testing.T) {
-	pins := fmt.Sprintf(`(?m)^HERDR_VERSION=%s\s.*\nHERDR_PROTOCOL=%d$`, regexp.QuoteMeta(Version), Protocol)
+	pins := fmt.Sprintf(`(?m)^HERDR_VERSION=%s\s.*\nHERDR_PROTOCOL=%d\n(#.*\n)*HERDR_SHA256=%s$`, regexp.QuoteMeta(Version), Protocol, Digest)
 	if !regexp.MustCompile(pins).Match(must(os.ReadFile("../../scripts/qualification/early/launcher/env.sh"))) {
-		t.Errorf("env.sh does not pin %s and %d", Version, Protocol)
+		t.Errorf("env.sh does not pin %s, %d and %s", Version, Protocol, Digest)
+	}
+}
+
+func say(s string) func(net.Conn) { return func(c net.Conn) { io.WriteString(c, s) } }
+
+type fault struct {
+	at, name string
+	answer   func(net.Conn)
+	want     Outcome
+}
+
+func badReplies(at, reply string, unusable Outcome) []fault {
+	return []fault{
+		{at, "dropped before the reply", say(""), Unknown},
+		{at, "dropped during the reply", say(reply[:40]), Unknown},
+		{at, "dropped before the newline", say(reply), Unknown},
+		{at, "late", func(c net.Conn) { time.Sleep(2500 * time.Millisecond); say(reply + "\n")(c) }, Unknown},
+		{at, "endless", func(c net.Conn) { io.Copy(c, must(os.Open("/dev/zero"))) }, Unknown},
+		{at, "too long", say(reply + strings.Repeat(" ", replyLimit) + "\n"), Unknown},
+		{at, "another call's error", say(`{"id":"x","error":{"code":"no"}}` + "\n"), unusable},
+		{at, "HerdR's own timeout", say(`{"id":"` + at + `","error":{"code":"timeout"}}` + "\n"), unusable},
+		{at, "error", say(`{"id":"` + at + `","error":{"code":"no"}}` + "\n"), Refused},
 	}
 }
 
 func TestBadReplies(t *testing.T) {
-	say := func(s string) func(net.Conn) { return func(c net.Conn) { io.WriteString(c, s) } }
-	type fault struct {
-		at, name string
-		answer   func(net.Conn)
-		want     Outcome
-	}
 	var faults []fault
 	for at, reply := range good {
 		unusable := Unknown
 		if at == "ping" {
 			unusable = Refused // it changes nothing, so only the server is refused
 		}
-		faults = append(faults,
-			fault{at, "dropped before the reply", say(""), Unknown},
-			fault{at, "dropped during the reply", say(reply[:40]), Unknown},
-			fault{at, "dropped before the newline", say(reply), Unknown},
-			fault{at, "late", func(c net.Conn) { time.Sleep(2500 * time.Millisecond); say(reply + "\n")(c) }, Unknown},
-			fault{at, "endless", func(c net.Conn) { io.Copy(c, must(os.Open("/dev/zero"))) }, Unknown},
-			fault{at, "too long", say(reply + strings.Repeat(" ", replyLimit) + "\n"), Unknown},
-			fault{at, "another call's error", say(`{"id":"x","error":{"code":"no"}}` + "\n"), unusable},
-			fault{at, "HerdR's own timeout", say(`{"id":"` + at + `","error":{"code":"timeout"}}` + "\n"), unusable},
-			fault{at, "error", say(`{"id":"` + at + `","error":{"code":"no"}}` + "\n"), Refused})
+		faults = append(faults, badReplies(at, reply, unusable)...)
 		for _, change := range [][2]string{{`{`, `[`}, {`"id":"`, `"id":"x`}, {"0.9.5", "0.9.6"}, {"22", "23"}, {"result", "other"},
 			{`"w2"`, `""`}, {"w2:t1", ""}, {"w2:p2", ""}, {`"w2",`, `"w3",`}, {"a <b>", "a"}} {
 			if changed := strings.Replace(reply, change[0], change[1], 1); changed != reply {
@@ -136,6 +161,9 @@ func TestBadReplies(t *testing.T) {
 }
 
 func TestRefusedBeforeAnyRequest(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))    // a collection would close, and so hide, a connection left open
+	start("", nil, func(*Client) {}, "/bin/x", "a <b>") // Go opens files of its own at the first use of a network
+	open := len(must(os.ReadDir("/proc/self/fd")))
 	chmod := func(up string, mode os.FileMode) func(*Client) {
 		return func(c *Client) { must(0, os.Chmod(filepath.Join(c.socket, up), mode)) }
 	}
@@ -159,11 +187,20 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 		{"is not a private directory", func(c *Client) { c.dirOwner++ }},
 		{"/s is not a private socket", func(c *Client) { c.socketOwner++ }},
 		{"is not run by user", func(c *Client) { c.serverUser++ }},
+		{"cannot be identified: unreadable", func(c *Client) {
+			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, errors.New("unreadable") }
+		}},
+		{"cannot be identified", func(c *Client) { // it runs in a PID namespace that this one cannot see
+			c.inspect = func(int) (Process, []string, error) { return Process{}, nil, nil }
+		}},
 	} {
 		_, err, sent := start("", nil, refused.prepare, "/bin/x", "a <b>")
 		if err == nil || err.Outcome != Refused || err.Call != "ping" || !strings.Contains(err.Error(), refused.why) || sent != "" {
 			t.Errorf("%s: %v after %q", refused.why, err, sent)
 		}
+	}
+	if now := len(must(os.ReadDir("/proc/self/fd"))); now > open {
+		t.Errorf("%d files or connections left open", now-open)
 	}
 	for _, argv := range [][]string{nil, {"/bin/x"}, {"/bin/y", "a"}, {"/bin/x", "-a"}, {"/bin/x", "a", "b"}, {"/bin/x", "a\x00"}, {"/bin/x", "\xff"}} {
 		if _, err, sent := start("", nil, func(*Client) {}, argv...); err == nil || err.Outcome != Refused || err.Call != "allowlist" || sent != "" {

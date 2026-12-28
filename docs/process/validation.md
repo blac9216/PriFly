@@ -153,10 +153,15 @@ the manifest alone does not show the owner's approval of the run. Before the dis
    counts, or the run refuses before any host exists. Q13's paid run (25 December 2026) left it at
    the whole envelope. An owner-approved inventory replaces it. No script does this: write the
    exact document the owner approved, with no live run going, then download it and compare.
-2. `rehearsal` has passed on the commit that will run. A new paid run also needs
-   [a rehearsal with the real programs](#rehearsal-before-a-costly-run).
+2. `rehearsal` has passed on the commit that will run.
+3. For `q13`, the `rehearse-q13` workflow has passed on that commit: it is
+   [the rehearsal with the real programs](#rehearsal-before-a-costly-run). It runs the host script,
+   the real probe and Litestream on a free GitHub runner against a local stand-in for R2, and fails
+   uploads on purpose. Its `rehearsal.json` names what was replaced. It takes about two hours, holds
+   no secret and waits for no approval. A missed time limit there says nothing about R2 or the
+   rented host, so it is reported and is no miss.
 
-The free paths are `rehearsal` (the fake launcher and fake probe
+Two more paths of `live-probe` are free: `rehearsal` (the fake launcher and fake probe
 through the same manifest, ledger and encryption steps, with a local ledger and no host,
 role or key) and
 `q12-derive`. Neither names an environment or holds a secret, so neither waits for an approval.

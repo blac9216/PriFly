@@ -5,7 +5,8 @@
 // It is not R2, and a run against it is never a Q13 PASS. It checks every request's SigV4 header signature
 // and payload hash with its own reading of the canonical request, and refuses one that does not verify. It
 // logs one line per request it served ("METHOD KEY STATUS BODY_BYTES", a listing's prefix as its KEY), so a proof can compare what arrived
-// with what the probe reported. Usage: go run s3-standin.go PORTFILE ROOT KEY_ID SECRET BUCKET
+// with what the probe reported (accounted.sh). A request cut off in its body gets status 499 and the size it declared.
+// Usage: go run s3-standin.go PORTFILE ROOT KEY_ID SECRET BUCKET
 package main
 
 import (
@@ -19,8 +20,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +34,7 @@ var (
 	keyID, secret, bucket, objDir string
 	mu                            sync.Mutex
 	logf                          *os.File
+	matched                       = map[string]int64{}
 )
 
 func main() {
@@ -146,17 +150,52 @@ func fail(w http.ResponseWriter, status int, code string) {
 	fmt.Fprintf(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>%s</Code></Error>", code)
 }
 
+// fails reads the file fail-every, whose lines are "N REGEXP". Of the requests ("METHOD KEY[?QUERY]") under one run's prefix
+// that match a line, the first and then every Nth is a temporary failure: 2 not applied and 1 applied, in turn; else 0.
+func fails(request, key string) int64 {
+	b, _ := os.ReadFile(filepath.Join(filepath.Dir(objDir), "fail-every"))
+	mu.Lock()
+	defer mu.Unlock()
+	for line := range strings.Lines(string(b)) {
+		spec, match, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if every, _ := strconv.ParseInt(spec, 10, 64); every > 0 && regexp.MustCompile(match).MatchString(request) {
+			id := line + strings.Join(strings.SplitN(key, "/", 3)[:min(2, strings.Count(key, "/"))], "/")
+			n := matched[id]
+			matched[id] = n + 1
+			if n%every == 0 {
+				return 2 - n/every%2
+			}
+		}
+	}
+	return 0
+}
+
 func handle(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, err := io.ReadAll(r.Body)
+	size := int64(len(body))
 	key, _ := strings.CutPrefix(r.URL.Path, "/"+bucket)
 	key = strings.TrimPrefix(key, "/")
-	status := serve(w, r, key, body)
+	status, failure := http.StatusServiceUnavailable, int64(0)
+	if err == nil {
+		failure = fails(strings.TrimSuffix(r.Method+" "+key+"?"+r.URL.RawQuery, "?"), key)
+	}
+	switch {
+	case err != nil: // the client went before its whole body was here
+		status, size = 499, r.ContentLength
+	case failure == 0:
+		status = serve(w, r, key, body)
+	case failure == 1:
+		serve(httptest.NewRecorder(), r, key, body)
+		fallthrough
+	default:
+		fail(w, status, "ServiceUnavailable")
+	}
 	logged := key
 	if key == "" { // a listing logs the prefix it listed
 		logged = r.URL.Query().Get("prefix")
 	}
 	mu.Lock()
-	fmt.Fprintf(logf, "%s %s %d %d\n", r.Method, enc(logged, true), status, len(body))
+	fmt.Fprintf(logf, "%s %s %d %d\n", r.Method, enc(logged, true), status, size)
 	mu.Unlock()
 }
 
