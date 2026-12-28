@@ -4,6 +4,7 @@ package herdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -41,12 +42,33 @@ func (s *Service) answer(conn net.Conn) reply {
 	if _, err := launcher.Receive(conn, step, &r, s.Controller); err != nil {
 		return refuse("%w", err)
 	}
-	if r.Do != "start" {
-		return refuse("there is no request %q", r.Do)
+	if about := r.Do == "look" || r.Do == "close"; about != (r.Program != nil) || r.Do != "start" && r.Attempt+r.ID != "" {
+		return refuse("not what %q takes", r.Do)
+	}
+	if r.Do == "look" && r.Program.Process == (Process{}) { // no process would then be taken for this one
+		return refuse("the program was not recognized, so there is nothing to compare its pane with")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*step) // a controller that goes away changes nothing
 	defer cancel()
-	return s.start(ctx, r.Attempt, r.ID)
+	switch r.Do {
+	case "start":
+		return s.start(ctx, r.Attempt, r.ID)
+	case "look":
+		text, cut, err := s.Client.ReadPane(ctx, *r.Program)
+		now := s.Client.Observe(ctx, *r.Program)
+		if err != nil && now.State == StateRunning {
+			return failure(err)
+		}
+		return reply{Done: true, Panes: []Pane{{Program: *r.Program, Watched: now}}, Text: text, Cut: cut}
+	case "list":
+		return s.list(ctx)
+	case "close":
+		if e := s.Client.closePane(ctx, *r.Program); e != nil {
+			return failure(e)
+		}
+		return reply{Done: true}
+	}
+	return refuse("there is no request %q", r.Do)
 }
 
 var exactID = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -78,4 +100,52 @@ func (s *Service) start(ctx context.Context, attempt, id string) reply {
 		}
 		return reply{Done: true, Panes: []Pane{{p, attempt, id, Watched{o, ok}}}}
 	}
+}
+
+func (s *Service) list(ctx context.Context) reply {
+	var got struct {
+		Panes *[]struct {
+			ID string `json:"pane_id"`
+		}
+	}
+	server, e := s.Client.call(ctx, "pane.list", object{}, &got, func() bool { return got.Panes != nil })
+	if e != nil {
+		return failure(e)
+	}
+	r := reply{Done: true}
+	for _, at := range *got.Panes {
+		p, gone, err := s.Client.look(ctx, at.ID)
+		pane := Pane{Program: p}
+		switch n := len(p.Argv); {
+		case gone:
+			continue
+		case err != nil:
+			pane = Pane{Program: Program{PaneID: at.ID, Server: server}, Watched: Watched{Observation{StateUnknown, err.Error(), false}, false}}
+		case s.attach().check(p.Argv) == nil:
+			pane.Attempt, pane.ID = p.Argv[n-2], p.Argv[n-1]
+			pane.Watched = Watched{Observation{StateRunning, "it runs the attach mode", false}, true}
+		default:
+			pane.Watched = Watched{Observation{StateLost, "it does not run the attach mode", true}, false}
+		}
+		r.Panes = append(r.Panes, pane)
+	}
+	return r
+}
+
+// closePane closes p's pane if p's server still has p's terminal in it. A server gives a pane ID only once, but the
+// next server gives it again, so another server is sent nothing.
+func (c *Client) closePane(ctx context.Context, p Program) *Error {
+	bound := *c
+	bound.only = &p.Server
+	terminal, _, e := bound.terminal(ctx, p.PaneID)
+	if e == nil && terminal != p.TerminalID {
+		e = &Error{Call: "pane.close", Err: errors.New("the pane has another terminal")}
+	}
+	if e != nil {
+		e.Outcome = Refused // whatever is known about the question, nothing was closed
+		return e
+	}
+	var closed struct{ Type string }
+	_, e = bound.call(ctx, "pane.close", object{"pane_id": p.PaneID}, &closed, func() bool { return closed.Type == "ok" })
+	return e
 }

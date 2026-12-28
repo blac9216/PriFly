@@ -191,7 +191,8 @@ func TestReadPane(t *testing.T) {
 
 // A reading makes three calls: its own, and the two of the look that follows it.
 func TestSpoiledPaneReading(t *testing.T) {
-	for at, reply := range seen {
+	for _, at := range []string{"pane.read", "pane.get", "pane.process_info"} {
+		reply := seen[at]
 		for _, f := range append(badReplies(at, reply, Unknown), fault{at, "cancelled", nil, Unknown}) {
 			t.Run(at+" "+f.name, func(t *testing.T) {
 				t.Parallel()

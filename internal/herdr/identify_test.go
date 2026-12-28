@@ -137,6 +137,7 @@ func TestCancel(t *testing.T) {
 var seen = map[string]string{
 	"pane.get":          `{"id":"pane.get","result":{"pane":{"pane_id":"w2:p2","terminal_id":"term_1"}}}`,
 	"pane.process_info": `{"id":"pane.process_info","result":{"process_info":{"pane_id":"w2:p2","shell_pid":7}}}`,
+	"pane.list":         `{"id":"pane.list","result":{"panes":[{"pane_id":"w2:p2","label":"a1"}]}}`,
 	"pane.read":         `{"id":"pane.read","result":{"read":{"pane_id":"w2:p2","text":"done\u001b[0m\u0007\u202e é\n","truncated":false}}}`,
 }
 
