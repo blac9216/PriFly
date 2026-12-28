@@ -82,6 +82,7 @@ grep -q "can't connect any more" "$T/log" || fail "it ended for another reason: 
 echo "ok   prifly-herdr ended with its server when it could accept nobody"
 
 CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/" ./cmd/prifly-launcher
+tar -C "$LAUNCHER_BUILD" -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher # without its capability: no attempt starts here
 chmod 755 "$T"; mkdir -p "$PRIFLY_HOME"/{launcher,permits}; chmod 700 "$PRIFLY_HOME/permits"
 "${SUDO[@]}" chown 10002 "$PRIFLY_HOME"/{launcher,permits}
 "${STACK[@]}" up -d --build 2>"$T/out" || { cat "$T/out"; exit 1; }
@@ -111,11 +112,11 @@ sockets="$(inside sh -c 'find / -path /proc -prune -o -xtype s -print 2>/dev/nul
 echo "ok   only the controller can start, look at, list and close a pane, and the pane reaches the launcher and not the engine"
 # What the launcher is told about its host is what the engine mounted, and the operator's numbers.
 told=" $(docker inspect -f '{{join .Args " "}}' "$("${STACK[@]}" ps -q launcher)") "
-for place in $(mounts launcher '{{.Destination}}={{.Source}}') "first=$ATTEMPT_FIRST" "last=$ATTEMPT_LAST"; do
+for place in $(mounts launcher '{{.Destination}}={{.Source}}') "folders=$PRIFLY_HOME" "first=$ATTEMPT_FIRST" "last=$ATTEMPT_LAST"; do
   case "$place" in
     /run/engine.sock=*) place="host-engine=${place#*=}" ;;
     /run/launcher=*) place="host-socket=${place#*=}/s" ;;
-    /permits=*) continue ;;
+    /permits=* | /host=*) continue ;;
   esac
   [[ "$told" == *" -$place "* ]] || fail "the launcher was not told $place, but$told"
 done

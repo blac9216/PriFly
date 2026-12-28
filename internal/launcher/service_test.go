@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -17,10 +18,18 @@ import (
 
 var me = uint32(os.Getuid())
 
+// folders stands in for the check of the host's folders.
+func folders(item, view, attempt string, user int) ([]Mount, error) {
+	if item != "" {
+		return nil, fmt.Errorf("%s, %s, %s and %d are refused", item, view, attempt, user)
+	}
+	return []Mount{{"/srv/work", "/work/tree", false}}, nil
+}
+
 // serve runs a launcher on a fake engine.
 func serve(t *testing.T, controller, herdr uint32, answer http.HandlerFunc) (*engine, *Service, Launcher, net.Listener) {
 	e := fake(t, answer)
-	s := &Service{e.Client, Permits(t.TempDir()), Users{controller, herdr, 5000, 5009}}
+	s := &Service{e.Client, Permits(t.TempDir()), Users{controller, herdr, 5000, 5009}, folders}
 	l := Launcher{strings.TrimSuffix(e.engine, "/e") + "/service", me}
 	listener := must(net.Listen("unix", l.Socket))
 	t.Cleanup(func() { listener.Close() })
@@ -30,7 +39,7 @@ func serve(t *testing.T, controller, herdr uint32, answer http.HandlerFunc) (*en
 
 func TestOnlyTheRightUserGetsAnAnswer(t *testing.T) {
 	asks := func(l Launcher) map[string]error {
-		_, create := l.Create(context.Background(), good)
+		_, create := l.Create(context.Background(), good, "", "")
 		_, list := l.List(context.Background())
 		_, attach := l.call(context.Background(), request{Do: "attach", Attempt: "a1", ID: "x"})
 		return map[string]error{"create": create, "list": list, "permit": l.Permit(context.Background(), "a1", id), "attach": attach}
@@ -80,22 +89,28 @@ func TestChannel(t *testing.T) {
 			creating(created, read)(w, r)
 		}
 	})
-	for setting, change := range map[string]func(*Spec){
-		"User":   func(s *Spec) { s.User = "1000:1000" },
-		"Mounts": func(s *Spec) { s.User, s.Mounts = "5000:5000", []Mount{{"/srv", "/tmp", true}} },
-		"":       func(s *Spec) { s.User, s.Mounts, s.Dir = "5000:5000", nil, "/\xff" }, // not UTF-8
+	for why, change := range map[string]func(*Spec){
+		"not in the range":  func(s *Spec) { s.User, s.Mounts = "1000:1000", nil },
+		"can't name a path": func(s *Spec) { s.User, s.Mounts = "5000:5000", []Mount{{"/srv/work", "/work/tree", false}} },
+		"not valid UTF-8":   func(s *Spec) { s.User, s.Mounts, s.Dir = "5000:5000", nil, "/\xff" },
 	} {
 		spec := good
 		change(&spec)
-		if _, err := l.Create(context.Background(), spec); !refused(err, "create") || err.(*Error).Setting != setting || e.sent() != "" {
-			t.Errorf("%s: got %v after %q", setting, err, e.sent())
+		if _, err := l.Create(context.Background(), spec, "", ""); !refused(err, "create") || !strings.Contains(err.Error(), why) || e.sent() != "" {
+			t.Errorf("%s: got %v after %q", why, err, e.sent())
 		}
 	}
 	spec, asked := good, made()
-	spec.User, spec.Mounts = "5000:5000", nil
-	asked["Config"].(object)["User"], asked["HostConfig"].(object)["Mounts"], asked["Mounts"] = spec.User, nil, []any{}
+	spec.User, spec.Mounts = "5000:5009", nil
+	if _, err := l.Create(context.Background(), spec, "i1", "a2"); !refused(err, "create") || !strings.Contains(err.Error(), "i1, a2, a1 and 5000 are refused") || e.sent() != "" {
+		t.Errorf("refused folders: got %v after %q", err, e.sent())
+	}
+	mount := object{"Type": "bind", "Source": "/srv/work", "Target": "/work/tree"}
+	asked["Config"].(object)["User"], asked["HostConfig"].(object)["Mounts"] = spec.User, []any{mount}
+	asked["Mounts"] = []any{object{"Type": "bind", "Source": "/srv/work", "Destination": "/work/tree", "Mode": "", "RW": true, "Propagation": "rprivate"}}
 	read = describe(asked)
-	if got, err := l.Create(context.Background(), spec); err != nil || got.ID != id || got.Differs(spec) != "" {
+	got, err := l.Create(context.Background(), spec, "", "")
+	if spec.Mounts, _ = folders("", "", "", 0); err != nil || got.ID != id || got.Differs(spec) != "" {
 		t.Errorf("got %+v, %v", got, err)
 	}
 	if all, err := l.List(context.Background()); err != nil || len(all) != 1 || all[0].ID != id || all[0].State != NeverStarted || all[0].Label(AttemptLabel) != "a1" {
@@ -137,7 +152,7 @@ func TestChannel(t *testing.T) {
 		}
 	}
 	go func() { io.WriteString(must(listener.Accept()), `{"Done":true}`) }()
-	if _, err := l.Create(context.Background(), spec); err == nil || err.(*Error).Outcome != Unknown {
+	if _, err := l.Create(context.Background(), spec, "", ""); err == nil || err.(*Error).Outcome != Unknown {
 		t.Errorf("a container that is not named: %v", err)
 	}
 	if failure(errors.New("x")).Failed.Outcome != Unknown {
@@ -153,10 +168,10 @@ func TestNoCallHangsOnAFrozenLauncher(t *testing.T) {
 	for _, spec.Env = range [][]string{nil, {"X=" + strings.Repeat("x", 900_000)}} { // more than the socket holds
 		remoteLimit = time.Minute
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		_, byCaller := l.Create(ctx, spec)
+		_, byCaller := l.Create(ctx, spec, "", "")
 		cancel()
 		remoteLimit = 100 * time.Millisecond
-		_, byLimit := l.Create(context.Background(), spec)
+		_, byLimit := l.Create(context.Background(), spec, "", "")
 		if byCaller == nil || byCaller.(*Error).Outcome != Unknown || byLimit == nil || byLimit.(*Error).Outcome != Unknown {
 			t.Errorf("got %v and %v", byCaller, byLimit)
 		}

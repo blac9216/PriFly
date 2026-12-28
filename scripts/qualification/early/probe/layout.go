@@ -64,6 +64,16 @@ func randomID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
+// measuredLineage is the first migration alone: the layout that Q13 is measured on. Later
+// migrations change neither the fixture nor its recorded identity.
+func measuredLineage() ([]store.Migration, error) {
+	lin, err := store.Lineage()
+	if err != nil {
+		return nil, err
+	}
+	return lin[:1], nil
+}
+
 type writer struct {
 	tx      *sql.Tx
 	schemas *store.Schemas
