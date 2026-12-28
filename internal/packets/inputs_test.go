@@ -3,7 +3,9 @@ package packets
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,7 +49,8 @@ var contents = map[string]Content{} // what the reader called records holds, by 
 
 var inAttempt = context.WithValue(context.Background(), attempt{}, true)
 
-// The reader called records answers only in the attempt's context.
+// The reader called records answers only in the attempt's context. The same one called
+// not_given is no tool of the job.
 var records = map[string]Reader{"records": func(ctx context.Context, args map[string]string) Content {
 	if ctx.Value(attempt{}) == nil {
 		return Content{Unavailable: true}
@@ -55,9 +58,11 @@ var records = map[string]Reader{"records": func(ctx context.Context, args map[st
 	return contents[args["first"]+args["rest"]]
 }}
 
+func init() { records["not_given"] = records["records"] }
+
 // about returns a reference to content of its own, through the reader for every second one.
 func about(id string, n int) Reference {
-	text := strings.Repeat("content of "+id+"\n", 10)
+	text := strings.Repeat("content of "+id+", with ${x} and {{x}}\n", 10)
 	c := Content{Bytes: []byte(text), Digest: digestOf(text), Revision: "3"}
 	contents[id] = c
 	r := Reference{Kind: "record", ID: id, Source: "factory", Authority: "governing", Scope: "all of it", Revision: "3", Digest: c.Digest, Attached: &c}
@@ -67,10 +72,20 @@ func about(id string, n int) Reference {
 	return r
 }
 
+const pilotKinds = "session_registration orientation query intake_write work_request action_preparation status"
+
+// toolFor names the tool of the category kinds[i]. The last one is the reader.
+func toolFor(kinds []string, i int) string {
+	if i == len(kinds)-1 {
+		return "records"
+	}
+	return "tool_" + strconv.Itoa(i)
+}
+
 // complete returns everything that who must be given.
 func complete(t *testing.T, who string) map[string]Input {
 	t.Helper()
-	names := []string{"inputs.orientation", "inputs.intake", "inputs.project_baseline", "inputs.attention",
+	kinds, names := strings.Fields(pilotKinds), []string{"inputs.orientation", "inputs.intake", "inputs.project_baseline", "inputs.attention",
 		"inputs.review_package", "inputs.owner_action"}
 	if who != pilot {
 		names = []string{"inputs.common.governing", "inputs.common.vocabulary", "inputs.common.repository_instructions",
@@ -79,13 +94,17 @@ func complete(t *testing.T, who string) map[string]Input {
 		if err != nil {
 			t.Fatal(err)
 		}
+		kinds = append(j.Tools, "ContextRead")
 		for _, name := range j.Inputs {
 			names = append(names, "inputs.task."+name)
 		}
 	}
-	groups, given := outside, map[string]Input{}
+	groups, given := maps.Clone(outside), map[string]Input{}
 	if who == pilot {
-		groups = outsidePilot
+		groups = maps.Clone(outsidePilot)
+	}
+	for i := range kinds {
+		groups["tools."+toolFor(kinds, i)] = "@input @output category exposed_name need purpose effects invocation errors"
 	}
 	for group, fields := range groups {
 		for _, f := range strings.Fields(fields) {
@@ -96,13 +115,22 @@ func complete(t *testing.T, who string) map[string]Input {
 			}
 		}
 	}
+	for i, kind := range kinds {
+		given["tools."+toolFor(kinds, i)+".category"] = Input{Text: kind}
+		given["tools."+toolFor(kinds, i)+".need"] = Input{Text: []string{"required", "optional"}[i%2]}
+	}
+	for _, name := range strings.Fields("result context_request blocker submission_status contract_error registration orientation status") {
+		if name = "io." + name + ".destination"; given[name].Text != "" {
+			given[name] = Input{Text: "/out/" + given[name].Text}
+		}
+	}
 	for i, name := range names {
 		given[name] = Input{References: []Reference{about(name, i), about(name+" 2", i+1)}}
 	}
 	return given
 }
 
-func assembleFor(who string, given map[string]Input, limit int) (Incomplete, error) {
+func assembleFor(who string, given map[string]Input, limit int) (Packet, error) {
 	if who == pilot {
 		return ForPilot(inAttempt, given, records, limit)
 	}
@@ -198,7 +226,7 @@ func TestUndeclaredInputs(t *testing.T) {
 		for _, name := range []string{"inputs.task.producer_transcript", "inputs.common.producer_transcript", "inputs.memories",
 			"inputs.task", "governing", "common.governing", "inputs.common.governin", "inputs.common.governing2", "inputs.common.work_item", "inputs.task.release_candidates",
 			"identity.token", "identity.job", "identity.role", "identity.shared_text", "identity.job_text", "identity.pilot_text", "identity.digest", "identity.schema_version",
-			"assignment.secret", "authority.token", "environment.secret", "continuation.token", "io.result.secret", "io.archive.schema", "references.x", strings.Repeat("a_1.z", 12)} {
+			"assignment.secret", "authority.token", "environment.secret", "continuation.token", "io.result.secret", "tools.records.token", "io.archive.schema", "references.x", strings.Repeat("a_1.z", 12)} {
 			for _, in := range []Input{{References: []Reference{about(name, 1)}}, {Empty: "there are none"}, {}} {
 				given := complete(t, who)
 				given[name] = in

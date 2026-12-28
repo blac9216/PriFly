@@ -1,7 +1,7 @@
 // Package packets puts together what a Worker job or Pilot is given beside its instructions.
 // Every field that the job declares is present and every reference is the exact content that
 // was assigned, or the job is refused with the field's name and the reason. A refusal never
-// quotes a value it was handed. The tools are still missing, so the result is not a packet.
+// quotes a value it was handed.
 package packets
 
 import (
