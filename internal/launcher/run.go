@@ -38,6 +38,7 @@ func (c *Client) List(ctx context.Context) ([]Container, error) {
 
 // Attach returns what the container's terminal shows from now on, until it ends or the caller closes it.
 // It asks for no input. Attach before Start, or the first output can be lost: the engine keeps none.
+// If the container had already ended, nothing comes and the output never ends. Inspect after attaching tells.
 func (c *Client) Attach(ctx context.Context, id string) (io.ReadCloser, error) {
 	_, stream, failed := c.byID(ctx, "attach", "POST", id, "attach?stream=1&stdout=1&stderr=1", http.StatusSwitchingProtocols)
 	if failed != nil {

@@ -172,6 +172,7 @@ func TestCreateRefusedBeforeAnyRequest(t *testing.T) {
 		{"not valid UTF-8", func(s *Spec) { s.Argv = []string{"/worker", "\xff"} }},
 		{"not valid UTF-8", func(s *Spec) { s.Env = []string{"A=\xff\xfe"} }},
 		{"not valid UTF-8", func(s *Spec) { s.Labels = map[string]string{AttemptLabel: "\xff"} }},
+		{"not valid UTF-8", func(s *Spec) { s.Mounts = []Mount{{"/srv\xff", "/work", true}} }},
 		{"not absolute", func(s *Spec) { s.Mounts = []Mount{{"srv", "/work", true}} }},
 	} {
 		spec := good

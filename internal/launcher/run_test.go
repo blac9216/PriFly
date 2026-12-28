@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,17 +21,16 @@ func TestNoMountReachesAControlSocket(t *testing.T) {
 		must(0, os.Mkdir(dir+path, 0o700))
 	}
 	must(0, os.WriteFile(dir+"/h/s", nil, 0o600)) // the other two do not exist here
-	must(0, os.Symlink(dir, dir+"/w/up"))
-	must(0, os.Symlink(dir+"/h/s", dir+"/w/s"))
-	must(0, os.Symlink(dir+"/seen", dir+"/w/seen"))
-	must(0, os.Symlink(dir+"/y", dir+"/w/y"))
-	must(0, os.Symlink(dir+"/h", dir+"/y/h"))
+	for link, target := range map[string]string{"/w/up": dir, "/w/s": dir + "/h/s", "/w/seen": dir + "/seen", "/w/y": dir + "/y", "/y/h": dir + "/h", "/w/hidden": "/hidden/s", "/w/loop": "loop"} {
+		must(0, os.Symlink(target, dir+link))
+	}
+	why := "would give the attempt the socket"
 	refused := func(source string) {
 		t.Helper()
 		spec := good
 		spec.Mounts = []Mount{good.Mounts[0], {source, "/x", true}}
 		_, err := e.Create(context.Background(), spec)
-		if failed, ok := err.(*Error); !ok || failed.Outcome != Refused || !strings.Contains(err.Error(), "would give the attempt the socket") || e.sent() != "" {
+		if failed, ok := err.(*Error); !ok || failed.Outcome != Refused || !strings.Contains(err.Error(), why) || e.sent() != "" {
 			t.Errorf("%s: got %v after %q", source, err, e.sent())
 		}
 	}
@@ -43,7 +43,13 @@ func TestNoMountReachesAControlSocket(t *testing.T) {
 	refused(dir + "/w")
 	e.seen = Sockets{"/none/e", dir + "/w/y/h/s", "/none/l"} // only the written forms show this one
 	refused(dir + "/w/y")
+	why = "is not known"
+	e.seen = Sockets{"/none/e", dir + "/w/hidden", "/none/l"}
+	refused(dir + "/y")
 	e.seen = Sockets{dir + "/seen/e", dir + "/h/s", dir + "/l/s"}
+	for _, source := range []string{"/w/hidden", "/w/hidden/x", "/w/up/w/hidden", "/w/loop", "/w/loop/x", "/h/s/x"} {
+		refused(dir + source)
+	}
 	if err := e.guard([]Mount{{e.engine, "/x", true}, {dir + "/w", "/y", false}, {dir + "/h/s2", "/z", false}, {dir + "/see", "/v", false}}); err != nil {
 		t.Errorf("a path beside the sockets: %v", err)
 	}
@@ -52,32 +58,33 @@ func TestNoMountReachesAControlSocket(t *testing.T) {
 func TestList(t *testing.T) {
 	ids := map[string]string{} // what the engine says of each container, by its path
 	listed := []string{}
-	for i, c := range []string{described(false, never, never), described(true, "2026-12-27T10:00:00Z", never), described(false, "2026-12-27T10:00:00Z", "2026-12-27T11:00:00Z")} {
+	for i, c := range []string{described(false, never, never), "", described(true, "2026-12-27T10:00:00Z", never), described(false, "2026-12-27T10:00:00Z", "2026-12-27T11:00:00Z")} {
 		one := strings.Repeat(string(rune('a'+i)), 64)
 		ids["/v1.52/containers/"+one+"/json"] = strings.Replace(c, id, one, 1)
 		listed = append(listed, `{"Id":"`+one+`"}`)
 	}
-	missing := 404
+	// the second one was removed, or can't be read
+	missing := status(404, "")
 	answer := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1.52/containers/json" {
-			io.WriteString(w, `[{"Id":"`+id+`"},`+strings.Join(listed, ",")+"]")
+			io.WriteString(w, "["+strings.Join(listed, ",")+"]")
 		} else if c := ids[r.URL.Path]; c != "" {
 			io.WriteString(w, c)
 		} else {
-			w.WriteHeader(missing)
+			missing(w, r)
 		}
 	}
 	e := fake(t, answer)
 	all, err := e.List(context.Background())
-	if err != nil || len(all) != 3 || all[0].State != NeverStarted || all[1].State != Running || all[2].State != Ended || all[2].Label(AttemptLabel) != "a1" || all[2].Finished.Hour() != 11 {
-		t.Errorf("got %+v, %v", all, err)
+	if err != nil || len(all) != 3 || all[0].State != NeverStarted || all[1].State != Running || all[2].State != Ended || all[2].Label(AttemptLabel) != "a1" || all[2].Finished.Hour() != 11 ||
+		!strings.HasPrefix(e.sent(), "GET /v1.52/containers/json?all=1&filters=%7B%22label%22%3A%5B%22prifly.attempt%22%5D%7D\n") {
+		t.Errorf("got %+v, %v after %s", all, err, e.sent())
 	}
-	if first, _, _ := strings.Cut(e.sent(), "\n"); first != "GET /v1.52/containers/json?all=1&filters=%7B%22label%22%3A%5B%22prifly.attempt%22%5D%7D" {
-		t.Errorf("sent %s", first)
-	}
-	missing = 500
-	if all, err := fake(t, answer).List(context.Background()); err == nil || all != nil {
-		t.Errorf("a container that can't be read: got %+v, %v", all, err)
+	for i, bad := range []http.HandlerFunc{status(500, ""), status(409, ""), say("{}"), func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }} {
+		missing = bad
+		if all, err := fake(t, answer).List(context.Background()); err == nil || all != nil {
+			t.Errorf("a container that can't be read, %d: got %+v, %v", i, all, err)
+		}
 	}
 	for _, body := range []string{"{}", "null", "["} {
 		if _, err := fake(t, say(body)).List(context.Background()); err == nil || err.(*Error).Outcome != Unknown {
@@ -113,13 +120,8 @@ func TestAttachOutlivesItsCall(t *testing.T) {
 	if e.sent() != "POST /v1.52/containers/"+id+"/attach?stream=1&stdout=1&stderr=1\n" { // no stdin
 		t.Errorf("sent %s", e.sent())
 	}
-	if _, ok := stream.(io.Writer); ok {
-		t.Error("the output can be written to")
-	}
-	for _, field := range reflect.VisibleFields(reflect.TypeOf(stream)) {
-		if field.IsExported() {
-			t.Errorf("a caller can reach %s", field.Name)
-		}
+	if _, ok := stream.(io.Writer); ok || slices.ContainsFunc(reflect.VisibleFields(reflect.TypeOf(stream)), reflect.StructField.IsExported) {
+		t.Error("a caller can write, or reach what is behind the output")
 	}
 }
 

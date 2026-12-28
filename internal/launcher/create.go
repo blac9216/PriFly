@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -63,7 +64,7 @@ func (s Spec) check() error {
 }
 
 // guard refuses a mount of a control socket, or of a folder that holds one. It is a first guard, not the proof: in a
-// container, this process can't follow the host's links, and other mounts and hard links can lead to a socket too.
+// container, this process does not see all the host's links, and other mounts and hard links can lead to a socket too.
 // So can a path that changes later. The engine follows it when the container starts, and reading back does not show it.
 func (c *Client) guard(mounts []Mount) error {
 	for _, mount := range mounts {
@@ -72,8 +73,13 @@ func (c *Client) guard(mounts []Mount) error {
 		}
 		source := filepath.Clean(mount.Source) // as it is sent
 		for _, socket := range []string{c.seen.Engine, c.seen.HerdR, c.seen.Launcher} {
-			for _, s := range []string{filepath.Clean(socket), follow(socket)} {
-				if holds(source, s) || holds(follow(source), s) {
+			real, err := follow(source)
+			followed, err2 := follow(socket)
+			if err := cmp.Or(err, err2); err != nil {
+				return err
+			}
+			for _, s := range []string{filepath.Clean(socket), followed} {
+				if holds(source, s) || holds(real, s) {
 					return fmt.Errorf("mounting %q would give the attempt the socket %q", mount.Source, socket)
 				}
 			}
@@ -86,13 +92,17 @@ func holds(path, socket string) bool {
 	return path == socket || strings.HasPrefix(socket, strings.TrimSuffix(path, "/")+"/")
 }
 
-// follow follows the links in the part of path that exists.
-func follow(path string) string {
+// follow follows the links in the part of path that exists here. It fails if one can't be followed to its end here.
+func follow(path string) (string, error) {
 	real, err := filepath.EvalSymlinks(path)
-	if err != nil && path != "/" {
-		return filepath.Join(follow(filepath.Dir(path)), filepath.Base(path))
+	if err == nil {
+		return real, nil
 	}
-	return real
+	if _, missing := os.Lstat(path); !errors.Is(missing, os.ErrNotExist) {
+		return "", fmt.Errorf("where %q leads is not known: %w", path, err)
+	}
+	real, err = follow(filepath.Dir(path))
+	return filepath.Join(real, filepath.Base(path)), err
 }
 
 type object = map[string]any
