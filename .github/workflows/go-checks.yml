@@ -76,7 +76,7 @@
 #   about 20 minutes. It needs neither the namespace setting nor age.
 # - timeout-minutes is 45 on both long jobs: each takes about 20 minutes, and runs of nearly
 #   the same tree have differed by a third. The bound is a backstop against a hang, not a budget.
-# - The Q12 launcher proof (#221) runs last in go-suite: test-launcher.sh runs the real launcher
+# - The Q12 launcher proof (#221) runs in go-suite after those: test-launcher.sh runs the real launcher
 #   (scripts/qualification/early/launcher/) on this runner's Docker, a second dockerd it starts
 #   through sudo as Worker Docker, and a HerdR 0.9.5 server, after host.sh builds both real
 #   attempt images from the pinned lockfiles. It checks the real images' versions,
@@ -85,6 +85,8 @@
 #   stand-in images, so no provider is contacted. It uses the network for HerdR's release
 #   asset (checked against env.sh's SHA-256), npm and Docker Hub, and took about 5 minutes
 #   locally with the images cached.
+# - The HerdR client proof (#536) runs last in go-suite: tests/herdr/test-real.sh downloads the same HerdR
+#   asset, checks the same SHA-256, and runs internal/herdr's real-server tests, one of them through sudo.
 # - The migration immutability check (ADR-0020 §5 and §12) runs after go build. It fetches
 #   main's tip from origin (depth 1, no tags, no credentials: the repository is public and
 #   checkout keeps none) and fails if a migration main already has is edited, removed or
@@ -204,3 +206,5 @@ jobs:
         run: bash scripts/live/test-live.sh
       - name: Q12 launcher local proof (real Docker and HerdR, stand-in harness)
         run: bash tests/qualification/early_harness/test-launcher.sh
+      - name: HerdR client proof (pinned real server)
+        run: bash tests/herdr/test-real.sh
