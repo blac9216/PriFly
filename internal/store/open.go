@@ -35,8 +35,15 @@ var litestream = map[string]string{
 	"table _litestream_lock": "CREATE TABLE _litestream_lock (id INTEGER)",
 }
 
-// DB is an opened and checked PriFly database.
-type DB struct{ db *sql.DB }
+// DB is an opened and checked PriFly database. It does not give out its connections.
+type DB struct {
+	db      *sql.DB
+	schemas *Schemas
+
+	// Tests stop a write at a named point, or make its commit fail.
+	at     func(point string)
+	commit func(context.Context, *sql.Conn) error
+}
 
 // Close closes the database.
 func (d *DB) Close() error { return d.db.Close() }
@@ -78,15 +85,19 @@ func (p profile) open(ctx context.Context, path string) (_ *DB, err error) {
 	if err := p.checkDriver(); err != nil {
 		return nil, err
 	}
-	db, err := p.connect(path, "wal")
+	schemas, err := RecordSchemas()
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkContents(ctx, db); err != nil {
-		db.Close()
+	d := &DB{schemas: schemas, at: func(string) {}, commit: commitNow}
+	if d.db, err = p.connect(path, "wal"); err != nil {
 		return nil, err
 	}
-	return &DB{db}, nil
+	if err := p.checkContents(ctx, d.db); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
 }
 
 // checkDriver reads the driver's version from the binary's build information.
@@ -199,7 +210,7 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	got, err := objects(ctx, db)
+	got, err := objects(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -221,7 +232,9 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB) error {
 }
 
 // objects is every schema object's exact text, by type and name.
-func objects(ctx context.Context, db *sql.DB) (map[string]string, error) {
+func objects(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (map[string]string, error) {
 	rows, err := db.QueryContext(ctx, "SELECT type || ' ' || name, coalesce(sql, 'made by SQLite for ' || tbl_name) FROM sqlite_schema")
 	if err != nil {
 		return nil, err
