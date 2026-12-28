@@ -4,14 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// Each rule that refuses a write has its own error.
+// Each rule that refuses a write has its own error. A refused write leaves no trace.
 var (
 	// ErrStoredCommand is returned for a command that already has a stored result.
 	ErrStoredCommand = errors.New("the command already has a stored result")
@@ -27,6 +31,13 @@ var (
 	ErrNoEvent = errors.New("a write needs at least one event")
 	// ErrUnnamed is returned for a changed record that no event names at its new revision.
 	ErrUnnamed = errors.New("no event names this change")
+	// ErrRejected is returned for a rejected command that changes a record.
+	ErrRejected = errors.New("a rejected command changes no record")
+	// ErrReference is returned for a reference to a record that is not stored.
+	ErrReference = errors.New("a reference names nothing")
+	// ErrUnclear is returned when the commit itself fails: the write may or may not have
+	// taken effect. Result with the command's ID settles it.
+	ErrUnclear = errors.New("the outcome of the commit is unclear")
 )
 
 // Ref names one record, by its exact revision.
@@ -36,13 +47,22 @@ type Ref struct {
 	Revision int64  `json:"revision"`
 }
 
-// Command is the command that a write belongs to.
+// Command is what a stored command result says about its command. The disposition, the
+// records changed, the revision and the provenance are the writer's.
 type Command struct {
-	ID      string
-	Actor   string // the authenticated actor's ID
-	Attempt string // the Worker Attempt it came from, if any
-	Route   string // that attempt's Route, if any
+	ID, Type      string
+	TypeVersion   int64
+	Actor         string // the authenticated actor's ID
+	Attempt       string // the Worker Attempt it came from, if any
+	Route         string // that attempt's Route, if any
+	Correlation   string
+	RequestDigest string
+	Cause         *Ref // the command or event that caused it, if any; its revision is not stored
+	Target        *Ref // the record and revision it was aimed at, if any
 }
+
+// Rejection is why a command was rejected for good.
+type Rejection struct{ Reason, Detail, NextAction string }
 
 // Event is one Ledger event. The writer sets its position, cause and sequence.
 type Event struct {
@@ -54,9 +74,10 @@ type Event struct {
 // Write is everything one command saves, in one transaction. Records are whole new
 // revisions without their provenance.
 type Write struct {
-	Command Command
-	Records []map[string]any
-	Events  []Event
+	Command  Command
+	Rejected *Rejection // nil: the command is RELEASED
+	Records  []map[string]any
+	Events   []Event
 }
 
 // Stored is a command's stored result.
@@ -67,9 +88,26 @@ type Stored struct {
 
 // row is one record revision that passed every rule, ready to be written.
 type row struct {
-	Ref
+	header
 	bytes  []byte
 	digest string
+}
+
+// header is the part of a record that has columns.
+type header struct {
+	Ref
+	SchemaVersion      int64  `json:"schema_version"`
+	Project            Ref    `json:"project"`
+	CommandType        string `json:"command_type"`
+	CommandTypeVersion int64  `json:"command_type_version"`
+	Disposition        string `json:"disposition"`
+	EventType          string `json:"event_type"`
+	EventTypeVersion   int64  `json:"event_type_version"`
+	Subject            Ref    `json:"subject"`
+	Index              int64  `json:"event_index"`
+	Provenance         struct {
+		Actor Ref `json:"actor"`
+	} `json:"provenance"`
 }
 
 // queryer is a connection, inside or outside a transaction.
@@ -85,8 +123,8 @@ func (r Ref) json() map[string]any {
 }
 
 // decide checks w against every rule and the state that q sees, and returns what to write:
-// its records, then its events. It writes nothing. q must be the write transaction, because a
-// decision made before the lock could be out of date.
+// the command's result, its records, then its events. It writes nothing. q must be the write
+// transaction, because a decision made before the lock could be out of date.
 func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, []row, error) {
 	if _, found, err := stored(ctx, q, w.Command.ID); err != nil {
 		return 0, nil, err
@@ -95,6 +133,9 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	}
 	if len(w.Events) == 0 {
 		return 0, nil, ErrNoEvent
+	}
+	if w.Rejected != nil && len(w.Records) != 0 {
+		return 0, nil, ErrRejected
 	}
 	var seq int64
 	if err := q.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) + 1 FROM application_transaction").Scan(&seq); err != nil {
@@ -107,7 +148,7 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	if w.Command.Route != "" {
 		provenance["route"] = named("route", w.Command.Route)
 	}
-	var rows []row
+	rows := make([]row, 1, 1+len(w.Records)+len(w.Events)) // the first is the result's
 	add := func(rec map[string]any) (row, error) {
 		if _, brought := rec["provenance"]; brought {
 			return row{}, ErrProvenance
@@ -123,7 +164,7 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 		}
 		sum := sha256.Sum256(b)
 		r := row{bytes: b, digest: hex.EncodeToString(sum[:])}
-		err = json.Unmarshal(b, &r.Ref)
+		err = json.Unmarshal(b, &r.header)
 		return r, err
 	}
 	unnamed := map[Ref]bool{}
@@ -166,7 +207,34 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	for ref := range unnamed {
 		return 0, nil, fmt.Errorf("%s revision %d: %w", ref.ID, ref.Revision, ErrUnnamed)
 	}
+	var err error
+	if rows[0], err = add(w.result(rows[1:])); err != nil {
+		return 0, nil, fmt.Errorf("command result: %w", err)
+	}
 	return seq, rows, nil
+}
+
+// result is the command's result record.
+func (w Write) result(changed []row) map[string]any {
+	c := w.Command
+	rec := map[string]any{"kind": "command_result", "schema_version": 1, "id": c.ID, "revision": 1, "command_type": c.Type,
+		"command_type_version": c.TypeVersion, "correlation": c.Correlation, "request_digest": c.RequestDigest}
+	if c.Cause != nil {
+		rec["causation"] = named(c.Cause.Kind, c.Cause.ID)
+	}
+	if c.Target != nil {
+		rec["target"] = c.Target.json()
+	}
+	if r := w.Rejected; r != nil {
+		rec["disposition"], rec["rejected"] = "REJECTED", map[string]any{"reason": r.Reason, "detail": r.Detail, "next_action": r.NextAction}
+		return rec
+	}
+	refs := make([]any, len(changed))
+	for i, r := range changed {
+		refs[i] = r.json()
+	}
+	rec["disposition"], rec["released"] = "RELEASED", map[string]any{"changed": refs}
+	return rec
 }
 
 // currentRevision is the record's current revision, or 0.
@@ -188,4 +256,100 @@ func stored(ctx context.Context, q queryer, command string) (s Stored, found boo
 // final. RELEASED here does not mean published: the caller decides what a reader may see.
 func (d *DB) Result(ctx context.Context, command string) (Stored, bool, error) {
 	return stored(ctx, d.db, command)
+}
+
+// Write saves everything in w in one transaction, and returns its application sequence and
+// its result. It refuses a write that breaks a rule, and then nothing of it is saved. After
+// ErrUnclear, only Result can tell whether it was saved.
+//
+// The database's lock keeps each write whole even if another runs at the same time.
+func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("write command %s: %w", w.Command.ID, err)
+		}
+	}()
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return Stored{}, err
+	}
+	defer conn.Close()
+	defer func() {
+		if err == nil {
+			return
+		}
+		if _, e := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); e != nil {
+			// Discard it: still in the transaction, it would show Result what was never saved.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	// IMMEDIATE waits for Litestream's lock. A transaction that reads first cannot wait.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return Stored{}, err
+	}
+	seq, rows, err := w.decide(ctx, conn, d.schemas)
+	if err != nil {
+		return Stored{}, err
+	}
+	d.at("begin")
+	if err := d.save(ctx, conn, w.Command.ID, seq, rows); err != nil {
+		return Stored{}, err
+	}
+	if err := d.commit(context.WithoutCancel(ctx), conn); err != nil {
+		var e *sqlite.Error
+		if errors.As(err, &e) && e.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
+			return Stored{}, fmt.Errorf("%w: %w", ErrReference, err) // SQLite checks this before it writes
+		}
+		return Stored{}, fmt.Errorf("%w: %w", ErrUnclear, err)
+	}
+	d.at("commit")
+	return Stored{seq, rows[0].bytes}, nil
+}
+
+func commitNow(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, "COMMIT")
+	return err
+}
+
+// save writes the rows. The foreign keys are checked at the commit, so the order is free.
+func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64, rows []row) error {
+	exec := func(query string, args ...any) error {
+		_, err := conn.ExecContext(ctx, query, args...)
+		return err
+	}
+	if err := exec("INSERT INTO application_transaction (sequence, command_id) VALUES (?, ?)", seq, command); err != nil {
+		return err
+	}
+	d.at("sequence")
+	for _, r := range rows {
+		if err := exec("INSERT INTO record_content (digest, kind, schema_version, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (digest) DO NOTHING",
+			r.digest, r.Kind, r.SchemaVersion, r.bytes); err != nil {
+			return err
+		}
+		if err := exec("INSERT INTO record_revision (record_id, revision, kind, content, application_sequence) VALUES (?, ?, ?, ?, ?)",
+			r.ID, r.Revision, r.Kind, r.digest, seq); err != nil {
+			return err
+		}
+		d.at("history of a " + r.Kind)
+		var err error
+		switch r.Kind {
+		case "project":
+			err = exec("INSERT INTO project (id, revision) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET revision = excluded.revision", r.ID, r.Revision)
+		case "repository":
+			err = exec(`INSERT INTO repository (id, revision, project_id) VALUES (?, ?, ?)
+				ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, project_id = excluded.project_id`, r.ID, r.Revision, r.Project.ID)
+		case "command_result":
+			err = exec("INSERT INTO command_result (id, revision, command_type, command_type_version, disposition) VALUES (?, ?, ?, ?, ?)",
+				r.ID, r.Revision, r.CommandType, r.CommandTypeVersion, r.Disposition)
+		case "ledger_event":
+			err = exec(`INSERT INTO ledger_event (id, revision, application_sequence, event_index, event_type, event_type_version,
+				subject_id, subject_revision, actor, causation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				r.ID, r.Revision, seq, r.Index, r.EventType, r.EventTypeVersion, r.Subject.ID, r.Subject.Revision, r.Provenance.Actor.ID, command)
+		}
+		if err != nil {
+			return err
+		}
+		d.at("current row of a " + r.Kind)
+	}
+	return nil
 }
