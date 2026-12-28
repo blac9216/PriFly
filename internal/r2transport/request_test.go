@@ -2,8 +2,10 @@ package r2transport
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 )
 
@@ -44,6 +46,7 @@ func TestOnlyTheListedRequestsAreAllowed(t *testing.T) {
 		"a copy":                   {Method: "PUT", Key: "a/x", Header: headers("X-Amz-Copy-Source", "/b/a/x")},
 		"its own token":            {Method: "GET", Key: "a/x", Header: headers("X-Amz-Security-Token", "T")},
 		"an unknown condition":     {Method: "GET", Key: "a/x", Header: headers("If-Modified-Since", "x")},
+		"a condition by hand":      {Method: "PUT", Key: "a/x", Header: http.Header{"if-match": {"x"}}},
 		"a header twice":           {Method: "GET", Key: "a/x", Header: http.Header{"Range": {"bytes=0-1", "bytes=2-3"}}},
 		"another prefix":           {Method: "GET", Key: "db/1/x"},
 		"write to another prefix":  {Method: "PUT", Key: "db/a/x"},
@@ -65,5 +68,19 @@ func TestOnlyTheListedRequestsAreAllowed(t *testing.T) {
 		if err := allowed(clients, "factory", r); !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestWhereAndHowARequestIsSent(t *testing.T) {
+	base := url.URL{Scheme: "https", Host: "r2", Path: "/base/"}
+	want := headers("Cache-Control", "1", "Content-Disposition", "2", "Content-Encoding", "3", "Content-Md5", "4", "Content-Type", "5", "If-Match", "6", "If-None-Match", "7", "Range", "8", "X-Amz-Meta-Litestream-Timestamp", "9")
+	given := want.Clone()
+	maps.Copy(given, http.Header{"Accept": {"x"}, "X-Amz-Date": {"x"}, "Authorization": {"x"}, "x-amz-copy-source": {"x"}})
+	put := Request{Method: "PUT", Key: "a/x é+*%2F", Body: []byte("abc"), Header: given}.at(base, "b")
+	if put.Method != "PUT" || put.URL.String() != "https://r2/base/b/a/x%20%C3%A9%2B%2A%252F" || put.ContentLength != 3 || !maps.EqualFunc(put.Header, want, slices.Equal) {
+		t.Errorf("%+v, %s", put, put.URL)
+	}
+	if list := (Request{Method: "GET", Query: query("prefix=a/&list-type=2")}).at(base, "b"); list.URL.String() != "https://r2/base/b?list-type=2&prefix=a%2F" || len(list.Header) != 0 {
+		t.Errorf("%s, %v", list.URL, list.Header)
 	}
 }
