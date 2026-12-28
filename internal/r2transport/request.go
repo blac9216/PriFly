@@ -60,6 +60,9 @@ func allowed(clients map[string]Client, client string, r Request) error {
 		if len(v) != 1 || h != http.CanonicalHeaderKey(h) || (strings.HasPrefix(h, "X-Amz-") || strings.HasPrefix(h, "If-")) && !slices.Contains(passed, h) && !slices.Contains(own, h) {
 			return no("header " + h)
 		}
+		if slices.Contains(passed, h) && strings.TrimSpace(v[0]) == "" {
+			return no("a blank " + h) // a condition that got lost would leave a write without one
+		}
 	}
 	for k, v := range r.Query {
 		if len(v) != 1 || r.Key == "" && !slices.Contains(listing, k) || r.Key != "" && (k != "x-id" || v[0] != name) {
@@ -85,8 +88,8 @@ func (r Request) at(storage url.URL, bucket string) *http.Request {
 	storage.RawPath, storage.RawQuery = canonicalPath(storage.Path), canonicalQuery(r.Query)
 	out := &http.Request{Method: r.Method, URL: &storage, Header: http.Header{}, ContentLength: int64(len(r.Body))}
 	for _, h := range passed {
-		if v := r.Header.Get(h); v != "" {
-			out.Header.Set(h, v)
+		if v := r.Header.Values(h); len(v) > 0 {
+			out.Header[h] = v
 		}
 	}
 	return out

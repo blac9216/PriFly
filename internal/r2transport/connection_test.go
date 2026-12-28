@@ -34,7 +34,9 @@ func TestTheConnectionAddsNothing(t *testing.T) {
 
 func TestARequestArrivesAsItWasSigned(t *testing.T) {
 	key, now := Key{ID: Hide("KEYID"), Secret: Hide("SECRET")}, time.Now()
+	var came string
 	back := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		came = r.Method
 		if _, _, err := authenticate(r, r.URL.Query(), map[string]Client{"KEYID": {Secret: key.Secret}}, "auto", now); err != nil {
 			t.Errorf("%s %s: %v", r.Method, r.URL, err)
 		}
@@ -43,13 +45,14 @@ func TestARequestArrivesAsItWasSigned(t *testing.T) {
 	storage, _ := url.Parse(back.URL)
 	for _, r := range []Request{
 		{Method: "PUT", Key: "a/x é+%2F//(*)~", Header: headers("If-Match", ` "e  f" `, "Range", "x")},
+		{Method: "HEAD", Key: "a/x"},
 		{Method: "GET", Query: query("list-type=2&prefix=a/%20%2B*")},
 	} {
 		out := r.at(*storage, "b")
 		sign(out, hexSum(nil), key, "auto", now)
 		resp, err := connection(&http.Transport{DisableKeepAlives: true}).Do(out)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || came != r.Method {
+			t.Fatalf("%s came as %s, %v", r.Method, came, err)
 		}
 		resp.Body.Close()
 	}

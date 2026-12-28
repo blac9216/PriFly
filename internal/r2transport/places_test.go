@@ -49,11 +49,10 @@ func TestAThirdWriteIsRefusedAtOnce(t *testing.T) {
 	p := NewPlaces()
 	one, err := p.Enter(true)
 	_, err2 := p.Enter(true)
-	if _, err3 := p.Enter(true); err != nil || err2 != nil || !errors.Is(err3, ErrNoPlace) {
-		t.Fatalf("%v, %v, %v", err, err2, err3)
-	}
-	if _, err := p.Enter(false); err != nil {
-		t.Errorf("a read: %v", err)
+	read, err4 := p.Enter(false)
+	read() // which gives back no write's
+	if _, err3 := p.Enter(true); err != nil || err2 != nil || !errors.Is(err3, ErrNoPlace) || err4 != nil {
+		t.Fatalf("%v, %v, %v, %v", err, err2, err3, err4)
 	}
 	one()
 	one()
