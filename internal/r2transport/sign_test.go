@@ -76,7 +76,9 @@ func TestOnlyAKnownClientsSignatureIsAccepted(t *testing.T) {
 	for name, change := range map[string]func(*http.Request){
 		"": func(*http.Request) {}, "one it need not sign": set("Accept", "x"), "a little early": as("litestream", "LSECRET", "auto", now.Add(14*time.Minute)),
 		"a condition changed": set("If-Match", "z"), "another digest": set("X-Amz-Content-Sha256", "x"), "a later time": set("X-Amz-Date", now.Add(time.Minute).UTC().Format(stamp)),
-		"a condition added": func(r *http.Request) {
+		"a range added": set("Range", "bytes=0-1"),
+		"a condition added to a write": func(r *http.Request) {
+			r.Method = "PUT"
 			r.Header.Del("If-Match")
 			as("litestream", "LSECRET", "auto", now)(r)
 			r.Header.Set("If-Match", "y")
@@ -86,6 +88,10 @@ func TestOnlyAKnownClientsSignatureIsAccepted(t *testing.T) {
 			signed := []string{"if-match", "x-amz-content-sha256", "x-amz-date"}
 			s := signature("GET", "/b/x%20y", "a=1", signed, headerOf(r, ""), "sum", r.Header.Get("X-Amz-Date"), "auto", Hide("LSECRET"))
 			set("Authorization", "AWS4-HMAC-SHA256 Credential=litestream/20261228/auto/s3/aws4_request, SignedHeaders="+strings.Join(signed, ";")+", Signature="+s)(r)
+		},
+		"only the signature's start": func(r *http.Request) {
+			a := r.Header.Get("Authorization")
+			r.Header.Set("Authorization", a[:len(a)-8]+"00000000")
 		},
 		"another query":      func(r *http.Request) { r.URL.RawQuery = "a=2" },
 		"another path":       func(r *http.Request) { r.URL.Path = "/c" },

@@ -43,7 +43,8 @@ func mac(key []byte, s string) []byte {
 	return m.Sum(nil)
 }
 
-// canonicalQuery is q as Amazon's rules write it. They also sort the values of a name that comes twice, which allowed refuses.
+// canonicalQuery is q as Amazon's rules write it, for every query that allowed lets through. For others the order can
+// differ: Amazon sorts names after encoding them, not before, and also sorts the values of a name that comes twice.
 func canonicalQuery(q url.Values) string { return strings.ReplaceAll(q.Encode(), "+", "%20") }
 
 // signature is that of a request with these signed headers, named in lower case and sorted, at the time in when.
