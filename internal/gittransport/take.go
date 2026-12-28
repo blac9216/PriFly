@@ -1,8 +1,8 @@
 //go:build linux
 
 // Package gittransport brings what a Worker committed to the provider. A Worker's tree is hostile: Git runs what a
-// repository's settings name. So nothing runs in it. Its commit is taken into a copy that is PriFly's own, checked there,
-// and sent from there (C4, C7).
+// repository's settings name. So nothing runs in it but what a fetch starts to read it, which is made for a hostile tree.
+// Its commit is taken into a copy that is PriFly's own, checked there, and sent from there (C4, C7).
 //
 // Nothing may use this package yet: Take doesn't look at size, scope or secrets before #637 is closed.
 package gittransport
@@ -43,11 +43,12 @@ func (t *tail) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// git runs Git in a repository of PriFly's own, with nothing from PriFly's environment. It reaches no other host.
+// git runs Git in a repository of PriFly's own, with nothing from PriFly's environment. It reaches no other host. No
+// process of it gets more than 1 GiB of memory: some files of a tree are read whole. A file of 128 MiB needs less than half.
 func git(ctx context.Context, dir string, out io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, slow)
 	defer cancel()
-	git := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + dir, "-c", "maintenance.auto=false", "-c", "fetch.fsckObjects=true",
+	git := exec.CommandContext(ctx, "sh", append([]string{"-c", `ulimit -d 1048576 && exec git "$@"`, "sh", "--git-dir=" + dir, "-c", "maintenance.auto=false", "-c", "fetch.fsckObjects=true",
 		"-c", "protocol.allow=never", "-c", "protocol.file.allow=always"}, args...)...)
 	git.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"}
 	var said tail
@@ -112,6 +113,9 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (err error) {
 	if large := context.Cause(within); err != nil && errors.Is(large, ErrRefused) {
 		return large
 	} else if err != nil && theirs.MatchString(err.Error()) {
+		if ours := c.readable(ctx, tree); ours != nil {
+			return errors.Join(ours, err)
+		}
 		return refused("it can't be taken from the tree: %w", err)
 	} else if err != nil {
 		return err
@@ -120,6 +124,12 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (err error) {
 		return err
 	}
 	return git(ctx, c.Dir, io.Discard, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", dir, "refs/taken/new:refs/taken/"+k.Commit)
+}
+
+// readable says whether the copy is sound, and the host lets PriFly read the tree. If not, the commit isn't to blame.
+func (c *Copy) readable(ctx context.Context, tree string) error {
+	err := filepath.WalkDir(tree+"/.git/.", func(name string, _ os.DirEntry, err error) error { return cmp.Or(err, syscall.Access(name, 4)) }) // 4 is to read
+	return errors.Join(err, git(ctx, c.Dir, io.Discard, "fsck", "--no-dangling", "--no-progress"))
 }
 
 // bounded gives a context that ends soon after the files in dir take more than most, so that a Worker can't fill the disk.

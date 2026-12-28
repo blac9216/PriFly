@@ -96,11 +96,9 @@ func TestWhatIsTaken(t *testing.T) {
 		want string // why it is refused, or ""
 		work func(w worker) string
 	}{
-		"two commits": {"", func(w worker) string { w.commit("src/a.go", "a\n"); return w.commit("src/b/c.go", "b\n") }},
-		"cut off at the base": {"", func(w worker) string {
-			w.write(".git/shallow", w.git("rev-parse", "HEAD")+"\n")
-			return w.commit("a", "")
-		}},
+		"two commits":         {"", func(w worker) string { w.commit("src/a.go", "a\n"); return w.commit("src/b/c.go", "b\n") }},
+		"as large as allowed": {"", func(w worker) string { return w.commit("a", strings.Repeat("a", limit)) }},
+		"cut off at the base": {"", func(w worker) string { w.write(".git/shallow", w.git("rev-parse", "@")); return w.commit("a", "") }},
 		"cut off after it":    {"doesn't go on from", func(w worker) string { w.write(".git/shallow", w.commit("a", "")+"\n"); return w.commit("b", "") }},
 		"nothing":             {"nothing new", func(w worker) string { return w.git("rev-parse", "HEAD") }},
 		"a commit not there":  {"not our ref", func(w worker) string { return other }},
@@ -167,14 +165,19 @@ func TestWhatIsNotTheWorkersFault(t *testing.T) {
 		instead    string // what happens when the commit is to be copied from the tree. $d is where it goes
 		want       string
 	}{
-		{"a name", w.tree, Candidate{"HEAD", base, ""}, "", "not full"},
+		{"a short ID", w.tree, Candidate{at[:7], base, ""}, "", "not full"},
+		{"something before", w.tree, Candidate{"1" + at, base, ""}, "", "not full"},
+		{"something after", w.tree, Candidate{at + "1", base, ""}, "", "not full"},
 		{"a base's name", w.tree, Candidate{at, "refs/provider/main", ""}, "", "not full"},
 		{"a branch's name", w.tree, Candidate{at, base, "refs/provider/main"}, "", "not full"},
 		{"the Worker's own base", w.tree, Candidate{next, at, ""}, "", "the copy doesn't have"},
 		{"an unknown branch", w.tree, Candidate{at, base, other}, "", "the copy doesn't have"},
 		{"no folder", w.tree + "/none", Candidate{at, base, ""}, "", "not appear to be a git repository"},
+		{"a vast file", w.tree, Candidate{at, base, ""}, "f=" + w.tree + `/.git/objects/info/alternates; truncate -s 1100M $f; ` + real + ` "$@"; e=$?; rm $f; exit $e`, "emory"},
+		{"no answer on the base", w.tree, Candidate{at, base, ""}, ";; *--count*) exit 1", "git rev-list"},
+		{"no answer on the roots", w.tree, Candidate{at, base, ""}, ";; *--max-parents*) exit 1", "git rev-list"},
 		{"no room", w.tree, Candidate{at, base, ""}, "ulimit -f 1", "git fetch"},
-		{"Git killed", w.tree, Candidate{at, base, ""}, "kill -9 $$", "killed"},
+		{"Git killed", w.tree, Candidate{at, base, ""}, "echo Could not read from remote repository >&2; kill -9 $$", "killed"},
 		{"no time", w.tree, Candidate{at, base, ""}, "sleep 60; exit", "deadline exceeded"},
 		{"too much", w.tree, Candidate{at, base, ""}, "truncate -s 200M $d/a; truncate -s 57M $d/b; sleep 60; exit", "refused: more than 256 MiB arrived"},
 		{"much", w.tree, Candidate{at, base, ""}, "truncate -s 200M $d/a; truncate -s 55M $d/b; sleep 0.2", ""},
@@ -199,5 +202,21 @@ func TestWhatIsNotTheWorkersFault(t *testing.T) {
 		if _, err := ask(ctx, own.Dir, "ls-remote", address); err == nil || !strings.Contains(err.Error(), "not allowed") {
 			t.Error(address, err)
 		}
+	}
+}
+
+func TestFaultsOfTheHost(t *testing.T) {
+	own, base, w := begin(t)
+	k := Candidate{w.commit("a", ""), base, ""}
+	w.git("repack", "-adq")
+	pack, _ := filepath.Glob(w.tree + "/.git/objects/pack/*.pack")
+	w.must(errors.Join(os.Chmod(pack[0], 0), os.Rename(w.tree+"/.git", w.tree+"/../git"), os.Symlink("../git", w.tree+"/.git")))
+	if err := own.Take(ctx, w.tree, k); os.Getuid() != 0 && (err == nil || errors.Is(err, ErrRefused)) { // root reads it
+		t.Error("a file that can't be read:", err)
+	}
+	w.must(errors.Join(os.Chmod(pack[0], 0o644), os.RemoveAll(own.Dir+"/objects/pack")))
+	worker{t, own.Dir}.write("objects/"+base[:2]+"/"+base[2:], "x")
+	if err := own.Take(ctx, w.tree, k); err == nil || errors.Is(err, ErrRefused) {
+		t.Error("a damaged copy:", err)
 	}
 }
