@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -77,6 +78,7 @@ func TestInspect(t *testing.T) {
 		{false, never, never, NeverStarted},
 		{true, ten, never, Running},
 		{false, ten, eleven, Ended},
+		{false, ten, never, Ended},
 		{true, eleven, ten, Running}, // started again after it ended
 	} {
 		e := fake(t, say(described(c.running, c.started, c.finished)))
@@ -96,43 +98,42 @@ func TestInspect(t *testing.T) {
 }
 
 func TestBadReplies(t *testing.T) {
-	raw := func(s string) http.HandlerFunc {
+	raw := func(start, more string) http.HandlerFunc { // more has no end
 		return func(w http.ResponseWriter, _ *http.Request) {
 			conn, _, _ := http.NewResponseController(w).Hijack()
-			io.WriteString(conn, s)
-			conn.Close()
+			defer conn.Close()
+			for _, err := io.WriteString(conn, start); err == nil && more != ""; _, err = io.WriteString(conn, more) {
+			}
 		}
 	}
-	status := func(code int) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
-	}
-	good := described(false, never, never)
+	good, many := described(false, never, never), strings.Repeat("a", 10000)
 	without := func(part string) http.HandlerFunc { return say(strings.Replace(good, `"`+part+`"`, `"Other"`, 1)) }
-	for _, f := range []struct {
+	type reply struct {
 		name   string
 		answer http.HandlerFunc
 		want   Outcome
 		status int
-	}{
-		{"cut before the reply", raw(""), Unknown, 0},
-		{"cut in the reply", raw("HTTP/1.1 20"), Unknown, 0},
-		{"cut in the body", raw("HTTP/1.1 200 OK\r\nContent-Length: 9000\r\n\r\n" + good), Unknown, 200},
+	}
+	replies := []reply{
+		{"cut before the reply", raw("", ""), Unknown, 0},
+		{"cut in the reply", raw("HTTP/1.1 20", ""), Unknown, 0},
+		{"cut in the body", raw("HTTP/1.1 200 OK\r\nContent-Length: 9000\r\n\r\n"+good, ""), Unknown, 200},
 		{"late", func(http.ResponseWriter, *http.Request) { time.Sleep(1500 * time.Millisecond) }, Unknown, 0},
 		{"another success", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(202); io.WriteString(w, good) }, Unknown, 202},
-		{"unchanged", status(304), Refused, 304},
-		{"missing", status(404), Refused, 404},
-		{"conflict", status(409), Refused, 409},
-		{"the last refusal", status(499), Refused, 499},
-		{"server error", status(500), Unknown, 500},
 		{"not JSON", say("x"), Unknown, 200},
 		{"another container", say(strings.Replace(good, id, strings.Repeat("2b", 32), 1)), Unknown, 200},
-		{"too long", say(strings.Repeat(" ", replyLimit) + good), Unknown, 200},
-		{"no Running", without("Running"), Unknown, 200},
-		{"no StartedAt", without("StartedAt"), Unknown, 200},
-		{"no FinishedAt", without("FinishedAt"), Unknown, 200},
-		{"no Config", without("Config"), Unknown, 200},
-		{"no HostConfig", without("HostConfig"), Unknown, 200},
-	} {
+		{"the start of the ID", say(strings.Replace(good, id, id[:12], 1)), Unknown, 200},
+		{"endless first line", raw("HTTP/1.1 200 ", many), Unknown, 0},
+		{"endless headers", raw("HTTP/1.1 200 OK\r\n", "a: "+many+"\r\n"), Unknown, 0},
+		{"endless body", raw("HTTP/1.1 200 OK\r\n\r\n"+good, strings.ReplaceAll(many, "a", " ")), Unknown, 200},
+	}
+	for _, part := range []string{"Id", "Running", "StartedAt", "FinishedAt", "Config", "HostConfig"} {
+		replies = append(replies, reply{"no " + part, without(part), Unknown, 200})
+	}
+	for code, want := range map[int]Outcome{300: Refused, 303: Refused, 304: Refused, 404: Refused, 409: Refused, 499: Refused, 500: Unknown, 501: Unknown, 599: Unknown} {
+		replies = append(replies, reply{fmt.Sprint(code), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }, want, code})
+	}
+	for _, f := range replies {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 			e := fake(t, f.answer)
@@ -141,8 +142,8 @@ func TestBadReplies(t *testing.T) {
 			if !ok || failed.Outcome != f.want || failed.Status != f.status || failed.Call != "inspect" || failed.ID != id || got.ID != "" {
 				t.Errorf("got %+v, %v", got, err)
 			}
-			if strings.Count(e.sent(), "\n") != 1 {
-				t.Errorf("sent %q", e.sent())
+			if strings.Count(e.sent(), "\n") != 1 || errors.Is(err, os.ErrDeadlineExceeded) != (f.name == "late") {
+				t.Errorf("%v after %q", err, e.sent())
 			}
 		})
 	}
@@ -170,5 +171,13 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 	}
 	if c := must(New("/run/docker.sock")); c.limit != 30*time.Second {
 		t.Errorf("a call may take %v", c.limit)
+	}
+}
+
+func TestCutWhileSending(t *testing.T) {
+	e := fake(t, nil) // it stops reading at 1 MiB, and closes
+	e.limit = 10 * time.Second
+	if _, err := e.send(context.Background(), "inspect", "/"+strings.Repeat("a", 3<<20)); err == nil || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") {
+		t.Errorf("got %v", err)
 	}
 }

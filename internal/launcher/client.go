@@ -23,7 +23,7 @@ import (
 const (
 	api        = "/v1.52" // of the Docker Engine API. It fixes the names of the settings read back.
 	callLimit  = 30 * time.Second
-	replyLimit = 4 << 20 // bytes
+	replyLimit = 4 << 20 // bytes, the headers included
 )
 
 // Outcome says what is known about a call that did not succeed.
@@ -84,11 +84,15 @@ func (c *Client) send(ctx context.Context, call, path string) ([]byte, *Error) {
 	if err := request.Write(conn); err != nil {
 		return fail(Unknown, 0, err)
 	}
-	reply, err := http.ReadResponse(bufio.NewReader(conn), request)
+	limited := &io.LimitedReader{R: conn, N: replyLimit}
+	reply, err := http.ReadResponse(bufio.NewReader(limited), request)
 	if err != nil {
 		return fail(Unknown, 0, err)
 	}
-	data, err := io.ReadAll(io.LimitReader(reply.Body, replyLimit))
+	data, err := io.ReadAll(reply.Body)
+	if err == nil && limited.N == 0 {
+		err = errors.New("the reply is too long")
+	}
 	switch {
 	case err != nil:
 		return fail(Unknown, reply.StatusCode, err)
@@ -99,7 +103,7 @@ func (c *Client) send(ctx context.Context, call, path string) ([]byte, *Error) {
 	if reply.StatusCode >= 300 && reply.StatusCode < 500 {
 		outcome = Refused
 	}
-	return fail(outcome, reply.StatusCode, fmt.Errorf("the engine answered %s: %.300q", reply.Status, data))
+	return fail(outcome, reply.StatusCode, fmt.Errorf("the engine answered %d: %.300q", reply.StatusCode, data))
 }
 
 var exactID = regexp.MustCompile(`^[0-9a-f]{64}$`)
