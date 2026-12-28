@@ -43,7 +43,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -510,33 +509,6 @@ func (o objects) request(method, key string, body []byte) *http.Request {
 	req, _ := http.NewRequest(method, o.base+key, bytes.NewReader(body))
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+o.step+"/")
 	return req
-}
-
-func (o objects) put(key string, body []byte, hdr map[string]string) (int, error) {
-	req := o.request(http.MethodPut, key, body)
-	for k, v := range hdr {
-		req.Header.Set(k, v)
-	}
-	resp, err := gatewayClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode, nil
-}
-
-func (o objects) get(key string) (body []byte, etag string, err error) {
-	resp, err := gatewayClient.Do(o.request(http.MethodGet, key, nil))
-	if err != nil {
-		return nil, "", err
-	}
-	defer resp.Body.Close()
-	body, err = io.ReadAll(io.LimitReader(resp.Body, maxObject+1))
-	if err == nil && resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("GET %s: status %d", key, resp.StatusCode)
-	}
-	return body, resp.Header.Get("ETag"), err
 }
 
 // litestreamSync asks the daemon to sync the database and wait for the remote: (local TXID, replicated TXID).

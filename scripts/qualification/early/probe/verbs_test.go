@@ -82,14 +82,13 @@ func commit(st *runState, a []string) (map[string]any, error) {
 // fakeStore is the gateway as publish sees it: one coordination record with an ETag, and a hook between a GET and
 // the next PUT.
 type fakeStore struct {
-	mu        sync.Mutex
-	body      []byte
-	version   int
-	ifMatch   []string
-	noETag    bool
-	putStatus int // the answer to a PUT that was applied; 0 is 200
-	afterGet  func(*fakeStore)
-	afterPut  func(*fakeStore)
+	mu       sync.Mutex
+	body     []byte
+	version  int
+	ifMatch  []string
+	noETag   bool
+	afterGet func(*fakeStore)
+	afterPut func(*fakeStore)
 }
 
 func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -114,9 +113,6 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.body, _ = io.ReadAll(r.Body)
 		f.version++
-		if f.putStatus != 0 {
-			w.WriteHeader(f.putStatus)
-		}
 		if f.afterPut != nil {
 			f.afterPut(f)
 			f.afterPut = nil
@@ -215,8 +211,12 @@ func TestArtifactUploadsOnceAndVerifiesTheReadBack(t *testing.T) {
 	if b, err := os.ReadFile(st.staged(3)); err != nil || !strings.Contains(string(b), `"N":3,"Kind":"finding-review","PayloadSha256":"`+out["payloadSha256"].(string)) {
 		t.Fatalf("staged %s %v", b, err)
 	}
-	if _, err := artifact(st, []string{"3", "finding-review", "65536"}); err == nil {
-		t.Fatal("an existing artifact was uploaded over")
+	if _, err := artifact(st, []string{"3", "finding-review", "65536"}); err != nil {
+		t.Fatalf("the same bytes, there already, were refused: %v", err)
+	}
+	o.objects[key] = []byte("other")
+	if _, err := artifact(st, []string{"3", "finding-review", "65536"}); err == nil || string(o.objects[key]) != "other" {
+		t.Fatalf("other bytes under its name were accepted or replaced: %v", err)
 	}
 	st, o = objSetup(t)
 	o.corrupt = true
@@ -482,7 +482,8 @@ func TestFixtureCoordinationRecordIsCreatedOnlyIfAbsent(t *testing.T) {
 	if got := o.objects["/b/p/"+coordinationKey]; string(got) != string(want) || image != stock || image == writer || out["image"] != stock || out["verification"] != "FULL" || o.puts[0] != "/b/p/"+coordinationKey+" *" {
 		t.Fatalf("coordination record %s, want %s; image %s, writer %s; puts %v", got, want, image, writer, o.puts)
 	}
-	if _, err := fixtureRemote(st, nil); err == nil {
+	o.objects["/b/p/"+coordinationKey] = []byte("other")
+	if _, err := fixtureRemote(st, nil); err == nil || string(o.objects["/b/p/"+coordinationKey]) != "other" {
 		t.Fatal("a second fixture replaced an existing coordination record")
 	}
 	for name, c := range map[string]struct {
