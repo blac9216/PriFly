@@ -18,10 +18,10 @@ type Service struct {
 	Users
 }
 
-const (
-	requestLimit = 1 << 20          // bytes
-	peerLimit    = 10 * time.Second // to send the request, and to take the reply
-)
+const requestLimit = 1 << 20 // bytes
+
+// peerLimit is the time to send the request, and to take a reply: 10 seconds.
+func (s *Service) peerLimit() time.Time { return time.Now().Add(s.Engine.limit / 3) }
 
 // Serve answers until the listener fails. Each connection carries one request.
 func (s *Service) Serve(listener net.Listener) error {
@@ -32,11 +32,14 @@ func (s *Service) Serve(listener net.Listener) error {
 		}
 		go func() {
 			defer conn.Close()
-			answer := s.answer(conn)
-			conn.SetWriteDeadline(time.Now().Add(peerLimit))
-			json.NewEncoder(conn).Encode(answer) // without a whole reply, the outcome is unknown to the caller
+			s.send(conn, s.answer(conn)) // without a whole reply, the outcome is unknown to the caller
 		}()
 	}
+}
+
+func (s *Service) send(conn net.Conn, r reply) error {
+	conn.SetWriteDeadline(s.peerLimit())
+	return json.NewEncoder(conn).Encode(r)
 }
 
 // refuse is only for before anything is done.
@@ -49,7 +52,7 @@ func (s *Service) answer(conn net.Conn) reply {
 	if err != nil || user != s.Controller && user != s.HerdR {
 		return refuse("user %d may ask nothing here", user)
 	}
-	conn.SetReadDeadline(time.Now().Add(peerLimit))
+	conn.SetReadDeadline(s.peerLimit())
 	var r request
 	from := json.NewDecoder(io.LimitReader(conn, requestLimit))
 	from.DisallowUnknownFields()
@@ -71,6 +74,8 @@ func (s *Service) answer(conn net.Conn) reply {
 		done.Containers, err = s.Engine.List(context.Background())
 	case r.Do == "permit":
 		err = s.Permits.Grant(r.Attempt, r.ID)
+	case r.Do == "attach":
+		return s.attach(conn, r.Attempt, r.ID)
 	default:
 		return refuse("there is no request %q", r.Do)
 	}
