@@ -14,6 +14,11 @@ import (
 
 var other = strings.Repeat("2b", 32)
 
+func refused(err error, call string) bool {
+	e, ok := err.(*Error)
+	return ok && e.Outcome == Refused && e.Call == call && e.Err != nil
+}
+
 func TestPermitIsUsedOnce(t *testing.T) {
 	p := Permits(t.TempDir())
 	e := fake(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -24,13 +29,13 @@ func TestPermitIsUsedOnce(t *testing.T) {
 	})
 	start := func(attempt, id string, want error) {
 		t.Helper()
-		if err := e.StartOnce(context.Background(), p, attempt, id); !errors.Is(err, want) || (err == nil) != (want == nil) {
+		if err := e.StartOnce(context.Background(), p, attempt, id); !errors.Is(err, want) || (err == nil) != (want == nil) || err != nil && !refused(err, "start") {
 			t.Errorf("%s: want %v, got %v", attempt, want, err)
 		}
 	}
 	start("a1", id, ErrNoPermit)
 	for _, bad := range [][2]string{{"", id}, {"a1", "one"}, {"a1", "../" + id}, {"a1", id + ".used"}} {
-		if p.Grant(bad[0], bad[1]) == nil {
+		if !refused(p.Grant(bad[0], bad[1]), "permit") {
 			t.Errorf("%q was granted", bad)
 		}
 		start(bad[0], bad[1], ErrNoPermit)
@@ -53,7 +58,7 @@ func TestPermitIsUsedOnce(t *testing.T) {
 		})
 	}
 	all.Wait()
-	if p.Grant("a1", id) == nil || p.Grant("a2", id) == nil {
+	if !refused(p.Grant("a1", id), "permit") || !refused(p.Grant("a2", id), "permit") {
 		t.Error("a permit was given twice")
 	}
 	start("a1", id, ErrUsed)
@@ -84,20 +89,56 @@ func TestNoSecondStartAfterACrash(t *testing.T) {
 
 func TestUnreadablePermitsStartNothing(t *testing.T) {
 	e := fake(t, status(204, ""))
-	for name, spoil := range map[string]func(dir string){
-		"no folder":          func(dir string) { os.RemoveAll(dir) },
-		"a file":             func(dir string) { os.RemoveAll(dir); os.WriteFile(dir, nil, 0o600) },
-		"permit unread":      func(dir string) { os.Remove(dir + "/" + id); os.Mkdir(dir+"/"+id, 0o700) },
-		"permit cut short":   func(dir string) { os.Truncate(dir+"/"+id, 0) },
-		"use can't be saved": func(dir string) { os.Symlink("/nonexistent/x", dir+"/"+id+".used") },
+	for name, spoil := range map[string]func(dir string) error{
+		"no folder":        os.RemoveAll,
+		"a file":           func(dir string) error { return errors.Join(os.RemoveAll(dir), os.WriteFile(dir, nil, 0o600)) },
+		"permit unread":    func(dir string) error { return errors.Join(os.Remove(dir+"/"+id), os.Mkdir(dir+"/"+id, 0o700)) },
+		"permit cut short": func(dir string) error { return os.Truncate(dir+"/"+id, 0) },
+		"use is a link":    func(dir string) error { return os.Symlink(dir+"/x", dir+"/"+id+".used") },
 	} {
 		p := Permits(t.TempDir() + "/p")
-		if err := errors.Join(os.Mkdir(string(p), 0o700), p.Grant("a1", id)); err != nil {
+		if err := errors.Join(os.Mkdir(string(p), 0o700), p.Grant("a1", id), spoil(string(p))); err != nil {
 			t.Fatal(err)
 		}
-		spoil(string(p))
-		if err := e.StartOnce(context.Background(), p, "a1", id); err == nil || e.sent() != "" {
-			t.Errorf("%s: got %v after %q", name, err, e.sent())
+		for _, attempt := range []string{"a1", ""} {
+			if err := e.StartOnce(context.Background(), p, attempt, id); !refused(err, "start") || e.sent() != "" {
+				t.Errorf("%s: got %v after %q", name, err, e.sent())
+			}
 		}
+	}
+}
+
+// notSaved starts with a permit whose use can't be saved.
+func notSaved(t *testing.T, p Permits) {
+	t.Helper()
+	e := fake(t, status(204, ""))
+	if err := e.StartOnce(context.Background(), p, "a1", id); !refused(err, "start") || !strings.Contains(err.Error(), "can't be saved") || e.sent() != "" {
+		t.Errorf("got %v after %q", err, e.sent())
+	}
+}
+
+func TestUseThatCannotBeMade(t *testing.T) {
+	long := t.TempDir() // the permit's path gets the 4095 bytes that Linux takes, so with ".used" it is too long
+	for len(long) < 4030 {
+		long += "/" + strings.Repeat("x", min(200, 4030-len(long)-1))
+	}
+	if err := errors.Join(os.MkdirAll(long, 0o700), Permits(long).Grant("a1", id)); err != nil {
+		t.Fatal(err)
+	}
+	notSaved(t, Permits(long))
+}
+
+func TestWhatIsNotFlushed(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can open every folder")
+	}
+	p := Permits(t.TempDir())
+	if err := errors.Join(p.Grant("a1", id), os.Chmod(string(p), 0o300)); err != nil { // files can be made in it, but it can't be opened
+		t.Fatal(err)
+	}
+	defer os.Chmod(string(p), 0o700)
+	notSaved(t, p)
+	if err := p.Grant("a1", other); err == nil || err.(*Error).Outcome != Unknown || err.(*Error).Call != "permit" { // it may still allow a start
+		t.Errorf("got %v", err)
 	}
 }
