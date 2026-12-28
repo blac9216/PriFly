@@ -346,6 +346,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out, _ := http.NewRequestWithContext(r.Context(), r.Method, u.String(), bytes.NewReader(body))
 	out.URL = &u
 	out.ContentLength = int64(len(body))
+	if r.Method != http.MethodPut { // else net/http sends a read again by itself, uncharged, if a reused connection closes unanswered
+		out.Body, out.GetBody = io.NopCloser(bytes.NewReader(body)), nil
+	}
 	for _, h := range forwarded {
 		if v := r.Header.Values(h); len(v) > 0 {
 			out.Header[h] = v
@@ -388,8 +391,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (g *gateway) unadmitted(w http.ResponseWriter, r *http.Request, err error) {
 	g.logf("unadmitted %s %s of step %q: %v", r.Method, r.URL, stepName(r), err)
+	w.Header().Set(refusedHeader, "1")
 	s3Error(w, http.StatusServiceUnavailable, "SlowDown", "probe gateway: "+err.Error())
 }
+
+// refusedHeader marks the gateway's own refusal, which it never sent on, so that the probe does not send it again.
+const refusedHeader = "X-Probe-Refused"
 
 func s3Error(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/xml")
