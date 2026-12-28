@@ -113,8 +113,10 @@ func (s *Service) list(ctx context.Context) reply {
 		return failure(e)
 	}
 	r := reply{Done: true}
+	bound := *s.Client
+	bound.only = &server // a look asks twice, and a next server gives the same pane IDs again
 	for _, at := range *got.Panes {
-		p, gone, err := s.Client.look(ctx, at.ID)
+		p, gone, err := bound.look(ctx, at.ID)
 		pane := Pane{Program: p}
 		switch n := len(p.Argv); {
 		case gone:

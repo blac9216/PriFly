@@ -161,8 +161,17 @@ func TestServiceReplies(t *testing.T) {
 			asked <- true
 			io.WriteString(conn, text)
 		})
-		if _, err := r.Start(t.Context(), "a1", id); !is(err, Unknown, "") || !err.(*Error).ShellMayRemain || len(asked) != 1 {
-			t.Errorf("%s: %v after %d requests", text, err, len(asked))
+		for name, err := range asks(t, r) {
+			if text == `{"Done":true}` && (name == "list" || name == "close") { // all that these need
+				if err != nil {
+					t.Errorf("%s, %s: %v", name, text, err)
+				}
+			} else if !is(err, Unknown, "") || err.(*Error).ShellMayRemain != (name == "start") { // only a start opens one
+				t.Errorf("%s, %s: %v", name, text, err)
+			}
+		}
+		if len(asked) != 4 {
+			t.Errorf("%s: 4 calls made %d requests", text, len(asked))
 		}
 	}
 }
@@ -229,6 +238,23 @@ func TestServiceList(t *testing.T) {
 			}
 			if o := got[0]; o.Attempt != c.want.Attempt || o.ID != c.want.ID || o.State != c.want.State || o.ClosePane != c.want.ClosePane || c.want.Attempt != "" && !reflect.DeepEqual(o, c.want) {
 				t.Errorf("%s: %+v", c.name, o)
+			}
+		})
+	}
+	for answers := range 3 { // of the first server. The next one has the attempt's program in the same pane
+		asked := 0
+		inspect := func(pid int) (Process, []string, error) {
+			if pid == os.Getpid() {
+				if asked++; asked > answers+1 {
+					return Process{pid, "boot 99"}, nil, nil
+				}
+			}
+			return runs(attached...)(pid)
+		}
+		remote(me, "", nil, inspect, func(r Remote) {
+			got, err := r.List(t.Context())
+			if want := []State{StateUnknown, StateUnknown, StateRunning}[answers]; err != nil || len(got) != 1 || got[0].State != want || (got[0].Attempt != "") != (want == StateRunning) || got[0].Server != begun.Server {
+				t.Errorf("a server replaced after %d answers about the pane: %+v, %v", answers, got, err)
 			}
 		})
 	}
