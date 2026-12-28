@@ -15,7 +15,7 @@ import (
 
 type zeros struct{ io.Reader }
 
-func (zeros) Read(p []byte) (int, error) { return len(p), nil }
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil } // p can hold another case's text
 
 // read reads all of an answer with this status, and says what was recorded and how often it ended.
 func read(from io.Reader, status int) (rec Record, ended []error, err error) {
