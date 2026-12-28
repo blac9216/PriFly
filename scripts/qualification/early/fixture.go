@@ -387,6 +387,8 @@ func main() {
 				"LEDGER", r, n, "remote use exceeds the pre-send ticket")
 			check(e.ReservedBytes > p.Ticket.Bytes || e.ReservedWrites > p.Ticket.Writes || e.ReservedRequests > p.Ticket.Requests,
 				"LEDGER", r, n, "reservation exceeds the pre-send ticket")
+			check(w > 0 && (e.Bytes > e.ReservedBytes || e.Writes > e.ReservedWrites || e.Requests > e.ReservedRequests),
+				"LEDGER", r, n, "remote use exceeds its reservation")
 			check(done && (e.Bytes < w || e.Writes < w || e.Requests < 1), "LEDGER", r, n, "publication records no remote use")
 			check(ticketed && (e.ReservedBytes < w || e.ReservedWrites < w || e.ReservedRequests < 1),
 				"LEDGER", r, n, "ticketed entry records no reservation")

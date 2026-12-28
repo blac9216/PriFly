@@ -325,6 +325,8 @@ replica files), S82 was added, the inventory gained a row for `github.com/superf
 Also on 26 December 2026, for [#494](https://github.com/blac9216/PriFly/issues/494) (the `go` job's steps
 moved to the jobs `go-suite` and `q13-probe`), the rows that name a job were changed to name the one that
 runs the tool now, and S59 says where its step is. No identity, license or vulnerability finding changed.
+On 27 December 2026, for [#38](https://github.com/blac9216/PriFly/issues/38) (requests repeated after a
+temporary storage failure), S83 was added.
 A license identifier is the cited official source's classification, not legal advice. A fact
 that was not verified is `UNKNOWN`.
 
@@ -417,6 +419,9 @@ that was not verified is `UNKNOWN`.
 
 ### source-s82
 **S82 — `github.com/superfly/ltx` v0.5.3 and `github.com/pierrec/lz4/v4` v4.1.23.** `go get github.com/superfly/ltx@v0.5.3` and `go mod tidy` with go1.27.5 and the default `GOPROXY` and `GOSUMDB`, which check every new `go.sum` line against the [checksum database](https://sum.golang.org/) before writing it; for each module, the [module proxy](https://proxy.golang.org/) `.info` record, the checksum-database lookup record, the license file in the downloaded module, the [vulnerability database index](https://vuln.go.dev/index/modules.json) and the [OSV](https://osv.dev/) query for the version; and `go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -show verbose ./...` against `https://vuln.go.dev` (index `db.json` modified 2026-12-16T21:59:06Z). Read 26 December 2026 for [#452](https://github.com/blac9216/PriFly/issues/452). The proxy records name upstream commits `f299ac5b951cdb69ed7a99e957b4ed66cba32560` (ltx, 2026-09-10) and `cd9d7a4f66405a92f4881933816b828b0f7d5fe2` (lz4, 2025-05-10). Each checksum record equals the module's two `go.sum` lines. The license files read Apache-2.0 for ltx and BSD-3-Clause for lz4. ltx requires lz4 v4.1.23, and `go version -m` shows the Litestream 0.5.20 executable ([S67](#source-s67)) built with the same two versions and hashes. Neither module has a database entry or an OSV entry, and the scan, exit 0, reports no vulnerability in a called symbol or an imported package, and one in a required module, GO-2026-5932 in `golang.org/x/crypto`, as [S69](#source-s69) does. **Retraction:** lz4's author has retracted v4.1.23 through v4.1.29 ([lz4 v4.2.0 `go.mod`](https://github.com/pierrec/lz4/blob/v4.2.0/go.mod)), because "Reader.WriteTo silently drops data after a partial Read" ([pull request 251](https://github.com/pierrec/lz4/pull/251)); `io.Copy` uses that method. govulncheck does not report retractions. By its source, ltx v0.5.3 never calls it outside its tests: its decoder calls `lz4.UncompressBlock`, or for an older page format reads through `io.ReadFull` or `io.ReadAll`, which call `Read`, and it checks the file's checksum over the decompressed pages. Litestream 0.5.20 itself wraps an lz4 reader in one place, `internal/internal.go`, used only to restore v0.3 backups, which PriFly never has.
+
+### source-s83
+**S83 — Cloudflare R2 error codes.** [Error codes](https://developers.cloudflare.com/r2/api/error-codes/), read 27 December 2026. For 500 `InternalError` it says "Retry the request"; for 503 `ServiceUnavailable`, "Retry with exponential backoff"; for 429 `TooManyRequests` it names a limit of one write a second to one key and gives no retry advice. It does not say whether a write answered with one of these may have been applied, so the repeat rule assumes that it may.
 
 ### Current dependency inventory
 

@@ -57,7 +57,7 @@ case "$verb" in
       "$5" "$(sum "$4")" "$(alt no-lineage 0 "" "$lineage")"
     use "$(alt fixture-over 0 52494337 52494336)" 2 9 ;;
   artifact) timing "p$3"; sum "$run-$3" >"$st/payload-$run-$3"
-    printf '{"payloadSha256":"%s","payloadBytes":%d,' "$(sum "$run-$3")" "$5"; use "$(alt put-over "p$3" $(($5 + 1)) "$5")" "$(alt put-twice "p$3" 2 1)" "$(alt put-thrice "p$3" 3 "$gets")" ;;
+    printf '{"payloadSha256":"%s","payloadBytes":%d,' "$(sum "$run-$3")" "$5"; use "$(alt put-over "p$3" $((4 * $5 + 1)) "$5")" "$(alt put-twice "p$3" 5 1)" "$(alt put-thrice "p$3" 9 "$gets")" ;;
   group) seq=$3 n1="${4%%,*}" list=""
     ! hit ledger "$n1" || mkdir "$st/../ledger.json.new"
     ! hit ledger-dir "$n1" || { rm "$st/../ledger.json" && mkdir "$st/../ledger.json"; }
