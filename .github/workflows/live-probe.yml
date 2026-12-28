@@ -7,8 +7,8 @@
 #   owner's setup session), because workflow_dispatch lets the dispatcher choose a ref, and a branch's edited
 #   copy of this file would otherwise run with the environment's secrets once approved.
 # - Secrets: every live secret is an environment secret of live-probe (the paid run's canary, the Cloudflare
-#   token, the harness credentials). Only the run job names that environment, and it waits for the owner's
-#   approval (the owner is its required reviewer, set in the setup session): that approval is the whole
+#   token, the harness credentials). Only the run job, and check-stored.yml's, name that environment, and each waits for the owner's
+#   approval (the owner is its required reviewer, set in the setup session): for the run job, that approval is the whole
 #   authorization of a paid run. budget, derive and rehearse name no environment and hold no secret, so the free
 #   paths wait for nobody (#542). teardown names probe-reaper, which has no reviewer, so deletion never waits on a
 #   person.

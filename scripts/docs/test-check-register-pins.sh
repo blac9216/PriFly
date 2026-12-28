@@ -244,12 +244,12 @@ check_case 'repeated Action row fails' 1 "$m more than one \`actions/cache\` row
 reset_fixture; sub "$wfd/probe-reaper.yml" "uses: actions/checkout@$CO" "uses: actions/checkout@v7"
 check_case 'a uses: line at a tag fails' 1 "probe-reaper.yml:40: uses: line is not 'uses: owner/repo@<40-hex commit>'"
 reset_fixture; sub "$wfd/probe-reaper.yml" "uses: actions/checkout@$CO # v7.0.1" "uses: \"actions/checkout@$CO\" # v7.0.1"
-check_case 'a quoted uses: value is read' 0 '`actions/checkout` row commit matches 10 uses: line(s)'
+check_case 'a quoted uses: value is read' 0 '`actions/checkout` row commit matches 11 uses: line(s)'
 reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        { uses: actions/checkout@$Z40 }"
 check_case 'a flow-style uses: is refused, not skipped' 1 "probe-reaper.yml:40: uses: line is not 'uses: owner/repo@<40-hex commit>'"
 reset_fixture; sub "$wfd/probe-reaper.yml" "        uses: actions/checkout@$CO # v7.0.1" "        uses: actions/checkout@$CO # v7.0.1
         # uses: actions/checkout@$Z40"
-check_case 'a commented-out uses: line is ignored' 0 '`actions/checkout` row commit matches 10 uses: line(s)'
+check_case 'a commented-out uses: line is ignored' 0 '`actions/checkout` row commit matches 11 uses: line(s)'
 reset_fixture; sub "$reg" "Commit \`$CA\`" "Commit \`$(tr 'a-f' 'A-F' <<<"$CA")\`" '| `actions/cache` ('
 check_case 'malformed row commit fails' 1 "$m commit in the \`actions/cache\` row is malformed"
 reset_fixture; rm -r -- "$wfd"

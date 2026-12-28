@@ -1,0 +1,41 @@
+# Reads the files that the paid run 52248711470 (#458) left in R2 and checks them with every database rule in force:
+# scripts/live/check-stored.sh, on a GitHub-hosted runner. It rents nothing and writes nothing.
+# - The job names the live-probe environment, so it waits for the owner's approval before any secret reaches it, and that
+#   environment deploys from main only. It has no id-token permission, so it can assume no AWS role.
+# - R2_PARENT_TOKEN can write. It reaches the signing step alone, which sends no request (scripts/live/r2-mint.sh). The check gets
+#   the signed key: read only, that run's folder, one hour. The script refuses any other.
+# - Nothing is uploaded: the job log is the whole record, and the script removes what it restored.
+name: check-stored
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-stored
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    environment: live-probe
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Litestream
+        run: bash scripts/live/litestream-install.sh --into "$RUNNER_TEMP/litestream"
+      - name: Sign the read-only key
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_PARENT_ACCESS_KEY_ID: ${{ vars.R2_PARENT_ACCESS_KEY_ID }}
+          R2_PARENT_TOKEN: ${{ secrets.R2_PARENT_TOKEN }}
+        run: bash scripts/live/r2-mint.sh --scope read --issue 458 --run 52248711470 --hours 1 --out "$RUNNER_TEMP/read.env"
+      - name: Check the stored files
+        run: |
+          echo "commit $GITHUB_SHA, run $GITHUB_RUN_ID"
+          bash scripts/live/check-stored.sh --subject scripts/live/check-stored.txt --keys "$RUNNER_TEMP/read.env" \
+            --litestream "$RUNNER_TEMP/litestream/litestream" --work "$RUNNER_TEMP/stored"
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/read.env"
