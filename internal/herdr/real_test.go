@@ -6,9 +6,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -20,6 +23,21 @@ var real = New(os.Getenv("PRIFLY_TEST_HERDR_SOCKET"), uint32(os.Getuid()))
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "hold" {
 		time.Sleep(time.Minute)
+		return
+	}
+	if len(os.Args) > 2 && os.Args[1] == "wait" { // until the file is there, and then do what is asked
+		if os.Args[3] == "ignore HUP" {
+			signal.Ignore(syscall.SIGHUP)
+		}
+		for {
+			if _, err := os.Stat(os.Args[2]); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if os.Args[3] == "become another" {
+			syscall.Exec(os.Args[0], []string{os.Args[0], "hold"}, os.Environ())
+		}
 		return
 	}
 	os.Exit(m.Run())
@@ -128,5 +146,145 @@ func TestRealOtherUser(t *testing.T) {
 	}, "/bin/x", "a")
 	if err == nil || err.Outcome != Refused || !strings.Contains(err.Error(), "not run by user 65534") || sent != "" {
 		t.Errorf("%v after %q", err, sent)
+	}
+}
+
+// ownServer gives a test its own HerdR to stop. Each call of server starts it, on the same files.
+func ownServer(t *testing.T) (c *Client, server func() *exec.Cmd) {
+	home := must(os.MkdirTemp("", "h"))
+	t.Cleanup(func() { os.RemoveAll(home) })
+	must(0, os.MkdirAll(home+"/.config/herdr", 0o700))
+	must(0, os.WriteFile(home+"/.config/herdr/config.toml", []byte("onboarding = false\n[update]\nversion_check = false\nmanifest_check = false\n"), 0o600))
+	return New(home+"/s", uint32(os.Getuid())), func() *exec.Cmd {
+		os.Remove(home + "/s")
+		cmd := exec.Command(os.Getenv("PRIFLY_TEST_HERDR"), "server")
+		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "SHELL=/bin/bash", "HERDR_SOCKET_PATH=" + home + "/s"}
+		must(0, cmd.Start())
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		eventually(t, "a server", func() (any, bool) { // HerdR makes its socket private only after it is there
+			_, e := c.call(t.Context(), "ping", object{}, nil, func() bool { return true })
+			return e, e == nil
+		})
+		return cmd
+	}
+}
+
+func eventually(t *testing.T, what string, look func() (last any, ok bool)) {
+	t.Helper()
+	var last any
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var ok bool
+		if last, ok = look(); ok {
+			return
+		}
+	}
+	t.Fatalf("not in 10 seconds: %s; the last result: %+v", what, last)
+}
+
+// run starts this binary, which does as it is told, and takes the first reading. The returned func lets it go on.
+func run(t *testing.T, c *Client, what string) (Started, Program, func()) {
+	file := filepath.Join(t.TempDir(), "go")
+	anything := func(string) bool { return true }
+	self := must(os.Executable())
+	started := must(c.Start(t.Context(), Allowed{self, []func(string) bool{anything, anything, anything}}, []string{self, "wait", file, what}, "same label"))
+	p, o, ok := firstReading(t, c, started)
+	if !ok {
+		t.Fatalf("first reading: %+v", o)
+	}
+	t.Cleanup(func() {
+		if now, _, _ := inspect(p.Process.PID); now == p.Process {
+			syscall.Kill(p.Process.PID, syscall.SIGKILL)
+		}
+	})
+	return started, p, func() { must(0, os.WriteFile(file, nil, 0o600)) }
+}
+
+func TestRealWatch(t *testing.T) {
+	c, server := ownServer(t)
+	server()
+	expect := func(p Program, state State, runs, closePane bool) {
+		t.Helper()
+		var o Watched
+		eventually(t, string(state), func() (any, bool) { o = c.Observe(t.Context(), p); return o, o.State == state })
+		if o.StillRuns != runs || o.ClosePane != closePane {
+			t.Errorf("%+v", o)
+		}
+	}
+	_, other, _ := run(t, c, "hold")
+	_, p, finish := run(t, c, "hold")
+	var states []State
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c.Watch(ctx, p, 10*time.Millisecond, func(o Watched) {
+		if o.State != StateUnknown { // it is unknown between its exit and its collection
+			states = append(states, o.State)
+		}
+		finish()
+	})
+	if states = slices.Compact(states); !slices.Equal(states, []State{StateRunning, StateEnded}) {
+		t.Errorf("watched %v", states)
+	}
+	_, p, finish = run(t, c, "become another")
+	finish()
+	expect(p, StateLost, true, true)
+	_, p, _ = run(t, c, "ignore HUP")
+	if _, e := c.call(t.Context(), "pane.close", object{"pane_id": p.PaneID}, nil, func() bool { return true }); e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, "lost or ended", func() (any, bool) {
+		o := c.Observe(t.Context(), p)
+		return o, o.State == StateLost || o.State == StateEnded
+	})
+	expect(other, StateRunning, true, false) // it has the same label as all of them
+}
+
+func rawScreen(t *testing.T, c *Client, pane string) string {
+	var got struct{ Read struct{ Text string } }
+	if _, e := c.call(t.Context(), "pane.read", object{"pane_id": pane, "source": "recent"}, &got, func() bool { return true }); e != nil {
+		t.Fatal(e)
+	}
+	return got.Read.Text
+}
+
+func TestRealRestart(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		c, server := ownServer(t)
+		first := server()
+		started, p, _ := run(t, c, "ignore HUP")
+		if killed {
+			first.Process.Kill()
+		} else if _, e := c.call(t.Context(), "server.stop", object{}, nil, func() bool { return true }); e != nil {
+			t.Fatal(e)
+		}
+		first.Wait()
+		if o := c.Observe(t.Context(), p); o.State != StateUnknown {
+			t.Errorf("no server: %+v", o)
+		}
+		server()
+		var screen string // of the pane that has the old ID, read as it is
+		if !killed {
+			eventually(t, "a whole prompt", func() (any, bool) {
+				before := screen
+				screen = rawScreen(t, c, p.PaneID)
+				return screen, screen != "" && screen == before
+			})
+			if now, _, err := c.look(t.Context(), p.PaneID); err != nil || now.Argv[0] != "/bin/bash" {
+				t.Errorf("not a fresh shell in a pane with the same ID: %+v, %v", now, err)
+			}
+			var old struct{ Workspace struct{ Label string } }
+			_, e := c.call(t.Context(), "workspace.get", object{"workspace_id": started.WorkspaceID}, &old, func() bool { return true })
+			if e != nil || old.Workspace.Label != "same label" {
+				t.Errorf("not the same label: %+v, %v", old, e)
+			}
+		}
+		if o := c.Observe(t.Context(), p); o.State != StateLost || o.ClosePane == killed || killed && !o.StillRuns {
+			t.Errorf("killed %t: %+v", killed, o)
+		}
+		if _, o, ok := c.Recognize(t.Context(), started); ok || o.State != StateLost {
+			t.Errorf("a first reading only now: %+v", o)
+		}
+		if !killed && rawScreen(t, c, p.PaneID) != screen {
+			t.Errorf("the new shell showed %q, and now %q", screen, rawScreen(t, c, p.PaneID))
+		}
 	}
 }
