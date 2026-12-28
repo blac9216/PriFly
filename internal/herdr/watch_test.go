@@ -90,11 +90,13 @@ func TestObserve(t *testing.T) {
 }
 
 func TestWatch(t *testing.T) {
+	limited, stop := context.WithTimeout(t.Context(), 10*time.Second) // a Watch that does not end by itself
+	defer stop()
 	var states []State
 	serve("", nil, func(c *Client) {
 		c.inspect = shows
 		var times []time.Time
-		c.Watch(t.Context(), program, 50*time.Millisecond, func(o Watched) {
+		c.Watch(limited, program, 50*time.Millisecond, func(o Watched) {
 			states, times = append(states, o.State), append(times, time.Now())
 			c.inspect = after(0, 7, unreadable)
 			if len(states) == 2 {
@@ -107,7 +109,7 @@ func TestWatch(t *testing.T) {
 		c.inspect = shows
 		p, reports := program, 0
 		p.TerminalID = "term_0"
-		if c.Watch(t.Context(), p, 0, func(Watched) { reports++ }); reports != 1 {
+		if c.Watch(limited, p, 0, func(Watched) { reports++ }); reports != 1 {
 			t.Errorf("a lost program was reported %d times", reports)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -124,7 +126,7 @@ func TestSpoiledWatching(t *testing.T) {
 		for _, f := range append(badReplies(at, seen[at], Unknown), fault{at, "cancelled", nil, Unknown}, fault{at, "cancelled in Watch", nil, Unknown}) {
 			t.Run(at+" "+f.name, func(t *testing.T) {
 				t.Parallel()
-				ctx, cancel := context.WithCancel(t.Context())
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 				defer cancel()
 				began := time.Now()
 				if f.answer == nil {

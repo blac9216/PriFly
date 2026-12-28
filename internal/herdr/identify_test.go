@@ -42,14 +42,21 @@ func TestDiffers(t *testing.T) {
 }
 
 func TestInspect(t *testing.T) {
-	odd := t.TempDir() + "/a) 1 (b" // a name that looks like the end of the field it is in
-	must(0, os.Symlink("/bin/cat", odd))
-	child := exec.Command(odd, "-", "")
+	odd := t.TempDir() + "/a) 1 (b"     // a name that looks like the end of the field it is in
+	must(0, os.Symlink("/bin/sh", odd)) // not cat: Ubuntu 26.04's refuses to run under another name
+	child := exec.Command(odd, "-c", "read line", "")
 	must(child.StdinPipe()) // it waits for input
+	var said strings.Builder
+	child.Stderr = &said
 	must(0, child.Start())
 	first, argv, err := inspect(child.Process.Pid)
-	for err != nil { // the kernel is still loading it
-		first, argv, err = inspect(child.Process.Pid)
+	for deadline := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		first, argv, err = inspect(child.Process.Pid) // the kernel may still be loading it
+	}
+	if err != nil {
+		child.Process.Kill()
+		child.Wait()
+		t.Fatalf("not read in 5 seconds: %v; the program: %v, %q", err, child.ProcessState, said.String())
 	}
 	boot := strings.TrimSpace(string(must(os.ReadFile("/proc/sys/kernel/random/boot_id"))))
 	self, _, _ := inspect(os.Getpid())

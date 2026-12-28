@@ -98,9 +98,9 @@ func TestStartSendsTheseBytes(t *testing.T) {
 }
 
 func TestPins(t *testing.T) {
-	pins := fmt.Sprintf(`(?m)^HERDR_VERSION=%s\s.*\nHERDR_PROTOCOL=%d$`, regexp.QuoteMeta(Version), Protocol)
+	pins := fmt.Sprintf(`(?m)^HERDR_VERSION=%s\s.*\nHERDR_PROTOCOL=%d\n(#.*\n)*HERDR_SHA256=%s$`, regexp.QuoteMeta(Version), Protocol, Digest)
 	if !regexp.MustCompile(pins).Match(must(os.ReadFile("../../scripts/qualification/early/launcher/env.sh"))) {
-		t.Errorf("env.sh does not pin %s and %d", Version, Protocol)
+		t.Errorf("env.sh does not pin %s, %d and %s", Version, Protocol, Digest)
 	}
 }
 
