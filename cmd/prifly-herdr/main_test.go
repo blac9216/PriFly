@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,16 +41,34 @@ func started(t *testing.T, until string, then func(cancel func(), said string), 
 	return code, string(b)
 }
 
+func settings(program, dir string) []string {
+	return []string{"-herdr=" + program, "-private=" + dir, "-socket=" + dir + "/own", "-controller=10003", "-launcher=10002"}
+}
+
 func TestRefused(t *testing.T) {
+	dir := t.TempDir()
 	for _, c := range []struct {
 		want string
 		code int
 		args []string
-	}{{"usage: ", 2, []string{"x"}}, {"not HerdR 0.9.5's", 1, []string{os.Args[0], t.TempDir()}}} {
+	}{
+		{"only its settings", 2, []string{"x"}},
+		{"not defined: -y", 2, []string{"-y"}},
+		{"out of range", 2, []string{"-controller=4294977299"}},
+		{"not HerdR 0.9.5's", 1, settings(os.Args[0], dir)},
+		{"users of their own", 1, append(settings("", ""), "-controller=0")},
+		{"users of their own", 1, append(settings("", ""), "-launcher=0")},
+		{"users of their own", 1, append(settings("", ""), "-launcher=10003")},
+		{"users of their own", 1, append(settings("", ""), "-controller="+strconv.Itoa(os.Getuid()))},
+		{"users of their own", 1, append(settings("", ""), "-launcher="+strconv.Itoa(os.Getuid()))},
+	} {
 		code, said := started(t, c.want, func(func(), string) {}, c.args...)
 		if code != c.code || !strings.Contains(said, c.want) || strings.Contains(said, "ready") {
 			t.Errorf("%q: exit %d, %s", c.args, code, said)
 		}
+	}
+	if _, err := os.Stat(dir + "/own"); err == nil {
+		t.Error("the controller could connect although no server had started")
 	}
 }
 
@@ -69,10 +89,26 @@ func TestRun(t *testing.T) {
 			t.Errorf("nothing to kill: %s", said)
 		}
 	}
-	if code, said := started(t, "ready", kill, program, dir); code != 1 || !strings.Contains(said, "the server died: signal: killed") {
+	args := settings(program, dir)
+	// Without its socket it does not run, and leaves no server that would keep the next one out.
+	if code, said := started(t, "not started", func(func(), string) {}, append(args, "-socket="+dir+"/no/own")...); code != 1 || strings.Contains(said, "ready") {
+		t.Errorf("no socket: exit %d, %s", code, said)
+	}
+	if code, said := started(t, "ready", kill, args...); code != 1 || !strings.Contains(said, "the server died: signal: killed") {
 		t.Errorf("killed: exit %d, %s", code, said)
 	}
-	if code, said := started(t, "ready", func(cancel func(), _ string) { cancel() }, program, dir); code != 0 || !strings.Contains(said, "stopped: ") {
+	connect := func(cancel func(), _ string) { // the first run left its socket behind
+		if conn, err := net.Dial("unix", dir+"/own"); err != nil {
+			t.Error(err)
+		} else {
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			if said, _ := io.ReadAll(conn); !strings.Contains(string(said), "may ask nothing") {
+				t.Errorf("a stranger got %q", said)
+			}
+		}
+		cancel()
+	}
+	if code, said := started(t, "ready", connect, args...); code != 0 || !strings.Contains(said, "stopped: ") {
 		t.Errorf("told to stop: exit %d, %s", code, said)
 	}
 }
