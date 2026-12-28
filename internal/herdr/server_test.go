@@ -214,3 +214,95 @@ func TestLaunchRefuses(t *testing.T) {
 		}
 	}
 }
+
+// What an earlier process left on the socket is stopped if it is known to be HerdR, and is otherwise left alone.
+func TestLaunchFindsAServer(t *testing.T) {
+	for _, c := range []struct {
+		name, arg string
+		change    []byte
+		want      string
+	}{
+		{"herdr", "server", nil, ""},
+		{"stubborn", "server", nil, ""},
+		{"another program", "server", []byte{0}, "SHA-256"},
+	} {
+		program, digest, dir := stand(t, c.name)
+		old := dir + "/" + c.name
+		must(0, os.WriteFile(old, append(must(os.ReadFile(program)), c.change...), 0o700))
+		cmd := exec.Command(old, c.arg)
+		cmd.Env = []string{"HERDR_SOCKET_PATH=" + dir + "/s"}
+		must(0, cmd.Start())
+		ended := make(chan bool)
+		go func() { cmd.Wait(); close(ended) }()
+		client := New(dir+"/s", uint32(os.Getuid()))
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			if _, e := client.ping(t.Context()); e == nil {
+				break
+			}
+		}
+		before, _, _ := inspect(cmd.Process.Pid)
+		must(0, os.MkdirAll(dir+"/home/its own", 0o700))
+		s, err := launch(t.Context(), program, digest, dir, nil, time.Second)
+		if c.want == "" && (err != nil || !gone(before)) || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want) || gone(before)) {
+			t.Errorf("%s: %v; gone: %t", c.name, err, gone(before))
+		}
+		if _, home := os.Stat(dir + "/home/its own"); (home == nil) != (c.want != "") {
+			t.Errorf("%s: its home: %v", c.name, home)
+		}
+		if s != nil {
+			s.Stop()
+		}
+		cmd.Process.Kill()
+		<-ended
+		program, digest, _ = stand(t, "herdr")
+		if s, err := launch(t.Context(), program, digest, dir, nil, 5*time.Second); err != nil {
+			t.Errorf("after %s: %v", c.name, err)
+		} else {
+			s.Stop()
+		}
+	}
+	// The right program, but not run as a server: this test.
+	program, digest, dir := stand(t, "herdr")
+	listener := must(net.Listen("unix", dir+"/s"))
+	defer listener.Close()
+	must(0, os.Chmod(dir+"/s", 0o600))
+	if os.Getenv("PRIFLY_TEST_HERDR") == "" {
+		if _, err := launch(t.Context(), program, digest, dir, nil, time.Second); err == nil || !strings.Contains(err.Error(), "is not a HerdR server") {
+			t.Errorf("not run as a server: %v", err)
+		}
+	}
+}
+
+func TestOldServerDoesNotEnd(t *testing.T) {
+	program, digest, dir := stand(t, "herdr")
+	s := must(launch(t.Context(), program, digest, dir, nil, 5*time.Second))
+	defer s.Stop()
+	s.Client.inspect = func(int) (Process, []string, error) { return s.Process, []string{program, "server"}, nil } // it is always there
+	if err := s.Client.stopOld(t.Context(), digest, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "does not end") {
+		t.Error(err)
+	}
+	program, digest, dir = stand(t, "stubborn")
+	ending := must(launch(t.Context(), program, digest, dir, nil, 5*time.Second))
+	defer ending.Stop()
+	looks := 0
+	ending.Client.inspect = func(pid int) (Process, []string, error) { // its ID goes to another process after it answered
+		p, argv, err := inspect(pid)
+		if looks++; looks > 1 {
+			p.Start += "0"
+		}
+		return p, argv, err
+	}
+	if err := ending.Client.stopOld(t.Context(), digest, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "is not a HerdR server") || gone(ending.Process) {
+		t.Errorf("another process with its ID: %v", err)
+	}
+	looks = 0
+	ending.Client.inspect = func(pid int) (Process, []string, error) { // it is ending: only its socket still answers
+		if looks++; looks > 2 { // connect looks, then stopOld
+			return Process{}, nil, nil
+		}
+		return inspect(pid)
+	}
+	if err := ending.Client.stopOld(t.Context(), digest, 100*time.Millisecond); err != nil || !gone(ending.Process) {
+		t.Errorf("the socket still answers: %v", err)
+	}
+}
