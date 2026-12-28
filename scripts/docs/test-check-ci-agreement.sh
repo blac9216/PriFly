@@ -243,7 +243,7 @@ edits = [
     ('        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n',
      '        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n        "%s",\n' % name),
     ('then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n',
-     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 25,\n' % name),
+     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 26,\n' % name),
     ('    SUITE_JOB: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
      '    SUITE_JOB: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
      '        "Check out the PR head commit (not the synthetic merge ref)": {\n' % (name, uses)),
@@ -270,13 +270,13 @@ check_case 'unknown argument is a usage error' 2 'unknown argument' --root "$fix
 
 # A step deleted without its row, and a row deleted without its step.
 reset_fixture
-sed -i '/^      - name: HerdR client proof (pinned real server)$/,+1d' "$wf_go"
-check_case 'a deleted workflow step orphans its row' 1 "row 'HerdR client proof'"
+sed -i '/^      - name: Container client proof (real Docker)$/,+1d' "$wf_go"
+check_case 'a deleted workflow step orphans its row' 1 "row 'Container client proof'"
 also_expect 'the orphaned row names the workflow it lost' 'has no step in .github/workflows/go-checks.yml'
 
 reset_fixture
-sed -i '/^| HerdR client proof |/d' "$testing"
-check_case 'a deleted documentation row orphans its step' 1 "step 'HerdR client proof (pinned real server)'"
+sed -i '/^| Container client proof |/d' "$testing"
+check_case 'a deleted documentation row orphans its step' 1 "step 'Container client proof (real Docker)'"
 also_expect 'the orphaned step names the file it lost its row in' 'has no row in docs/process/testing.md'
 
 # Both sides are order-bearing.
@@ -320,7 +320,7 @@ check_case 'a step appended after a blank line in the go job is read' 1 "step 'U
 also_expect 'that step too says the list is not a wildcard' 'no exemption entry'
 
 reset_fixture
-sed -i '/^| HerdR client proof |/a | Undocumented proof | `bash tests/qualification/nowhere.sh` | Scratch. |' "$testing"
+sed -i '/^| Container client proof |/a | Undocumented proof | `bash tests/qualification/nowhere.sh` | Scratch. |' "$testing"
 check_case 'a new row with no step fails' 1 "row 'Undocumented proof'"
 
 # Each exemption entry, deleted on its own, turns its now-unmatched step or row red.
@@ -945,7 +945,7 @@ check_case 'a brace inside a flow scalar does not close the mapping' 3 'has a ti
 # The same shape in the other job and the other file, because the reader is the same one.
 reset_fixture
 printf '%s\n' '        timeout-minutes: "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'HerdR client proof (pinned real server)'"
+check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Container client proof (real Docker)'"
 
 # The cost of refusing rather than reading the value through, pinned rather than left to
 # prose: a continued value with no step written after it hides nothing, and this checker
@@ -1022,7 +1022,7 @@ check_case 'a tagged integer folded to 10 by a trailing backslash is refused' 3 
 
 reset_fixture
 printf '%s\n' '        timeout-minutes: !!str "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'HerdR client proof (pinned real server)'"
+check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Container client proof (real Docker)'"
 
 # Two shapes the flow-depth bookkeeping is the only thing that catches. Without the depth
 # on a closer, a nested flow collection is called closed at its inner ]; without the depth
@@ -1335,14 +1335,14 @@ reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)'
 sorted_case 'moving the toolchain install changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 24"
+check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 25"
 also_expect 'the move says what an exempt step loses by moving' 'changes which documented steps it runs before'
 
 reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the go checkout changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 24"
+check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 25"
 
 reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
@@ -1471,7 +1471,7 @@ reset_fixture
 sed -i "/^$probe\$/,+1d" "$wf_go"
 check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 3) has no step in .github/workflows/go-checks.yml job q13-probe"
 printf '%s\n' "$probe" '        run: bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
-check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 22) has no row"
+check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 23) has no row"
 also_expect 'the move names the row it left behind' "row 'Q13 probe proof' in the Q13 probe job table"
 
 # The last job's command, taken from the workflow and run on each pair of results GitHub

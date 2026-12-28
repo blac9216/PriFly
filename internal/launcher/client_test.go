@@ -50,7 +50,7 @@ func (e *engine) sent() string {
 
 func fake(t *testing.T, answer http.HandlerFunc) *engine {
 	dir := must(os.MkdirTemp("", "l")) // t.TempDir can pass the 107 bytes a socket's path may have
-	e := &engine{Client: must(New(filepath.Join(dir, "e")))}
+	e := &engine{Client: must(New(filepath.Join(dir, "e"), Sockets{dir + "/seen/e", dir + "/h/s", dir + "/l/s"}))}
 	e.limit = time.Second
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.lock.Lock()
@@ -166,10 +166,12 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 	refused("canceled", cancelled, id)
 	e.engine += "-none"
 	refused("no such file", context.Background(), id)
-	if _, err := New("run/docker.sock"); err == nil {
-		t.Error("New took a relative path")
+	for _, s := range [][4]string{{"a", "/b", "/c", "/d"}, {"/a", "", "/c", "/d"}, {"/a", "/b", "", "/d"}, {"/a", "/b", "/c", ""}} {
+		if _, err := New(s[0], Sockets{s[1], s[2], s[3]}); err == nil {
+			t.Errorf("New took %q", s)
+		}
 	}
-	if c := must(New("/run/docker.sock")); c.limit != 30*time.Second {
+	if c := must(New("/a", Sockets{"/b", "/c", "/d"})); c.limit != 30*time.Second {
 		t.Errorf("a call may take %v", c.limit)
 	}
 }
@@ -177,7 +179,7 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 func TestCutWhileSending(t *testing.T) {
 	e := fake(t, nil) // it stops reading at 1 MiB, and closes
 	e.limit = 10 * time.Second
-	if _, err := e.send(context.Background(), "inspect", "GET", "/"+strings.Repeat("a", 3<<20), nil, 200); err == nil || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") {
+	if _, _, err := e.send(context.Background(), "inspect", "GET", "/"+strings.Repeat("a", 3<<20), nil, 200); err == nil || err.Outcome != Unknown || !strings.Contains(err.Error(), "write") {
 		t.Errorf("got %v", err)
 	}
 }
