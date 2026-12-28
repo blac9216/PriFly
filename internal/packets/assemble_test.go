@@ -13,20 +13,23 @@ import (
 	"github.com/blac9216/PriFly/prompts"
 )
 
-const plenty = 1 << 20
+const plenty = 1 << 24
 
 // TestEverythingIsThere compares the whole encoding with what was given, first with every field
 // and then with all that may be empty marked so at once.
 func TestEverythingIsThere(t *testing.T) {
+	large := strings.Repeat("größe <&> \u2028 {x}\n", 25000) // 500,000 bytes
 	for who := range emptiable {
 		given := complete(t, who)
-		many := []Reference{} // a collection keeps its order, and may name the same content twice
+		given["identity.factory"] = Input{Text: large}
+		many := []Reference{about("large", 1)} // a collection keeps its order, and may name the same content twice
+		many[0].Digest, many[0].Attached = digestOf(large), &Content{[]byte(large), digestOf(large), "3", false}
 		for i := range 400 {
 			many = append(many, about(strconv.Itoa(999-i), i))
 		}
 		for _, name := range []string{"inputs.common.governing", "inputs.orientation", "continuation.checkpoints"} {
 			if _, ok := given[name]; ok {
-				given[name] = Input{References: append(many, many[0])}
+				given[name] = Input{References: append(many, many[1])}
 			}
 		}
 		everythingIsThere(t, who, given)
@@ -75,8 +78,8 @@ func everythingIsThere(t *testing.T, who string, given map[string]Input) {
 		maps.DeleteFunc(want[name].(map[string]any), func(k string, v any) bool { return v == "" || k == "references" && names == nil })
 	}
 	top := decode(got)
-	if top["incomplete"] == nil || !reflect.DeepEqual(top["references"], references) {
-		t.Errorf("%s: it says it is incomplete: %v, or other references", who, top["incomplete"])
+	if top["incomplete"] != "the tools are missing" || !reflect.DeepEqual(top["references"], references) {
+		t.Errorf("%s: it says of being incomplete: %v, or other references", who, top["incomplete"])
 	}
 	delete(top, "incomplete")
 	delete(top, "references")
@@ -84,7 +87,7 @@ func everythingIsThere(t *testing.T, who string, given map[string]Input) {
 	flatten(have, "", top)
 	for name := range have {
 		if !reflect.DeepEqual(have[name], want[name]) {
-			t.Errorf("%s: %s became %v, want %v", who, name, have[name], want[name])
+			t.Errorf("%s: %s became %.300v, want %.300v", who, name, have[name], want[name])
 		}
 	}
 	stated := `"digest":{"text":"` + got.Digest + `"},`
@@ -113,10 +116,14 @@ func flatten(out map[string]any, prefix string, m map[string]any) {
 func TestMissingGroupIsNamed(t *testing.T) {
 	each(t, func(who, name string, given map[string]Input) {
 		group := name[:strings.LastIndex(name, ".")+1]
-		maps.DeleteFunc(given, func(n string, _ Input) bool { return strings.HasPrefix(n, group) })
-		if _, err := assembleFor(who, given, plenty); err == nil || !strings.HasPrefix(err.Error(), "packets: "+group) || !strings.HasSuffix(err.Error(), ": missing") {
-			t.Errorf("%s without %s: %v", who, group, err)
-		}
+		first := name
+		maps.DeleteFunc(given, func(n string, _ Input) bool {
+			if strings.HasPrefix(n, group) {
+				first = min(first, n)
+			}
+			return strings.HasPrefix(n, group)
+		})
+		refusedField(t, who, given, plenty, first, "missing")
 	})
 }
 

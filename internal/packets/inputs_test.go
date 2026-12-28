@@ -32,7 +32,7 @@ const report = "@schema @example destination receipt"
 
 // outside lists the fields outside the inputs, by group. An @ marks one that holds references.
 var outside = map[string]string{
-	"identity":     "factory project attempt run generation snapshot",
+	"identity":     "factory project job_id attempt run generation snapshot",
 	"assignment":   "@subject goal scope exclusions deliverable success_conditions stopping_conditions parent_scope",
 	"authority":    "@release @delegation phase allowed_actions protected_surfaces execution_allowance cancellation",
 	"environment":  "@dependency_manifests roots baseline_and_head expected_state output_locations runtime services restrictions",
@@ -197,7 +197,8 @@ func TestUndeclaredInputs(t *testing.T) {
 	for who := range emptiable {
 		for _, name := range []string{"inputs.task.producer_transcript", "inputs.common.producer_transcript", "inputs.memories",
 			"inputs.task", "governing", "common.governing", "inputs.common.governin", "inputs.common.governing2", "inputs.common.work_item", "inputs.task.release_candidates",
-			"identity.token", "assignment.secret", "authority.token", "environment.secret", "continuation.token", "io.result.secret", "io.archive.schema", "references.x", strings.Repeat("a_1.z", 12)} {
+			"identity.token", "identity.job", "identity.role", "identity.shared_text", "identity.job_text", "identity.pilot_text", "identity.digest", "identity.schema_version",
+			"assignment.secret", "authority.token", "environment.secret", "continuation.token", "io.result.secret", "io.archive.schema", "references.x", strings.Repeat("a_1.z", 12)} {
 			for _, in := range []Input{{References: []Reference{about(name, 1)}}, {Empty: "there are none"}, {}} {
 				given := complete(t, who)
 				given[name] = in

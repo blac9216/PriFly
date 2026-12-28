@@ -50,16 +50,17 @@ func addReports(declared map[string]rule, names string) {
 }
 
 // ForJob puts together what the job that planning bundles call name is given. Each field is
-// given by its full name, such as authority.release or inputs.task.work_item. A first attempt
-// gives the field continuation, with the reason, in place of that whole group. The limit is
-// in bytes.
+// given by its full name, such as authority.release or inputs.task.work_item. The Job's ID is
+// identity.job_id: identity.job is name. A first attempt gives the field continuation, with
+// the reason, in place of that whole group. The limit is in bytes of JSON, so it doesn't
+// count content that is read through a reader.
 func ForJob(ctx context.Context, name string, given map[string]Input, readers map[string]Reader, limit int) (Incomplete, error) {
 	j, err := prompts.ForJob(name)
 	if err != nil {
 		return Incomplete{}, refuse("job", Undeclared) // err quotes the name
 	}
 	declared := jobInputs(j)
-	add(declared, "identity", "", "factory project attempt run generation snapshot", "")
+	add(declared, "identity", "", "factory project job_id attempt run generation snapshot", "")
 	add(declared, "assignment", "subject", "goal scope exclusions deliverable success_conditions stopping_conditions parent_scope",
 		"exclusions parent_scope")
 	add(declared, "authority", "release delegation", "phase allowed_actions protected_surfaces execution_allowance cancellation",
