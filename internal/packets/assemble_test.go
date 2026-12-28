@@ -44,6 +44,13 @@ func TestEverythingIsThere(t *testing.T) {
 	if r := decode(got)["references"].(map[string]any)["authority.release.1"]; err != nil || !reflect.DeepEqual(r, want) {
 		t.Errorf("empty content by commit became %v, %v", r, err)
 	}
+	r := about("no arguments", 0)
+	r.Args, contents[""] = nil, contents[r.ID]
+	given["authority.release"].References[0] = r
+	got, err = assembleFor(reviewer, given, plenty)
+	if !strings.Contains(string(got.JSON), `{"arguments":null,"authority":"governing","digest":"`+r.Digest) {
+		t.Errorf("a reader without arguments: %v", err)
+	}
 }
 
 func everythingIsThere(t *testing.T, who string, given map[string]Input) {

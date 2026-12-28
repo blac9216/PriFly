@@ -110,10 +110,10 @@ func assemble(ctx context.Context, declared map[string]rule, given map[string]In
 		put(top, "identity."+name+".text", text)
 	}
 	for name, field := range fields {
-		var used []string
+		var used []any // store.Canonical takes no []string
 		for i, r := range field.References {
 			used = append(used, fmt.Sprintf("%s.%d", name, i+1))
-			references[used[i]] = r.encode()
+			references[used[i].(string)] = r.encode()
 		}
 		switch {
 		case used != nil:
@@ -163,7 +163,14 @@ func (r Resolved) encode() map[string]any {
 		m["revision"] = r.Revision
 	}
 	if r.Reader != "" {
-		m["reader"], m["arguments"] = r.Reader, r.Args
+		var args map[string]any // null if there are none
+		if r.Args != nil {
+			args = map[string]any{}
+		}
+		for name, arg := range r.Args {
+			args[name] = arg
+		}
+		m["reader"], m["arguments"] = r.Reader, args
 	} else {
 		m["text"] = r.Text
 	}
