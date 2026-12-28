@@ -295,6 +295,17 @@ func TestOldServerDoesNotEnd(t *testing.T) {
 	if err := ending.Client.stopOld(t.Context(), digest, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "is not a HerdR server") || gone(ending.Process) {
 		t.Errorf("another process with its ID: %v", err)
 	}
+	ending.lock.Close() // as if its prifly-herdr had gone
+	must(0, os.WriteFile(dir+"/home/old", nil, 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	began := time.Now()
+	if _, err := launch(ctx, program, digest, dir, nil, 3*time.Second); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "does not end") || time.Since(began) > 2*time.Second {
+		t.Errorf("cancelled while the old server is stopped: after %v: %v", time.Since(began), err)
+	}
+	if _, err := os.Stat(dir + "/home/old"); err != nil || gone(ending.Process) {
+		t.Errorf("the start went on after the cancel: %v", err)
+	}
 	looks = 0
 	ending.Client.inspect = func(pid int) (Process, []string, error) { // it is ending: only its socket still answers
 		if looks++; looks > 2 { // connect looks, then stopOld

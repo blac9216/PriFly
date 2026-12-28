@@ -154,10 +154,12 @@ func (c *Client) stopOld(ctx context.Context, digest string, limit time.Duration
 		for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 			if gone() {
 				return nil
+			} else if ctx.Err() != nil { // gone cannot tell any more
+				return fmt.Errorf("cancelled while process %d was being stopped: %w", old.PID, ctx.Err())
 			}
 		}
 	}
-	return fmt.Errorf("process %d does not end", old.PID)
+	return fmt.Errorf("process %d does not end, or its socket stays in use", old.PID)
 }
 
 // ready waits until the client accepts the server: its version, protocol, user and socket,
