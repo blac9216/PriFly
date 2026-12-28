@@ -161,7 +161,10 @@ func ownServer(t *testing.T) (c *Client, server func() *exec.Cmd) {
 		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "SHELL=/bin/bash", "HERDR_SOCKET_PATH=" + home + "/s"}
 		must(0, cmd.Start())
 		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-		eventually(t, "a server", func() (any, bool) { _, err := os.Lstat(home + "/s"); return err, err == nil })
+		eventually(t, "a server", func() (any, bool) { // HerdR makes its socket private only after it is there
+			_, e := c.call(t.Context(), "ping", object{}, nil, func() bool { return true })
+			return e, e == nil
+		})
 		return cmd
 	}
 }
