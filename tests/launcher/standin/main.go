@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func main() {
@@ -33,6 +35,8 @@ func main() {
 				fmt.Print(line)
 			}
 		}
+		size, err := unix.IoctlGetWinsize(1, unix.TIOCGWINSZ)
+		fmt.Println("terminal", size.Row, size.Col, err)
 		out, _ := exec.Command("/tmp/x").Output()
 		fmt.Printf("from /tmp: %s", out)
 	}
