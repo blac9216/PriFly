@@ -5,6 +5,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -130,13 +132,17 @@ func TestARequestStaysWithItsAccount(t *testing.T) {
 func TestWhatAGrantSpentIsFinalOnlyAtItsEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := opened(t, func(*Grant) {})
-		part, err := a.Reserve(Room{100, 10, 10}, 0)
-		ended, err2 := part.Charge(put("a/x", 7))
-		direct, err3 := a.Charge(put("a/y", 5))
-		if err := errors.Join(err, err2, err3); err != nil {
+		ticket, err := a.Reserve(Room{200, 20, 20}, 0)
+		step, err2 := ticket.Reserve(Room{100, 10, 10}, 0)
+		ended, err3 := step.Charge(put("a/x", 7))
+		direct, err4 := a.Charge(put("a/y", 5))
+		if err := errors.Join(err, err2, err3, err4); err != nil {
 			t.Fatal(err)
 		}
-		for i, next := range []func(){func() { time.Sleep(10 * time.Minute) }, func() { direct(Record{}) }, part.Release, func() { ended(Record{Err: errors.New("cut")}) }} {
+		if err := charge(step, put("a/z", 101)); !errors.Is(err, ErrNoRoom) { // leaves no trace
+			t.Error(err)
+		}
+		for i, next := range []func(){func() { time.Sleep(10 * time.Minute) }, func() { direct(Record{}) }, ticket.Release, step.Release, step.Release, func() { ended(Record{Err: errors.New("cut")}) }} {
 			if used, final := a.Spent(); final || used != (Room{1 << 30, 4096, 10_000}) {
 				t.Errorf("before %d: %+v, %t", i, used, final)
 			}
@@ -145,7 +151,10 @@ func TestWhatAGrantSpentIsFinalOnlyAtItsEnd(t *testing.T) {
 		if used, final := a.Spent(); !final || used != (Room{12, 2, 2}) {
 			t.Errorf("at the end: %+v, %t", used, final)
 		}
-		if _, final := part.Spent(); final {
+		if ends := step.Ends(); len(ends) != 1 || ends[Asked{"PUT", "a/x", "", ""}] != Failed || len(ticket.Ends()) != 0 {
+			t.Errorf("ends %v, and the ticket's %v", ends, ticket.Ends())
+		}
+		if _, final := ticket.Spent(); final {
 			t.Error("a part has no end of its own")
 		}
 		early := opened(t, func(*Grant) {})
@@ -153,4 +162,50 @@ func TestWhatAGrantSpentIsFinalOnlyAtItsEnd(t *testing.T) {
 			t.Error("a grant that still lasts")
 		}
 	})
+}
+
+// Steps follow each other while four senders go on. A step that is over is charged for nothing more.
+func TestStepsChangeWhileOthersSend(t *testing.T) {
+	a, m := opened(t, func(*Grant) {}), &Meter{}
+	ticket, err := a.Reserve(Room{0, 0, 10_000}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.until = time.Time{} // the grant is over, but not the ticket
+	var sent atomic.Int64
+	var all sync.WaitGroup
+	for range 4 {
+		all.Go(func() {
+			for n := 0; n < 500 && !t.Failed(); {
+				ended, err := m.Charge("litestream", Request{Method: "GET", Key: "a/x"})
+				if err == nil {
+					ended(Record{Status: 200})
+					sent.Add(1)
+					n++
+				} else if !errors.Is(err, ErrNoGrant) {
+					t.Errorf("charged to a step that is over: %v", err)
+				}
+			}
+		})
+	}
+	for sent.Load() < 2000 && !t.Failed() {
+		step, err := ticket.Reserve(Room{0, 0, 2000}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Use("litestream", step)
+		for range 20 {
+			step.Ends()
+			if _, final := a.Spent(); final {
+				t.Error("a final sum while a step is open")
+			}
+		}
+		m.Use("litestream", nil)
+		step.Release()
+	}
+	all.Wait()
+	ticket.Release()
+	if used, final := a.Spent(); !final || used != (Room{0, 0, 2000}) {
+		t.Errorf("at the end: %+v, %t", used, final)
+	}
 }
