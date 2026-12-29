@@ -213,6 +213,62 @@ func TestEveryKindReadsBack(t *testing.T) {
 	}
 }
 
+// TestSizesAndSubjectsReadBack saves a Work Item for each fixture of the second version, and an
+// attempt on a record that is not a Work Item, which can report a blocker but state no size.
+func TestSizesAndSubjectsReadBack(t *testing.T) {
+	d, _ := opened(t)
+	must(t, d, everyKind(t))
+	target := func(revision int64) map[string]any {
+		return fixtureRecord(t, "worker_attempt", 5, tid("att", 3), 1, map[string]any{"job": named("worker_job", tid("job", 9)), "subject": exact("validation_target", tid("vt", 1), revision)})
+	}
+	w := change(2, target(1), report(t, 1, tid("rpt", 3), 3, body))
+	w.Bodies = [][]byte{body}
+	base := everyKind(t).Records[7] // Work Item 2, whose references are stored
+	for i, fx := range fixtures(t)["work_item.2"].Valid {
+		rec := patch(t, base, "/id", tid("wi", 3+i), false).(map[string]any)
+		rec["schema_version"], rec["revision"] = 2, int64(1)
+		for _, name := range []string{"predicted_size", "divided_from", "validation_targets"} {
+			if v := at(decode(t, fx), name); v != nil {
+				rec[name] = v
+			}
+		}
+		w.Records = append(w.Records, rec)
+		w.Events = append(w.Events, Event{tid("evt", 210+i), "record.changed", 2, Ref{"work_item", tid("wi", 3+i), 1}})
+	}
+	must(t, d, w)
+	asSent(t, d, w)
+	if got := short(each(t, d, "id, ifnull(work_item_id, '-'), ifnull(subject_id, '-'), ifnull(subject_revision, '-')", "worker_attempt")); got != "att1 wi1 - -\natt2 wi1 - -\natt3 - vt1 1" {
+		t.Errorf("the attempts are\n%s", got)
+	}
+	for role, job := range map[string]string{"implementer": "implement.slice/v1", "rebaser": "rebase.slice/v1"} {
+		rec := target(1)
+		rec["id"], rec["role"], rec["role_contract"], rec["job_contract"] = tid("att", 4), strings.ToUpper(role), "role."+role+"/v1", job
+		if _, err := d.Write(ctx, change(3, rec)); err == nil || !strings.Contains(err.Error(), "jsonschema") {
+			t.Errorf("a %s without a Work Item: %v", role, err)
+		}
+	}
+	unknown, planned := target(2), w.Records[4]
+	unknown["id"] = tid("att", 4)
+	at(planned, "predicted_size/basis").(map[string]any)["planned"] = []any{named("work_item", tid("wi", 99))}
+	planned["revision"] = int64(2)
+	for name, c := range map[string]struct {
+		rec  map[string]any
+		want error
+	}{
+		"a size stated by an attempt without a Work Item": {report(t, 0, tid("rpt", 4), 3, body), ErrStatement},
+		"a subject whose revision is not stored":          {unknown, ErrReference},
+		"a planned Work Item that is not stored":          {planned, ErrReference},
+	} {
+		w := change(3, c.rec)
+		if c.want == ErrStatement {
+			w.Bodies = [][]byte{body}
+		}
+		if _, err := d.Write(ctx, w); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestEveryKindRefuses(t *testing.T) {
 	d, _ := opened(t)
 	for i, rec := range everyKind(t).Records {
