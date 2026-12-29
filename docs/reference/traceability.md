@@ -145,6 +145,11 @@ Requirement, criterion, role/job and diagram identities are retained.
 | PF-PLAN-11 | [delivery-planning](../explanation/delivery-planning.md#the-change-size-limit) | none (added) |
 | PF-PLAN-12 | [delivery-planning](../explanation/delivery-planning.md#the-change-size-limit) | none (added) |
 | PF-PLAN-13 | [delivery-planning](../explanation/delivery-planning.md#the-change-size-limit) | none (added) |
+| PF-PLAN-14 | [delivery-planning](../explanation/delivery-planning.md#learning-from-earlier-predictions) | none (added) |
+| PF-PLAN-15 | [delivery-planning](../explanation/delivery-planning.md#learning-from-earlier-predictions) | none (added) |
+| PF-PLAN-16 | [delivery-planning](../explanation/delivery-planning.md#learning-from-earlier-predictions) | none (added) |
+| PF-PLAN-17 | [delivery-planning](../explanation/delivery-planning.md#learning-from-earlier-predictions) | none (added) |
+| PF-PLAN-18 | [delivery-planning](../explanation/delivery-planning.md#learning-from-earlier-predictions) | none (added) |
 | PF-SCH-01 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1200 |
 | PF-SCH-02 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1201 |
 | PF-SCH-03 | [routing-and-capacity](../explanation/routing-and-capacity.md#execution-envelopes-and-failures) | 1202 |
@@ -416,6 +421,11 @@ Requirement, criterion, role/job and diagram identities are retained.
 | AT-85 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
 | AT-86 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
 | AT-87 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-88 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-89 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-90 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-91 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
+| AT-92 | [product-acceptance](product-acceptance.md#acceptance-scenarios) | none (added) |
 | RP-01 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3257 |
 | RP-02 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3258 |
 | RP-03 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | 3259 |
@@ -442,6 +452,7 @@ Requirement, criterion, role/job and diagram identities are retained.
 | RP-24 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | none (added) |
 | RP-25 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | none (added) |
 | RP-26 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | none (added) |
+| RP-27 | [deployment-parameters](deployment-parameters.md#fixed-direction-versus-unselected-parameters) | none (added) |
 
 ## Diagrams
 
@@ -505,4 +516,4 @@ Implementation traces and executable test results are added with their actual pr
 
 ## Initial execution-handover refinements
 
-[ADR-0029](../adr/0029-admit-external-reviewed-execution-packages.md) refines PF-PLN/PF-PLAN/PF-API authority and artifact ingestion without changing their engineering gates. [ADR-0030](../adr/0030-own-attempts-behind-herdr-launcher.md) refines PF-RUN/PF-SEC/PF-SCH process, socket, Docker and workspace ownership. [ADR-0031](../adr/0031-verify-remote-state-before-publication.md) refines PF-DUR/PF-REC/PF-UPG mapping, retention and lineage guarantees. [ADR-0033](../adr/0033-publish-in-groups-with-incremental-verification.md) refines how PF-DUR-02, PF-DUR-03 and PF-DUR-05 are met: grouped publication, incremental verification and the full-restore audit. [ADR-0034](../adr/0034-hold-integration-with-a-factory-record.md) selects how PF-GIT-12 and PF-GIT-13 are met. Their subsystem homes own the detailed semantics; [deployment parameters](deployment-parameters.md) owns selected initial bounds, and [conformance](conformance.md) the required observations. These proposals do not certify implementation or automatically accept the earlier Proposed amendments.
+[ADR-0029](../adr/0029-admit-external-reviewed-execution-packages.md) refines PF-PLN/PF-PLAN/PF-API authority and artifact ingestion without changing their engineering gates. [ADR-0030](../adr/0030-own-attempts-behind-herdr-launcher.md) refines PF-RUN/PF-SEC/PF-SCH process, socket, Docker and workspace ownership. [ADR-0031](../adr/0031-verify-remote-state-before-publication.md) refines PF-DUR/PF-REC/PF-UPG mapping, retention and lineage guarantees. [ADR-0033](../adr/0033-publish-in-groups-with-incremental-verification.md) refines how PF-DUR-02, PF-DUR-03 and PF-DUR-05 are met: grouped publication, incremental verification and the full-restore audit. [ADR-0034](../adr/0034-hold-integration-with-a-factory-record.md) selects how PF-GIT-12 and PF-GIT-13 are met. [ADR-0035](../adr/0035-correct-predictions-by-recorded-misses.md) selects how PF-PLAN-14 to PF-PLAN-18 are met. Their subsystem homes own the detailed semantics; [deployment parameters](deployment-parameters.md) owns selected initial bounds, and [conformance](conformance.md) the required observations. These proposals do not certify implementation or automatically accept the earlier Proposed amendments.

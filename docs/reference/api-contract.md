@@ -132,6 +132,10 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 - **Numbers.** Every number is a whole one of at most 64 bits, and none is written `-0`, in `contents` too.
 - **Contents.** `contents` is checked against the schema registered for the job, and a job with none is refused. Such a schema must be closed: it names every member it admits, so it also decides which names are refused there. It is written in JSON Schema draft 2020-12 and refers to no other file. Each value has one type, which can't be `number`, or fixed values, or a `$ref` to `#/$defs/<name>`, where the name has no `/` or `%`. Every object has `additionalProperties: false`, every array has `items`, and `patternProperties` and `prefixItems` are not used. The reader reports when it is only a test schema.
 
+### What an Implementer hands in
+
+[`implementer.1.json`](../../schemas/worker/implementer.1.json) defines the `contents` of an Implementer's result, and [an example](../../schemas/worker/examples/implementer.1.json) shows it. `internal/candidate` names everything that such a result lacks by itself, each thing once, so that one correction can cover it. All of it is the Implementer's own word: nothing here compares it with Git.
+
 ### A Worker that can't go on
 
 Each of the three reports has its own body, and `internal/results` reads each only as its own kind. A report is the Worker's own words. It ends nothing, dispatches nothing, and has no member that could say that a job succeeded. The rules on repeated members and numbers are those of a result.

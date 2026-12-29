@@ -9,34 +9,40 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func tid(prefix string, n int) string { return fmt.Sprintf("%s_%032x", prefix, n) }
 
-// sample is the kind's first positive fixture without its provenance.
-func sample(t *testing.T, kind, id string, revision int64) map[string]any {
+// fixtureNumber is the kind's positive fixture number n.
+func fixtureNumber(t *testing.T, kind string, n int) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile("testdata/records/" + kind + ".json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := get(decode(t, b), "/valid/0").(map[string]any)
-	delete(rec, "provenance")
-	rec["id"], rec["revision"] = id, revision
-	return rec
+	return get(decode(t, b), fmt.Sprintf("/valid/%d", n)).(map[string]any)
 }
 
+// sample is the kind's first positive fixture, as revision of record id, without its provenance.
+func sample(t *testing.T, kind, id string, revision int64) map[string]any {
+	t.Helper()
+	return fixtureRecord(t, kind, 0, id, revision, nil)
+}
+
+// project and repository name nothing but each other.
 func project(t *testing.T, revision int64) map[string]any {
-	return sample(t, "project", tid("prj", 1), revision)
+	return fixtureRecord(t, "project", 0, tid("prj", 1), revision, map[string]any{"documentation_locations": []any{}})
 }
 
 func repository(t *testing.T, revision int64) map[string]any {
-	rec := sample(t, "repository", tid("repo", 1), revision)
-	rec["project"] = named("project", tid("prj", 1))
-	return rec
+	return fixtureRecord(t, "repository", 0, tid("repo", 1), revision, map[string]any{"capabilities": []any{}, "protection_evidence": nil})
 }
 
 // change is a write by command n of the records, with one event for each. With no record, its
@@ -54,6 +60,7 @@ func change(n int, records ...map[string]any) Write {
 	for i, ref := range about {
 		w.Events = append(w.Events, Event{tid("evt", 100*n+i), "record.changed", 2, ref})
 	}
+	w.Proofs = w.Needs()
 	return w
 }
 
@@ -120,10 +127,9 @@ func holds(t *testing.T, state string, lines ...string) {
 func TestWriteReadsBack(t *testing.T) {
 	d, _ := opened(t)
 	first := change(1, project(t, 1), repository(t, 1))
-	first.Command.Attempt, first.Command.Route = tid("att", 1), tid("rte", 1)
-	first.Command.Cause, first.Command.Target = &Ref{Kind: "ledger_event", ID: tid("evt", 9)}, &Ref{"project", tid("prj", 1), 4}
 	one := must(t, d, first)
-	other, moved := sample(t, "project", tid("prj", 2), 1), repository(t, 2)
+	other, moved := project(t, 1), repository(t, 2)
+	other["id"] = tid("prj", 2)
 	moved["project"] = named("project", tid("prj", 2))
 	two := must(t, d, change(2, project(t, 2), moved, other))
 	rejected := change(3)
@@ -132,7 +138,7 @@ func TestWriteReadsBack(t *testing.T) {
 	if one.Sequence != 1 || two.Sequence != 2 || three.Sequence != 3 {
 		t.Fatalf("sequences %d, %d, %d", one.Sequence, two.Sequence, three.Sequence)
 	}
-	state := dump(t, d.db)
+	state := dump(t, d.read)
 	holds(t, state, "ok", "1 "+tid("cmd", 1), "2 "+tid("cmd", 2), "3 "+tid("cmd", 3),
 		"project "+tid("prj", 1)+" 2", "project "+tid("prj", 2)+" 1", "repository "+tid("repo", 1)+" 2 "+tid("prj", 2),
 		tid("cmd", 1)+" 1 project.change 3 RELEASED", tid("cmd", 3)+" 1 project.change 3 REJECTED",
@@ -143,7 +149,7 @@ func TestWriteReadsBack(t *testing.T) {
 		t.Errorf("%d rows:\n%s", n, state)
 	}
 	// Every stored record is valid, is under its own digest, and has this command's provenance.
-	rows, err := d.db.Query("SELECT r.record_id, r.revision, r.application_sequence, c.digest, c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content")
+	rows, err := d.read.Query("SELECT r.record_id, r.revision, r.application_sequence, c.digest, c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +174,6 @@ func TestWriteReadsBack(t *testing.T) {
 			t.Errorf("%s, not %s", g, w)
 		}
 	}
-	r := decode(t, one.Result)
-	same(get(r, "/causation"), named("ledger_event", tid("evt", 9)))
-	same(get(r, "/target"), Ref{"project", tid("prj", 1), 4}.json())
-	same([]any{get(r, "/provenance/worker_attempt/id"), get(r, "/provenance/route/id")}, []any{tid("att", 1), tid("rte", 1)})
 	same(get(decode(t, two.Result), "/released/changed"), []any{Ref{"project", tid("prj", 1), 2}.json(), Ref{"repository", tid("repo", 1), 2}.json(), Ref{"project", tid("prj", 2), 1}.json(),
 		Ref{"ledger_event", tid("evt", 200), 1}.json(), Ref{"ledger_event", tid("evt", 201), 1}.json(), Ref{"ledger_event", tid("evt", 202), 1}.json()})
 	same(decode(t, three.Result), map[string]any{"kind": "command_result", "schema_version": 1, "id": tid("cmd", 3), "revision": 1,
@@ -199,7 +201,7 @@ func TestWriteRefuses(t *testing.T) {
 	d, _ := opened(t)
 	must(t, d, change(1, project(t, 1)))
 	must(t, d, change(2, project(t, 2)))
-	before := dump(t, d.db)
+	before := dump(t, d.read)
 	with := func(w Write, f func(*Write)) Write { f(&w); return w }
 	extra := project(t, 3)
 	extra["surprise"] = true
@@ -237,9 +239,13 @@ func TestWriteRefuses(t *testing.T) {
 		"an event as a record":           {event, ErrKind},
 		"a result as a record":           {change(3, sample(t, "command_result", tid("cmd", 9), 1)), ErrKind},
 		"no record":                      {with(change(3), func(w *Write) { w.Records = []map[string]any{nil} }), ErrUnknownSchema},
-		"another kind":                   {change(3, sample(t, "requirement", tid("req", 1), 1)), ErrKind},
 		"a rejection with a change":      {with(change(3, project(t, 3)), func(w *Write) { w.Rejected = &Rejection{"STALE_REVISION", "d", "n"} }), ErrRejected},
 		"a reference to nothing":         {change(3, orphan), ErrReference},
+		"a cause that is not stored":     {with(change(3), func(w *Write) { w.Command.Cause = &Ref{Kind: "command_result", ID: tid("cmd", 9)} }), ErrReference},
+		"a target at another revision":   {with(change(3), func(w *Write) { w.Command.Target = &Ref{"project", tid("prj", 1), 3} }), ErrReference},
+		"a Worker Attempt not stored":    {with(change(3), func(w *Write) { w.Command.Attempt = tid("att", 1) }), ErrReference},
+		"a documentation repository":     {change(3, sample(t, "project", tid("prj", 1), 3)), ErrReference},
+		"evidence deep in a list":        {change(3, fixtureRecord(t, "repository", 0, tid("repo", 1), 1, map[string]any{"protection_evidence": nil})), ErrReference},
 		"an event about nothing":         {with(change(3), other(Ref{"project", tid("prj", 7), 1})), ErrReference},
 		"an unknown field":               {change(3, extra), nil},
 		"damaged text":                   {change(3, damaged), ErrNotCanonical},
@@ -252,11 +258,14 @@ func TestWriteRefuses(t *testing.T) {
 		if err == nil || c.want != nil && !errors.Is(err, c.want) || c.want == nil && !strings.Contains(err.Error(), "jsonschema") && !errors.Is(err, ErrNotCanonical) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if after := dump(t, d.db); after != before {
+		if after := dump(t, d.read); after != before {
 			t.Fatalf("%s left a trace:\n%s", name, after)
 		}
 	}
-	if s := must(t, d, change(3, project(t, 3))); s.Sequence != 3 {
+	// Two records of one write may name each other, and a command an earlier revision.
+	each := change(3, sample(t, "project", tid("prj", 1), 3), repository(t, 1))
+	each.Command.Target = &Ref{"project", tid("prj", 1), 1}
+	if s := must(t, d, each); s.Sequence != 3 {
 		t.Errorf("the next write has sequence %d", s.Sequence)
 	}
 }
@@ -264,12 +273,12 @@ func TestWriteRefuses(t *testing.T) {
 // A save stops at the first row that cannot be written, or at a panic.
 func TestWriteStopsPartWay(t *testing.T) {
 	d, _ := opened(t)
-	before := dump(t, d.db)
+	before := dump(t, d.read)
 	for _, table := range []string{"application_transaction", "record_content", "record_revision", "project", "repository", "command_result", "ledger_event"} {
-		if _, err := d.db.Exec("DROP TRIGGER IF EXISTS temp.stop; CREATE TEMP TRIGGER stop BEFORE INSERT ON main." + table + " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"); err != nil {
+		if _, err := d.write.Exec("DROP TRIGGER IF EXISTS temp.stop; CREATE TEMP TRIGGER stop BEFORE INSERT ON main." + table + " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := d.Write(ctx, change(1, project(t, 1), repository(t, 1))); err == nil || !strings.Contains(err.Error(), "stopped here") || dump(t, d.db) != before {
+		if _, err := d.Write(ctx, change(1, project(t, 1), repository(t, 1))); err == nil || !strings.Contains(err.Error(), "stopped here") || dump(t, d.read) != before {
 			t.Errorf("%s: %v", table, err)
 		}
 	}
@@ -283,11 +292,70 @@ func TestWriteStopsPartWay(t *testing.T) {
 	must(t, d, change(1))
 }
 
+func TestWritesRunOneAtATime(t *testing.T) {
+	d, _ := opened(t)
+	var wg sync.WaitGroup
+	seqs := make([]bool, 21)
+	var mu sync.Mutex
+	for n := 1; n <= 20; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := d.Write(ctx, change(n))
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || s.Sequence < 1 || s.Sequence > 20 || seqs[s.Sequence] {
+				t.Errorf("command %d: sequence %d, %v", n, s.Sequence, err)
+				return
+			}
+			seqs[s.Sequence] = true
+		}()
+	}
+	wg.Wait()
+	if n := d.write.Stats().MaxOpenConnections; n != 1 {
+		t.Errorf("%d writing connections", n)
+	}
+}
+
+func TestWriteWaitsForTheLock(t *testing.T) {
+	d, path := opened(t)
+	other := unchecked(t, path)
+	defer other.Close()
+	other.SetMaxOpenConns(1)
+	lock := func(stmt string) {
+		if _, err := other.Exec(stmt); err != nil {
+			t.Error(err)
+		}
+	}
+	lock("BEGIN IMMEDIATE; DELETE FROM project")
+	time.AfterFunc(300*time.Millisecond, func() { lock("COMMIT") })
+	start := time.Now()
+	must(t, d, change(1))
+	if waited := time.Since(start); waited < 200*time.Millisecond {
+		t.Errorf("the write did not wait: %v", waited)
+	}
+	before := dump(t, d.read)
+	lock("BEGIN IMMEDIATE")
+	if _, err := d.write.Exec("PRAGMA busy_timeout = 200"); err != nil {
+		t.Fatal(err)
+	}
+	d.at = func(point string) { t.Errorf("under a lock, the write reaches %s", point) }
+	if _, err := d.Write(ctx, change(2)); err == nil || !strings.Contains(err.Error(), "locked") || errors.Is(err, ErrUnclear) {
+		t.Errorf("under a lock that stays: %v", err)
+	}
+	d.at = func(string) {}
+	lock("ROLLBACK")
+	if after := dump(t, d.read); after != before {
+		t.Errorf("a failed wait left a trace:\n%s", after)
+	}
+	must(t, d, change(2))
+}
+
 func TestAnUnclearCommit(t *testing.T) {
 	d, path := opened(t)
 	late, cancel := context.WithCancel(ctx)
 	d.at = func(point string) {
-		if point == "current row of a ledger_event" {
+		if point == "references" {
 			cancel()
 		}
 	}
@@ -302,7 +370,7 @@ func TestAnUnclearCommit(t *testing.T) {
 	} else if _, err := d.Write(ctx, change(2)); err == nil || errors.Is(err, ErrUnclear) || d.Close() != nil {
 		t.Errorf("a file that cannot be written: %v", err)
 	}
-	_, broken := d.db.Exec("INSERT INTO schema_migration (id) VALUES ('')") // SQLite's error, but not for a reference
+	_, broken := d.write.Exec("INSERT INTO schema_migration (id) VALUES ('')") // an error of SQLite's own
 	for _, took := range []bool{true, false} {
 		d, _ := opened(t)
 		d.commit = func(ctx context.Context, conn *sql.Conn) error {
@@ -321,7 +389,7 @@ func TestAnUnclearCommit(t *testing.T) {
 			t.Errorf("took effect %t: the lookup says %t, %v", took, found, err)
 		}
 		var mark int // when it took effect, there is nothing to roll back, and that fails
-		if err := d.db.QueryRow("PRAGMA cache_size").Scan(&mark); err != nil || (mark == 7) == took {
+		if err := d.write.QueryRow("PRAGMA cache_size").Scan(&mark); err != nil || (mark == 7) == took {
 			t.Errorf("took effect %t: the pool's connection has the mark %d, %v", took, mark, err)
 		}
 		d.commit = commitNow
@@ -353,7 +421,7 @@ func TestAKilledWrite(t *testing.T) {
 	must(t, d, change(1, project(t, 1)))
 	d.at = func(point string) { points = append(points, point) }
 	must(t, d, second)
-	if len(points) != 13 || points[0] != "begin" || points[12] != "commit" {
+	if len(points) != 14 || points[0] != "begin" || points[13] != "commit" {
 		t.Fatalf("points %q", points)
 	}
 	killed := map[string]bool{}
@@ -364,7 +432,7 @@ func TestAKilledWrite(t *testing.T) {
 		killed[point] = true
 		d, path := opened(t)
 		must(t, d, change(1, project(t, 1)))
-		before := dump(t, d.db)
+		before := dump(t, d.read)
 		d.Close()
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledWrite$")
 		cmd.Env = append(os.Environ(), "STORE_KILLED_WRITE="+path, "STORE_KILL_AT="+point)
@@ -379,7 +447,7 @@ func TestAKilledWrite(t *testing.T) {
 		if err != nil || found != (point == "commit") {
 			t.Errorf("killed at %s: found %t, %v", point, found, err)
 		}
-		if after := dump(t, d.db); !found && after != before {
+		if after := dump(t, d.read); !found && after != before {
 			t.Errorf("killed at %s, a part is left:\n%s", point, after)
 		} else if found {
 			holds(t, after, "ok", "project "+tid("prj", 1)+" 2", "repository "+tid("repo", 1)+" 1 "+tid("prj", 1))
@@ -404,14 +472,54 @@ func (f failsAt) QueryRowContext(ctx context.Context, query string, args ...any)
 	return f.queryer.QueryRowContext(ctx, query, args...)
 }
 
-// The four are the command, the sequence, and a record's and an event's current revision.
+// The thirteen are the command, the sequence, a stored body, two records' and two events' current
+// revisions, and then what the two need: that body again, and five artifacts.
 func TestDecideStopsAtAFailedQuery(t *testing.T) {
 	d, _ := opened(t)
-	for n := 1; n <= 5; n++ {
+	must(t, d, everyKind(t))
+	for n := 1; n <= 14; n++ {
 		left := n
-		_, _, err := change(1, project(t, 1)).decide(ctx, failsAt{d.db, &left}, d.schemas)
-		if n <= 4 && (err == nil || !strings.Contains(err.Error(), "incomplete input")) || n == 5 && (left != 1 || err != nil) {
+		_, _, err := change(2, evidence(t, tid("evd", 4), body, len(body)), fixtureRecord(t, "verification_evidence", 0, tid("evd", 5), 1, nil)).decide(ctx, failsAt{d.write, &left}, d.schemas)
+		if n <= 13 && (err == nil || !strings.Contains(err.Error(), "incomplete input")) || n == 14 && (left != 1 || err != nil) {
 			t.Errorf("query %d fails: %v, with %d left", n, err, left)
+		}
+	}
+	left := 1
+	if err := refers(ctx, failsAt{d.write, &left}, project(t, 1)); err == nil || errors.Is(err, ErrReference) {
+		t.Errorf("a failed query for a reference gives %v", err)
+	}
+}
+
+// Another package gets no handle that can write, and those meant for reading cannot.
+func TestOnlyThisPackageCanWrite(t *testing.T) {
+	d, _ := opened(t)
+	copied := filepath.Join(t.TempDir(), "copy")
+	err := d.Copy(ctx, copied)
+	v, unopened := OpenView(ctx, copied)
+	if err != nil || unopened != nil {
+		t.Fatal(err, unopened)
+	}
+	defer v.Discard()
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write ", reflect.TypeOf(v): "Discard Events Record Result Sequence "} {
+		names := ""
+		for i := range of.NumMethod() {
+			names += of.Method(i).Name + " "
+		}
+		for i := range of.Elem().NumField() {
+			if f := of.Elem().Field(i); f.IsExported() {
+				names += "field " + f.Name
+			}
+		}
+		if names != want {
+			t.Errorf("%s gives out %s", of, names)
+		}
+	}
+	for name, db := range map[string]*sql.DB{"reading": d.read, "copy": v.db} {
+		db.SetMaxOpenConns(1)
+		for _, stmt := range []string{"DELETE FROM project", "PRAGMA query_only = 0; DELETE FROM project"} {
+			if _, err := db.Exec(stmt); err == nil {
+				t.Errorf("the %s handle ran %s", name, stmt)
+			}
 		}
 	}
 }

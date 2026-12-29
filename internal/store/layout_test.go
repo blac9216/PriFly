@@ -40,6 +40,7 @@ func baseData() string {
 		b.WriteString(revision(id(p, 1), 1, 1))
 	}
 	b.WriteString(revision(id("wi", 2), 1, 1))
+	b.WriteString("INSERT INTO factory_identity VALUES (1, '" + id("fac", 1) + "');")
 	fmt.Fprintf(&b, `
 INSERT INTO command_result VALUES ('%[1]s', 1, 'import', 1, 'RELEASED');
 INSERT INTO application_transaction VALUES (1, '%[1]s');
@@ -62,6 +63,8 @@ INSERT INTO validation_target VALUES ('%[15]s', 1, '%[2]s', 'PENDING_VALIDATION'
 INSERT INTO package_annotation VALUES ('%[16]s', 1, '%[2]s');
 INSERT INTO artifact_blob VALUES ('%[17]s', %[18]d, CAST('%[19]s' AS BLOB));
 INSERT INTO verification_evidence VALUES ('%[20]s', 1, '%[2]s', '%[6]s', '%[10]s', '%[17]s', %[18]d, '%[17]s');
+INSERT INTO artifact VALUES ('r2:a', '%[17]s', 1, 1);
+INSERT INTO artifact_pin VALUES ('%[20]s', 1, 'r2:a');
 `, id("cmd", 1), id("prj", 1), id("repo", 1), id("dbl", 1), id("req", 1), id("wi", 1), id("wi", 2),
 		id("dep", 1), id("blk", 1), id("att", 1), id("job", 1), id("rvr", 1), id("evt", 1), id("fnd", 1),
 		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1))
@@ -126,6 +129,11 @@ func TestLayoutRefuses(t *testing.T) {
 		"migration time not UTC":          fmt.Sprintf(sm, "20270101000000000000_x", okSum, "2026-12-13T00:00:00+01:00", "v", "empty"),
 		"migration Factory version empty": fmt.Sprintf(sm, "20270101000000000000_x", okSum, "2026-12-13T00:00:00Z", "", "empty"),
 		"migration baseline empty":        fmt.Sprintf(sm, "20270101000000000000_x", okSum, "2026-12-13T00:00:00Z", "v", ""),
+
+		"second Factory":            fmt.Sprintf("INSERT INTO factory_identity VALUES (2, '%s')", id("fac", 2)),
+		"Factory of another prefix": fmt.Sprintf("UPDATE factory_identity SET id = '%s'", prj),
+		"Factory ID short":          fmt.Sprintf("UPDATE factory_identity SET id = '%s'", id("fac", 1)[:35]),
+		"Factory ID upper-case hex": fmt.Sprintf("UPDATE factory_identity SET id = 'fac_%032X'", 0xabc),
 
 		"content digest upper case": fmt.Sprintf("INSERT INTO record_content VALUES ('%s', 'project', 1, x'00')", strings.Repeat("A", 64)),
 		"content digest short":      fmt.Sprintf("INSERT INTO record_content VALUES ('%s', 'project', 1, x'00')", okSum[:63]),
@@ -222,6 +230,15 @@ func TestLayoutRefuses(t *testing.T) {
 		"evidence work item missing":      fmt.Sprintf("UPDATE verification_evidence SET work_item_id = '%s'", none),
 		"evidence attempt missing":        fmt.Sprintf("UPDATE verification_evidence SET worker_attempt_id = '%s'", id("att", 9)),
 		"evidence digest upper case":      "UPDATE verification_evidence SET artifact_digest = upper(artifact_digest), inline_digest = NULL",
+		"artifact digest upper case":      "UPDATE artifact SET digest = upper(digest)",
+		"artifact digest short":           fmt.Sprintf("UPDATE artifact SET digest = '%s'", okSum[:63]),
+		"artifact size negative":          "UPDATE artifact SET size = -1",
+		"artifact at no place":            "INSERT INTO artifact SELECT '', digest, 1, 1 FROM artifact",
+		"artifact place twice":            "INSERT INTO artifact SELECT location, digest, 1, 1 FROM artifact",
+		"artifact transaction missing":    "UPDATE artifact SET application_sequence = 9",
+		"pin of no artifact":              "UPDATE artifact_pin SET location = 'r2:b'",
+		"pin by no revision":              "UPDATE artifact_pin SET revision = 2",
+		"pinned artifact deleted":         "DELETE FROM artifact",
 		"evidence size negative":          "UPDATE verification_evidence SET artifact_size = -1, inline_digest = NULL",
 		"evidence size not its blob's":    "UPDATE verification_evidence SET artifact_size = 999",
 		"evidence inline is another blob": fmt.Sprintf("UPDATE verification_evidence SET artifact_digest = '%s'", okSum),
@@ -378,8 +395,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 26 {
-		t.Errorf("%d primary key columns, want 26", len(keys))
+	if len(keys) != 30 {
+		t.Errorf("%d primary key columns, want 30", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

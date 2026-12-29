@@ -35,9 +35,9 @@ it does not pretend that unimplemented commands can be run.
 - [Acceptance contract](reference/acceptance-contract.md) — exact subjects, credible evidence and durable certificates.
 - [Provider operation profiles](reference/provider-operation-profiles.md) — possible-send safety and PR-only merge admission.
 - [Bundle inspection output](reference/bundle-inspection.md) — the JSON object `bundle inspect --json` prints.
-- [Product acceptance](reference/product-acceptance.md) — nonfunctional requirements and eighty-seven acceptance scenarios.
+- [Product acceptance](reference/product-acceptance.md) — nonfunctional requirements and ninety-two acceptance scenarios.
 - [Implementation conformance](reference/conformance.md) — failure-injection oracles, not completed runtime tests.
-- [Unselected parameters](reference/deployment-parameters.md) — twenty-six choices/qualifications and release dependencies.
+- [Unselected parameters](reference/deployment-parameters.md) — twenty-seven choices/qualifications and release dependencies.
 - [Design governance](reference/design-governance.md) — review, authority and durable change rules.
 
 ## Explanation — purpose and system behavior

@@ -17,7 +17,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "69765d5190a18a73a21d35d9de4dc0054d4a550d92b3effca4a056527c6c5edb"
+const wantFingerprint = "d75739005578409a3ebb00b9b1c8402fdd75a92a52558efa4ceb6dc98c251d37"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -153,7 +153,7 @@ func synthetic(t *testing.T) []Migration {
 	end := start + strings.Index(real[start:], ") STRICT;") + len(") STRICT;")
 	fsys := fstest.MapFS{
 		"m/20260101000000000001_one.sql": {Data: []byte(real[start:end] + "\nCREATE TABLE t1 (x INTEGER PRIMARY KEY) STRICT;\n")},
-		"m/20260101000000000002_two.sql": {Data: []byte("CREATE TABLE t2 (x INTEGER) STRICT;\n")},
+		"m/20260101000000000002_two.sql": {Data: []byte("CREATE TABLE t2 (x INTEGER) STRICT;\nCREATE TABLE factory_identity (singleton INTEGER PRIMARY KEY, id TEXT) STRICT;\n")},
 	}
 	l, err := ReadLineage(fsys, "m")
 	if err != nil {
