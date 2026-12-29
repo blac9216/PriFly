@@ -500,7 +500,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write ", reflect.TypeOf(v): "Binding Body Discard Events Launch Record Result Sequence UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write ", reflect.TypeOf(v): "Binding Body Discard Events Launch OpenGrants Record Result Sequence Storage UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "
@@ -522,4 +522,87 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 			}
 		}
 	}
+}
+
+func grant(t *testing.T, n int, bytes int64) map[string]any {
+	return fixtureRecord(t, "storage_grant", 0, tid("stg", n), 1, map[string]any{"bytes": bytes})
+}
+
+func retired(t *testing.T, n int, bytes int64, by string, counts int64) map[string]any {
+	return fixtureRecord(t, "storage_grant", 1, tid("stg", n), 2, map[string]any{"bytes": bytes, "retired": map[string]any{"by": by, "bytes": counts}})
+}
+
+// TestWhatCountsAgainstTheStorage covers P12b's sum: a grant counts in full until it is retired.
+func TestWhatCountsAgainstTheStorage(t *testing.T) {
+	d, _ := opened(t)
+	for i, step := range []struct {
+		records      []map[string]any
+		stored, open int64
+		grants       string
+	}{
+		{nil, 0, 0, ""},
+		{[]map[string]any{grant(t, 1, 100)}, 0, 100, "stg1"},
+		{[]map[string]any{grant(t, 3, 30), grant(t, 2, 50)}, 0, 180, "stg1 stg2 stg3"},
+		{[]map[string]any{retired(t, 1, 100, "FINAL_SUM", 7), grant(t, 4, 1)}, 7, 81, "stg2 stg3 stg4"},
+		{[]map[string]any{retired(t, 2, 50, "FINAL_SUM", 0), retired(t, 4, 1, "FINAL_SUM", 1)}, 8, 30, "stg3"},
+		{[]map[string]any{retired(t, 3, 30, "INVENTORY", 500)}, 500, 0, ""}, // for those that were retired before it too
+		{[]map[string]any{grant(t, 5, 9), grant(t, 6, 9), grant(t, 7, 9), grant(t, 8, 9)}, 500, 36, "stg5 stg6 stg7 stg8"},
+		{[]map[string]any{retired(t, 8, 9, "FINAL_SUM", 1)}, 501, 27, "stg5 stg6 stg7"},
+		// One inventory for two grants. The third was retired with it, not before it.
+		{[]map[string]any{retired(t, 5, 9, "INVENTORY", 400), retired(t, 6, 9, "INVENTORY", 400), retired(t, 7, 9, "FINAL_SUM", 3)}, 403, 0, ""},
+	} {
+		if step.records != nil {
+			must(t, d, change(i, step.records...))
+		}
+		path := filepath.Join(t.TempDir(), "copy.db")
+		if err := d.Copy(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+		v, err := OpenView(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, open, err := v.Storage(ctx)
+		if errors.Is(err, ErrNoGrants) != (i == 0) || i > 0 && err != nil || stored != step.stored || open != step.open {
+			t.Errorf("step %d: %d stored, %d open, %v", i, stored, open, err)
+		}
+		grants, err := v.OpenGrants(ctx)
+		var ids []string
+		for _, b := range grants {
+			ids = append(ids, at(decode(t, b), "id").(string))
+		}
+		if got := short(strings.Join(ids, " ")); err != nil || got != step.grants {
+			t.Errorf("step %d: open are %s, %v", i, got, err)
+		}
+		v.Discard()
+	}
+}
+
+func TestAGrantIsRetiredOnceAndNeverChanged(t *testing.T) {
+	d, _ := opened(t)
+	must(t, d, change(1, grant(t, 1, 100)))
+	refuse := func(name string, rec map[string]any, want error) {
+		t.Helper()
+		before := dump(t, d.read) + each(t, d, "id, revision, bytes, retired_by, retired_bytes", "storage_grant")
+		if _, err := d.Write(ctx, change(9, rec)); err == nil || want != nil && !errors.Is(err, want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if dump(t, d.read)+each(t, d, "id, revision, bytes, retired_by, retired_bytes", "storage_grant") != before {
+			t.Fatalf("%s left a trace", name)
+		}
+	}
+	for name, v := range map[string]any{"generation": 8, "adapter": "adapter-2", "class": "CONTROL", "prefixes": []any{"artifacts/"}, "bytes": 99, "writes": 1, "requests": 1, "seconds": 599} {
+		rec := retired(t, 1, 100, "FINAL_SUM", 1)
+		rec[name] = v
+		refuse("another "+name, rec, ErrBound)
+	}
+	refuse("more charged than it held", retired(t, 1, 100, "FINAL_SUM", 101), nil)
+	bare := grant(t, 1, 100)
+	bare["revision"] = int64(2)
+	refuse("a second revision that retires nothing", bare, nil)
+	must(t, d, change(2, retired(t, 1, 100, "FINAL_SUM", 100)))
+	refuse("retired again", retired(t, 1, 100, "INVENTORY", 1), ErrRevision)
+	third := retired(t, 1, 100, "FINAL_SUM", 100)
+	third["revision"] = int64(3)
+	refuse("a third revision", third, nil)
 }
