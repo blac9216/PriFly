@@ -18,7 +18,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// A fixture file, testdata/records/<kind>.json, holds positive records and adverse cases for
+// A fixture file, testdata/records/<kind>.json, or <kind>.<version>.json from version 2 on, holds positive records and adverse cases for
 // one family. An adverse case patches the positive record "base" names, the first by
 // default. Besides the listed adverse cases, every positive record is swept: each object
 // refuses an unknown property, each property refuses deletion unless "optional" lists it,
@@ -27,10 +27,8 @@ import (
 // there, so every enum value is used. The sweeps read the record, not the schema, so a schema that
 // loses a rule fails them. "*" in a listed path matches any array index.
 //
-// Historical read compatibility is vacuous: these are the first schema versions, so no
-// record was written under an earlier one. The first later version of a family must add a
-// fixture showing that records of the earlier version still validate under the schema
-// they were written under, which it keeps.
+// A later version of a family keeps the earlier schema and its fixture file, which show that
+// records of the earlier version still validate under the schema they were written under.
 type fixture struct {
 	Valid    []json.RawMessage            `json:"valid"`
 	Optional []string                     `json:"optional"`
@@ -44,6 +42,15 @@ type fixture struct {
 		Value  json.RawMessage `json:"value"`
 		At     string          `json:"at"`
 	} `json:"adverse"`
+}
+
+// versioned is the kind and the schema version of the fixture file name.
+func versioned(name string) (kind, version string) {
+	kind, version, later := strings.Cut(name, ".")
+	if !later {
+		version = "1"
+	}
+	return kind, version
 }
 
 func decode(t *testing.T, b []byte) any {
@@ -250,7 +257,8 @@ func TestEverySchemaHasFixtures(t *testing.T) {
 		a = append(a, k)
 	}
 	for k := range fx {
-		b = append(b, k+":1")
+		kind, version := versioned(k)
+		b = append(b, kind+":"+version)
 	}
 	sort.Strings(a)
 	sort.Strings(b)
@@ -282,7 +290,7 @@ func TestPositiveRecordsRoundTrip(t *testing.T) {
 			}
 			sum := sha256.Sum256(b)
 			d := hex.EncodeToString(sum[:])
-			if _, err := db.Exec("INSERT OR IGNORE INTO record_content VALUES (?, ?, 1, ?)", d, kind, b); err != nil {
+			if _, err := db.Exec("INSERT OR IGNORE INTO record_content VALUES (?, ?, ?, ?)", d, get(decode(t, b), "/kind"), get(decode(t, b), "/schema_version"), b); err != nil {
 				t.Fatal(err)
 			}
 			var back []byte
@@ -398,7 +406,8 @@ func TestRecordIDsAreRefused(t *testing.T) {
 func TestSchemasStandAlone(t *testing.T) {
 	s := schemas(t)
 	for kind, fx := range fixtures(t) {
-		sch := s.byKey[kind+":1"]
+		k, version := versioned(kind)
+		sch := s.byKey[k+":"+version]
 		base := decode(t, fx.Valid[0])
 		other := "project"
 		if kind == other {
@@ -410,7 +419,7 @@ func TestSchemasStandAlone(t *testing.T) {
 			at   string
 		}{
 			{"another kind", patch(t, base, "/kind", other, false), "/kind"},
-			{"another version", patch(t, base, "/schema_version", json.Number("2"), false), "/schema_version"},
+			{"another version", patch(t, base, "/schema_version", json.Number("3"), false), "/schema_version"},
 			{"no kind", patch(t, base, "/kind", nil, true), ""},
 			{"no version", patch(t, base, "/schema_version", nil, true), ""},
 			{"an array", []any{base}, ""},
@@ -432,6 +441,25 @@ func TestSchemasStandAlone(t *testing.T) {
 	}
 }
 
+// TestWorkItemVersion2OnlyAdds holds the second version to every rule of the first, so that the
+// first's adverse cases stand for both.
+func TestWorkItemVersion2OnlyAdds(t *testing.T) {
+	read := func(name string) any {
+		b, err := os.ReadFile("schemas/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return patch(t, patch(t, decode(t, b), "/$id", "", false), "/description", "", false)
+	}
+	second := patch(t, read("work_item.2.json"), "/properties/schema_version/const", json.Number("1"), false)
+	for _, name := range []string{"predicted_size", "divided_from", "validation_targets"} {
+		second = patch(t, second, "/properties/"+name, nil, true)
+	}
+	if one, two := canonical(t, read("work_item.1.json")), canonical(t, second); !bytes.Equal(one, two) {
+		t.Errorf("version 1 is\n%s\nversion 2 without its new fields\n%s", one, two)
+	}
+}
+
 func TestUnknownVersionsAreRefused(t *testing.T) {
 	s := schemas(t)
 	for kind, fx := range fixtures(t) {
@@ -441,7 +469,7 @@ func TestUnknownVersionsAreRefused(t *testing.T) {
 			val any
 			del bool
 		}{
-			{"/schema_version", json.Number("2"), false},
+			{"/schema_version", json.Number("3"), false},
 			{"/schema_version", json.Number("0"), false},
 			{"/schema_version", "1", false},
 			{"/schema_version", nil, true},
