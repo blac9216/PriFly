@@ -35,9 +35,10 @@ type Reservation interface {
 
 // Uploads is the one place that uploads artifacts. What it knows is in memory: after a restart, a pause is forgotten.
 type Uploads struct {
-	Prefix  string // before a digest, in every object's key
-	Grants  Grants
-	OnPause func(digest string, why error, until time.Time) // for the status
+	Prefix string // before a digest, in every object's key
+	Grants Grants
+	// OnPause is for the status. It has to be set, and may be called for several artifacts at once.
+	OnPause func(digest string, why error, until time.Time)
 
 	mu  sync.Mutex
 	all map[string]*upload
@@ -65,9 +66,40 @@ func (u *Uploads) of(digest string) *upload {
 	return a
 }
 
+// sender notes whether its round sent anything, and asks the command again before each.
+type sender struct {
+	Reservation
+	check   func(context.Context) error
+	sent    bool
+	stopped error // by the wait for a place, or by the check: this is never the storage's answer
+}
+
+func (s *sender) Place(ctx context.Context) (func(), error) {
+	leave, err := s.Reservation.Place(ctx)
+	if err == nil {
+		if err = s.check(ctx); err == nil { // the wait for a place may have been long
+			return leave, nil
+		}
+		leave()
+	}
+	if ctx.Err() == nil { // else the round's time is over, and nobody refused
+		s.stopped = err
+	}
+	return nil, err
+}
+
+func (s *sender) Send(ctx context.Context, r storage.Request) (storage.Answer, error) {
+	answer, err := s.Reservation.Send(ctx, r)
+	if err == nil {
+		s.sent = true
+	}
+	return answer, err
+}
+
 // Put stores body and returns the proof. It goes on through temporary failures, with a pause after each round, until ctx
 // ends. check is asked before every round: is this command still allowed, and current? Its error ends Put, and before
 // the first round it means that nothing was sent. A final answer, or other bytes in its place, ends Put too.
+// Other commands with the same content wait while check is asked, so it has to end soon.
 func (u *Uploads) Put(ctx context.Context, mediaType string, body []byte, check func(context.Context) error) (Proof, error) {
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
@@ -111,21 +143,27 @@ func (u *Uploads) try(ctx context.Context, a *upload, digest, mediaType string, 
 		return Proof{}, nil, err
 	}
 	defer r.Release()
-	if err := check(ctx); err != nil { // the wait for room may have been long
-		return Proof{}, nil, err
-	}
 	a.rounds++
+	s := &sender{Reservation: r, check: check}
 	key := u.Prefix + digest
-	err = storage.Create(ctx, r, key, mediaType, body, sends)
+	err = storage.Create(ctx, s, key, mediaType, body, sends)
 	pause := min(firstPause<<min(a.rounds-1, 10), longestPause)
 	switch {
 	case err == nil:
 		a.proof = &Proof{Digest: digest, Location: "r2:" + key, Size: size}
 		return *a.proof, nil, nil
-	case errors.Is(err, storage.ErrRanOut) || errors.Is(err, storage.ErrRefused):
+	case s.stopped != nil:
+		err = s.stopped
+	case ctx.Err() == nil && (errors.Is(err, storage.ErrRanOut) || errors.Is(err, storage.ErrRefused)):
 		a.again = time.Now().Add(pause)
 		u.OnPause(digest, err, a.again)
 		return Proof{}, time.After(pause), nil
+	}
+	// The answer is final, the command ends here, or its place never came. The last two say nothing of the sends before.
+	if !s.sent { // another command still has this round
+		a.rounds--
+	} else {
+		a.again = time.Now().Add(pause)
 	}
 	return Proof{}, nil, err
 }
