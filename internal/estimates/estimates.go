@@ -77,8 +77,9 @@ func Correct(results []Result, basis string) Correction {
 		actual, predicted = actual+past[i].Actual, predicted+past[i].Predicted
 	}
 	sorted := slices.SortedFunc(slices.Values(past), func(a, b Result) int { return cmp.Compare(a.Actual*b.Predicted, b.Actual*a.Predicted) })
-	low, high, top := sorted[(n-1)/2], sorted[n/2], sorted[up(int64(n)*highRank, 100)-1]                                  // low is high when n is odd
-	return Correction{n, hundredths(low.Actual*high.Predicted+high.Actual*low.Predicted, 2*low.Predicted*high.Predicted), // their mean, rounded once
+	low, high, top := sorted[(n-1)/2], sorted[n/2], sorted[up(int64(n)*highRank, 100)-1]
+	// The middle is the mean of low and high, which are the same when n is odd.
+	return Correction{n, hundredths(low.Actual*high.Predicted+high.Actual*low.Predicted, 2*low.Predicted*high.Predicted),
 		hundredths(top.Actual, top.Predicted), hundredths(actual, predicted), past}
 }
 
