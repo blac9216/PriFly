@@ -50,7 +50,7 @@ func New(ctx context.Context, db Local, port Port, snapshot *query.Snapshot, typ
 }
 
 // Decide says what a command changes, from the published state alone. It returns the write
-// without its command, or a rejection.
+// without its command, or a rejection. It holds the lane, so it must end with its caller's context.
 type Decide func(published *store.View) (store.Write, error)
 
 // Submit runs one command. Its outcome is unresolved when ctx ends first, and the command may
@@ -70,21 +70,24 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 	select {
 	case l.turn <- struct{}{}:
 	case <-ctx.Done():
-		return l.unresolved(c.ID)
+		return l.unresolved(ctx, c)
 	}
+	committed := false
+	defer func() { // also when decide panics
+		if !committed {
+			<-l.turn
+		}
+	}()
 	// The same command may have been published while this one waited.
 	if a, found, err := l.settled(ctx, c); found || err != nil {
-		<-l.turn
 		return a, err
 	}
 	var w store.Write
 	err := l.snapshot.Read(func(v *store.View) (err error) { w, err = decide(v); return err })
 	if err != nil {
-		<-l.turn
-		return l.stopped(ctx, c.ID, err)
+		return l.stopped(ctx, c, err)
 	}
 	if w.Rejected != nil && t.ForgetsRejections {
-		<-l.turn
 		return Answer{Command: c.ID, Disposition: Declined, Rejection: w.Rejected, Sequence: l.published(), Generation: l.generation}, nil
 	}
 	w.Command = c
@@ -95,9 +98,9 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 	}
 	// After an unclear commit the lane stays held, and Retry asks the database.
 	if err != nil && !errors.Is(err, store.ErrUnclear) {
-		<-l.turn
-		return l.stopped(ctx, c.ID, err)
+		return l.stopped(ctx, c, err)
 	}
+	committed = true
 	p := &pending{group: Group{Commands: []string{c.ID}}, done: make(chan struct{})}
 	l.mu.Lock()
 	l.pending = p
@@ -125,27 +128,29 @@ func (l *Lane) wait(ctx context.Context, c store.Command, p *pending) (Answer, e
 		}
 	}
 	select {
-	case <-p.done:
-		if a, found, err := l.settled(ctx, c); found || err != nil {
-			return a, err
-		}
-		return l.unresolved(c.ID) // an unclear commit that did not take effect
+	case <-p.done: // published, or an unclear commit that did not take effect
 	case <-ctx.Done():
-		return l.unresolved(c.ID)
 	}
+	return l.unresolved(ctx, c)
 }
 
 // stopped answers a command that did not enter because of err. If the caller stopped waiting,
 // that is why, and the outcome is unresolved.
-func (l *Lane) stopped(ctx context.Context, command string, err error) (Answer, error) {
+func (l *Lane) stopped(ctx context.Context, c store.Command, err error) (Answer, error) {
 	if ctx.Err() != nil {
-		return l.unresolved(command)
+		return l.unresolved(ctx, c)
 	}
 	return Answer{}, err
 }
 
-func (l *Lane) unresolved(command string) (Answer, error) {
-	return Answer{Command: command, Disposition: Unresolved, Sequence: l.published(), Generation: l.generation}, nil
+// unresolved answers that a command's outcome is unresolved, or gives the result if it is
+// published by now.
+func (l *Lane) unresolved(ctx context.Context, c store.Command) (Answer, error) {
+	seq := l.published() // read first, so that it can't already hold a result that isn't found
+	if a, found, err := l.settled(ctx, c); found {
+		return a, err
+	}
+	return Answer{Command: c.ID, Disposition: Unresolved, Sequence: seq, Generation: l.generation}, nil
 }
 
 // settled answers a command whose result is published, also to a caller that is out of time.

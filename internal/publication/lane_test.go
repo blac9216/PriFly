@@ -195,6 +195,9 @@ type unclear struct {
 }
 
 func (u unclear) Write(ctx context.Context, w store.Write) (store.Stored, error) {
+	if w.Command.Target != nil {
+		return store.Stored{}, store.ErrReference
+	}
 	if u.took {
 		_, _ = u.DB.Write(ctx, w)
 	}
@@ -219,8 +222,8 @@ func TestReleasesOnlyWhatIsPublished(t *testing.T) {
 		t.Fatal("a third command entered a held lane")
 	}
 	want(t, r.submit(t, gone, command(2, "project.change", "b"), nil), Unresolved, 1, 0)
-	want(t, r.submit(t, gone, command(1, "project.change", "a"), nil), Released, 1, 2)
-	r.submit(t, bg, command(2, "project.change", "x"), nil, ErrConflict)
+	want(t, r.submit(t, bg, command(1, "project.change", "a"), nil), Released, 1, 2)
+	r.submit(t, gone, command(2, "project.change", "x"), nil, ErrConflict)
 	waiting := make(chan Answer)
 	go func() { waiting <- r.submit(t, bg, command(3, "project.change", "c"), change(3, 3)) }()
 	r.port.set(nil)
@@ -250,6 +253,14 @@ func TestRejections(t *testing.T) {
 	aimed.ID, aimed.Target.Revision = tid("cmd", 3), 9 // not stored
 	r.submit(t, bg, aimed, change(3, 2), store.ErrReference)
 	r.submit(t, bg, aimed, func(*store.View) (store.Write, error) { return store.Write{}, os.ErrInvalid }, os.ErrInvalid)
+	func() {
+		defer func() {
+			if recover() == nil || len(r.lane.turn) != 0 {
+				t.Fatal("a panic is swallowed, or keeps the lane")
+			}
+		}()
+		_, _ = r.lane.Submit(bg, aimed, func(*store.View) (store.Write, error) { panic("cannot decide") })
+	}()
 	if _, err := r.lane.Submit(bg, command(3, "other", "a"), nil); err == nil {
 		t.Fatal("an unknown type is accepted")
 	}
@@ -291,14 +302,23 @@ func (c told) Done() <-chan struct{} { c.waits <- true; return c.Context.Done() 
 func TestTheSameCommandAtOnce(t *testing.T) {
 	r := begin(t, start(t))
 	r.lane.turn <- struct{}{} // another caller sends the command first
-	answers, waits := make(chan Answer), make(chan bool, 9)
+	answers, left, waits := make(chan Answer), make(chan Answer), make(chan bool, 9)
 	go func() { answers <- r.submit(t, told{bg, waits}, command(1, "project.change", "a"), nil) }()
+	ctx, stop := context.WithCancel(bg)
+	go func() { left <- r.submit(t, told{ctx, waits}, command(1, "project.change", "a"), nil) }()
+	<-waits
 	<-waits
 	if err := r.lane.publish(bg, r.commit(t, 1)); err != nil {
 		t.Fatal(err)
 	}
+	stop() // out of time while the lane is held, but the result is published
+	want(t, <-left, Released, 1, 2)
 	<-r.lane.turn
 	want(t, <-answers, Released, 1, 2)
+	a, err := r.lane.wait(gone, command(1, "project.change", "a"), &pending{done: make(chan struct{})})
+	if want(t, a, Released, 1, 2); err != nil {
+		t.Fatal(err)
+	}
 	for i := range 10 { // and ten others behind it
 		go func() {
 			a := r.submit(t, bg, command(2, "project.change", "a"), change(2, 2))
@@ -350,7 +370,12 @@ func TestAnUnclearCommitIsSettled(t *testing.T) {
 		r.lane.db = r.db
 		want(t, r.submit(t, bg, command(1, "project.change", "a"), change(1, 1)), Released, 1, 2)
 	}
-	r := begin(t, start(t)) // the database can't say yet whether the commit took effect
+	r := begin(t, start(t)) // the second save, without the target, is the unclear one
+	r.lane.db = unclear{r.db, true}
+	aimed := command(1, "project.change", "a")
+	aimed.Target = &store.Ref{Kind: "project", ID: tid("prj", 9), Revision: 1}
+	want(t, r.submit(t, bg, aimed, reject(1, "STALE_REVISION")), Rejected, 1, 0)
+	r = begin(t, start(t)) // the database can't say yet whether the commit took effect
 	r.lane.turn <- struct{}{}
 	r.lane.pending = &pending{done: make(chan struct{})}
 	if err := r.lane.Retry(gone); err == nil || len(r.lane.turn) != 1 {
