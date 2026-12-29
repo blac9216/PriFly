@@ -184,6 +184,8 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: go vet
         run: go vet ./...
+      - name: Install pinned gitleaks (go test)
+        run: bash scripts/live/gitleaks-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/gitleaks"
       - name: go test (race, uncached)
         run: go test -count=1 -race -v ./...
       - name: go build
