@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -20,6 +21,8 @@ import (
 // busyTimeout is how long a connection waits for another's lock: P4's bounded wait, at the value
 // that the storage qualification measured.
 const busyTimeout = 10 * time.Second
+
+var factoryID = regexp.MustCompile(`^fac_[0-9a-f]{32}$`)
 
 // The qualified tuple (P4): the driver's module version, and the SQLite it carries.
 const (
@@ -35,18 +38,25 @@ var litestream = map[string]string{
 	"table _litestream_lock": "CREATE TABLE _litestream_lock (id INTEGER)",
 }
 
-// DB is an opened and checked PriFly database. It does not give out its connections.
+// DB is an opened and checked PriFly database. It gives out neither of its connections, so
+// only this package can write. The reading one is no exception: SQLite lets a connection opened
+// read-only attach the same file again and write to it.
 type DB struct {
-	db      *sql.DB
+	write   *sql.DB // one connection, so one write at a time
+	read    *sql.DB // opened read-only
 	schemas *Schemas
+	factory string
 
 	// Tests stop a write at a named point, or make its commit fail.
 	at     func(point string)
 	commit func(context.Context, *sql.Conn) error
 }
 
+// Factory returns the ID of the one Factory that the database belongs to.
+func (d *DB) Factory() string { return d.factory }
+
 // Close closes the database.
-func (d *DB) Close() error { return d.db.Close() }
+func (d *DB) Close() error { return errors.Join(d.read.Close(), d.write.Close()) }
 
 // profile is what a database is opened with and checked against. Tests change one part at a time.
 type profile struct {
@@ -54,13 +64,14 @@ type profile struct {
 	driver, sqlite string
 	build          func() (*debug.BuildInfo, bool)
 	lineage        []Migration
+	identity       func() // called before the identity is written
 }
 
 func approved() (profile, error) {
 	l, err := Lineage()
 	return profile{
 		settings: fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)", busyTimeout.Milliseconds()),
-		driver:   driverVersion, sqlite: sqliteVersion, build: debug.ReadBuildInfo, lineage: l,
+		driver:   driverVersion, sqlite: sqliteVersion, build: debug.ReadBuildInfo, lineage: l, identity: func() {},
 	}, err
 }
 
@@ -90,10 +101,14 @@ func (p profile) open(ctx context.Context, path string) (_ *DB, err error) {
 		return nil, err
 	}
 	d := &DB{schemas: schemas, at: func(string) {}, commit: commitNow}
-	if d.db, err = p.connect(path, "wal"); err != nil {
+	if d.write, err = p.connect(path, "rw", "wal"); err != nil {
 		return nil, err
 	}
-	if err := p.checkContents(ctx, d.db); err != nil {
+	d.write.SetMaxOpenConns(1)
+	if d.read, err = p.connect(path, "ro", "wal"); err != nil {
+		return nil, err
+	}
+	if err := p.checkContents(ctx, d.write, &d.factory); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -118,15 +133,15 @@ func (p profile) checkDriver() error {
 }
 
 // connect returns a pool whose every connection has the settings and has read them back. The
-// file must exist: mode=rw never creates it. The journal mode is only ever read: asking for WAL
-// would convert a file in another mode. The settings change only the connection, and come first so
-// that reading the mode can already wait for a lock.
-func (p profile) connect(path, journal string) (*sql.DB, error) {
+// file must exist: neither mode, rw or ro, creates it. The journal mode is only ever read: asking
+// for WAL would convert a file in another mode. The settings change only the connection, and come
+// first so that reading the mode can already wait for a lock.
+func (p profile) connect(path, mode, journal string) (*sql.DB, error) {
 	abs, err := absolute(path)
 	if err != nil {
 		return nil, err
 	}
-	name := "file:" + (&url.URL{Path: abs}).EscapedPath() + "?mode=rw&" + p.settings
+	name := "file:" + (&url.URL{Path: abs}).EscapedPath() + "?mode=" + mode + "&" + p.settings
 	return sql.OpenDB(connector{name, [][3]string{
 		{"SELECT sqlite_version()", p.sqlite}, {"PRAGMA journal_mode", journal, cutShort},
 		{"PRAGMA synchronous", "2"}, {"PRAGMA foreign_keys", "1"},
@@ -177,8 +192,9 @@ func (c connector) Connect(ctx context.Context) (_ driver.Conn, err error) {
 }
 
 // checkContents refuses a database whose migrations or schema objects are not exactly those
-// of the lineage. Litestream's two tables are the only addition.
-func (p profile) checkContents(ctx context.Context, db *sql.DB) error {
+// of the lineage, or that names no Factory. Litestream's two tables are the only addition. It
+// sets factory to the Factory's ID.
+func (p profile) checkContents(ctx context.Context, db *sql.DB, factory *string) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -228,7 +244,11 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("its schema has no %q", name)
 		}
 	}
-	return nil
+	err = conn.QueryRowContext(ctx, "SELECT id FROM factory_identity").Scan(factory)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("it names no Factory")
+	}
+	return err
 }
 
 // objects is every schema object's exact text, by type and name.
@@ -254,26 +274,30 @@ func objects(ctx context.Context, db interface {
 	return out, rows.Err()
 }
 
-// Create makes a new database at path, with the whole lineage applied in one transaction. It
-// refuses a path where the database or a journal of one already exists. If it fails, it
+// Create makes a new database at path for the Factory whose ID is factory, with the whole
+// lineage and that ID written in one transaction. The ID is the bootstrap manifest's: storing
+// it gives nobody the authority to create a Factory.
+//
+// It refuses a path where the database or a journal of one already exists. If it fails, it
 // removes what it made. If it is killed, it may leave a file. Create always refuses that one,
 // Open refuses it unless it is complete, and the operator removes it.
-//
-// No product code may call it before the Factory's identity is stored with the layout.
-func Create(ctx context.Context, path, factoryVersion string, now func() time.Time) error {
+func Create(ctx context.Context, path, factory, factoryVersion string, now func() time.Time) error {
 	p, err := approved()
 	if err != nil {
 		return err
 	}
-	return p.create(ctx, path, factoryVersion, now)
+	return p.create(ctx, path, factory, factoryVersion, now)
 }
 
-func (p profile) create(ctx context.Context, path, factoryVersion string, now func() time.Time) (err error) {
+func (p profile) create(ctx context.Context, path, factory, factoryVersion string, now func() time.Time) (err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("create database %q: %w", path, err)
 		}
 	}()
+	if !factoryID.MatchString(factory) {
+		return fmt.Errorf("%q is not a Factory ID", factory)
+	}
 	if err := p.checkDriver(); err != nil {
 		return err
 	}
@@ -302,7 +326,7 @@ func (p profile) create(ctx context.Context, path, factoryVersion string, now fu
 			}
 		}
 	}()
-	db, err := p.connect(file, "delete")
+	db, err := p.connect(file, "rw", "delete")
 	if err != nil {
 		return err
 	}
@@ -316,5 +340,9 @@ func (p profile) create(ctx context.Context, path, factoryVersion string, now fu
 	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&mode); err != nil || mode != "wal" {
 		return fmt.Errorf("the journal mode is %q (%v), not wal", mode, err)
 	}
-	return applyInOne(ctx, conn, p.lineage, factoryVersion, now)
+	return applyInOne(ctx, conn, p.lineage, factoryVersion, now, func() error {
+		p.identity()
+		_, err := conn.ExecContext(ctx, "INSERT INTO factory_identity (singleton, id) VALUES (1, ?)", factory)
+		return err
+	})
 }

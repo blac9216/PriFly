@@ -26,7 +26,10 @@ type remote struct {
 	answer func(Group) error
 }
 
-func (r *remote) Publish(_ context.Context, g Group) error {
+func (r *remote) Publish(ctx context.Context, g Group) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	r.groups = append(r.groups, g)
 	answer := r.answer
@@ -75,7 +78,7 @@ func start(t *testing.T) *rig {
 	t.Helper()
 	ctx, dir := context.Background(), t.TempDir()
 	path := filepath.Join(dir, "factory.db")
-	if err := store.Create(ctx, path, "v-test", time.Now); err != nil {
+	if err := store.Create(ctx, path, tid("fac", 1), "v-test", time.Now); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.Open(ctx, path)

@@ -1,0 +1,113 @@
+package store
+
+import (
+	"fmt"
+	"strings"
+)
+
+// field is one column of a record's table, and where its value is in the record. An absent
+// value is NULL, which the table refuses unless the column is optional.
+type field struct{ name, path string }
+
+// link is a table with one row for each reference in a list of the record.
+type link struct {
+	table, owner, list string
+	columns            []field
+}
+
+// recordKind is where one kind of record goes, besides its bytes and history. Every value comes
+// from the record's own bytes. An immutable kind's schema admits revision 1 only.
+type recordKind struct {
+	columns []field
+	links   []link
+	exempt  bool // needs no event of its own
+	own     bool // made by the writer itself: no caller hands one in
+}
+
+var inProject = field{"project_id", "project/id"}
+
+// recordKinds has every kind of record. Each kind's table has its name, and an id and a revision.
+var recordKinds = map[string]recordKind{
+	"project":    {},
+	"repository": {columns: []field{inProject}},
+	"delivery_baseline": {columns: []field{inProject, {"predecessor_id", "predecessor/id"}},
+		links: []link{{"delivery_baseline_member", "baseline_id", "members", []field{{"member_id", "id"}, {"member_revision", "revision"}}}}},
+	"requirement": {columns: []field{inProject}},
+	"work_item": {columns: []field{inProject, {"repository_id", "repository/id"}, {"delivery_baseline_id", "delivery_baseline/id"}, {"state", "state"}},
+		links: []link{{"work_item_requirement", "work_item_id", "requirements", []field{{"requirement_id", "id"}, {"requirement_revision", "revision"}}}}},
+	"work_item_dependency": {columns: []field{{"work_item_id", "work_item/id"}, {"prerequisite_id", "prerequisite/id"}, {"prerequisite_revision", "prerequisite/revision"}}},
+	"work_item_blocker":    {columns: []field{{"work_item_id", "work_item/id"}, {"state", "state"}}},
+	"worker_attempt": {columns: []field{{"job_id", "job/id"}, {"work_item_id", "work_item/id"}, {"predecessor_id", "predecessor/id"},
+		{"state", "state"}, {"terminal_result", "terminal_result"}}},
+	"review_result": {columns: []field{{"work_item_id", "work_item/id"}, {"review_attempt_id", "attempt/id"}, {"round", "round"}, {"verdict", "verdict"}},
+		links: []link{{"review_result_finding", "review_result_id", "findings", []field{{"finding_id", "id"}}}}},
+	"finding": {columns: []field{inProject, {"subject_id", "subject/id"}, {"subject_revision", "subject/revision"},
+		{"producing_attempt_id", "producer/worker_attempt/id"}, {"source_event_id", "producer/source_event/id"}, {"proposal", "proposal"},
+		{"treatment", "treatment"}, {"work_item_id", "work_item/id"}, {"duplicate_of_id", "duplicate_of/id"}}},
+	"validation_target":  {columns: []field{inProject, {"state", "state"}}},
+	"package_annotation": {columns: []field{inProject}},
+	"verification_evidence": {exempt: true, columns: []field{inProject, {"work_item_id", "subject/work_item/id"},
+		{"worker_attempt_id", "producer/worker_attempt/id"}, {"artifact_digest", "artifact/digest"}, {"artifact_size", "artifact/size"}}},
+	"command_result": {own: true, columns: []field{{"command_type", "command_type"}, {"command_type_version", "command_type_version"}, {"disposition", "disposition"}}},
+	"ledger_event": {own: true, columns: []field{{"application_sequence", "provenance/application_sequence"}, {"event_index", "event_index"},
+		{"event_type", "event_type"}, {"event_type_version", "event_type_version"}, {"subject_id", "subject/id"}, {"subject_revision", "subject/revision"},
+		{"actor", "provenance/actor/id"}, {"causation_id", "provenance/causation/id"}}},
+}
+
+// at is the value at a path of a decoded record, or nil.
+func at(v any, path string) any {
+	for _, name := range strings.Split(path, "/") {
+		m, _ := v.(map[string]any)
+		v = m[name]
+	}
+	return v
+}
+
+// blobs is the location of an artifact whose bytes are in artifact_blob, before its digest.
+const blobs = "sqlite:artifact_blob/"
+
+// inline is the digest in the location of evidence that says the database itself holds its body,
+// and whether it says so. Only evidence is checked: an artifact that another kind names, such as
+// a Worker Attempt's manifest, is not.
+func (r row) inline() (string, bool) {
+	location, _ := at(r.value, "artifact/location").(string)
+	return strings.CutPrefix(location, blobs)
+}
+
+// current writes the record's current row and its links, in place of the previous revision's.
+func (r row) current(exec func(string, ...any) error) error {
+	k := recordKinds[r.Kind]
+	names, values, set := []string{"id", "revision"}, []any{r.ID, r.Revision}, []string{"revision = excluded.revision"}
+	add := func(name string, value any) {
+		names, values, set = append(names, name), append(values, value), append(set, name+" = excluded."+name)
+	}
+	for _, c := range k.columns {
+		add(c.name, at(r.value, c.path))
+	}
+	if d, ok := r.inline(); ok {
+		add("inline_digest", d)
+	}
+	if err := exec(insert(r.Kind, names)+" ON CONFLICT (id) DO UPDATE SET "+strings.Join(set, ", "), values...); err != nil {
+		return err
+	}
+	for _, l := range k.links {
+		if err := exec("DELETE FROM "+l.table+" WHERE "+l.owner+" = ?", r.ID); err != nil {
+			return err
+		}
+		list, _ := at(r.value, l.list).([]any)
+		for _, item := range list {
+			names, values = []string{l.owner}, []any{r.ID}
+			for _, c := range l.columns {
+				add(c.name, at(item, c.path))
+			}
+			if err := exec(insert(l.table, names), values...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func insert(table string, names []string) string {
+	return fmt.Sprintf("INSERT INTO %s (%s) VALUES (?%s)", table, strings.Join(names, ", "), strings.Repeat(", ?", len(names)-1))
+}
