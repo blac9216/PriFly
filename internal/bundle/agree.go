@@ -358,7 +358,7 @@ func (c *checker) sizes(w workItems) (notices checker) {
 			}
 		}
 		if s.marked {
-			known := past != nil && limit > 0 && !slices.Contains(append(most[:], s.high[:]...), "")
+			known := past != nil && limit > 0 && s.sized && most[1] != "" && s.high[1] != ""
 			c.marked(it, s, known && !over, splits)
 		}
 	}
