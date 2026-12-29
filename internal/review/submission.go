@@ -1,11 +1,15 @@
-// Package review reads what a Reviewer hands in. It doesn't say yet whether that is a complete review.
+// Package review says what a Reviewer's result lacks. Only a complete review can decide anything.
 package review
 
 import (
 	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/results"
+	"github.com/blac9216/PriFly/internal/store"
 	"github.com/blac9216/PriFly/schemas/worker"
 )
 
@@ -45,6 +49,16 @@ type Judged struct {
 	Support
 }
 
+func (j Judged) name() string {
+	switch {
+	case j.Obligation != "":
+		return fmt.Sprintf("obligation %q", j.Obligation)
+	case j.Condition != "":
+		return fmt.Sprintf("condition %q", j.Condition)
+	}
+	return fmt.Sprintf("criterion %q of %q %q", j.Criterion.Criterion, j.Profile, j.Version)
+}
+
 // Support is what an answer rests on: evidence of the Reviewer's own, stored evidence that it accepted, and its Findings.
 type Support struct{ Evidence, Accepted, Findings []string }
 
@@ -64,12 +78,25 @@ type Attack struct {
 	ProbeVersion            string `json:"probe_version"`
 }
 
+func (a Attack) name() string {
+	return fmt.Sprintf("probe %q %q of %q %q", a.Probe, a.ProbeVersion, a.Profile, a.Version)
+}
+
 // Probe is what became of an attack.
 type Probe struct {
 	Attack
 	Outcome, Coverage, Reason string
 	Support
 	Inspected, Limitations []string
+}
+
+// Given is what a review has to answer, all of it and only that. Evidence is what it may accept.
+type Given struct {
+	Subject                 Subject
+	Quality                 []Criterion
+	Obligations, Conditions []string
+	Attacks                 []Attack
+	Evidence, Prior         []store.Ref
 }
 
 // Register adds the Reviewer's contents schema to r, for job.
@@ -88,4 +115,184 @@ func Read(r *results.Registry, p results.Promise, m attempts.Message) (s Submiss
 		err = json.Unmarshal(read.Contents, &s)
 	}
 	return s, read.Body, err
+}
+
+// Complete reads a Reviewer's result, and names everything that keeps it from being a complete review of what was given, each
+// thing once. A result that can't be read gets only the reason. Of any other, what was read is returned too, complete or not.
+func Complete(r *results.Registry, p results.Promise, m attempts.Message, g Given) (s Submission, b results.Body, missing []string) {
+	s, b, err := Read(r, p, m)
+	if err != nil {
+		return s, b, []string{"the result can't be read: " + err.Error()}
+	}
+	return s, b, s.missing(g, b)
+}
+
+// empty is a text that gives no reason.
+var empty = regexp.MustCompile(`(?i)^[^\pL\pN]*(to[ -]?do|tbd|tbc|fixme|n[^\pL\pN]*a|not applicable|none|nothing|unknown|placeholder|(see|as) (above|below)|ok(ay)?|yes|done|pass(ed)?|fail(ed)?|fine|good|lgtm|(looks|is) (ok|fine|good)( to me)?)?[^\pL\pN]*$`)
+
+func (s Submission) missing(g Given, b results.Body) []string {
+	out := []string{}
+	say := func(format string, args ...any) {
+		if text := fmt.Sprintf(format, args...); !slices.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	explained := func(what, text string) {
+		if empty.MatchString(text) {
+			say("%s gives no reason: %q", what, text)
+		}
+	}
+	if s.Subject != g.Subject {
+		say("it reviewed %+v, and was given %+v", s.Subject, g.Subject)
+	}
+	var answers, may, asked []string // each by its name, as in what is said of it
+	accepted := map[string]bool{}
+	for _, a := range s.Accepted {
+		accepted[a.Evidence] = true
+		answers = append(answers, stored("evidence", a.Evidence, a.Revision))
+		explained("accepting "+a.Evidence, a.Reason)
+	}
+	for _, r := range g.Evidence {
+		may = append(may, stored("evidence", r.ID, r.Revision))
+	}
+	var against []string // what keeps it from being approved
+	basis, seen, proposal := map[string]string{}, map[string]bool{}, map[string]string{}
+	for _, e := range b.Evidence {
+		basis[e.ID], seen[e.ID] = e.Basis, e.Basis == "EXECUTED" || e.Basis == "READ"
+	}
+	for _, f := range b.Findings {
+		name := fmt.Sprintf("Finding %q", f.ID)
+		if blocks(f.Proposal) {
+			against = append(against, name+" is a "+f.Proposal)
+		}
+		proposal[f.ID] = f.Proposal
+		explained("the severity of "+name, f.Severity.Reason)
+		for _, e := range b.Evidence {
+			if slices.Contains(f.Evidence, e.ID) && e.ObservedAt == "" {
+				say("%s names %q, which doesn't say when it was seen", name, e.ID)
+			}
+		}
+		if !slices.ContainsFunc(f.Evidence, func(id string) bool { return seen[id] }) {
+			say("%s rests on nothing that the Reviewer ran or read", name)
+		}
+	}
+	// shown says whether something that was seen or accepted is in on, and names what can't be there.
+	shown := func(name string, on Support) (ok bool) {
+		for _, id := range on.Evidence {
+			if how := basis[id]; how == "" {
+				say("%s names %q, which is no evidence", name, id)
+			} else if how == "ASSUMED" || how == "SUPPLIED" {
+				say("%s names %q, which is only %s", name, id, how)
+			}
+			ok = ok || seen[id]
+		}
+		for _, id := range on.Accepted {
+			if !accepted[id] {
+				say("%s names %s, which it didn't accept", name, id)
+			}
+			ok = ok || accepted[id]
+		}
+		for _, id := range on.Findings {
+			if proposal[id] == "" {
+				say("%s names %q, which is no Finding", name, id)
+			}
+		}
+		return ok
+	}
+	for _, c := range s.Checks {
+		if basis[c.Evidence] == "" {
+			say("a check names %q, which is no evidence", c.Evidence)
+		}
+	}
+	for _, j := range slices.Concat(s.Quality, s.Conformance, s.Workflow) {
+		name := j.name()
+		answers = append(answers, name)
+		explained(name, j.Reason)
+		if !shown(name, j.Support) && (j.Result == "PASS" || j.Result == "FAIL") {
+			say("nothing shows that %s is %s", name, j.Result)
+		}
+		if j.Result == "FAIL" && !slices.ContainsFunc(j.Findings, func(id string) bool { return blocks(proposal[id]) }) {
+			say("%s is FAIL, and no Finding asks for its correction", name)
+		}
+		if j.Result == "FAIL" || j.Result == "UNKNOWN" {
+			against = append(against, name+" is "+j.Result)
+		}
+	}
+	for _, p := range s.Probes {
+		name := p.name()
+		answers = append(answers, name)
+		shown(name, p.Support)
+		found := p.Outcome == "FOUND"
+		if found || p.Outcome == "FOUND_NOTHING" {
+			if !slices.ContainsFunc(p.Inspected, func(text string) bool { return !empty.MatchString(text) }) {
+				say("%s doesn't say what was inspected", name)
+			}
+			if found != (len(p.Findings) > 0) {
+				say("%s is %s, and names %d Findings", name, p.Outcome, len(p.Findings))
+			}
+			if !found {
+				explained("the coverage of "+name, p.Coverage)
+			}
+			continue
+		}
+		explained(name, p.Reason)
+		if p.Outcome == "NOT_PROBED" {
+			against = append(against, name+" is NOT_PROBED")
+		}
+	}
+	unresolved := false
+	for _, f := range s.Prior {
+		name := stored("Finding", f.Finding, f.Revision)
+		answers = append(answers, name)
+		explained(name, f.Reason)
+		if f.Disposition == "UNRESOLVED" {
+			unresolved = true
+			against = append(against, name+" is UNRESOLVED")
+		}
+	}
+	for _, c := range g.Quality {
+		asked = append(asked, Judged{Criterion: c}.name())
+	}
+	for _, key := range g.Obligations {
+		asked = append(asked, Judged{Obligation: key}.name())
+	}
+	for _, key := range g.Conditions {
+		asked = append(asked, Judged{Condition: key}.name())
+	}
+	for _, a := range g.Attacks {
+		asked = append(asked, a.name())
+	}
+	for _, r := range g.Prior {
+		asked = append(asked, stored("Finding", r.ID, r.Revision))
+	}
+	count := map[string]int{}
+	for _, name := range answers {
+		if count[name]++; count[name] > 1 {
+			say("%s is there twice", name)
+		} else if !slices.Contains(asked, name) && !slices.Contains(may, name) {
+			say("%s was not given", name)
+		}
+	}
+	for _, name := range asked {
+		if count[name] == 0 {
+			say("nothing is said of %s", name)
+		}
+	}
+	if s.Verdict == "APPROVED" {
+		for _, why := range against {
+			say("it can't be approved: %s", why)
+		}
+	} else if !unresolved && !slices.ContainsFunc(b.Findings, func(f results.Finding) bool { return blocks(f.Proposal) }) {
+		say("changes are requested, and no Finding asks for one")
+	}
+	return out
+}
+
+func stored(what, id string, revision int64) string {
+	return fmt.Sprintf("%s %s of revision %d", what, id, revision)
+}
+
+// blocks reports whether a Finding with this proposal asks for a correction, of the candidate or of its plan.
+func blocks(proposal string) bool {
+	return proposal == "CURRENT_CORRECTION" || proposal == "PLANNING_CHANGE"
 }
