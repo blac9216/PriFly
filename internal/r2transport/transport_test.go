@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -139,12 +140,12 @@ func TestARefusalIsNotSent(t *testing.T) {
 	}
 	// None of these writes keeps a place.
 	var open []*http.Response // the answers that aren't read
-	for i, method := range []string{"PUT", "PUT", "PUT", "GET", "PUT"} {
-		if i == 4 {
+	for i, method := range []string{"PUT", "PUT", "PUT", "GET", "HEAD", "PUT"} {
+		if i == 5 {
 			open[0].Body.Close() // so that there is a place again
 		}
 		resp, err := w.Send(t.Context(), "factory", Request{Method: method, Key: "a/x"})
-		if open = append(open, resp); errors.Is(err, ErrNoPlace) != (i == 2) || (err == nil) != (i != 2) || len(w.charged) != []int{1, 2, 2, 3, 4}[i] {
+		if open = append(open, resp); errors.Is(err, ErrNoPlace) != (i == 2) || (err == nil) != (i != 2) || len(w.charged) != []int{1, 2, 2, 3, 4, 5}[i] {
 			t.Fatalf("request %d: %v, charged %v", i, err, w.charged)
 		}
 	}
@@ -249,6 +250,36 @@ func TestAnAnswerThatDoesNotCome(t *testing.T) {
 			}
 		}
 	}
+}
+
+// slow gives a byte every 40 s, as long as its request goes on.
+type slow struct{ ctx context.Context }
+
+func (s slow) Read(p []byte) (int, error) {
+	ctx, cancel := context.WithTimeout(s.ctx, 40*time.Second)
+	defer cancel()
+	<-ctx.Done()
+	return copy(p, "x"), s.ctx.Err()
+}
+
+func TestASlowAnswerIsAwaitedUnlessTheCallerLeaves(t *testing.T) {
+	w := newWorld(t)
+	w.http.Transport = wire(func(r *http.Request) (*http.Response, error) {
+		_, err := slow{r.Context()}.Read([]byte{0})
+		return &http.Response{StatusCode: 200, ContentLength: Largest, Body: io.NopCloser(slow{r.Context()})}, err // as long as it may be
+	})
+	synctest.Test(t, func(t *testing.T) {
+		if resp, err := w.Send(t.Context(), "factory", Request{Method: "GET", Key: "a/x"}); err != nil {
+			t.Error(err)
+		} else if _, err := resp.Body.Read([]byte{0}); err != nil {
+			t.Errorf("40 s after its head: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if _, err := w.Send(ctx, "factory", Request{Method: "PUT", Key: "a/x"}); !errors.Is(err, context.DeadlineExceeded) || len(w.records) != 1 || w.records[0].Took != 10*time.Second {
+			t.Errorf("for a caller who leaves after 10 s: %v, recorded %+v", err, w.records)
+		}
+	})
 }
 
 type wire func(*http.Request) (*http.Response, error)

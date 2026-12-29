@@ -97,6 +97,7 @@ func (t *Transport) Send(ctx context.Context, client string, r Request) (resp *h
 	}
 	resp, err = t.http.Do(out)
 	if err == nil {
+		timer.Reset(stall) // the head of an answer is progress too
 		rec.Status, rec.ETag, rec.ID = resp.StatusCode, resp.Header.Get("Etag"), resp.Header.Get("X-Amz-Request-Id")
 		if resp.ContentLength > Largest {
 			resp.Body.Close()
