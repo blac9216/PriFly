@@ -23,7 +23,12 @@ type recordKind struct {
 	exempt  bool   // needs no event of its own
 	own     bool   // made by the writer itself: no caller hands one in
 	adds    string // the one member that a later revision may add. Every other keeps its value
+	steps   map[string]step
 }
+
+// step is one value of the member "step", for a kind whose revisions are steps: which ones it may follow, and which
+// members it may add, of which the first must be new. Every member that is there already keeps its value.
+type step struct{ after, adds []string }
 
 var inProject = field{"project_id", "project/id"}
 
@@ -55,10 +60,24 @@ var recordKinds = map[string]recordKind{
 		{"state", "state"}, {"owner_action_id", "owner_action/action/id"}, {"owner_action_digest", "owner_action/digest"}}},
 	"attempt_report": {columns: []field{{"report_type", "report_type"}, {"worker_attempt_id", "worker_attempt/id"}, {"work_item_id", "work_item/id"},
 		{"message_digest", "message/digest"}, {"message_size", "message/size"}}},
+	"attempt_launch": {steps: launchSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"user", "user"}, {"container", "container"}}},
 	"command_result": {own: true, columns: []field{{"command_type", "command_type"}, {"command_type_version", "command_type_version"}, {"disposition", "disposition"}}},
 	"ledger_event": {own: true, columns: []field{{"application_sequence", "provenance/application_sequence"}, {"event_index", "event_index"},
 		{"event_type", "event_type"}, {"event_type_version", "event_type_version"}, {"subject_id", "subject/id"}, {"subject_revision", "subject/revision"},
 		{"actor", "provenance/actor/id"}, {"causation_id", "provenance/causation/id"}}},
+}
+
+// launchSteps is how one Worker Attempt is launched (C4). Its schema says what each step has to have.
+var launchSteps = map[string]step{
+	"CLAIMED":         {},
+	"CREATE_ARMED":    {[]string{"CLAIMED"}, []string{"create"}},
+	"CREATE_OBSERVED": {[]string{"CREATE_ARMED"}, []string{"container"}},
+	"START_ARMED":     {[]string{"CREATE_OBSERVED"}, nil},
+	"LAUNCH_UNKNOWN":  {[]string{"START_ARMED"}, []string{"unknown"}},
+	"SEEN_RUNNING":    {[]string{"START_ARMED", "LAUNCH_UNKNOWN"}, []string{"started", "pane"}},
+	"PANE_KNOWN":      {[]string{"SEEN_RUNNING"}, []string{"pane"}},
+	"PANE_LOST":       {[]string{"SEEN_RUNNING", "PANE_KNOWN"}, []string{"pane_lost"}},
+	"ENDED":           {[]string{"START_ARMED", "LAUNCH_UNKNOWN", "SEEN_RUNNING", "PANE_KNOWN", "PANE_LOST"}, []string{"exit", "started"}},
 }
 
 // at is the value at a path of a decoded record, or nil.

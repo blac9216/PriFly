@@ -500,7 +500,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write ", reflect.TypeOf(v): "Binding Body Discard Events Record Result Sequence "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write ", reflect.TypeOf(v): "Binding Body Discard Events Launch Record Result Sequence UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "

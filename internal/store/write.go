@@ -39,6 +39,8 @@ var (
 	ErrStatement = errors.New("the size statement's Work Item is not its attempt's")
 	// ErrBound is returned for a later revision that changes a value which its kind keeps.
 	ErrBound = errors.New("a later revision changes a bound value")
+	// ErrStep is returned for a step that may not follow the stored one.
+	ErrStep = errors.New("this step does not follow the stored one")
 	// ErrReference is returned when a record or the command names a record, or a revision of
 	// one, that is not stored, or states another digest for it. A kind that has no table yet, such as an actor, is not checked.
 	ErrReference = errors.New("a reference names nothing")
@@ -187,8 +189,8 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 		if r.Revision != current+1 || written[r.Ref] {
 			return 0, nil, fmt.Errorf("%s revision %d, where %d is stored: %w", r.ID, r.Revision, current, ErrRevision)
 		}
-		if k.adds != "" && current > 0 {
-			if err := keeps(ctx, q, r, k.adds); err != nil {
+		if (k.adds != "" || k.steps != nil) && current > 0 {
+			if err := keeps(ctx, q, r, k); err != nil {
 				return 0, nil, fmt.Errorf("%s revision %d: %w", r.ID, r.Revision, err)
 			}
 		}
@@ -239,8 +241,8 @@ func digestOf(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// keeps refuses a revision that differs from the one before it in more than the member adds.
-func keeps(ctx context.Context, q queryer, r row, adds string) error {
+// keeps refuses a revision that differs from the one before it in more than the members that it may add.
+func keeps(ctx context.Context, q queryer, r row, k recordKind) error {
 	var b []byte
 	if err := q.QueryRowContext(ctx, "SELECT c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content WHERE r.record_id = ? AND r.revision = ?",
 		r.ID, r.Revision-1).Scan(&b); err != nil {
@@ -250,15 +252,25 @@ func keeps(ctx context.Context, q queryer, r row, adds string) error {
 	if err != nil {
 		return err
 	}
-	bound := func(v any) any {
-		m := maps.Clone(v.(map[string]any))
-		for _, name := range []string{"revision", "provenance", adds} {
-			delete(m, name)
+	was, is, adds := before.(map[string]any), r.value.(map[string]any), []string{k.adds}
+	if k.steps != nil {
+		from, _ := was["step"].(string)
+		to, _ := is["step"].(string)
+		adds = k.steps[to].adds
+		// That a container is gone proves nothing if it was never seen running.
+		if !slices.Contains(k.steps[to].after, from) || len(adds) > 0 && was[adds[0]] != nil || to == "ENDED" && is["exit"] == "GONE" && was["started"] == nil {
+			return fmt.Errorf("%s after %s: %w", to, from, ErrStep)
 		}
-		return m
 	}
-	if !reflect.DeepEqual(bound(before), bound(r.value)) {
-		return ErrBound
+	for name := range is {
+		if _, there := was[name]; !there && !slices.Contains(adds, name) {
+			return ErrBound
+		}
+	}
+	for name, v := range was {
+		if name != "revision" && name != "provenance" && (name != "step" || k.steps == nil) && !reflect.DeepEqual(v, is[name]) {
+			return ErrBound
+		}
 	}
 	return nil
 }

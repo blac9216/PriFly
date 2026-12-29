@@ -99,7 +99,7 @@ func report(t *testing.T, n int, id string, attempt int, b []byte) map[string]an
 		"message": map[string]any{"digest": digest(b), "size": len(b)}})
 }
 
-// everyKind is one write of every kind but a project, a repository and an attempt binding.
+// everyKind is one write of every kind but a project, a repository, and an attempt's binding and launch.
 func everyKind(t *testing.T) Write {
 	prj, repo := named("project", tid("prj", 1)), named("repository", tid("repo", 1))
 	item := func(n int) map[string]any { return exact("work_item", tid("wi", n), 1) }
