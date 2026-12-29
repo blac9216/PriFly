@@ -60,6 +60,10 @@ type Adapter struct {
 	Name       string
 	Generation int64
 
+	// Short, if set, is told when a grant has no room for a reservation, or no time, and a new one of the largest size
+	// would have both. Set it before the first grant is opened.
+	Short func(grant *Account, asked Room)
+
 	mu     sync.Mutex
 	opened map[string]bool
 }
@@ -86,7 +90,7 @@ func (a *Adapter) Open(g Grant) (*Account, error) {
 		a.opened = map[string]bool{}
 	}
 	a.opened[g.ID] = true
-	return &Account{mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, out: new(int)}, nil
+	return &Account{mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, out: new(int), short: a.Short, most: limit}, nil
 }
 
 // Account is what is left of a grant, or of a part that was reserved from it. A part shares its grant's lock.
@@ -103,10 +107,20 @@ type Account struct {
 	asking   map[Asked]int // how often each is under way
 	closed   bool
 	out      *int // of the whole grant: its open parts, and the requests that are under way
+	short    func(*Account, Room)
+	most     Room // of a new grant. In a part neither is set
 }
 
 // Reserve takes room out, which nothing else can then use. each is how often one file may be written there, if not 0.
 func (a *Account) Reserve(r Room, each int) (*Account, error) {
+	part, err := a.reserve(r, each)
+	if err != nil && a.short != nil && each >= 0 && !r.negative() && !a.most.less(r).negative() {
+		a.short(a, r)
+	}
+	return part, err
+}
+
+func (a *Account) reserve(r Room, each int) (*Account, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.open(); err != nil {
