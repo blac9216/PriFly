@@ -1,0 +1,43 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:attention_item:1",
+ "description": "Attention Item (schemas.md Attention; PRD 8.4 and 8.7): its source and author; the scope it affects; urgency; the condition it stands for; when it was first raised; the next action; a deferral; state, and how it closed; whether it asks the owner for an answer; and the parts of the question layout, each with its own author: a template of Factory's by name and version, the producer of a reviewed package, or the authenticated sender. A part that nobody has written is absent. What waits for the item and for how long are worked out when it is shown, not kept here. The Owner Action is named by ID and digest, with the option that confirming it chooses.",
+ "type": "object", "additionalProperties": false,
+ "allOf": [
+  {"if": {"required": ["closed"]}, "then": {"properties": {"state": {"const": "CLOSED"}}}},
+  {"if": {"properties": {"state": {"const": "CLOSED"}}}, "then": {"required": ["closed"]}},
+  {"if": {"properties": {"answer": {"const": "NONE"}}}, "then": {"properties": {"owner_action": false, "parts": {"properties": {"needed": false, "options": false, "cost": false}}}}}
+ ],
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "source", "author", "scope", "urgency", "condition", "first_raised_at", "next_action", "state", "answer", "parts"],
+ "properties": {
+  "kind": {"const": "attention_item"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^atn_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "source": {"enum": ["WORKER_RESULT", "FACTORY_CHECK", "OWNER_GATE", "OBSERVATION"]},
+  "author": {"$ref": "#/$defs/author"},
+  "scope": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/typed", "properties": {"revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"}}, "unevaluatedProperties": false}},
+  "urgency": {"enum": ["BLOCKING", "ACTION_REQUIRED", "REVIEW_WHEN_CONVENIENT", "INFORMATIONAL"]},
+  "condition": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "first_raised_at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"},
+  "next_action": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "deferral": {"type": "object", "additionalProperties": false, "required": ["reason", "until"], "properties": {"reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "until": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}}},
+  "state": {"enum": ["OPEN", "CLOSED"]},
+  "closed": {"type": "object", "additionalProperties": false, "required": ["at", "reason"], "properties": {"at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}, "reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+  "answer": {"enum": ["NEEDED", "NONE"]},
+  "owner_action": {"type": "object", "additionalProperties": false, "required": ["action", "digest", "option"], "properties": {"action": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "owner_action"}}}, "digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}, "option": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+  "parts": {"type": "object", "additionalProperties": false, "properties": {
+   "needed": {"type": "object", "additionalProperties": false, "required": ["author", "text"], "properties": {"author": {"$ref": "#/$defs/author"}, "text": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+   "background": {"type": "object", "additionalProperties": false, "required": ["author", "text"], "properties": {"author": {"$ref": "#/$defs/author"}, "text": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+   "what_happened": {"type": "object", "additionalProperties": false, "required": ["author", "facts", "evidence"], "properties": {"author": {"$ref": "#/$defs/author"}, "facts": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "evidence": {"type": "array", "uniqueItems": true, "minItems": 0, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"}}}},
+   "why_it_matters": {"type": "object", "additionalProperties": false, "required": ["author", "text"], "properties": {"author": {"$ref": "#/$defs/author"}, "text": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+   "options": {"type": "object", "additionalProperties": false, "required": ["author", "offered", "recommendation"], "properties": {"author": {"$ref": "#/$defs/author"}, "offered": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["option", "consequence"], "properties": {"option": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "consequence": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}}, "recommendation": {"type": "object", "additionalProperties": false, "required": ["option", "reason"], "properties": {"option": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}}},
+   "cost": {"type": "object", "additionalProperties": false, "required": ["author", "options"], "properties": {"author": {"$ref": "#/$defs/author"}, "options": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["option", "cost", "undo"], "properties": {"option": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "cost": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "undo": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}}}}
+  }}
+ },
+ "$defs": {
+  "author": {"type": "object", "additionalProperties": false, "oneOf": [{"required": ["template", "version"]}, {"required": ["producer"]}, {"required": ["sender"]}],
+   "properties": {"template": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "version": {"type": "integer", "minimum": 1}, "producer": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "sender": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "actor"}}}}, "dependentRequired": {"version": ["template"]}}
+ }
+}

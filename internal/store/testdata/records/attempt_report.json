@@ -1,0 +1,23 @@
+{
+ "valid": [
+  {"kind": "attempt_report", "schema_version": 1, "id": "rpt_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "report_type": "SIZE_STATEMENT", "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "message": {"digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "size": 512}, "work_item": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "size": {"net_lines": 310, "files": 9, "read": ["internal/store"]}},
+  {"kind": "attempt_report", "schema_version": 1, "id": "rpt_00000000000000000000000000000002", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "report_type": "BLOCKER", "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "message": {"digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "size": 512}}
+ ],
+ "optional": [],
+ "zero": ["/size/net_lines", "/size/files"],
+ "accepted": {
+  "/size/net_lines": [-285]
+ },
+ "adverse": [
+  {"name": "unknown type", "base": 1, "set": "/report_type", "value": "PROGRESS", "at": "/report_type"},
+  {"name": "second revision", "set": "/revision", "value": 2, "at": "/revision"},
+  {"name": "attempt that is not one", "set": "/worker_attempt", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000007"}, "at": "/worker_attempt"},
+  {"name": "Work Item that is not one", "set": "/work_item", "value": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000007"}, "at": "/work_item"},
+  {"name": "blocker with a size", "base": 1, "set": "/size", "value": {"net_lines": 310, "files": 9, "read": ["internal/store"]}, "at": "/size"},
+  {"name": "blocker with a Work Item", "base": 1, "set": "/work_item", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/work_item"},
+  {"name": "message digest too short", "set": "/message/digest", "value": "cc", "at": "/message/digest"},
+  {"name": "negative files", "set": "/size/files", "value": -1, "at": "/size/files"},
+  {"name": "nothing read", "set": "/size/read", "value": [], "at": "/size/read"},
+  {"name": "same source read twice", "set": "/size/read/1", "value": "internal/store", "at": "/size/read"}
+ ]
+}

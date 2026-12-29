@@ -18,6 +18,7 @@ var kinds = map[string]string{
 	"wi": "work_item", "dep": "work_item_dependency", "blk": "work_item_blocker", "att": "worker_attempt",
 	"fnd": "finding", "rvr": "review_result", "vt": "validation_target", "ann": "package_annotation",
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
+	"atn": "attention_item", "rpt": "attempt_report",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -64,12 +65,14 @@ INSERT INTO validation_target VALUES ('%[15]s', 1, '%[2]s', 'PENDING_VALIDATION'
 INSERT INTO package_annotation VALUES ('%[16]s', 1, '%[2]s');
 INSERT INTO artifact_blob VALUES ('%[17]s', %[18]d, CAST('%[19]s' AS BLOB));
 INSERT INTO verification_evidence VALUES ('%[20]s', 1, '%[2]s', '%[6]s', '%[10]s', '%[17]s', %[18]d, '%[17]s');
+INSERT INTO attention_item VALUES ('%[23]s', 1, 'OWNER_GATE', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', '%[24]s', '%[17]s');
+INSERT INTO attempt_report VALUES ('%[25]s', 1, 'SIZE_STATEMENT', '%[10]s', '%[6]s', '%[17]s', %[18]d);
 INSERT INTO artifact VALUES ('r2:a', '%[17]s', 1, 1);
 INSERT INTO artifact_pin VALUES ('%[20]s', 1, 'r2:a');
 INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 `, id("cmd", 1), id("prj", 1), id("repo", 1), id("dbl", 1), id("req", 1), id("wi", 1), id("wi", 2),
 		id("dep", 1), id("blk", 1), id("att", 1), id("job", 1), id("rvr", 1), id("evt", 1), id("fnd", 1),
-		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1))
+		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1), id("atn", 1), id("oac", 1), id("rpt", 1))
 	return b.String()
 }
 
@@ -227,6 +230,28 @@ func TestLayoutRefuses(t *testing.T) {
 		"annotation project missing":  fmt.Sprintf("UPDATE package_annotation SET project_id = '%s'", id("prj", 9)),
 		"annotation revision missing": "UPDATE package_annotation SET revision = 2",
 
+		"attention source unknown":           "UPDATE attention_item SET source = 'RUMOUR'",
+		"attention urgency unknown":          "UPDATE attention_item SET urgency = 'URGENT'",
+		"attention condition empty":          "UPDATE attention_item SET condition = ''",
+		"attention time without a zone":      "UPDATE attention_item SET first_raised_at = '2026-12-29T00:00:00'",
+		"attention state unknown":            "UPDATE attention_item SET state = 'DONE'",
+		"attention action of another kind":   fmt.Sprintf("UPDATE attention_item SET owner_action_id = '%s'", id("act", 1)),
+		"attention action short":             "UPDATE attention_item SET owner_action_id = substr(owner_action_id, 1, 35)",
+		"attention action upper-case hex":    fmt.Sprintf("UPDATE attention_item SET owner_action_id = 'oac_%032X'", 0xabc),
+		"attention action digest short":      "UPDATE attention_item SET owner_action_digest = substr(owner_action_digest, 2)",
+		"attention action digest upper case": "UPDATE attention_item SET owner_action_digest = upper(owner_action_digest)",
+		"attention action without a digest":  "UPDATE attention_item SET owner_action_digest = NULL",
+		"attention digest without an action": "UPDATE attention_item SET owner_action_id = NULL",
+		"attention revision missing":         "UPDATE attention_item SET revision = 2",
+		"report type unknown":                "UPDATE attempt_report SET report_type = 'PROGRESS', work_item_id = NULL",
+		"report attempt missing":             fmt.Sprintf("UPDATE attempt_report SET worker_attempt_id = '%s'", id("att", 9)),
+		"report work item missing":           fmt.Sprintf("UPDATE attempt_report SET work_item_id = '%s'", none),
+		"report size without a work item":    "UPDATE attempt_report SET work_item_id = NULL",
+		"report blocker with a work item":    "UPDATE attempt_report SET report_type = 'BLOCKER'",
+		"report message missing":             "UPDATE attempt_report SET message_size = 9",
+		"report revision missing":            "UPDATE attempt_report SET revision = 2",
+		"second revision of a report":        "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'attempt_report'",
+
 		"binding attempt missing":         fmt.Sprintf("UPDATE attempt_binding SET worker_attempt_id = '%s'", id("att", 9)),
 		"binding revision missing":        fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
 		"binding with an early result":    fmt.Sprintf("UPDATE attempt_binding SET result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
@@ -283,6 +308,8 @@ func TestLayoutRefuses(t *testing.T) {
 		"validation_target":     "'%[1]s', 1, '%[3]s', 'VALIDATED'",
 		"package_annotation":    "'%[1]s', 1, '%[3]s'",
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
+		"attention_item":        "'%[1]s', 1, 'OBSERVATION', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', NULL, NULL",
+		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
 	} {
 		// A row whose ID is an existing record of another kind: every constraint but the
 		// table's own prefix check holds. The work item table borrows the project's ID.
@@ -290,7 +317,7 @@ func TestLayoutRefuses(t *testing.T) {
 		if table == "work_item" {
 			other = prj
 		}
-		cases[table+" ID of another kind"] = fmt.Sprintf("INSERT INTO "+table+" VALUES ("+values+")", other, wi, prj, repo, dbl, cmd, job, att, okSum)
+		cases[table+" ID of another kind"] = fmt.Sprintf("INSERT INTO "+table+" VALUES ("+values+")", other, wi, prj, repo, dbl, cmd, job, att, okSum, digest(blob))
 	}
 	cmd2 := revision(id("cmd", 2), 1, 1) + fmt.Sprintf("INSERT INTO command_result VALUES ('%s', 1, 'x', 1, 'RELEASED');", id("cmd", 2))
 	other := fmt.Sprintf("INSERT INTO record_content VALUES ('%[1]s', 'work_item', 1, x'01'); INSERT INTO record_revision VALUES ('%[2]s', 1, 'work_item', '%[1]s', 1)", digest([]byte{1}), id("prj", 5))
@@ -364,8 +391,9 @@ var nullable = map[string]bool{
 	"worker_attempt.terminal_result": true, "finding.producing_attempt_id": true,
 	"finding.source_event_id": true, "finding.work_item_id": true, "finding.duplicate_of_id": true,
 	"verification_evidence.work_item_id": true, "verification_evidence.worker_attempt_id": true,
-	"verification_evidence.inline_digest": true,
-	"attempt_binding.result_command_id":   true, "attempt_binding.result_digest": true, "attempt_binding.result_size": true,
+	"verification_evidence.inline_digest": true, "attention_item.owner_action_id": true,
+	"attention_item.owner_action_digest": true, "attempt_report.work_item_id": true,
+	"attempt_binding.result_command_id": true, "attempt_binding.result_digest": true, "attempt_binding.result_size": true,
 	"attempt_launch.container": true,
 }
 
@@ -418,8 +446,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 32 {
-		t.Errorf("%d primary key columns, want 32", len(keys))
+	if len(keys) != 34 {
+		t.Errorf("%d primary key columns, want 34", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {
@@ -464,6 +492,10 @@ func TestLayoutAcceptsEveryStateValue(t *testing.T) {
 		{"command_result", "disposition", "", []string{"OUTCOME_UNRESOLVED", "RELEASED", "REJECTED"}},
 		{"review_result", "verdict", "", []string{"APPROVED", "CHANGES_REQUESTED"}},
 		{"work_item_blocker", "state", "", []string{"ACTIVE", "CLEARED"}},
+		{"attention_item", "source", "", []string{"WORKER_RESULT", "FACTORY_CHECK", "OWNER_GATE", "OBSERVATION"}},
+		{"attention_item", "urgency", "", []string{"BLOCKING", "ACTION_REQUIRED", "REVIEW_WHEN_CONVENIENT", "INFORMATIONAL"}},
+		{"attention_item", "state", "", []string{"OPEN", "CLOSED"}},
+		{"attempt_report", "report_type", ", work_item_id = NULL", []string{"BLOCKER"}},
 	} {
 		for _, v := range c.values {
 			if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = '%s'%s", c.table, c.column, v, c.also)); err != nil {

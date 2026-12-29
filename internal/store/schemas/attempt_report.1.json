@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:attempt_report:1",
+ "description": "Attempt report (schemas.md Attempt report; PRD 8.7 and 11.7): what a Worker reported before its attempt ended, immutable. The message names the exact bytes that the Worker sent, which artifact_blob holds. A size statement names the attempt's own Work Item, the net lines and files its Implementer expects, and what was read. A blocker has neither: its attempt gives the item.",
+ "type": "object", "additionalProperties": false,
+ "if": {"properties": {"report_type": {"const": "SIZE_STATEMENT"}}},
+ "then": {"required": ["work_item", "size"]},
+ "else": {"properties": {"work_item": false, "size": false}},
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "report_type", "worker_attempt", "message"],
+ "properties": {
+  "kind": {"const": "attempt_report"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^rpt_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "report_type": {"enum": ["SIZE_STATEMENT", "BLOCKER"]},
+  "worker_attempt": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}},
+  "message": {"type": "object", "additionalProperties": false, "required": ["digest", "size"], "properties": {"digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}, "size": {"type": "integer", "minimum": 1}}},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "work_item"}}},
+  "size": {"type": "object", "additionalProperties": false, "required": ["net_lines", "files", "read"], "properties": {"net_lines": {"type": "integer"}, "files": {"type": "integer", "minimum": 0}, "read": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}}
+ }
+}

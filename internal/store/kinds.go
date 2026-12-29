@@ -56,6 +56,10 @@ var recordKinds = map[string]recordKind{
 	"package_annotation": {columns: []field{inProject}},
 	"verification_evidence": {exempt: true, columns: []field{inProject, {"work_item_id", "subject/work_item/id"},
 		{"worker_attempt_id", "producer/worker_attempt/id"}, {"artifact_digest", "artifact/digest"}, {"artifact_size", "artifact/size"}}},
+	"attention_item": {columns: []field{{"source", "source"}, {"urgency", "urgency"}, {"condition", "condition"}, {"first_raised_at", "first_raised_at"},
+		{"state", "state"}, {"owner_action_id", "owner_action/action/id"}, {"owner_action_digest", "owner_action/digest"}}},
+	"attempt_report": {columns: []field{{"report_type", "report_type"}, {"worker_attempt_id", "worker_attempt/id"}, {"work_item_id", "work_item/id"},
+		{"message_digest", "message/digest"}, {"message_size", "message/size"}}},
 	"attempt_launch": {steps: launchSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"user", "user"}, {"container", "container"}}},
 	"command_result": {own: true, columns: []field{{"command_type", "command_type"}, {"command_type_version", "command_type_version"}, {"disposition", "disposition"}}},
 	"ledger_event": {own: true, columns: []field{{"application_sequence", "provenance/application_sequence"}, {"event_index", "event_index"},
@@ -96,13 +100,18 @@ func (r row) inline() (string, bool) {
 	return strings.CutPrefix(location, blobs)
 }
 
-// held is the body that the database is to hold for the record, if there is one: a binding's result
-// once there is one, evidence only where its location says so.
+// held is the body that the database is to hold for the record, if there is one: a report's message, a
+// binding's result once there is one, evidence only where its location says so.
 func (r row) held() (a Artifact, ok bool) {
 	if r.Kind == "attempt_binding" {
 		a = artifact(at(r.value, "result"))
 		a.Location = blobs + a.Digest
 		return a, a.Digest != ""
+	}
+	if r.Kind == "attempt_report" {
+		a = artifact(at(r.value, "message"))
+		a.Location = blobs + a.Digest
+		return a, true
 	}
 	_, ok = r.inline()
 	return artifact(at(r.value, "artifact")), ok
