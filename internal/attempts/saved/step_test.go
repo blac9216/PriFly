@@ -2,10 +2,13 @@ package saved
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -232,8 +235,9 @@ func TestADamagedRecordStopsAStep(t *testing.T) {
 func TestAClosedAttemptIsNeverArmed(t *testing.T) {
 	way := append(slices.Clone(started), "SEEN_RUNNING", "ENDED")
 	r, n := admitted(t), 2
-	for name, closed := range map[string]any{"state": "DRAINING", "superseded_by": ref{"worker_attempt", tid("att", 2)},
-		"cancellation": map[string]any{"command": ref{"command_result", tid("cmd", 1)}, "reason": "enough"}} {
+	for name, closed := range map[string]map[string]any{"DRAINING": {"state": "DRAINING"}, "TERMINATED": {"state": "TERMINATED", "terminal_result": "CANCELLED"},
+		"superseded": {"superseded_by": ref{"worker_attempt", tid("att", 2)}},
+		"cancelled":  {"cancellation": map[string]any{"command": ref{"command_result", tid("cmd", 1)}, "reason": "enough"}}} {
 		for last := range 4 { // how many steps it had taken
 			n++
 			if _, err := r.claim(t, n, Users{1, 99}); err != nil {
@@ -248,7 +252,7 @@ func TestAClosedAttemptIsNeverArmed(t *testing.T) {
 				if err != nil {
 					return store.Write{}, err
 				}
-				a[name] = closed
+				maps.Copy(a, closed)
 				return written(nil, change{"worker_attempt.closed", a})
 			}); err != nil {
 				t.Fatal(err)
@@ -262,8 +266,8 @@ func TestAClosedAttemptIsNeverArmed(t *testing.T) {
 					break
 				}
 				want := step + " " + map[string]string{"CREATE_OBSERVED": "ADMITTED", "SEEN_RUNNING": "RUNNING", "ENDED": "DRAINING"}[step]
-				if name == "state" {
-					want = step + " DRAINING"
+				if closed["state"] != nil {
+					want = step + " " + name
 				}
 				if got := r.at(t, n); err != nil || got != want {
 					t.Errorf("%s: %s, want %s: %v", name, got, want, err)
@@ -272,6 +276,14 @@ func TestAClosedAttemptIsNeverArmed(t *testing.T) {
 		}
 	}
 }
+
+// inLane is a context that calls first when a command begins to wait for the lane.
+type inLane struct {
+	context.Context
+	first func()
+}
+
+func (c inLane) Done() <-chan struct{} { c.first(); return c.Context.Done() }
 
 // A result that was received before the container was seen to have ended is judged before the attempt stops running.
 func TestAReceivedResultIsJudgedBeforeTheEnd(t *testing.T) {
@@ -319,6 +331,11 @@ func TestAReceivedResultIsJudgedBeforeTheEnd(t *testing.T) {
 		if reply := send(30 + n); reply.Outcome != attempts.Released || judged == 0 {
 			t.Fatalf("%+v, judged %d times", reply, judged)
 		}
+		steps++
+		if _, err := r.Step(inLane{ctx, sync.OnceFunc(func() { answered = r.Received(tid("att", n)) })}, command(steps), tid("att", n), "ENDED", says["ENDED"]); !errors.Is(err, ErrWaiting) {
+			t.Fatal("a message came while the end waited for the lane:", err)
+		}
+		answered()
 		r.goes(t, n, "ENDED")
 		if reply := send(40 + n); reply.Outcome != attempts.Rejected || len(r.received) != 0 {
 			t.Fatalf("%+v, still counted: %v", reply, r.received)
