@@ -27,6 +27,8 @@ var ctx = context.Background()
 
 func tid(prefix string, n int) string { return fmt.Sprintf("%s_%032x", prefix, n) }
 
+var at = func(kind, prefix string) map[string]any { return map[string]any{"kind": kind, "id": tid(prefix, 1)} }
+
 // port publishes, unless fail is set.
 type port struct {
 	fail atomic.Pointer[context.CancelFunc]
@@ -104,7 +106,6 @@ func begin(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := func(kind, prefix string) map[string]any { return map[string]any{"kind": kind, "id": tid(prefix, 1)} }
 	exact := func(kind, prefix string) map[string]any { m := at(kind, prefix); m["revision"] = 1; return m }
 	none := []any{} // the writer refuses names of records that aren't saved
 	attempt := map[string]any{"work_item": at("work_item", "wi"), "inputs": none, "outputs": none, "evidence": none}
@@ -121,10 +122,8 @@ func begin(t *testing.T) *rig {
 	for i, r := range w.Records {
 		w.Events = append(w.Events, store.Event{ID: tid("evt", i), Type: "test.imported", TypeVersion: 1, Subject: store.Ref{Kind: r["kind"].(string), ID: r["id"].(string), Revision: 1}})
 	}
-	if _, err := db.Write(ctx, w); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(db.Copy(ctx, filepath.Join(dir, "seed")), db.Close()); err != nil {
+	_, err = db.Write(ctx, w)
+	if err := errors.Join(err, db.Copy(ctx, filepath.Join(dir, "seed")), db.Close()); err != nil {
 		t.Fatal(err)
 	}
 	return open(t, dir, "seed")
@@ -197,6 +196,21 @@ func TestABindingSurvivesARestart(t *testing.T) {
 	}
 }
 
+// A caller that lost the answer, and perhaps the secret too, learns whether this binding is saved.
+func TestARepeatedBindIsTheSameOrRefused(t *testing.T) {
+	r := begin(t)
+	_, b := attempts.Bind(r.who(t, 1), start, attempts.Result)
+	_, secret := attempts.Bind(r.who(t, 1), start, attempts.Result)
+	attempt := b
+	attempt.Attempt = tid("att", 2)
+	for n, sent := range []attempts.Binding{b, b, secret, attempt, b} {
+		a, err := r.Bind(ctx, command(2), "work_item", sent)
+		if same := n < 2 || n == 4; same != (err == nil && a.Disposition == publication.Released) || !same && !errors.Is(err, publication.ErrConflict) {
+			t.Errorf("binding %d: %+v %v", n, a, err)
+		}
+	}
+}
+
 // A binding that isn't whole is an error, never a missing binding or one with an empty value.
 func TestABrokenBindingIsAnError(t *testing.T) {
 	r := begin(t)
@@ -209,7 +223,13 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 			t.Fatalf("bind: %+v %v", a, err)
 		}
 	}
-	for i, change := range []string{"substr(bytes, 1, 40)", "json_remove(bytes, '$.expires')", "json_set(bytes, '$.secret_digest', 'aa')"} {
+	review, _ := store.Canonical(fixture(t, "review_result", 0, tid("rvr", 1), map[string]any{"attempt": at("worker_attempt", "att"),
+		"provenance": map[string]any{"actor": at("actor", "act"), "causation": at("command_result", "cmd"), "application_sequence": 1}}))
+	const set, end = "UPDATE record_content SET bytes = CAST(", " AS BLOB) WHERE kind = 'attempt_binding'"
+	for i, change := range []string{set + "substr(bytes, 1, 40)" + end, set + "json_remove(bytes, '$.expires')" + end, set + "json_set(bytes, '$.secret_digest', 'aa')" + end,
+		set + "json_set(bytes, '$.attempt.id', '" + tid("att", 2) + "')" + end, set + "(SELECT bytes FROM record_content WHERE kind = 'work_item')" + end, set + "'" + string(review) + "'" + end,
+		"DELETE FROM record_content WHERE kind = 'attempt_binding'", "DELETE FROM record_revision WHERE kind = 'attempt_binding'",
+		"UPDATE attempt_binding SET revision = 2, result_command_id = 'lost', result_digest = 'lost', result_size = 1"} {
 		path := filepath.Join(r.dir, fmt.Sprint("broken", i))
 		if err := r.db.Copy(ctx, path); err != nil {
 			t.Fatal(err)
@@ -218,13 +238,14 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = file.Exec("UPDATE record_content SET bytes = CAST(" + change + " AS BLOB) WHERE kind = 'attempt_binding'")
+		_, err = file.Exec(change)
 		v, e := store.OpenView(ctx, path)
 		if err = errors.Join(err, file.Close(), e); err != nil {
 			t.Fatal(err)
 		}
 		k := Keeper{Published: query.New(v)}
-		if got, found, err := k.Load(ctx, tid("att", 1)); err == nil || found || !strings.Contains(err.Error(), tid("att", 1)) {
+		raw, whole, _ := v.Binding(ctx, tid("att", 1))
+		if got, found, err := k.Load(ctx, tid("att", 1)); err == nil || found || whole && raw == nil || !strings.Contains(err.Error(), tid("att", 1)) {
 			t.Errorf("%s: %+v %t %v", change, got, found, err)
 		}
 		v.Discard()
