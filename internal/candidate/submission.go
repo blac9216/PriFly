@@ -54,8 +54,9 @@ func Register(r *results.Registry, job string) error {
 	return r.Register(job, schema, false)
 }
 
-// Complete reads an Implementer's result, and names what keeps it from being complete by itself. required has the
-// keys of its Work Item's Required Outcomes. A result that the reader refuses gets only the reason.
+// Complete reads an Implementer's result, and names what keeps it from being complete by itself. required has the keys of
+// its Work Item's Required Outcomes. A result that the reader refuses gets only the reason. Of any other, what was read is
+// returned too, complete or not.
 func Complete(r *results.Registry, p results.Promise, m attempts.Message, required []string) (s Submission, b results.Body, missing []string) {
 	read, err := r.Parse(p, m)
 	if err == nil {

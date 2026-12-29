@@ -124,12 +124,23 @@ func TestTheFormIsClosed(t *testing.T) {
 func TestWhatIsMissing(t *testing.T) {
 	const c, o, d = "contents/checks/0/", "contents/outcomes/0/", "contents/draft/"
 	long, none := strings.Repeat("9", 64), []any{}
+	told := func(id, basis string) any {
+		return object{"id": id, "statement": "x", "basis": basis, "source": "x", "artifacts": none}
+	}
+	check := func(id string) any {
+		v := maps.Clone(example(t)["contents"].(object)["checks"].([]any)[0].(object))
+		v["evidence"] = id
+		return v
+	}
+	outcome := func(key, status string, checks ...any) any {
+		return object{"key": key, "status": status, "how": "x", "checks": append(none, checks...)}
+	}
 	for _, one := range []struct {
 		change object
 		want   string // all that is missing, one in each line
 	}{
 		{object{}, ""},
-		{object{"evidence/0/observed_at": nil, "limitations": none, "contents/candidate/paths": none, "contents/skipped": none, "contents/test_changes": none, "contents/deviations": none, d + "validation": none, d + "documentation": none, d + "related": none, "contents/checks/1/exit_code": 2}, ""},
+		{object{"evidence/0/observed_at": nil, "limitations": none, "contents/candidate/paths": []any{"a", "b", strings.Repeat("c", 2000)}, "contents/skipped": none, "contents/test_changes": none, "contents/deviations": none, d + "validation": none, d + "documentation": none, d + "related": none, "contents/checks/1/exit_code": 2}, ""},
 		{object{"contents/candidate/commit": long, c + "commit": long, "contents/checks/1/commit": long, "contents/checks/1/exit_code": -2}, ""},
 		{object{o + "status": "NOT_MET", o + "how": "Example: half."}, `outcome "O1" is not met: Example: half.`},
 		{object{o + "status": "UNCHECKED"}, ""},
@@ -146,12 +157,17 @@ func TestWhatIsMissing(t *testing.T) {
 		{object{"evidence/0/basis": "READ"}, `check "e1" names no evidence that was executed`},
 		{object{"contents/checks/1/evidence": "e1", "contents/checks/1/control": object{"how": "x", "exit_code": -1, "observed": "x"}}, `check "e1" is there twice`},
 		{object{"contents/checks": none, o + "checks": none}, "nothing was run\nno check shows outcome \"O1\""},
+		{object{"evidence": []any{told("e1", "EXECUTED"), told("e2", "EXECUTED"), told("e3", "SUPPLIED"), told("e4", "INFERRED"), told("e5", "ASSUMED")},
+			"contents/checks":   []any{check("e1"), check("e2"), check("e3"), check("e4"), check("e5"), check("e1")},
+			"contents/outcomes": []any{outcome("O1", "MET", "e1"), outcome("O7", "MET", "e2"), outcome("O3", "NOT_MET", "e1", "e9"), outcome("O4", "MET"), outcome("O5", "UNCHECKED", "e1", "e8")}},
+			strings.Join([]string{`check "e3" names no evidence that was executed`, `check "e4" names no evidence that was executed`, `check "e5" names no evidence that was executed`, `check "e1" is there twice`, `outcome "O7" is none of the Work Item's`, `outcome "O3" is none of the Work Item's`, `outcome "O3" names "e9", which is no check`,
+				`outcome "O3" is not met: x`, `outcome "O4" is none of the Work Item's`, `no check shows outcome "O4"`, `outcome "O5" is none of the Work Item's`, `outcome "O5" names "e8", which is no check`, `nothing is said of outcome "O2"`}, "\n")},
 	} {
 		body := example(t)
 		for path, value := range one.change {
 			set(body, path, value)
 		}
-		if _, _, missing := complete(t, body); strings.Join(missing, "\n") != one.want {
+		if s, _, missing := complete(t, body); strings.Join(missing, "\n") != one.want || s.Platform == "" {
 			t.Errorf("%v:\n%s", one.change, strings.Join(missing, "\n"))
 		}
 	}
