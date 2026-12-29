@@ -31,7 +31,7 @@ func (p Profile) Digest() string {
 // ID is the record ID that stands for this version.
 func (p Profile) ID() string { return IDs[p.Name+"/"+p.Version] }
 
-// IDs has a random ID for each version, drawn once (D3 C2). A new version gets a new line, and no line changes.
+// IDs has a random ID for each version, drawn once (D3 C2). A new version gets a new line, and no line changes or goes.
 var IDs = map[string]string{
 	"acceptance-quality/v1":               "rbp_46637d396493417149e33cd587983ff9",
 	"ai-code-traps/v1":                    "rbp_aa77de97fe4ff8623f248ba98427574b",
@@ -59,7 +59,8 @@ var IDs = map[string]string{
 var (
 	heading = regexp.MustCompile("^#{3,4} .*`([a-z-]+)/(v[0-9]+)`$")
 	row     = regexp.MustCompile(`^\| (?:([A-Z]{2}-[0-9]{2})|\*\*([A-Z]{2}-[0-9]{2}) — ([^*|]+)\*\*) \| (\S.*) \|$`)
-	top     = regexp.MustCompile(`^\| ID .*\|$|^\|(---\|)+$`) // a table's first two lines
+	head    = regexp.MustCompile(`^\| ID( and [a-z]+)? \| .*\|$`)
+	rule    = regexp.MustCompile(`^\|(---\|)+$`) // stands right under a table's head
 )
 
 // read returns every profile in a document, by name and version.
@@ -74,7 +75,8 @@ func read(file string) (map[string]Profile, error) {
 // parse refuses a text that it can't read clearly, because a checklist must never lose a question unnoticed.
 func parse(file, text string) (map[string]Profile, error) {
 	out, now, seen := map[string]Profile{}, "", map[string]bool{}
-	for i, line := range strings.Split(text, "\n") {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
 		if m := heading.FindStringSubmatch(line); m != nil {
 			now = m[1] + "/" + m[2]
 			if _, twice := out[now]; twice {
@@ -96,7 +98,10 @@ func parse(file, text string) (map[string]Profile, error) {
 			}
 			seen[q.ID], p.Questions = true, append(p.Questions, q)
 			out[now] = p
-		} else if now != "" && strings.Contains(line, "|") && !top.MatchString(line) {
+		} else if now != "" && strings.Contains(line, "|") {
+			if len(out[now].Questions) == 0 && (head.MatchString(line) && i+1 < len(lines) && rule.MatchString(lines[i+1]) || rule.MatchString(line) && head.MatchString(lines[i-1])) {
+				continue
+			}
 			return nil, fmt.Errorf("%s: line %d, in %s, is no question that can be read", file, i+1, now)
 		}
 	}
