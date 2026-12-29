@@ -1,0 +1,20 @@
+{
+ "valid": [
+  {"kind": "storage_grant", "schema_version": 1, "id": "stg_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "generation": 7, "adapter": "adapter-1", "class": "ORDINARY", "prefixes": ["replica/lin-1/", "artifacts/"], "bytes": 1073741824, "writes": 4096, "requests": 10000, "seconds": 600},
+  {"kind": "storage_grant", "schema_version": 1, "id": "stg_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "generation": 7, "adapter": "adapter-1", "class": "ORDINARY", "prefixes": ["replica/lin-1/", "artifacts/"], "bytes": 1073741824, "writes": 4096, "requests": 10000, "seconds": 600, "retired": {"by": "FINAL_SUM", "bytes": 1000}}
+ ],
+ "zero": ["/bytes", "/writes", "/requests", "/retired/bytes"],
+ "adverse": [
+  {"name": "retired in its first revision", "set": "/retired", "value": {"by": "FINAL_SUM", "bytes": 1}, "at": "/revision"},
+  {"name": "no prefix", "set": "/prefixes", "value": [], "at": "/prefixes"},
+  {"name": "an empty prefix", "set": "/prefixes/0", "value": "", "at": "/prefixes/0"},
+  {"name": "a prefix twice", "set": "/prefixes", "value": ["a/", "a/"], "at": "/prefixes"},
+  {"name": "bytes below 0", "set": "/bytes", "value": -1, "at": "/bytes"},
+  {"name": "writes below 0", "set": "/writes", "value": -1, "at": "/writes"},
+  {"name": "requests below 0", "set": "/requests", "value": -1, "at": "/requests"},
+  {"name": "less than nothing charged", "base": 1, "set": "/retired/bytes", "value": -1, "at": "/retired/bytes"},
+  {"name": "no adapter", "set": "/adapter", "value": "", "at": "/adapter"},
+  {"name": "another class", "set": "/class", "value": "STANDBY", "at": "/class"},
+  {"name": "over 10 minutes", "set": "/seconds", "value": 601, "at": "/seconds"}
+ ]
+}
