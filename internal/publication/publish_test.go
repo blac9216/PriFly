@@ -178,6 +178,7 @@ func TestShowsOnlyWhatIsPublished(t *testing.T) {
 	}
 	other := start(t)
 	other.commit(t, 1)
+	other.commit(t, 2) // one less than published
 	if _, err := newPublisher(ctx, other.db, other.port, r.snap, other.dir); !errors.Is(err, ErrBehind) {
 		t.Fatalf("a database behind the published position: %v", err)
 	}
@@ -223,6 +224,12 @@ func TestABadCopyIsNotShown(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(r.dir, "published-*")); len(left) != 1 || left[0] != old || len(r.port.groups) != 2 {
 		t.Errorf("copies left: %v, published %+v", left, r.port.groups)
 	}
+	two, three := tid("cmd", 2), tid("cmd", 3)
+	for _, g := range []Group{{3, 3, []string{three}}, {3, 3, []string{two, three}}, {2, 3, []string{three}}, {1, 3, []string{two, three}}, {2, 3, []string{two, three, three}}} {
+		if err := r.pub.publish(ctx, g); err == nil || len(r.port.groups) != 2 || r.shows(t) != before {
+			t.Errorf("group %+v, where %+v is committed: %v, readers see %s", g, both, err, r.shows(t))
+		}
+	}
 	// A leftover has the name of the next copy, and readers get that copy before this change.
 	next := filepath.Join(r.dir, "published-3.db")
 	if err := os.WriteFile(next, []byte("left"), 0o600); err != nil {
@@ -234,7 +241,7 @@ func TestABadCopyIsNotShown(t *testing.T) {
 		v, e := store.OpenView(ctx, first)
 		return errors.Join(err, e, r.snap.Swap(v))
 	}}
-	if err := r.pub.publish(ctx, both); err == nil || len(both.Commands) != 2 || !strings.Contains(err.Error(), "not a later one") {
+	if err := r.pub.publish(ctx, both); err == nil || !reflect.DeepEqual(both, Group{2, 3, []string{two, three}}) || !strings.Contains(err.Error(), "not a later one") {
 		t.Errorf("a refused change: %v", err)
 	}
 	if _, err := os.Stat(next); !errors.Is(err, os.ErrNotExist) {

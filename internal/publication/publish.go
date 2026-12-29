@@ -75,12 +75,14 @@ func (p *publisher) published() (seq int64) {
 
 // publish publishes g, and then shows it to readers. After an error it is called again with the
 // same group, by its caller, and does only what is left: a group that is proved published is not
-// published again, and one that is shown needs nothing. Only the lane may call it, one call at a
+// published again, and one that is shown needs nothing. A group that leaves a command out is refused. Only the lane may call it, one call at a
 // time, and nothing may be committed meanwhile: a copy that is not at the group's last sequence
 // is not shown.
 func (p *publisher) publish(ctx context.Context, g Group) error {
-	if g.Last <= p.published() {
+	if seq := p.published(); g.Last <= seq {
 		return nil
+	} else if g.First != seq+1 || int64(len(g.Commands)) != g.Last-seq {
+		return fmt.Errorf("the group %+v is not every command after sequence %d", g, seq)
 	}
 	if p.proved != g.Last {
 		if err := p.port.Publish(ctx, g); err != nil {
