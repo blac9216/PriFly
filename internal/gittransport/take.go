@@ -4,7 +4,7 @@
 // repository's settings name. So nothing runs in it but what a fetch starts to read it, which is made for a hostile tree.
 // Its commit is taken into a copy that is PriFly's own, checked there, and sent from there (C4, C7).
 //
-// Nothing may use this package yet: Take doesn't look at size, scope or secrets before #637 is closed.
+// Nothing may use this package yet: Take doesn't look for secrets before #650 is closed.
 package gittransport
 
 import (
@@ -45,40 +45,62 @@ func (t *tail) Write(b []byte) (int, error) {
 
 // git runs Git in a repository of PriFly's own, with nothing from PriFly's environment. It reaches no other host. No
 // process of it gets more than 1 GiB of memory: some files of a tree are read whole. A file of 128 MiB needs less than half.
-func git(ctx context.Context, dir string, out io.Writer, args ...string) error {
+func git(ctx context.Context, dir string, in io.Reader, out io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, slow)
 	defer cancel()
 	git := exec.CommandContext(ctx, "sh", append([]string{"-c", `ulimit -d 1048576 && exec git "$@"`, "sh", "--git-dir=" + dir, "-c", "maintenance.auto=false", "-c", "fetch.fsckObjects=true",
 		"-c", "protocol.allow=never", "-c", "protocol.file.allow=always"}, args...)...)
 	git.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"}
 	var said tail
-	git.Stdout, git.Stderr = out, &said
+	git.Stdin, git.Stdout, git.Stderr = in, out, &said
 	git.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Git starts others, and all of them end with it
 	git.Cancel = func() error { return syscall.Kill(-git.Process.Pid, syscall.SIGKILL) }
 	git.WaitDelay = 10 * time.Second
-	if err := git.Run(); err != nil {
+	err := git.Run()
+	if t, ok := out.(*text); ok && t.over {
+		return refused("it names too many files: a list of them passes %d MiB", limit>>21)
+	} else if err != nil && memory.Match(said) {
+		return fmt.Errorf("git %s reached PriFly's limit of 1 GiB of memory. The commit may be the cause, but this isn't certain: %w: %q", args[0], err, said)
+	} else if err != nil {
 		return fmt.Errorf("git %s: %w: %q", args[0], errors.Join(err, ctx.Err()), strings.TrimSpace(string(said)))
 	}
 	return nil
 }
 
+// memory is what Git says if it gets no more.
+var memory = regexp.MustCompile(`(?i)out of memory|cannot allocate memory`)
+
+// text keeps what Git says, if that isn't too much: a few small folders can name more files than fit into any memory.
+type text struct {
+	strings.Builder
+	over bool
+}
+
+func (t *text) Write(b []byte) (int, error) {
+	if t.over = t.Len()+len(b) > limit/2; t.over {
+		return 0, io.ErrShortWrite // so Git ends
+	}
+	return t.Builder.Write(b)
+}
+
 // ask runs Git here and returns what it says.
 func ask(ctx context.Context, dir string, args ...string) (string, error) {
-	var out strings.Builder
-	err := git(ctx, dir, &out, args...)
+	var out text
+	err := git(ctx, dir, nil, &out, args...)
 	return strings.TrimSuffix(out.String(), "\n"), err
 }
 
 // empty makes a repository that has no setting, hook or template of anybody's.
 func empty(ctx context.Context, dir string) error {
-	return git(ctx, dir, io.Discard, "init", "--quiet", "--bare", "--template=", "--initial-branch=none")
+	return git(ctx, dir, nil, io.Discard, "init", "--quiet", "--bare", "--template=", "--initial-branch=none")
 }
 
-// Candidate is what an attempt says it has finished.
+// Candidate is what an attempt says it has finished, and what it may have changed.
 type Candidate struct {
 	Commit string
-	Base   string // the commit of the target branch that it is built on. The copy has it
-	Before string // what its own branch holds at the provider now, or "" if there is no such branch
+	Base   string   // the commit of the target branch that it is built on. The copy has it
+	Before string   // what its own branch holds at the provider now, or "" if there is no such branch
+	Paths  []string // the files that may differ from Base, and folders, which end in "/"
 }
 
 // ErrRefused is what a Worker has to put right. Whatever else goes wrong says nothing about its work.
@@ -92,44 +114,54 @@ func refused(format string, args ...any) error {
 // needs is missing or damaged. Anything else, also a tree that Git can't open, isn't called the Worker's fault.
 var theirs = regexp.MustCompile(`not our ref|(unable to|Could not) read [0-9a-f]{40}|bad tree object|is corrupt|did not receive expected object|fsck error`)
 
-// Take brings a commit from a Worker's tree into the copy, with all that it needs, if it passes every check. The tree must
-// have been given back, so that nothing can write to it.
-func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (err error) {
+// Take brings a commit from a Worker's tree into the copy, with all that it needs, if it passes every check, and
+// returns how many bytes a pack of what is new takes. The tree must have been given back, so that nothing can write to it.
+func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, err error) {
 	if !commitID.MatchString(k.Commit) || !commitID.MatchString(k.Base) || k.Before != "" && !commitID.MatchString(k.Before) {
-		return fmt.Errorf("not full commit IDs: %q", []string{k.Commit, k.Base, k.Before})
+		return 0, fmt.Errorf("not full commit IDs: %q", []string{k.Commit, k.Base, k.Before})
 	}
 	dir, err := os.MkdirTemp(filepath.Dir(c.Dir), ".taken-")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 	// dir becomes a repository that can read what the copy has. Nothing gets from there into the copy before the last check.
 	if err := errors.Join(empty(ctx, dir), os.WriteFile(dir+"/objects/info/alternates", []byte(c.Dir+"/objects\n"), 0o600)); err != nil {
-		return err
+		return 0, err
 	}
 	within, stop := bounded(ctx, dir, 2*limit)
 	defer stop()
-	err = git(within, dir, io.Discard, "fetch", "--quiet", "--no-tags", "--update-shallow", "--no-write-fetch-head", "--", tree, k.Commit+":refs/taken/new")
+	err = git(within, dir, nil, io.Discard, "fetch", "--quiet", "--no-tags", "--update-shallow", "--no-write-fetch-head", "--", tree, k.Commit+":refs/taken/new")
 	if large := context.Cause(within); err != nil && errors.Is(large, ErrRefused) {
-		return large
-	} else if err != nil && theirs.MatchString(err.Error()) {
+		return 0, large
+	} else if err != nil && theirs.MatchString(err.Error()) && !memory.MatchString(err.Error()) {
 		if ours := c.readable(ctx, tree); ours != nil {
-			return errors.Join(ours, err)
+			return 0, errors.Join(ours, err)
 		}
-		return refused("it can't be taken from the tree: %w", err)
+		return 0, refused("it can't be taken from the tree: %w", err)
 	} else if err != nil {
-		return err
+		return 0, err
 	}
-	if err := c.history(ctx, dir, k); err != nil {
-		return err
+	for _, check := range []func(context.Context, string, Candidate) error{c.history, size, scope} {
+		if err := check(ctx, dir, k); err != nil {
+			return 0, err
+		}
 	}
-	return git(ctx, c.Dir, io.Discard, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", dir, "refs/taken/new:refs/taken/"+k.Commit)
+	n := counter(0)
+	if err := git(ctx, dir, strings.NewReader(k.Commit+"\n^"+k.Base+"\n"), &n, "pack-objects", "--quiet", "--revs", "--stdout"); err != nil {
+		return 0, err
+	}
+	return int64(n), git(ctx, c.Dir, nil, io.Discard, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", dir, "refs/taken/new:refs/taken/"+k.Commit)
 }
+
+type counter int64
+
+func (n *counter) Write(b []byte) (int, error) { *n += counter(len(b)); return len(b), nil }
 
 // readable says whether the copy is sound, and the host lets PriFly read the tree. If not, the commit isn't to blame.
 func (c *Copy) readable(ctx context.Context, tree string) error {
 	err := filepath.WalkDir(tree+"/.git/.", func(name string, _ os.DirEntry, err error) error { return cmp.Or(err, syscall.Access(name, 4)) }) // 4 is to read
-	return errors.Join(err, git(ctx, c.Dir, io.Discard, "fsck", "--no-dangling", "--no-progress"))
+	return errors.Join(err, git(ctx, c.Dir, nil, io.Discard, "fsck", "--no-dangling", "--no-progress"))
 }
 
 // bounded gives a context that ends soon after the files in dir take more than most, so that a Worker can't fill the disk.

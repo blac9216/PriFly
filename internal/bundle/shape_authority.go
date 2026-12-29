@@ -17,6 +17,8 @@ var reviewPackage = []field{
 	req("unresolved_questions", list(0, text)),
 	req("proposed_release", phases),
 	opt("change_size_limit", object(req("net_lines", positive), req("files", positive))),
+	opt("correction", ref("ecr")),
+	opt("split_rule", text), // how items marked to be divided are cut, and what covers the pieces
 	opt("question", object(question...)),
 }
 

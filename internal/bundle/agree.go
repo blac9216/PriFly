@@ -9,9 +9,13 @@
 package bundle
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/blac9216/PriFly/internal/estimates"
 )
 
 // header is what bundle.json declares of the whole bundle: a component is ""
@@ -28,6 +32,7 @@ type header struct {
 type declaration struct {
 	kind  string
 	names map[string]bool
+	past  *history
 }
 
 // typed returns v when it is a valid ID of type prefix, else "".
@@ -177,20 +182,26 @@ var sizeUnits = [2]string{"net_lines", "files"}
 // predicted is the size one Work Item content states: the upper end of each of
 // sizeUnits, "" when it is not a valid count, whether the size and its basis are
 // stated, the one Work Item the basis rests on, "" when it rests on more or on
-// code, and the reason it gives for being an exception, "" for none.
+// code, and the reason it gives for being an exception, "" for none. The rest is
+// what a correction needs.
 type predicted struct {
 	high          [2]string
 	stated, based bool
 	sole          string
 	exception     string
+	basis         string         // the weakest that applies, of bases
+	lines         estimates.Size // at most estimates.Max each
+	sized         bool           // lines are as stated
 }
 
 // sizeLimit is the change size limit of the Review Package content at path: each
 // of sizeUnits, "" when it is not a valid count.
 type sizeLimit struct {
-	path   string
-	most   [2]string
-	stated bool
+	path       string
+	most       [2]string
+	stated     bool
+	correction string // the EstimateCorrection it names, "" when that is not a valid ID
+	corrected  bool   // it names one
 }
 
 // sized reads the predicted size of the WorkItem/v1 content m into b, with the
@@ -210,6 +221,11 @@ func (c *checker) sized(b *body, m map[string]any) {
 	_, planned := basis["planned"]
 	b.size.based = read || planned
 	items, _ := basis["planned"].([]any)
+	b.size.basis = proved(basis)
+	lines, _ := o["net_lines"].(map[string]any)
+	expected, one := bounded(lines["expected"])
+	high, both := bounded(lines["high"])
+	b.size.lines, b.size.sized = estimates.Size{Expected: expected, High: high}, one && both
 	for k, v := range items {
 		id := typed(v, "wi")
 		if id != "" {
@@ -223,6 +239,25 @@ func (c *checker) sized(b *body, m map[string]any) {
 	}
 }
 
+// proved returns the weakest basis that applies to a size (PRD 11.8): what the
+// author claims, or a weaker one when the proof is not named. Whether the proof
+// shows what is claimed is for plan review.
+func proved(basis map[string]any) string {
+	draft, drafted := basis["draft"].(map[string]any)
+	_, lacks := draft["lacks"]
+	_, read := basis["code"]
+	_, planned := basis["planned"]
+	switch claim := basis["rests_on"]; {
+	case planned || !read:
+		return "ASSUMED"
+	case claim == "TRIAL" && drafted && !lacks:
+		return "TRIAL"
+	case claim == "TRIAL" || claim == "READ":
+		return "READ"
+	}
+	return "ASSUMED"
+}
+
 // limited returns the change size limit of the ReviewPackage/v1 content m at p.
 func limited(p string, m map[string]any) sizeLimit {
 	v, stated := m["change_size_limit"]
@@ -231,23 +266,37 @@ func limited(p string, m map[string]any) sizeLimit {
 	for i, unit := range sizeUnits {
 		l.most[i] = revisionRE.FindString(numberText(o[unit]))
 	}
+	r, _ := m["correction"].(map[string]any)
+	_, named := m["correction"]
+	l.correction, l.corrected = typed(r["id"], "ecr"), named
 	return l
 }
 
 // sizes rejects, once a Review Package proposes execution, such a package with no
 // change size limit, a Work Item with no size or no basis for it, and one whose
-// upper end is over the limit, the lowest when packages differ (PF-PLAN-11). It
-// returns a notice, not a rejection, for each Work Item that names itself an
-// exception; the limit alone is not held against that one. Whether the owner
-// released the exception is for admission to decide.
+// upper end, or whose expected size once corrected (PF-PLAN-15), is over the limit,
+// the lowest when packages differ (PF-PLAN-11). It returns a notice, not a
+// rejection, for each Work Item that names itself an exception; the limit alone is
+// not held against that one. Whether the owner released the exception is for
+// admission to decide. Another notice counts the sizes that too few earlier results
+// are there to correct.
 func (c *checker) sizes(w workItems) (notices checker) {
 	if len(w.packages) == 0 {
 		return nil
 	}
 	var most [2]string
+	named := "" // the first correction a package names
 	for _, l := range w.packages {
+		if !l.corrected {
+			c.add(l.path+".content.correction", "missing-correction", "a package proposed for execution names no correction of its predictions")
+		} else if named = cmp.Or(named, l.correction); l.correction != "" && l.correction != named {
+			c.add(l.path+".content.correction", "different-correction", "packages proposed for execution name different corrections")
+		}
 		if !l.stated {
 			c.add(l.path+".content.change_size_limit", "missing-size-limit", "a package proposed for execution states no change size limit")
+		}
+		if _, ok := bounded(json.Number(l.most[0])); !ok && l.most[0] != "" {
+			c.add(l.path+".content.change_size_limit.net_lines", "too-large", "want at most %d, got %s", estimates.Max, l.most[0])
 		}
 		for i, n := range l.most {
 			if n != "" && (most[i] == "" || less(n, most[i])) {
@@ -255,6 +304,12 @@ func (c *checker) sizes(w workItems) (notices checker) {
 			}
 		}
 	}
+	past := w.firsts(w.corrections)[named].past
+	limit, ok := bounded(json.Number(most[0]))
+	if !ok {
+		limit = 0 // none that a corrected size can be held to
+	}
+	provisional := 0
 	for _, it := range w.items {
 		if it.body < 0 || w.bodies[it.body].size == nil {
 			continue // unread or not an object, and reported as that
@@ -267,15 +322,26 @@ func (c *checker) sizes(w workItems) (notices checker) {
 		if !s.based || s.sole != "" && s.sole == it.id {
 			c.add(p+".basis", "missing-size-basis", "Work Item %s names neither the code its size was read against nor another Work Item that will create it", Quote(it.id))
 		}
+		if past != nil && past.of[s.basis].Used == 0 && s.lines.Expected >= estimates.Floor {
+			provisional++
+		}
 		if s.exception != "" {
 			notices.add(p+".exception", "size-exception", "Work Item %s names itself an exception to the change size limit: %s", Quote(it.id), Quote(s.exception))
 			continue
+		}
+		// A ratio of one or less changes nothing: the author's upper end is held to the limit below.
+		if past != nil && limit > 0 && s.sized && past.of[s.basis].Middle > 100 && past.of[s.basis].Over(estimates.Size{Expected: s.lines.Expected}, limit) {
+			c.add(p+".net_lines.expected", "oversized-work-item", "Work Item %s is expected to take %d net lines once corrected by earlier results that were %s, over the change size limit of %s",
+				Quote(it.id), past.of[s.basis].Apply(s.lines, limit).Expected, s.basis, most[0])
 		}
 		for i, unit := range sizeUnits {
 			if high := s.high[i]; most[i] != "" && less(most[i], high) {
 				c.add(p+"."+unit+".high", "oversized-work-item", "Work Item %s predicts up to %s %s, over the change size limit of %s", Quote(it.id), high, strings.ReplaceAll(unit, "_", " "), most[i])
 			}
 		}
+	}
+	if provisional > 0 {
+		notices.add(w.packages[0].path+".content.correction", "provisional-sizes", "too few earlier results have the basis of these sizes, so they stay as their authors state them: %d", provisional)
 	}
 	return notices
 }
