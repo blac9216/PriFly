@@ -182,6 +182,11 @@ func (l *Lane) Saved(ctx context.Context, c store.Command) (bool, error) {
 	return err == nil, err
 }
 
+// Result returns a command's saved result, published or not. It is provisional, like Pending.
+func (l *Lane) Result(ctx context.Context, command string) (store.Stored, bool, error) {
+	return l.db.Result(ctx, command)
+}
+
 // Pending returns the group that holds the lane, if any, and why its last attempt failed. It
 // is provisional: nothing in it may be shown as done.
 func (l *Lane) Pending() (g Group, failed error, holds bool) {

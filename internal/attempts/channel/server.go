@@ -1,0 +1,116 @@
+package channel
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"github.com/blac9216/PriFly/internal/attempts"
+)
+
+// Keeper is what the server needs of package saved.
+type Keeper interface {
+	// Load returns the attempt's published binding, if it has one.
+	Load(ctx context.Context, attempt string) (attempts.Binding, bool, error)
+	// Arrived notes when a result came, so that it isn't late because nobody can judge it yet.
+	Arrived(ctx context.Context, attempt string, presented, raw []byte) error
+	// Accept answers a result. An error means that it is neither accepted nor refused.
+	Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (attempts.Reply, attempts.Reason, error)
+	// Taken returns the command ID of the attempt's saved result, published or not, or "".
+	Taken(ctx context.Context, attempt string) (command string, err error)
+}
+
+// Server answers one attempt's messages. A result goes to Keeper. The other kinds are kept in
+// memory only, so a restart forgets them. Nothing limits how many an attempt sends yet: #74 does.
+type Server struct {
+	Attempt    string
+	Generation int64
+	Keeper     Keeper
+	Now        func() time.Time
+	// Running says whether the attempt runs, and whether that is known. It is asked only about
+	// an authenticated message.
+	Running func(context.Context) (running, known bool)
+	// Deliver is given each accepted message that is not a result. It is provisional.
+	Deliver func(attempts.Message)
+	// Rejected, if set, is told the controller's own reason for a rejection. Messages that come at
+	// once are answered at once, so it can be called again before it returns.
+	Rejected func(attempts.Reason)
+
+	mu       sync.Mutex // held while a message that is not a result is judged
+	progress int64
+	earlier  []attempts.Answer
+	waiting  int // results that the keeper has not answered yet, so that nobody knows if they are saved
+}
+
+// Answer answers one request, or says that it can't.
+func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
+	b, found, err := s.Keeper.Load(ctx, s.Attempt)
+	if err != nil {
+		return Response{}, false // nobody can be authenticated now
+	} else if !found {
+		return s.rejected(attempts.Refused, "binding"), true
+	}
+	// These reasons don't depend on the state, so nobody is asked whether the attempt runs.
+	first := attempts.Decide(b, q.Secret, q.Message, attempts.State{Generation: s.Generation})
+	if r := first.Receipt.Reason; r == attempts.Refused || r == attempts.TooLarge || r == attempts.Malformed {
+		return s.rejected(r, first.Why), true
+	}
+	var m attempts.Message
+	_ = json.Unmarshal(q.Message, &m) // Decide has read it, so it can be read
+	if m.Kind == attempts.Result && s.Keeper.Arrived(ctx, s.Attempt, q.Secret, q.Message) != nil {
+		return Response{NotKnown: true}, true
+	}
+	running, known := s.Running(ctx)
+	if !known {
+		return Response{NotKnown: true}, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	earlier := s.earlier
+	if m.Kind != attempts.Result {
+		if saved, err := s.Keeper.Taken(ctx, s.Attempt); err != nil {
+			return Response{NotKnown: true}, true
+		} else if saved != "" {
+			earlier = append(earlier, attempts.Answer{CommandID: saved, Kind: attempts.Result})
+		}
+	}
+	d := attempts.Decide(b, q.Secret, q.Message, attempts.State{Now: s.Now(), Generation: s.Generation, Running: running, Progress: s.progress, Earlier: earlier})
+	if m.Kind == attempts.Result && d.Receipt.Reason != attempts.Conflict {
+		return s.result(ctx, q, running), true
+	}
+	if d.Message != nil && s.waiting > 0 {
+		return Response{NotKnown: true}, true
+	} else if d.Message != nil {
+		s.progress = max(s.progress, m.Number) // the other kinds have none
+		s.earlier = append(s.earlier, attempts.Answer{CommandID: m.CommandID, Kind: m.Kind, Digest: d.Digest, Receipt: d.Receipt})
+		s.Deliver(m)
+	} else if d.Receipt.Outcome == attempts.Rejected {
+		s.rejected(d.Receipt.Reason, d.Why)
+	}
+	return Response{Reply: &attempts.Reply{Receipt: d.Receipt, Provisional: m.Kind != attempts.Result}}, true
+}
+
+func (s *Server) rejected(told, why attempts.Reason) Response {
+	if s.Rejected != nil {
+		s.Rejected(why)
+	}
+	return Response{Reply: &attempts.Reply{Receipt: attempts.Receipt{Outcome: attempts.Rejected, Reason: told}}}
+}
+
+// result passes a result on, and lets other messages be judged meanwhile. If the keeper can't say
+// what became of it, neither can this. Its caller holds s.mu.
+func (s *Server) result(ctx context.Context, q Request, running bool) Response {
+	s.waiting++
+	s.mu.Unlock()
+	r, why, err := s.Keeper.Accept(ctx, s.Attempt, q.Secret, q.Message, running)
+	s.mu.Lock()
+	s.waiting--
+	if err != nil {
+		return Response{NotKnown: true}
+	}
+	if r.Outcome == attempts.Rejected {
+		s.rejected(r.Reason, why)
+	}
+	return Response{Reply: &r}
+}
