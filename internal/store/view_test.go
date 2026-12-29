@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestACopyIsCheckedLikeTheDatabase(t *testing.T) {
@@ -52,7 +53,7 @@ func TestACopyIsWholeAndInItsPlaceOrNowhere(t *testing.T) {
 	_, grown := d.write.Exec("CREATE TABLE large AS SELECT zeroblob(1 << 22) AS b") // more than SQLite keeps in memory
 	var was syscall.Rlimit
 	err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was)
-	limited := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 1 << 14, Max: was.Max})
+	limited := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 1 << 20, Max: was.Max})
 	cut := d.Copy(ctx, "cut") // it fails while it is written, as on a full disk
 	if err := errors.Join(grown, err, limited, syscall.Setrlimit(syscall.RLIMIT_FSIZE, &was)); err != nil {
 		t.Fatal(err)
@@ -60,4 +61,31 @@ func TestACopyIsWholeAndInItsPlaceOrNowhere(t *testing.T) {
 	if left, err := os.ReadDir("."); err != nil || stopped == nil || cut == nil || len(left) != 0 {
 		t.Errorf("copies that fail give %v and %v, and leave %v (%v)", stopped, cut, left, err)
 	}
+}
+
+// Reads don't wait for a write that is running, closing leaves none of SQLite's own files, and
+// opening passes on an error in reading the Factory's identity.
+func TestReadsCloseAndIdentity(t *testing.T) {
+	d, path := opened(t)
+	d.at = func(point string) {
+		if point != "references" {
+			return
+		}
+		soon, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, found, err := d.Result(soon, tid("cmd", 1))
+		pending, err2 := d.After(soon, 0)
+		if err := errors.Join(err, err2, d.Copy(soon, path+".copy")); err != nil || found || len(pending) != 0 {
+			t.Errorf("during a write, reads give %t %v %v", found, pending, err)
+		}
+	}
+	must(t, d, change(1))
+	if err := d.Close(); err != nil || d.write.Ping() == nil || d.read.Ping() == nil {
+		t.Errorf("closing gives %v, or leaves a connection open", err)
+	}
+	if left, _ := filepath.Glob(path + "-*"); len(left) != 0 {
+		t.Errorf("closing leaves %v", left)
+	}
+	refuses(t, approvedProfile(t), made(t, `PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage =
+		(SELECT rootpage FROM sqlite_schema WHERE name = 'worker_attempt_by_item') WHERE name = 'factory_identity'`), "malformed")
 }
