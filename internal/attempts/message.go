@@ -71,9 +71,10 @@ type Ref struct {
 // the receipt alone.
 type Reply struct {
 	Receipt
-	Command string `json:"command_id,omitempty"`
-	Changed *Ref   `json:"changed,omitempty"` // the binding, only when released
-	Next    string `json:"next,omitempty"`    // what the sender does, only when unresolved
+	Provisional bool   `json:"provisional,omitempty"` // of a kind that nothing is saved of. It then holds only this and the receipt
+	Command     string `json:"command_id,omitempty"`
+	Changed     *Ref   `json:"changed,omitempty"` // the binding, only when released
+	Next        string `json:"next,omitempty"`    // what the sender does, only when unresolved
 	// The published sequence that the answer was given at, and the Factory generation.
 	Sequence   *int64 `json:"published_sequence,omitempty"`
 	Generation int64  `json:"generation,omitempty"`

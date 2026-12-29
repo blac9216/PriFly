@@ -219,7 +219,11 @@ func (r *rig) sendIn(t *testing.T, wait context.Context, secret, raw []byte) str
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := string(b)
+	return plain(string(b))
+}
+
+// plain writes short names for the IDs in an answer.
+func plain(s string) string {
 	for n := range 40 {
 		s = strings.ReplaceAll(s, tid("cmd", n), fmt.Sprintf("cmd%d", n))
 	}
@@ -660,6 +664,25 @@ func TestARepeatedBindIsTheSameOrRefused(t *testing.T) {
 	}
 }
 
+// changed is a copy of the database after one more statement.
+func (r *rig) changed(t *testing.T, name, statement string) *store.View {
+	t.Helper()
+	path := filepath.Join(r.dir, name)
+	if err := r.db.Copy(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	file, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.Exec(statement)
+	v, e := store.OpenView(ctx, path)
+	if err = errors.Join(err, file.Close(), e); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 // A binding that isn't whole is an error, never a missing binding or one with an empty value.
 func TestABrokenBindingIsAnError(t *testing.T) {
 	r := begin(t)
@@ -684,19 +707,7 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 		"UPDATE attempt_binding SET revision = 2, result_command_id = 'lost', result_digest = 'lost', result_size = 1", "DELETE FROM record_content WHERE kind = 'worker_attempt'", // from this one on, the binding is whole
 		set + "json_remove(bytes, '$.route')" + ofAttempt, set + "json_remove(bytes, '$.state')" + ofAttempt,
 		set + "json_set(bytes, '$.id', '" + tid("att", 2) + "')" + ofAttempt, set + "(SELECT bytes FROM record_content WHERE kind = 'work_item')" + ofAttempt} {
-		path := filepath.Join(r.dir, fmt.Sprint("broken", i))
-		if err := r.db.Copy(ctx, path); err != nil {
-			t.Fatal(err)
-		}
-		file, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = file.Exec(change)
-		v, e := store.OpenView(ctx, path)
-		if err = errors.Join(err, file.Close(), e); err != nil {
-			t.Fatal(err)
-		}
+		v := r.changed(t, fmt.Sprint("broken", i), change)
 		k := Keeper{Published: query.New(v), Generation: 7, Now: time.Now}
 		raw, whole, _ := v.Binding(ctx, tid("att", 1))
 		_, _, accept := k.Accept(ctx, tid("att", 1), secrets[0].Bytes(), nil, true)
@@ -710,7 +721,7 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 			t.Errorf("%s: %+v %t %v", change, got, found, err)
 		}
 		v.Discard()
-		_, _, err = k.Load(ctx, tid("att", 1))
+		_, _, err := k.Load(ctx, tid("att", 1))
 		if _, _, e := k.Accept(ctx, tid("att", 1), nil, r.message(t, 10, `1`), true); err == nil || e == nil {
 			t.Error("a copy that can't be read has no binding")
 		}
