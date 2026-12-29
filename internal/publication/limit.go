@@ -1,0 +1,32 @@
+package publication
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/blac9216/PriFly/internal/store"
+)
+
+// storageMost is what may ever count against the storage, and keptBack the part of it for control
+// and recovery (P12). Work that is expensive to store stops at 32 GiB, which is the same line.
+const storageMost, keptBack = 40 << 30, 8 << 30
+
+// ErrStorageFull says that no more may be stored, or that nobody knows how much is.
+var ErrStorageFull = errors.New("the storage limit leaves no room")
+
+// Admit refuses to store more bytes when they do not fit beside what counts already.
+func Admit(ctx context.Context, published *store.View, more int64) error {
+	stored, open, err := published.Storage(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrStorageFull, err)
+	}
+	left := int64(storageMost - keptBack)
+	for _, n := range []int64{stored, open, more} { // one by one, because their sum may pass an int64
+		if n < 0 || n > left {
+			return fmt.Errorf("%w: %d bytes stored at most, %d in open grants, %d more", ErrStorageFull, stored, open, more)
+		}
+		left -= n
+	}
+	return nil
+}
