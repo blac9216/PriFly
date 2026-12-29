@@ -40,6 +40,7 @@ func baseData() string {
 		b.WriteString(revision(id(p, 1), 1, 1))
 	}
 	b.WriteString(revision(id("wi", 2), 1, 1))
+	b.WriteString("INSERT INTO factory_identity VALUES (1, '" + id("fac", 1) + "');")
 	fmt.Fprintf(&b, `
 INSERT INTO command_result VALUES ('%[1]s', 1, 'import', 1, 'RELEASED');
 INSERT INTO application_transaction VALUES (1, '%[1]s');
@@ -126,6 +127,11 @@ func TestLayoutRefuses(t *testing.T) {
 		"migration time not UTC":          fmt.Sprintf(sm, "20270101000000000000_x", okSum, "2026-12-13T00:00:00+01:00", "v", "empty"),
 		"migration Factory version empty": fmt.Sprintf(sm, "20270101000000000000_x", okSum, "2026-12-13T00:00:00Z", "", "empty"),
 		"migration baseline empty":        fmt.Sprintf(sm, "20270101000000000000_x", okSum, "2026-12-13T00:00:00Z", "v", ""),
+
+		"second Factory":            fmt.Sprintf("INSERT INTO factory_identity VALUES (2, '%s')", id("fac", 2)),
+		"Factory of another prefix": fmt.Sprintf("UPDATE factory_identity SET id = '%s'", prj),
+		"Factory ID short":          fmt.Sprintf("UPDATE factory_identity SET id = '%s'", id("fac", 1)[:35]),
+		"Factory ID upper-case hex": fmt.Sprintf("UPDATE factory_identity SET id = 'fac_%032X'", 0xabc),
 
 		"content digest upper case": fmt.Sprintf("INSERT INTO record_content VALUES ('%s', 'project', 1, x'00')", strings.Repeat("A", 64)),
 		"content digest short":      fmt.Sprintf("INSERT INTO record_content VALUES ('%s', 'project', 1, x'00')", okSum[:63]),

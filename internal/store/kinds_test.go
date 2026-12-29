@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,12 +9,35 @@ import (
 	"testing"
 )
 
+// first makes every reference in v to a kind that has a table name the kind's record 1, at revision 1.
+func first(v any) {
+	switch v := v.(type) {
+	case []any:
+		for _, one := range v {
+			first(one)
+		}
+	case map[string]any:
+		kind, _ := v["kind"].(string)
+		if _, tabled := recordKinds[kind]; tabled {
+			v["id"] = tid(strings.Split(v["id"].(string), "_")[0], 1)
+			if v["revision"] != nil {
+				v["revision"] = 1
+			}
+		}
+		for _, one := range v {
+			first(one)
+		}
+	}
+}
+
 // fixtureRecord is the kind's positive fixture number n, as revision of record id, without its
-// provenance and with the values that set names by path. A nil value removes one.
+// provenance, with first's references, and with the values that set names by path. A nil value
+// removes one.
 func fixtureRecord(t *testing.T, kind string, n int, id string, revision int64, set map[string]any) map[string]any {
 	t.Helper()
 	rec := fixtureNumber(t, kind, n)
 	delete(rec, "provenance")
+	first(rec)
 	rec["id"], rec["revision"] = id, revision
 	for path, v := range set {
 		m, name := rec, path
@@ -34,7 +58,7 @@ func each(t *testing.T, d *DB, columns, table string) string {
 	t.Helper()
 	var s string
 	q := "SELECT coalesce(group_concat(r, char(10)), '') FROM (SELECT concat_ws(' ', " + columns + ") AS r FROM " + table + " ORDER BY 1)"
-	if err := d.db.QueryRow(q).Scan(&s); err != nil {
+	if err := d.read.QueryRow(q).Scan(&s); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -127,14 +151,21 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"artifact_blob", "digest, size, hex(bytes)"}: fmt.Sprintf("%s %d %X", digest(body), len(body), body),
 	})
 	old := each(t, d, "content", "record_revision WHERE record_id = '"+tid("wi", 1)+"'")
-	must(t, d, change(2,
+	second := change(2,
 		fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil),
 		workItem(t, 2),
 		fixtureRecord(t, "work_item_dependency", 0, tid("dep", 1), 2, map[string]any{"work_item": named("work_item", tid("wi", 2)), "prerequisite": exact("work_item", tid("wi", 1), 2)}),
 		fixtureRecord(t, "work_item_blocker", 1, tid("blk", 1), 2, map[string]any{"work_item": named("work_item", tid("wi", 2))}),
 		fixtureRecord(t, "worker_attempt", 2, tid("att", 2), 2, map[string]any{"job": named("worker_job", tid("job", 8)), "work_item": named("work_item", tid("wi", 1))}),
 		fixtureRecord(t, "finding", 1, tid("fnd", 1), 2, map[string]any{"subject": exact("work_item", tid("wi", 1), 2), "producer/worker_attempt": named("worker_attempt", tid("att", 2))}),
-		fixtureRecord(t, "validation_target", 3, tid("vt", 1), 2, nil), fixtureRecord(t, "package_annotation", 0, tid("ann", 1), 2, nil)))
+		fixtureRecord(t, "validation_target", 3, tid("vt", 1), 2, nil), fixtureRecord(t, "package_annotation", 0, tid("ann", 1), 2, nil))
+	c := &second.Command
+	c.Attempt, c.Route, c.Cause, c.Target = tid("att", 1), tid("rte", 1), &Ref{Kind: "ledger_event", ID: tid("evt", 100)}, &Ref{"work_item", tid("wi", 1), 1}
+	r := decode(t, must(t, d, second).Result)
+	got := []any{get(r, "/provenance/worker_attempt/id"), get(r, "/provenance/route/id"), get(r, "/causation"), get(r, "/target")}
+	if want := []any{c.Attempt, c.Route, named("ledger_event", tid("evt", 100)), exact("work_item", tid("wi", 1), 1)}; !bytes.Equal(canonical(t, got), canonical(t, want)) {
+		t.Errorf("the second result has %v", got)
+	}
 	rows(map[[2]string]string{
 		{"requirement", "id, revision"}:                                                                             "req1 2\nreq2 1",
 		{"work_item", "id, revision, delivery_baseline_id, state"}:                                                  "wi1 2 dbl1 IMPLEMENTING\nwi2 1 dbl1 PROPOSED",
@@ -164,7 +195,7 @@ func TestEveryKindRefuses(t *testing.T) {
 		}
 	}
 	must(t, d, everyKind(t))
-	before := dump(t, d.db) + each(t, d, "digest", "artifact_blob") + each(t, d, "id", "verification_evidence")
+	before := dump(t, d.read) + each(t, d, "digest", "artifact_blob") + each(t, d, "id", "verification_evidence")
 	with := func(w Write, bodies ...[]byte) Write { w.Bodies = bodies; return w }
 	other := []byte("another body")
 	wrong := evidence(t, tid("evd", 4), other, len(other))
@@ -197,13 +228,13 @@ func TestEveryKindRefuses(t *testing.T) {
 		if _, err := d.Write(ctx, c.w); err == nil || c.want != nil && !errors.Is(err, c.want) || c.want == nil && !strings.Contains(err.Error(), "jsonschema") {
 			t.Errorf("%s: %v", name, err)
 		}
-		if after := dump(t, d.db) + each(t, d, "digest", "artifact_blob") + each(t, d, "id", "verification_evidence"); after != before {
+		if after := dump(t, d.read) + each(t, d, "digest", "artifact_blob") + each(t, d, "id", "verification_evidence"); after != before {
 			t.Fatalf("%s left a trace", name)
 		}
 	}
 	// The save stops at a row that cannot be written, and at a link that cannot be removed.
 	for _, stop := range []string{"INSERT ON main.artifact_blob", "INSERT ON main.finding", "INSERT ON main.work_item_requirement", "DELETE ON main.work_item_requirement"} {
-		if _, err := d.db.Exec("DROP TRIGGER IF EXISTS temp.stop; CREATE TEMP TRIGGER stop BEFORE " + stop + " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"); err != nil {
+		if _, err := d.write.Exec("DROP TRIGGER IF EXISTS temp.stop; CREATE TEMP TRIGGER stop BEFORE " + stop + " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"); err != nil {
 			t.Fatal(err)
 		}
 		w := with(change(2, workItem(t, 1), fixtureRecord(t, "finding", 1, tid("fnd", 1), 2, nil), evidence(t, tid("evd", 4), other, len(other))), other)
@@ -211,7 +242,7 @@ func TestEveryKindRefuses(t *testing.T) {
 			t.Errorf("%s: %v", stop, err)
 		}
 	}
-	if _, err := d.db.Exec("DROP TRIGGER temp.stop"); err != nil {
+	if _, err := d.write.Exec("DROP TRIGGER temp.stop"); err != nil {
 		t.Fatal(err)
 	}
 	// A stored body may be named again, or handed in again, and one body may have two records.
