@@ -668,16 +668,11 @@ func TestARepeatedBindIsTheSameOrRefused(t *testing.T) {
 func (r *rig) changed(t *testing.T, name, statement string) *store.View {
 	t.Helper()
 	path := filepath.Join(r.dir, name)
-	if err := r.db.Copy(ctx, path); err != nil {
-		t.Fatal(err)
-	}
-	file, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = file.Exec(statement)
-	v, e := store.OpenView(ctx, path)
-	if err = errors.Join(err, file.Close(), e); err != nil {
+	copied := r.db.Copy(ctx, path)
+	file, opened := sql.Open("sqlite", path)
+	_, ran := file.Exec(statement)
+	v, err := store.OpenView(ctx, path)
+	if err = errors.Join(copied, opened, ran, file.Close(), err); err != nil {
 		t.Fatal(err)
 	}
 	return v

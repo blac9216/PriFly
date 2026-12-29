@@ -21,6 +21,7 @@ import (
 type shaky struct {
 	*rig
 	broken string
+	during func() // before Accept, and before its answer reaches the server
 }
 
 func (k *shaky) or(method string, err error) error {
@@ -42,19 +43,22 @@ func (k *shaky) Arrived(ctx context.Context, a string, p, raw []byte) error {
 func (k *shaky) Accept(_ context.Context, a string, p, raw []byte, running bool) (attempts.Reply, attempts.Reason, error) {
 	ctx, leave := k.caller() // out of time while the storage fails
 	defer leave()
+	k.during()
 	r, why, err := k.Keeper.Accept(ctx, a, p, raw, running)
+	k.during()
 	return r, why, k.or("Accept", err)
 }
 
-func (k *shaky) Ended(ctx context.Context, a string) (bool, error) {
-	ended, err := k.Keeper.Ended(ctx, a)
-	return ended, k.or("Ended", err)
+func (k *shaky) Taken(ctx context.Context, a string) (string, error) {
+	command, err := k.Keeper.Taken(ctx, a)
+	return command, k.or("Taken", err)
 }
 
 // line is a rig that serves attempt 1's socket. One request is sent at a time.
 type line struct {
 	*rig
 	keeper         *shaky
+	server         *channel.Server
 	stop           func()
 	base           string
 	delivered, why []string
@@ -68,7 +72,7 @@ func serve(t *testing.T) *line {
 	t.Helper()
 	r := begin(t)
 	secret, b := attempts.Bind(r.who(t, 1), start.Add(time.Hour), attempts.Progress, attempts.Result, attempts.ContextRequest, attempts.ContractError)
-	l := &line{rig: r, keeper: &shaky{rig: r}, base: filepath.Join(t.TempDir(), "base"), secret: secret.Bytes(), stop: func() {}, turn: make(chan bool, 1)}
+	l := &line{rig: r, keeper: &shaky{rig: r, during: func() {}}, base: filepath.Join(t.TempDir(), "base"), secret: secret.Bytes(), stop: func() {}, turn: make(chan bool, 1)}
 	_, err := r.Bind(ctx, command(2), "work_item", b)
 	if err = errors.Join(err, os.Mkdir(l.base, 0o700)); err != nil {
 		t.Fatal(err)
@@ -82,7 +86,7 @@ func serve(t *testing.T) *line {
 func (l *line) restart(t *testing.T) {
 	t.Helper()
 	l.stop()
-	s := &channel.Server{Attempt: tid("att", 1), Generation: 7, Keeper: l.keeper, Now: l.Now,
+	l.server = &channel.Server{Attempt: tid("att", 1), Generation: 7, Keeper: l.keeper, Now: l.Now,
 		Running:  func(context.Context) (bool, bool) { l.looked++; return !l.gone, !l.unknown },
 		Deliver:  func(m attempts.Message) { l.delivered = append(l.delivered, string(m.Kind)) },
 		Rejected: func(r attempts.Reason) { l.why = append(l.why, string(r)) }}
@@ -91,12 +95,14 @@ func (l *line) restart(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan bool)
-	answer := func(ctx context.Context, q channel.Request) (channel.Response, bool) {
-		<-l.turn
-		defer func() { l.turn <- true }()
-		return s.Answer(ctx, q)
-	}
-	go func() { _ = channel.Serve(n, time.Minute, time.Minute, answer); close(done) }()
+	go func() {
+		_ = channel.Serve(n, time.Minute, time.Minute, func(ctx context.Context, q channel.Request) (channel.Response, bool) {
+			<-l.turn
+			defer func() { l.turn <- true }()
+			return l.server.Answer(ctx, q)
+		})
+		close(done)
+	}()
 	l.stop = func() { n.Close(); <-done }
 }
 
@@ -150,25 +156,44 @@ func TestEachKindHasItsAnswer(t *testing.T) {
 	is(t, l.ask(t, result), unknown)
 	l.unknown, l.gone = false, true
 	is(t, l.ask(t, result), rejected("not_running", 10, 2))
+	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 26, 0)), reject("not_running"))
 	l.gone = false
-	is(t, strings.Join(l.why, " "), "old_progress not_allowed not_running")
+	is(t, strings.Join(l.why, " "), "old_progress not_allowed not_running not_running")
+	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 26, 0)), accepted) // the refused result closed nothing
 	// The storage fails for longer than every limit, and the server restarts meanwhile.
 	l.port.fail.Store(new(context.CancelFunc))
 	is(t, l.ask(t, result), unresolved(10, 2))
 	l.restart(t)
-	is(t, l.ask(t, result), unresolved(10, 2))
 	is(t, l.ask(t, l.of(t, attempts.Progress, 24, 3)), reject("already_ended"))
+	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 10, 0)), reject("command_conflict"))
+	is(t, l.ask(t, result), unresolved(10, 2))
 	l.works(t)
 	for method, want := range map[string]string{"Load": "nothing", "Arrived": unknown, "Accept": unknown} {
 		l.keeper.broken = method
 		is(t, l.ask(t, result), want)
 	}
-	l.keeper.broken = "Ended"
+	l.keeper.broken = "Taken"
 	is(t, l.ask(t, result), released(10, 3))
 	l.restart(t)
 	is(t, l.ask(t, l.of(t, attempts.Progress, 25, 4)), unknown)
 	l.keeper.broken = ""
 	is(t, l.ask(t, l.of(t, attempts.Progress, 25, 4)), reject("already_ended"))
+	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 10, 0)), reject("command_conflict"))
+}
+
+// While nobody knows whether a result is saved, no other message is accepted.
+func TestNothingPassesAResultThatWaits(t *testing.T) {
+	l := serve(t)
+	l.port.fail.Store(new(context.CancelFunc))
+	l.keeper.during = func() {
+		for _, raw := range [][]byte{l.of(t, attempts.ContextRequest, 10, 0), l.of(t, attempts.Progress, 11, 1)} {
+			r, _ := l.server.Answer(ctx, channel.Request{Secret: l.secret, Message: raw})
+			b, _ := json.Marshal(r)
+			l.delivered = append(l.delivered, plain(string(b))) // so that a message that is delivered shows too
+		}
+	}
+	is(t, l.ask(t, l.message(t, 10, `1`)), unresolved(10, 2))
+	is(t, strings.Join(l.delivered, " "), strings.Join([]string{unknown, unknown, reject("command_conflict"), reject("already_ended")}, " "))
 }
 
 // Another attempt's command holds the lane. A result isn't late for that, and closes nothing
@@ -196,8 +221,8 @@ func TestADamagedRecordTellsNobodyMore(t *testing.T) {
 		l.Published = query.New(l.changed(t, c[0], "UPDATE record_content SET bytes = x'78' WHERE kind = '"+c[0]+"'"))
 		is(t, l.as(t, []byte("wrong"), raw), c[1])
 		is(t, l.ask(t, raw), c[2])
-		if l.looked != 0 || l.waiting() != 0 {
-			t.Errorf("looked %d times, and noted %d", l.looked, l.waiting())
+		if _, err := l.Taken(ctx, tid("att", 1)); l.looked != 0 || l.waiting() != 0 || (err != nil) != (c[0] == "attempt_binding") {
+			t.Errorf("looked %d times, and noted %d; a result is taken: %v", l.looked, l.waiting(), err)
 		}
 	}
 }
@@ -217,6 +242,7 @@ func TestTheSocketTrustsOnlyTheSecret(t *testing.T) {
 	}
 	is(t, strings.Join(l.why, " "), "secret secret attempt manifests.tool binding")
 	is(t, l.ask(t, []byte("{")), `{"outcome":"rejected","reason":"malformed"}`)
+	is(t, l.ask(t, l.message(t, 10, `"`+strings.Repeat("x", attempts.MaxMessageBytes)+`"`)), `{"outcome":"rejected","reason":"too_large"}`)
 	if l.looked != 0 {
 		t.Errorf("looked %d times for refused messages", l.looked)
 	}

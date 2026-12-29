@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -334,6 +335,25 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 func (k *Keeper) Load(ctx context.Context, attempt string) (b attempts.Binding, found bool, err error) {
 	err = k.Published.Read(func(v *store.View) (err error) { _, b, found, err = load(ctx, v, attempt); return err })
 	return b, found, err
+}
+
+// Taken returns the command ID of the attempt's saved result, published or not, or "".
+func (k *Keeper) Taken(ctx context.Context, attempt string) (command string, err error) {
+	group, _, _ := k.Lane.Pending() // first, or one that is published meanwhile is in neither
+	var r record
+	err = k.Published.Read(func(v *store.View) (err error) { r, _, _, err = load(ctx, v, attempt); return err })
+	if r.Result != nil {
+		return r.Result.Command.ID, err
+	}
+	for _, id := range group.Commands {
+		var c struct{ Released struct{ Changed []ref } }
+		s, _, e := k.Lane.Result(ctx, id) // if it isn't there, nobody knows yet whether it is saved
+		err = errors.Join(err, e, json.Unmarshal(s.Result, &c))
+		if err != nil || slices.Contains(c.Released.Changed, ref{r.Kind, r.ID}) { // only a result changes a published binding
+			return id, err
+		}
+	}
+	return "", err
 }
 
 // Ended reports whether the attempt has a published result. If so, it also drops the attempt's
