@@ -57,8 +57,11 @@ func allowed(clients map[string]Client, client string, r Request) error {
 		return no("a body over the limit")
 	}
 	for h, v := range r.Header {
-		if len(v) != 1 || (strings.HasPrefix(h, "X-Amz-") || strings.HasPrefix(h, "If-")) && !slices.Contains(passed, h) && !slices.Contains(own, h) {
+		if len(v) != 1 || h != http.CanonicalHeaderKey(h) || (strings.HasPrefix(h, "X-Amz-") || strings.HasPrefix(h, "If-")) && !slices.Contains(passed, h) && !slices.Contains(own, h) {
 			return no("header " + h)
+		}
+		if slices.Contains(passed, h) && strings.TrimSpace(v[0]) == "" {
+			return no("a blank " + h) // a condition that got lost would leave a write without one
 		}
 	}
 	for k, v := range r.Query {
@@ -73,4 +76,21 @@ func allowed(clients map[string]Client, client string, r Request) error {
 		return no("an object outside the client's prefix")
 	}
 	return nil
+}
+
+// at returns r as it is sent to a bucket of this storage, with the headers that are passed on, and still without its
+// body and signature.
+func (r Request) at(storage url.URL, bucket string) *http.Request {
+	storage.Path = strings.TrimSuffix(storage.Path, "/") + "/" + bucket
+	if r.Key != "" {
+		storage.Path += "/" + r.Key
+	}
+	storage.RawPath, storage.RawQuery = canonicalPath(storage.Path), canonicalQuery(r.Query)
+	out := &http.Request{Method: r.Method, URL: &storage, Header: http.Header{}, ContentLength: int64(len(r.Body))}
+	for _, h := range passed {
+		if v := r.Header.Values(h); len(v) > 0 {
+			out.Header[h] = v
+		}
+	}
+	return out
 }
