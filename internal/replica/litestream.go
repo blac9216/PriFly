@@ -22,7 +22,8 @@ import (
 	"time"
 )
 
-// Pinned is the SHA-256 of the one Litestream program that is run (P4): release 0.5.20 for Linux on x86-64.
+// Pinned is the SHA-256 of the one Litestream program that is run (P4): release 0.5.20 for Linux on x86-64. A test
+// compares it with the source register.
 const Pinned = "0ca229bea9eded73f715375a2785041e4a5d588860a12c44dd5a0901bcfe5e8c"
 
 // config is the same for every database, so its digest says how Litestream was set up. It deletes nothing: the transport
@@ -63,7 +64,7 @@ func digest(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
-// Digests are of the program and of the settings that it runs with.
+// Digests are of the program, compared at each start, and of the settings that it runs with.
 func (l *Litestream) Digests() (program, config string) { return l.SHA256, sum(l.Config) }
 
 // Setup is what Litestream runs with.
@@ -98,9 +99,6 @@ func Listen() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 
 // Start opens the door, and starts Litestream.
 func Start(ctx context.Context, s Setup) (*Litestream, error) {
-	if got, err := digest(s.Program); err != nil || got != s.SHA256 {
-		return nil, fmt.Errorf("the Litestream program's SHA-256 is %q, not the approved %s (%v)", got, s.SHA256, err)
-	}
 	if s.Config == "" {
 		s.Config = config
 	}
@@ -146,6 +144,10 @@ func (l *Litestream) run(ctx context.Context) error {
 		default:
 			return nil
 		}
+	}
+	// At every start: the file can have changed since the last one.
+	if got, err := digest(l.Program); err != nil || got != l.SHA256 {
+		return fmt.Errorf("the Litestream program's SHA-256 is %q, not the approved %s (%v)", got, l.SHA256, err)
 	}
 	if err := os.Remove(l.socket()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

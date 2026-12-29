@@ -83,6 +83,9 @@ func TestLitestreamGetsItsSetupAndNothingElse(t *testing.T) {
 	if _, with := (&Litestream{Setup: Setup{Config: "another"}}).Digests(); with == approved {
 		t.Error("other settings pass for the approved ones")
 	}
+	if l.Wait != 100*time.Second {
+		t.Errorf("without a limit of the caller's, a start may take %s", l.Wait)
+	}
 	if host, _, _ := net.SplitHostPort(strings.TrimPrefix(l.at, "http://")); !net.ParseIP(host).IsLoopback() {
 		t.Errorf("the door is at %s", l.at)
 	}
@@ -98,6 +101,55 @@ func TestLitestreamGetsItsSetupAndNothingElse(t *testing.T) {
 	s.SHA256 = Pinned
 	if _, err := Start(t.Context(), s); err == nil {
 		t.Error("another program was started")
+	}
+}
+
+func TestTheProgramIsComparedAtEveryStart(t *testing.T) {
+	s, _ := setup(t)
+	self := s.Program
+	s.Program = filepath.Join(s.Dir, "litestream")
+	if err := os.Symlink(self, s.Program); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Start(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Stop()
+	end := func() { l.stop(); <-l.ended }
+	end()
+	if err := l.run(t.Context()); err != nil {
+		t.Fatal("the same program didn't start again:", err)
+	}
+	end()
+	os.Remove(s.Program)
+	if err := os.WriteFile(s.Program, []byte("#!/bin/sh\ntouch other\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.run(t.Context()); err == nil || !strings.Contains(err.Error(), "not the approved "+s.SHA256) {
+		t.Error("a changed program:", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "other")); err == nil {
+		t.Error("the changed program ran")
+	}
+}
+
+// check-register-pins.sh compares the same row with the storage probe's pin.
+func TestPinnedIsTheRegistersProgram(t *testing.T) {
+	register, err := os.ReadFile("../../docs/reference/source-register.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for line := range strings.Lines(string(register)) {
+		if strings.HasPrefix(line, "| Litestream (") && strings.Contains(line, "executable SHA-256") {
+			if rows++; !strings.Contains(line, "`litestream` executable SHA-256 `"+Pinned+"`") {
+				t.Errorf("the register's row names another program than %s: %s", Pinned, line)
+			}
+		}
+	}
+	if rows != 1 {
+		t.Errorf("the register has %d rows for the program", rows)
 	}
 }
 
