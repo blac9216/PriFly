@@ -30,7 +30,7 @@ func TestASendEndsAfter60SecondsWithoutProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var took []time.Duration
 		w := New(Transport{Storage: &url.URL{Scheme: "http", Host: "r2"}, Bucket: "b", Clients: map[string]Client{"f": {Prefix: "a/"}},
-			Charge: func(string, Request) error { return nil }, Done: func(r Record) {
+			Charge: func(string, Request) (func(Record), error) { return func(Record) {}, nil }, Done: func(r Record) {
 				if took = append(took, r.Took); r.Err == nil || !strings.Contains(r.Err.Error(), "no progress") {
 					t.Errorf("recorded %+v", r)
 				}
