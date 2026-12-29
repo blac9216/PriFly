@@ -183,7 +183,7 @@ var sizeUnits = [2]string{"net_lines", "files"}
 // sizeUnits, "" when it is not a valid count, whether the size and its basis are
 // stated, the one Work Item the basis rests on, "" when it rests on more or on
 // code, and the reason it gives for being an exception, "" for none. The rest is
-// what a correction needs.
+// what a correction needs, and the mark of an item that is still to be divided.
 type predicted struct {
 	high          [2]string
 	stated, based bool
@@ -192,6 +192,9 @@ type predicted struct {
 	basis         string         // the weakest that applies, of bases
 	lines         estimates.Size // at most estimates.Max each
 	sized         bool           // lines are as stated
+	planned       map[string]bool
+	marked        bool
+	waits         []edge // what a mark waits for
 }
 
 // sizeLimit is the change size limit of the Review Package content at path: each
@@ -202,6 +205,7 @@ type sizeLimit struct {
 	stated     bool
 	correction string // the EstimateCorrection it names, "" when that is not a valid ID
 	corrected  bool   // it names one
+	splits     bool   // it states a split rule
 }
 
 // sized reads the predicted size of the WorkItem/v1 content m into b, with the
@@ -221,15 +225,22 @@ func (c *checker) sized(b *body, m map[string]any) {
 	_, planned := basis["planned"]
 	b.size.based = read || planned
 	items, _ := basis["planned"].([]any)
-	b.size.basis = proved(basis)
+	b.size.basis, b.size.planned = proved(basis), map[string]bool{}
 	lines, _ := o["net_lines"].(map[string]any)
 	expected, one := bounded(lines["expected"])
 	high, both := bounded(lines["high"])
 	b.size.lines, b.size.sized = estimates.Size{Expected: expected, High: high}, one && both
+	mark, _ := m["to_divide"].(map[string]any)
+	_, b.size.marked = m["to_divide"]
+	waits, _ := mark["waits_for"].([]any)
+	for k, v := range waits {
+		b.size.waits = append(b.size.waits, edge{"waits_for", k, typed(v, "wi")})
+	}
 	for k, v := range items {
 		id := typed(v, "wi")
 		if id != "" {
 			b.artifacts = append(b.artifacts, edge{"planned", k, id})
+			b.size.planned[id] = true
 		}
 		if k == 0 && !read {
 			b.size.sole = id
@@ -268,6 +279,7 @@ func limited(p string, m map[string]any) sizeLimit {
 	}
 	r, _ := m["correction"].(map[string]any)
 	_, named := m["correction"]
+	_, l.splits = m["split_rule"]
 	l.correction, l.corrected = typed(r["id"], "ecr"), named
 	return l
 }
@@ -275,18 +287,20 @@ func limited(p string, m map[string]any) sizeLimit {
 // sizes rejects, once a Review Package proposes execution, such a package with no
 // change size limit, a Work Item with no size or no basis for it, and one whose
 // upper end, or whose expected size once corrected (PF-PLAN-15), is over the limit,
-// the lowest when packages differ (PF-PLAN-11). It returns a notice, not a
-// rejection, for each Work Item that names itself an exception; the limit alone is
-// not held against that one. Whether the owner released the exception is for
-// admission to decide. Another notice counts the sizes that too few earlier results
-// are there to correct.
+// the lowest when packages differ (PF-PLAN-11). An item marked to be divided is not
+// held to the limit, and the mark is rejected when it is not needed or does not
+// hold. It returns a notice, not a rejection, for each Work Item that names itself an
+// exception; the limit alone is not held against that one. Whether the owner
+// released the exception is for admission to decide. Another notice counts the sizes
+// that too few earlier results are there to correct.
 func (c *checker) sizes(w workItems) (notices checker) {
 	if len(w.packages) == 0 {
 		return nil
 	}
 	var most [2]string
-	named := "" // the first correction a package names
+	splits, named := true, "" // the first correction a package names
 	for _, l := range w.packages {
+		splits = splits && l.splits
 		if !l.corrected {
 			c.add(l.path+".content.correction", "missing-correction", "a package proposed for execution names no correction of its predictions")
 		} else if named = cmp.Or(named, l.correction); l.correction != "" && l.correction != named {
@@ -327,23 +341,49 @@ func (c *checker) sizes(w workItems) (notices checker) {
 		}
 		if s.exception != "" {
 			notices.add(p+".exception", "size-exception", "Work Item %s names itself an exception to the change size limit: %s", Quote(it.id), Quote(s.exception))
-			continue
 		}
+		over, exempt := false, s.marked || s.exception != ""
 		// A ratio of one or less changes nothing: the author's upper end is held to the limit below.
 		if past != nil && limit > 0 && s.sized && past.of[s.basis].Middle > 100 && past.of[s.basis].Over(estimates.Size{Expected: s.lines.Expected}, limit) {
-			c.add(p+".net_lines.expected", "oversized-work-item", "Work Item %s is expected to take %d net lines once corrected by earlier results that were %s, over the change size limit of %s",
-				Quote(it.id), past.of[s.basis].Apply(s.lines, limit).Expected, s.basis, most[0])
+			if over = true; !exempt {
+				c.add(p+".net_lines.expected", "oversized-work-item", "Work Item %s is expected to take %d net lines once corrected by earlier results that were %s, over the change size limit of %s",
+					Quote(it.id), past.of[s.basis].Apply(s.lines, limit).Expected, s.basis, most[0])
+			}
 		}
 		for i, unit := range sizeUnits {
 			if high := s.high[i]; most[i] != "" && less(most[i], high) {
-				c.add(p+"."+unit+".high", "oversized-work-item", "Work Item %s predicts up to %s %s, over the change size limit of %s", Quote(it.id), high, strings.ReplaceAll(unit, "_", " "), most[i])
+				if over = true; !exempt {
+					c.add(p+"."+unit+".high", "oversized-work-item", "Work Item %s predicts up to %s %s, over the change size limit of %s", Quote(it.id), high, strings.ReplaceAll(unit, "_", " "), most[i])
+				}
 			}
+		}
+		if s.marked {
+			known := past != nil && limit > 0 && s.sized && most[1] != "" && s.high[1] != ""
+			c.marked(it, s, known && !over, splits)
 		}
 	}
 	if provisional > 0 {
 		notices.add(w.packages[0].path+".content.correction", "provisional-sizes", "too few earlier results have the basis of these sizes, so they stay as their authors state them: %d", provisional)
 	}
 	return notices
+}
+
+// marked rejects the mark of the Work Item it, whose size is s, when the item is
+// within the limit, when what it waits for is not a planned item that its size
+// rests on, and when a package states no split rule.
+func (c *checker) marked(it workItem, s *predicted, within, splits bool) {
+	p := it.path + ".content.to_divide"
+	if within {
+		c.add(p, "needless-mark", "Work Item %s is within the change size limit, so there is nothing to divide", Quote(it.id))
+	}
+	if !splits {
+		c.add(p, "missing-split-rule", "Work Item %s is to be divided and the package states no split_rule", Quote(it.id))
+	}
+	for _, e := range s.waits {
+		if e.id != "" && (e.id == it.id || !s.planned[e.id]) {
+			c.add(e.path(it.path), "unsupported-mark", "the size of Work Item %s does not rest on code that %s will create", Quote(it.id), Quote(e.id))
+		}
+	}
 }
 
 // parents rejects a parent the manifest names whose Baseline is of another kind.

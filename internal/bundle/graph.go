@@ -30,6 +30,8 @@ func (e edge) path(p string) string {
 		return fmt.Sprintf("%s.content.outcomes[%d].baseline", p, e.k)
 	case "planned":
 		return fmt.Sprintf("%s.content.predicted_size.basis.planned[%d]", p, e.k)
+	case "waits_for":
+		return fmt.Sprintf("%s.content.to_divide.waits_for[%d]", p, e.k)
 	case "execution_envelope", "estimate":
 		return p + ".content." + e.list
 	case "validation_targets":

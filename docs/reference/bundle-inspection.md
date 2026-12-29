@@ -74,7 +74,10 @@ state limits, the lowest counts.
 | `missing-size-basis` | Its size names neither the code read nor another Work Item that will create it. Naming only the item itself counts as naming none. Two items that name only each other are not refused. |
 | `missing-correction` | Such a package names no `correction`. |
 | `different-correction` | Two such packages name different corrections. The first one's is used. |
-| `oversized-work-item` | The upper end of its net lines or files is over the limit, or its expected net lines are once corrected by earlier results of the same basis. A middle ratio of one or less changes nothing. It names no `exception`. |
+| `oversized-work-item` | The upper end of its net lines or files is over the limit, or its expected net lines are once corrected by earlier results of the same basis. A middle ratio of one or less changes nothing. It names no `exception` and is not marked `to_divide`. |
+| `needless-mark` | An item marked `to_divide` is within the limit by both figures. |
+| `unsupported-mark` | A marked item waits for one that its size does not rest on as code still to be written, or for itself. Two marked items that wait for each other are not refused, though neither could ever be divided. |
+| `missing-split-rule` | An item is marked and such a package states no `split_rule`. |
 | `provisional-sizes` | A notice: how many items have a size that is not corrected, because fewer than three earlier results are of its basis. Sizes below 50 lines are not counted: they are never corrected. Whether results are missing from the list is for the review to judge. |
 | `size-exception` | A notice: the Work Item gives a reason to be over the limit. It still needs a size and a basis. Whether the owner released the exception is not checked here. |
 
