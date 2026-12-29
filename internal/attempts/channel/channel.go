@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,6 +32,9 @@ type Credentials struct {
 // and the values given to attempts.Bind. Any user may read it, because the attempt has a user of
 // its own and this process can't give files away: folder keeps others out.
 func WriteCredentials(base, attempt string, s attempts.Secret, who attempts.Identity) (err error) {
+	if who.Attempt != attempt {
+		return errors.New("the identity is another attempt's")
+	}
 	dir, err := folder(base, attempt)
 	if err != nil {
 		return err
@@ -50,7 +54,11 @@ func WriteCredentials(base, attempt string, s attempts.Secret, who attempts.Iden
 
 // folder makes the attempt's folder below base, if it isn't there. Only this process's user may
 // enter base. Any user can enter the folder where it is mounted, which is in the attempt alone.
+// An attempt that is no plain name could open base itself, or a folder above it.
 func folder(base, attempt string) (dir string, err error) {
+	if !filepath.IsLocal(attempt) || filepath.Base(attempt) != attempt || attempt == "." {
+		return "", fmt.Errorf("%q is not an attempt's name", attempt)
+	}
 	if i, err := os.Lstat(base); err != nil || !i.IsDir() || i.Mode().Perm()&0o077 != 0 {
 		return "", errors.Join(fmt.Errorf("%s is not a private folder", base), err)
 	}
@@ -83,7 +91,7 @@ type Response struct {
 	NotKnown bool `json:"not_known,omitempty"`
 }
 
-// Ask sends one request to the socket at path. After an error the outcome is unknown.
+// Ask sends one request to the socket at path. A reply without a known outcome is an error. After one, nothing is known.
 func Ask(ctx context.Context, path string, q Request) (r Response, err error) {
 	c, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
 	if err != nil {
@@ -94,7 +102,7 @@ func Ask(ctx context.Context, path string, q Request) (r Response, err error) {
 	if err := json.NewEncoder(c).Encode(q); err != nil {
 		return r, err
 	}
-	if err := read(c, &r); err != nil || (r.Reply == nil) != r.NotKnown {
+	if err := read(c, &r); err != nil || (r.Reply == nil) != r.NotKnown || r.Reply != nil && !slices.Contains([]attempts.Outcome{attempts.Released, attempts.Rejected, attempts.Unresolved}, r.Outcome) {
 		return Response{}, errors.Join(errors.New("no usable answer"), err)
 	}
 	return r, nil
@@ -131,15 +139,20 @@ const connections = 16
 
 // Serve answers requests until l is closed, and returns once each has its answer. A request has
 // readFor to arrive, and its answer answerIn. When answer says that it can't answer, the sender
-// gets nothing: it knows nothing then, and sends the same again.
+// gets nothing: it knows nothing then, and sends the same again. When a connection can't be taken,
+// for example because too many files are open, it goes on trying.
 func Serve(l net.Listener, readFor, answerIn time.Duration, answer func(context.Context, Request) (Response, bool)) error {
 	turns, all := make(chan struct{}, connections), sync.WaitGroup{}
 	defer all.Wait()
 	for {
 		turns <- struct{}{}
 		c, err := l.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return err
+		} else if err != nil {
+			<-turns
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		all.Go(func() {
 			defer func() { <-turns }()

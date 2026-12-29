@@ -1,7 +1,6 @@
 package channel
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -65,8 +64,7 @@ func answer(t *testing.T, base, reply string, got *Request) string {
 	t.Cleanup(func() { l.Close() })
 	go func() {
 		if c, err := l.Accept(); err == nil {
-			b, _ := bufio.NewReader(c).ReadBytes('\n')
-			_ = json.Unmarshal(b, got)
+			_ = json.NewDecoder(c).Decode(got)
 			_, _ = io.WriteString(c, reply)
 			c.Close()
 		}
@@ -77,19 +75,15 @@ func answer(t *testing.T, base, reply string, got *Request) string {
 func TestAnAnswerIsWholeOrUnknown(t *testing.T) {
 	base, _, secret := place(t)
 	message := bytes.Repeat([]byte{'"', 0xff}, attempts.MaxMessageBytes/2) // its exact bytes, whatever they are
-	long := strings.Repeat("x", 200<<10)
 	for reply, want := range map[string]string{
 		`{"outcome":"unresolved","command_id":"cmd_1","published_sequence":0}`: `{"outcome":"unresolved","command_id":"cmd_1","published_sequence":0}`,
 		`{"not_known":true}`: `{"not_known":true}`,
-		``:                   "", `{"outcome":"rele`: "", `{}`: "", `{"outcome":"released","published_sequence":"x"}`: "", `{"outcome":"released","not_known":true}`: "", `{"outcome":"released","reason":"` + long + `"}`: "",
+		``:                   "", `{"outcome":"rele`: "", `{}`: "", `{"generation":7}`: "", `{"outcome":""}`: "", `{"outcome":"done"}`: "", `{"outcome":"released","published_sequence":"x"}`: "", `{"outcome":"released","not_known":true}`: "", `{"outcome":"released","reason":"` + strings.Repeat("x", 200<<10) + `"}`: "",
 	} {
 		var q Request
 		r, err := Ask(ctx, answer(t, base, reply, &q), Request{Secret: secret, Message: message})
-		if b, _ := json.Marshal(r); (err != nil) != (want == "") || err == nil && string(b) != want {
-			t.Errorf("%.50q gives %s %v", reply, b, err)
-		}
-		if !bytes.Equal(q.Secret, secret) || !bytes.Equal(q.Message, message) {
-			t.Error("the request arrived changed")
+		if b, _ := json.Marshal(r); (err != nil) != (want == "") || err == nil && string(b) != want || !bytes.Equal(q.Secret, secret) || !bytes.Equal(q.Message, message) {
+			t.Errorf("%.50q gives %s %v, or the request arrived changed", reply, b, err)
 		}
 	}
 }
@@ -104,13 +98,36 @@ func TestOnlyThisUserGetsInside(t *testing.T) {
 			t.Errorf("%s: %v %v, want %v", path, i.Mode().Perm(), err, want)
 		}
 	}
-	for _, mode := range []os.FileMode{0o701, 0o710} {
-		changed := os.Chmod(base, mode)
-		_, socket := Listen(base, "att_1")
-		if secret := WriteCredentials(base, "att_2", attempts.Secret{}, who); changed != nil || secret == nil || socket == nil {
-			t.Error("others can enter the folder above:", secret, socket)
+	mixed := WriteCredentials(base, "att_2", attempts.Secret{}, who)
+	for name, mode := range map[string]os.FileMode{"att_2": 0o701, "att_3": 0o710, "": 0o700, ".": 0o700, "..": 0o700, "/": 0o700, "../x": 0o700, "att_1/x": 0o700} {
+		changed, his := os.Chmod(base, mode), who
+		his.Attempt = name
+		_, socket := Listen(base, name)
+		secret := WriteCredentials(base, name, attempts.Secret{}, his)
+		in, _ := os.ReadDir(base)
+		above, _ := os.Stat(filepath.Dir(base))
+		if i, err := os.Stat(base); errors.Join(changed, err) != nil || mixed == nil || secret == nil || socket == nil || len(in) != 1 || i.Mode().Perm() != mode || above.Mode().Perm() != 0o700 {
+			t.Errorf("attempt %q: another's identity %v, secret %v, socket %v; %d inside, mode %v, above %v", name, mixed, secret, socket, len(in), i.Mode(), above.Mode())
 		}
 	}
+}
+
+// stumbling is a listener that fails 20 times before it takes a connection.
+type stumbling struct {
+	net.Listener
+	*testing.T
+	failed int
+	last   time.Time
+}
+
+func (s *stumbling) Accept() (net.Conn, error) {
+	if s.failed++; s.failed > 20 {
+		return s.Listener.Accept()
+	} else if time.Since(s.last) < 10*time.Millisecond {
+		s.Error("it tries again at once")
+	}
+	s.last = time.Now()
+	return nil, syscall.EMFILE
 }
 
 // serves serves the socket of attempt 1. The channel gives what Serve returns.
@@ -123,7 +140,7 @@ func serves(t *testing.T, readFor time.Duration, answer func(context.Context, Re
 	}
 	t.Cleanup(func() { l.Close() })
 	done := make(chan error, 1)
-	go func() { done <- Serve(l, readFor, time.Minute, answer) }()
+	go func() { done <- Serve(&stumbling{Listener: l, T: t}, readFor, time.Minute, answer) }()
 	return l, done
 }
 
