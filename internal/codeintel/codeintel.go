@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -120,14 +121,19 @@ func (r *relay) run(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// patience is how long Serena may take to end once nobody asks any more.
-var patience = 10 * time.Second
+// patience is how long Serena may still take when nobody can ask any more. longest is how long it may take for one answer: its
+// own limit of 120 seconds and some time on top, because a search can keep it so busy that it misses its own.
+var patience, longest = 10 * time.Second, 135 * time.Second
 
 // Serve answers the harness on in and out until in ends. Both speak MCP, one message a line. That Serena has ended shows at the
 // next question, or when in ends.
 func Serve(ctx context.Context, t Tree, in io.Reader, out, log io.Writer) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
+	patience, longest := patience, longest
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	limit := func(d time.Duration, what string) *time.Timer {
+		return time.AfterFunc(d, func() { stop(fmt.Errorf("serena was stopped: %s after %s", what, d)) })
+	}
 	r, err := open(ctx, t)
 	if err != nil {
 		return err
@@ -135,22 +141,36 @@ func Serve(ctx context.Context, t Tree, in io.Reader, out, log io.Writer) error 
 	r.out = out
 	c := exec.CommandContext(ctx, "serena", "start-mcp-server", "--project", t.Dir, "--context", "ide", "--transport", "stdio")
 	c.Dir, c.Env, c.Stderr, c.WaitDelay = t.Dir, r.env, log, patience
-	if r.serena, err = c.StdinPipe(); err != nil {
+	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // a busy one wouldn't notice that the go-between was killed
+	r.serena, err = c.StdinPipe()
+	said, err2 := c.StdoutPipe()
+	if err := errors.Join(err, err2, c.Start()); err != nil {
 		return err
 	}
-	said, err := c.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := c.Start(); err != nil {
-		return err
-	}
+	context.AfterFunc(ctx, func() { said.Close() }) // a child of Serena's may still hold the other end
 	r.said = lines(said)
-	asked := lines(in)
-	for err == nil && asked.Scan() {
-		err = r.answer(asked.Bytes())
+	asked := make(chan string, 100) // read ahead, so that the end of in shows during a question too
+	go func() {
+		s := lines(in)
+		for ctx.Err() == nil && s.Scan() {
+			select {
+			case asked <- s.Text():
+			case <-ctx.Done():
+			}
+		}
+		limit(patience, "the harness had ended, and it still ran")
+		if err := s.Err(); err != nil {
+			stop(fmt.Errorf("the harness can't be read: %w", err))
+		}
+		close(asked)
+	}()
+	for line := range asked {
+		t := limit(longest, "it had not finished an answer")
+		if err = r.answer([]byte(line)); !t.Stop() || err != nil {
+			break
+		}
 	}
 	r.serena.Close()
-	defer time.AfterFunc(patience, stop).Stop()
-	return errors.Join(err, asked.Err(), c.Wait())
+	defer limit(patience, "nobody could ask any more, and it still ran").Stop()
+	return errors.Join(err, c.Wait(), context.Cause(ctx))
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +17,10 @@ import (
 
 // TestMain is the test, or a stand-in for Serena if a script of world says so.
 func TestMain(m *testing.M) {
-	if os.Getenv("STANDIN") != "" {
-		standin()
-		return
+	if os.Getenv("STANDIN") == "" {
+		os.Exit(m.Run())
 	}
-	os.Exit(m.Run())
+	standin()
 }
 
 // standin does what a pattern asks for. It tells its log what it hears.
@@ -50,8 +50,8 @@ func standin() {
 		case what == "die":
 			os.Exit(3)
 		case what == "hang":
-			fmt.Println("no JSON")
-			time.Sleep(time.Hour)
+			fmt.Print(rest)
+			_ = (&exec.Cmd{Path: "/bin/sleep", Args: []string{"sleep", "30"}, Stdout: os.Stdout}).Run() // this child holds the output too
 		case what == "raw":
 			say("%s", rest)
 		default:
@@ -96,9 +96,7 @@ func (w *running) ask(method, params string) string {
 	w.asked++
 	id := fmt.Sprintf([]string{`"id":%d,`, `"id":"%d",`}[w.asked%2], 100+w.asked) // as a number and as a text
 	fmt.Fprintf(w.in, `{"jsonrpc":"2.0",%s"method":%q,"params":%s}`+"\n", id, method, params)
-	if !w.out.Scan() {
-		return ""
-	}
+	w.out.Scan() // there is no text after the end
 	return strings.Replace(w.out.Text(), id, "", 1)
 }
 
@@ -121,11 +119,7 @@ func TestWhoMayCallWhat(t *testing.T) {
 				t.Errorf("%v: %s, want %s", writes, got, want)
 			}
 		}
-		rename := ""
-		if writes {
-			rename = `,{"name":"rename_symbol"}`
-		}
-		if got := w.ask("tools/list", `{"cursor":"c"}`); got != `{"jsonrpc":"2.0","result":{"tools":[{"name":"find_symbol","inputSchema":{"maximum":12345678901234567890}}`+rename+`],"nextCursor":"more"}}` {
+		if got := w.ask("tools/list", `{"cursor":"c"}`); got != `{"jsonrpc":"2.0","result":{"tools":[{"name":"find_symbol","inputSchema":{"maximum":12345678901234567890}}`+map[bool]string{true: `,{"name":"rename_symbol"}`}[writes]+`],"nextCursor":"more"}}` {
 			t.Error(got)
 		}
 		// Go takes the last of two names, however it is spelled, and Python the one that is spelled right.
@@ -209,11 +203,23 @@ func TestSerenaRefuses(t *testing.T) {
 }
 
 func TestALostAnswerEndsIt(t *testing.T) {
-	defer func(was time.Duration) { patience = was }(patience)
-	patience = time.Second
+	if patience != 10*time.Second || longest != 135*time.Second {
+		t.Error("other limits:", patience, longest)
+	}
+	defer func(p, l time.Duration) { patience, longest = p, l }(patience, longest)
+	patience, longest = 3*time.Second, time.Hour // with -race a program takes a second longer to end
+	w := start(t, false)
+	fmt.Fprintln(w.in, `{"id":1,"method":"tools/call","params":{"name":"find_symbol","arguments":{"pattern":"hang"}}}`+strings.Repeat("\n"+`{"id":2,"method":"ping"}`, 50))
+	w.end([]string{"no answer", "the harness had ended, and it still ran after 3s", "killed"})
+	longest = 5 * time.Second
+	w = start(t, false)
+	w.find("x")
+	time.Sleep(longest + time.Second) // the limit is for each question
+	w.end(nil)
 	for pattern, want := range map[string][]string{
 		"die":                             {"serena gave no answer", "exit status 3"},
-		"hang":                            {`serena said "no JSON"`, "killed"},
+		"hang":                            {"no answer", "it had not finished an answer after 5s", "killed"},
+		"hang no JSON\n":                  {`serena said "no JSON"`, "nobody could ask any more, and it still ran after 3s", "killed"},
 		`raw "result":null`:               {"that is no answer"},
 		`raw "result":{}`:                 {"no content"},
 		`raw "result":{"content":null}`:   {"no content"},
