@@ -32,9 +32,11 @@ var (
 	ErrUnnamed = errors.New("no event names this change")
 	// ErrRejected is returned for a rejected command that changes a record.
 	ErrRejected = errors.New("a rejected command changes no record")
-	// ErrBody is returned for a binding's result, or for evidence whose body the database should hold,
-	// when that body is missing or does not match, and for a body that no such record names.
+	// ErrBody is returned for a report, a binding's result, or evidence whose body the database
+	// should hold, when that body is missing or does not match, and for a body that no such record names.
 	ErrBody = errors.New("the body is not the one its record names")
+	// ErrStatement is returned when a size statement names a Work Item that is not its attempt's.
+	ErrStatement = errors.New("the size statement's Work Item is not its attempt's")
 	// ErrBound is returned for a later revision that changes a value which its kind keeps.
 	ErrBound = errors.New("a later revision changes a bound value")
 	// ErrStep is returned for a step that may not follow the stored one.
@@ -79,8 +81,8 @@ type Event struct {
 }
 
 // Write is everything one command saves, in one transaction. Records are whole new
-// revisions without their provenance. Bodies are what the database itself is to hold: the message of a
-// binding's result, and evidence whose location is "sqlite:artifact_blob/" and its digest.
+// revisions without their provenance. Bodies are what the database itself is to hold: the messages of
+// reports and of bindings' results, and evidence whose location is "sqlite:artifact_blob/" and its digest.
 type Write struct {
 	Command  Command
 	Rejected *Rejection // nil: the command is RELEASED
@@ -360,6 +362,9 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 		if err := refers(ctx, conn, r.value); err != nil {
 			return Stored{}, fmt.Errorf("%s: %w", r.ID, err)
 		}
+		if err := r.stated(ctx, conn); err != nil {
+			return Stored{}, fmt.Errorf("%s: %w", r.ID, err)
+		}
 	}
 	d.at("references")
 	if err := d.commit(context.WithoutCancel(ctx), conn); err != nil {
@@ -434,6 +439,29 @@ func inside(ctx context.Context, q queryer, a Artifact, handed map[string]int) e
 	}
 	if a.Location != blobs+a.Digest || a.Size != int64(size) {
 		return ErrBody
+	}
+	return nil
+}
+
+// stated refuses a size statement about another Work Item than its attempt's, whether the row is
+// the statement or a later revision of the attempt.
+func (r row) stated(ctx context.Context, q queryer) error {
+	var attempt any
+	switch r.Kind {
+	case "worker_attempt":
+		attempt = r.ID
+	case "attempt_report":
+		attempt = at(r.value, "worker_attempt/id")
+	default:
+		return nil
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM worker_attempt a JOIN attempt_report r ON r.worker_attempt_id = a.id
+		WHERE a.id = ? AND r.report_type = 'SIZE_STATEMENT' AND r.work_item_id IS NOT a.work_item_id`, attempt).Scan(&n); err != nil {
+		return err
+	}
+	if n != 0 {
+		return ErrStatement
 	}
 	return nil
 }

@@ -1,0 +1,40 @@
+{
+ "valid": [
+  {"kind": "attention_item", "schema_version": 1, "id": "atn_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "source": "WORKER_RESULT", "author": {"template": "worker-blocker", "version": 1}, "scope": [{"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, {"kind": "validation_target", "id": "vt_00000000000000000000000000000001", "revision": 2}], "urgency": "BLOCKING", "condition": "blocker of wi 1", "first_raised_at": "2026-12-29T03:04:05Z", "next_action": "Choose an option", "deferral": {"reason": "The owner is travelling", "until": "2026-12-30T08:00:00Z"}, "state": "OPEN", "answer": "NEEDED", "owner_action": {"action": {"kind": "owner_action", "id": "oac_00000000000000000000000000000001"}, "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "option": "Give access"}, "parts": {"needed": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "text": "Decide whether the worker may read the archive"}, "background": {"author": {"producer": "planner session 7"}, "text": "The archive holds last year's orders"}, "what_happened": {"author": {"template": "worker-blocker", "version": 1}, "facts": "The worker reported that it has no access", "evidence": [{"kind": "attempt_report", "id": "rpt_00000000000000000000000000000002", "revision": 1}]}, "why_it_matters": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "text": "The import can't be finished"}, "options": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "offered": [{"option": "Give access", "consequence": "The import goes on"}, {"option": "Leave it out", "consequence": "Old orders are missing"}], "recommendation": {"option": "Give access", "reason": "It is read-only"}}, "cost": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "options": [{"option": "Give access", "cost": "Nothing", "undo": "Take the access away"}]}}},
+  {"kind": "attention_item", "schema_version": 1, "id": "atn_00000000000000000000000000000002", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "source": "OBSERVATION", "author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "scope": [{"kind": "project", "id": "prj_00000000000000000000000000000001"}], "urgency": "INFORMATIONAL", "condition": "the night job is slow", "first_raised_at": "2026-12-29T03:04:05Z", "next_action": "None", "state": "CLOSED", "answer": "NONE", "parts": {"what_happened": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "facts": "It took twice as long", "evidence": []}}, "closed": {"at": "2026-12-29T04:00:00.5Z", "reason": "It ran in time again"}}
+ ],
+ "optional": ["/deferral", "/owner_action", "/scope/*/revision", "/parts/needed", "/parts/background", "/parts/what_happened", "/parts/why_it_matters", "/parts/options", "/parts/cost"],
+ "accepted": {
+  "/source": ["WORKER_RESULT", "FACTORY_CHECK", "OWNER_GATE", "OBSERVATION"],
+  "/urgency": ["BLOCKING", "ACTION_REQUIRED", "REVIEW_WHEN_CONVENIENT", "INFORMATIONAL"],
+  "/parts": [{}]
+ },
+ "adverse": [
+  {"name": "unknown source", "set": "/source", "value": "RUMOUR", "at": "/source"},
+  {"name": "unknown urgency", "set": "/urgency", "value": "URGENT", "at": "/urgency"},
+  {"name": "unknown state", "set": "/state", "value": "DONE", "at": "/state"},
+  {"name": "unknown answer", "set": "/answer", "value": "MAYBE", "at": "/answer"},
+  {"name": "no scope", "set": "/scope", "value": [], "at": "/scope"},
+  {"name": "scope named twice", "set": "/scope/2", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/scope"},
+  {"name": "closed without a reason", "base": 1, "delete": "/closed", "at": ""},
+  {"name": "open with an end", "base": 1, "set": "/state", "value": "OPEN", "at": "/state"},
+  {"name": "a question where none is asked", "base": 1, "set": "/parts/needed", "value": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "text": "x"}, "at": "/parts/needed"},
+  {"name": "options where none is asked", "base": 1, "set": "/parts/options", "value": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "offered": [{"option": "Give access", "consequence": "The import goes on"}, {"option": "Leave it out", "consequence": "Old orders are missing"}], "recommendation": {"option": "Give access", "reason": "It is read-only"}}, "at": "/parts/options"},
+  {"name": "a cost where nothing is asked", "base": 1, "set": "/parts/cost", "value": {"author": {"sender": {"kind": "actor", "id": "act_00000000000000000000000000000002"}}, "options": [{"option": "Give access", "cost": "Nothing", "undo": "Take the access away"}]}, "at": "/parts/cost"},
+  {"name": "an Owner Action where nothing is asked", "base": 1, "set": "/owner_action", "value": {"action": {"kind": "owner_action", "id": "oac_00000000000000000000000000000001"}, "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "option": "Give access"}, "at": "/owner_action"},
+  {"name": "two authors", "set": "/parts/needed/author/producer", "value": "x", "at": "/parts/needed/author"},
+  {"name": "nobody as author", "set": "/parts/needed/author", "value": {}, "at": "/parts/needed/author"},
+  {"name": "version of no template", "set": "/parts/needed/author/version", "value": 1, "at": "/parts/needed/author"},
+  {"name": "sender that is not an actor", "set": "/parts/needed/author/sender", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/parts/needed/author/sender"},
+  {"name": "Owner Action of another kind", "set": "/owner_action/action", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/owner_action/action"},
+  {"name": "evidence without its revision", "delete": "/parts/what_happened/evidence/0/revision", "at": "/parts/what_happened/evidence/0"},
+  {"name": "evidence named twice", "set": "/parts/what_happened/evidence/1", "value": {"kind": "attempt_report", "id": "rpt_00000000000000000000000000000002", "revision": 1}, "at": "/parts/what_happened/evidence"},
+  {"name": "no option", "set": "/parts/options/offered", "value": [], "at": "/parts/options/offered"},
+  {"name": "option twice", "set": "/parts/options/offered/2", "value": {"option": "Give access", "consequence": "The import goes on"}, "at": "/parts/options/offered"},
+  {"name": "no cost", "set": "/parts/cost/options", "value": [], "at": "/parts/cost/options"},
+  {"name": "cost twice", "set": "/parts/cost/options/1", "value": {"option": "Give access", "cost": "Nothing", "undo": "Take the access away"}, "at": "/parts/cost/options"},
+  {"name": "first raised without a zone", "set": "/first_raised_at", "value": "2026-12-29T03:04:05", "at": "/first_raised_at"},
+  {"name": "deferred without a zone", "set": "/deferral/until", "value": "2026-12-30", "at": "/deferral/until"},
+  {"name": "closed without a zone", "base": 1, "set": "/closed/at", "value": "2026-12-30", "at": "/closed/at"}
+ ]
+}
