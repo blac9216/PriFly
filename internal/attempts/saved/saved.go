@@ -1,5 +1,6 @@
-// Package saved keeps the bindings of Worker Attempts in the database. What a binding means is
-// package attempts's.
+// Package saved keeps the bindings of Worker Attempts, and accepts each attempt's one final
+// result. The rules are package attempts's, and the publication lane makes them hold when
+// messages come at once: a result is decided on the published state, while nothing else is pending.
 package saved
 
 import (
@@ -20,18 +21,48 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// BindType is the command type that saves a binding.
-const BindType = "attempt.bind"
+// The two command types, for the lane. Neither declares what it needs, so each publishes alone.
+const (
+	BindType   = "attempt.bind"
+	AcceptType = "attempt.accept_result"
+)
 
-// Types is what the lane must know of this package's command types. This one declares no need,
-// so it publishes alone.
-func Types() map[string]publication.Type { return map[string]publication.Type{BindType: {}} }
-
-// Keeper saves and loads bindings.
-type Keeper struct {
-	Lane      *publication.Lane
-	Published *query.Snapshot
+// Types is what the lane must know of them. A result that is rejected is not stored: whether it
+// comes again and is accepted then is decided anew.
+func Types() map[string]publication.Type {
+	return map[string]publication.Type{BindType: {}, AcceptType: {ForgetsRejections: true}}
 }
+
+// ErrNotResult is returned for an authenticated message of another kind.
+var ErrNotResult = errors.New("the message is not a final result")
+
+// ErrNotSaved is returned for a result that could not be decided in time, because the lane was
+// not free. It was neither accepted nor refused, and its sender sends the same bytes again.
+var ErrNotSaved = errors.New("the result is not saved, and not refused")
+
+// Keeper saves bindings and accepts results.
+type Keeper struct {
+	Lane       *publication.Lane
+	Published  *query.Snapshot
+	Generation int64 // Factory's current one
+	Actor      string
+	Now        func() time.Time
+}
+
+// Reply is the answer to the sender of a result.
+type Reply struct {
+	attempts.Receipt
+	Command string     `json:"command_id,omitempty"`
+	Changed *store.Ref `json:"changed,omitempty"` // the binding, only when released
+	Next    string     `json:"next,omitempty"`    // what the sender does, only when unresolved
+	// The published sequence that the answer was given at, and the Factory generation. Neither
+	// is there for a sender that failed authentication.
+	Sequence   *int64 `json:"published_sequence,omitempty"`
+	Generation int64  `json:"generation,omitempty"`
+}
+
+// again is what the sender of an unresolved result does.
+const again = "send the same bytes again, or ask for the status of this command; never make a new command ID"
 
 // record is attempt_binding.1.json, without what the writer adds.
 type record struct {
@@ -49,6 +80,7 @@ type record struct {
 	Expires       time.Time          `json:"expires"`
 	Allowed       []attempts.Kind    `json:"allowed"`
 	SecretDigest  string             `json:"secret_digest"`
+	Result        *result            `json:"result,omitempty"`
 }
 
 // subject is the message's subject with its kind, by which the writer checks that it is stored.
@@ -60,6 +92,12 @@ type subject struct {
 type ref struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
+}
+
+type result struct {
+	Command ref    `json:"command"`
+	Digest  string `json:"digest"`
+	Size    int    `json:"size"`
 }
 
 // Bind saves b as its attempt's binding; kind is what kind of record b's subject is. The secret
@@ -75,7 +113,7 @@ func (k *Keeper) Bind(ctx context.Context, c store.Command, kind string, b attem
 }
 
 // write is the write that saves r, with one event that names it.
-func (r record) write(event string) (store.Write, error) {
+func (r record) write(event string, bodies ...[]byte) (store.Write, error) {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return store.Write{}, err
@@ -84,7 +122,7 @@ func (r record) write(event string) (store.Write, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
 	err = d.Decode(&rec)
-	return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: newID("evt"), Type: event, TypeVersion: 1,
+	return store.Write{Records: []map[string]any{rec}, Bodies: bodies, Events: []store.Event{{ID: newID("evt"), Type: event, TypeVersion: 1,
 		Subject: store.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}}}}, err
 }
 
@@ -119,6 +157,102 @@ func load(ctx context.Context, v *store.View, attempt string) (r record, b attem
 		Subject: r.Subject.Subject, Manifests: r.Manifests}, Expires: r.Expires, Allowed: r.Allowed}
 	_, err = hex.Decode(b.SecretDigest[:], []byte(r.SecretDigest))
 	return r, b, err == nil, err
+}
+
+// decide applies the rules to one message, on the published state.
+func (k *Keeper) decide(ctx context.Context, v *store.View, attempt string, presented, raw []byte, now time.Time, running bool) (record, attempts.Decision, error) {
+	r, b, found, err := load(ctx, v, attempt)
+	if err != nil || !found {
+		return r, attempts.Decision{Receipt: attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Refused}, Why: "binding"}, err
+	}
+	s := attempts.State{Now: now, Generation: k.Generation, Running: running}
+	if r.Result != nil { // the lane answers the same command again, so only another one comes here
+		s.Earlier = []attempts.Answer{{CommandID: r.Result.Command.ID, Kind: attempts.Result, Receipt: attempts.Receipt{Outcome: attempts.Released}}}
+	}
+	return r, attempts.Decide(b, presented, raw, s), nil
+}
+
+// route returns the Route that a stored attempt names.
+func route(ctx context.Context, v *store.View, attempt string) (string, error) {
+	var a struct{ Route ref }
+	raw, _, err := v.Record(ctx, attempt)
+	if err = errors.Join(err, json.Unmarshal(raw, &a)); err != nil { // also if it isn't there
+		err = fmt.Errorf("the record of %s: %w", attempt, err)
+	}
+	return a.Route.ID, err
+}
+
+// Accept answers the message raw, sent with the secret presented, for an attempt. running says
+// whether the attempt runs. When ctx ends first, the outcome is unresolved if the result is
+// saved, and ErrNotSaved if it isn't. why is the controller's own reason for a rejection.
+func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply Reply, why attempts.Reason, err error) {
+	var d attempts.Decision
+	var by string // the attempt's Route
+	err = k.Published.Read(func(v *store.View) (err error) {
+		if _, d, err = k.decide(context.WithoutCancel(ctx), v, attempt, presented, raw, k.Now(), running); err == nil && d.Receipt.Reason != attempts.Refused {
+			by, err = route(context.WithoutCancel(ctx), v, attempt)
+		}
+		return err
+	})
+	if err != nil {
+		return Reply{}, "", err
+	}
+	// Whether a message is authentic depends on its binding alone, which never changes. Every
+	// other reason may be out of date: the same result can be pending.
+	if d.Receipt.Reason == attempts.Refused {
+		return Reply{Receipt: d.Receipt}, d.Why, nil
+	}
+	var m attempts.Message
+	if d.Receipt.Reason == attempts.TooLarge || d.Receipt.Reason == attempts.Malformed {
+		var seq int64
+		err := k.Published.Read(func(v *store.View) error { seq = v.Sequence(); return nil })
+		return Reply{Receipt: d.Receipt, Sequence: &seq, Generation: k.Generation}, d.Why, err
+	} else if err := json.Unmarshal(raw, &m); err != nil {
+		return Reply{}, "", err
+	} else if m.Kind != attempts.Result {
+		return Reply{}, "", ErrNotResult
+	}
+	sum := sha256.Sum256(raw)
+	c := store.Command{ID: m.CommandID, Type: AcceptType, TypeVersion: 1, Actor: k.Actor, Attempt: attempt, Route: by, Correlation: m.Run, RequestDigest: hex.EncodeToString(sum[:])}
+	a, err := k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+		r, d, err := k.decide(ctx, v, attempt, presented, raw, k.Now(), running)
+		if err != nil {
+			return store.Write{}, err
+		}
+		if d.Message == nil {
+			why = d.Why
+			return store.Write{Rejected: &store.Rejection{Reason: string(d.Receipt.Reason)}}, nil
+		}
+		r.Revision, r.Result = 2, &result{ref{"command_result", m.CommandID}, c.RequestDigest, len(raw)}
+		return r.write("attempt_binding.result_accepted", raw)
+	})
+	reply = Reply{Command: m.CommandID, Sequence: &a.Sequence, Generation: a.Generation}
+	switch {
+	case errors.Is(err, publication.ErrConflict):
+		err = k.Published.Read(func(v *store.View) error { a.Sequence = v.Sequence(); return nil })
+		reply.Receipt, reply.Generation = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Conflict}, k.Generation
+		return reply, attempts.Conflict, err
+	case err != nil:
+		return Reply{}, "", err
+	case a.Disposition == publication.Declined:
+		reply.Receipt = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Reason(a.Rejection.Reason)}
+		return reply, why, nil
+	case a.Disposition == publication.Unresolved:
+		if saved, err := k.Lane.Saved(context.WithoutCancel(ctx), c); err != nil {
+			return Reply{}, "", err // nobody knows
+		} else if !saved {
+			return Reply{}, "", ErrNotSaved
+		}
+		reply.Receipt, reply.Next = attempts.Receipt{Outcome: attempts.Unresolved}, again
+		return reply, "", nil
+	}
+	reply.Receipt = attempts.Receipt{Outcome: attempts.Released}
+	for _, r := range a.Changed {
+		if r.Kind == "attempt_binding" {
+			reply.Changed = &r
+		}
+	}
+	return reply, "", nil
 }
 
 // Load returns the published binding of an attempt, and whether it has one. A secret whose
