@@ -1,0 +1,84 @@
+package saved
+
+import (
+	"context"
+	"errors"
+
+	"github.com/blac9216/PriFly/internal/attempts"
+	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/store"
+)
+
+// ClaimType is the command type that begins a launch (C4).
+const ClaimType = "attempt.claim"
+
+// Whoever asks for a refused claim gets one of these, and nothing is saved.
+var (
+	ErrClaimed    = errors.New("the attempt was claimed before, or is not admitted")
+	ErrNoUser     = errors.New("an attempt holds every Linux user of the range")
+	ErrRange      = errors.New("the range of Linux users is empty, or reaches past what Linux can use")
+	ErrGeneration = errors.New("the binding is of another generation")
+)
+
+// Users is the range of Linux users that attempts get, both ends included.
+type Users struct{ First, Last int64 }
+
+// lastUser is the highest number that Linux gives a user. The next one means "unchanged".
+const lastUser = 1<<32 - 2
+
+// Launch is attempt_launch.1.json, without what the writer adds.
+type Launch struct {
+	Kind          string `json:"kind"`
+	SchemaVersion int    `json:"schema_version"`
+	ID            string `json:"id"`
+	Revision      int64  `json:"revision"`
+	Attempt       ref    `json:"attempt"`
+	Generation    int64  `json:"generation"`
+	User          int64  `json:"user"`
+	Step          string `json:"step"`
+}
+
+// Claim saves in one write that this generation launches the attempt of b, b itself, and the lowest Linux user of the
+// range that no attempt holds. An attempt holds its user until its cleanup is proved, which nothing here does. kind
+// and a repeated command are as in Bind.
+func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b attempts.Binding, users Users) (publication.Answer, error) {
+	if users.First < 1 || users.First > users.Last || users.Last > lastUser {
+		return publication.Answer{}, ErrRange
+	}
+	r := bound(kind, b)
+	c.Type, c.TypeVersion, c.RequestDigest = ClaimType, 1, digest(r, users)
+	return k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+		_, state, open, err := look(ctx, v, b.Attempt)
+		_, claimed, err2 := v.Binding(ctx, b.Attempt)
+		if err := errors.Join(err, err2); err != nil {
+			return store.Write{}, err
+		}
+		switch {
+		case claimed || !open || state != "ADMITTED":
+			return store.Write{}, ErrClaimed
+		case b.Generation != k.Generation:
+			return store.Write{}, ErrGeneration
+		}
+		for user := users.First; user <= users.Last; user++ {
+			if held, err := v.UserHeld(ctx, user); err != nil {
+				return store.Write{}, err
+			} else if !held {
+				return written(nil, change{"attempt_binding.bound", r}, change{"attempt_launch.claimed", Launch{Kind: "attempt_launch",
+					SchemaVersion: 1, Revision: 1, Attempt: r.Attempt, Generation: k.Generation, User: user, Step: "CLAIMED"}})
+			}
+		}
+		return store.Write{}, ErrNoUser
+	})
+}
+
+// Launch is an attempt's published launch, and whether it was claimed.
+func (k *Keeper) Launch(ctx context.Context, attempt string) (l Launch, found bool, err error) {
+	err = k.Published.Read(func(v *store.View) error {
+		b, there, err := v.Launch(ctx, attempt)
+		if found = there; err != nil || !there {
+			return err
+		}
+		return whole(b, nil, &l)
+	})
+	return l, found, err
+}
