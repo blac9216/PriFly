@@ -172,13 +172,26 @@ func (k *Keeper) decide(ctx context.Context, v *store.View, attempt string, pres
 	return r, attempts.Decide(b, presented, raw, s), nil
 }
 
+// route returns the Route that a stored attempt names.
+func route(ctx context.Context, v *store.View, attempt string) (string, error) {
+	var a struct{ Route ref }
+	raw, _, err := v.Record(ctx, attempt)
+	if err = errors.Join(err, json.Unmarshal(raw, &a)); err != nil { // also if it isn't there
+		err = fmt.Errorf("the record of %s: %w", attempt, err)
+	}
+	return a.Route.ID, err
+}
+
 // Accept answers the message raw, sent with the secret presented, for an attempt. running says
 // whether the attempt runs. When ctx ends first, the outcome is unresolved if the result is
 // saved, and ErrNotSaved if it isn't. why is the controller's own reason for a rejection.
 func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply Reply, why attempts.Reason, err error) {
 	var d attempts.Decision
+	var by string // the attempt's Route
 	err = k.Published.Read(func(v *store.View) (err error) {
-		_, d, err = k.decide(context.WithoutCancel(ctx), v, attempt, presented, raw, k.Now(), running)
+		if _, d, err = k.decide(context.WithoutCancel(ctx), v, attempt, presented, raw, k.Now(), running); err == nil && d.Receipt.Reason != attempts.Refused {
+			by, err = route(context.WithoutCancel(ctx), v, attempt)
+		}
 		return err
 	})
 	if err != nil {
@@ -200,7 +213,7 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 		return Reply{}, "", ErrNotResult
 	}
 	sum := sha256.Sum256(raw)
-	c := store.Command{ID: m.CommandID, Type: AcceptType, TypeVersion: 1, Actor: k.Actor, Attempt: attempt, Correlation: m.Run, RequestDigest: hex.EncodeToString(sum[:])}
+	c := store.Command{ID: m.CommandID, Type: AcceptType, TypeVersion: 1, Actor: k.Actor, Attempt: attempt, Route: by, Correlation: m.Run, RequestDigest: hex.EncodeToString(sum[:])}
 	a, err := k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
 		r, d, err := k.decide(ctx, v, attempt, presented, raw, k.Now(), running)
 		if err != nil {

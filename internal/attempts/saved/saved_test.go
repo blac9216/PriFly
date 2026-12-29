@@ -109,7 +109,7 @@ func begin(t *testing.T) *rig {
 	}
 	exact := func(kind, prefix string) map[string]any { m := at(kind, prefix); m["revision"] = 1; return m }
 	none := []any{} // the writer refuses names of records that aren't saved
-	attempt := map[string]any{"work_item": at("work_item", "wi"), "inputs": none, "outputs": none, "evidence": none}
+	attempt := map[string]any{"route": map[string]any{"kind": "route", "id": tid("rte", 9)}, "work_item": at("work_item", "wi"), "inputs": none, "outputs": none, "evidence": none}
 	w := store.Write{Command: command(1), Records: []map[string]any{
 		fixture(t, "project", 0, tid("prj", 1), map[string]any{"documentation_locations": none}),
 		fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": at("project", "prj"), "capabilities": none, "protection_evidence": nil}),
@@ -230,6 +230,12 @@ func (r *rig) saved(t *testing.T) (command string, raw []byte) {
 		if _, err := v.Body(ctx, "none"); err == nil || !bytes.Contains(b, []byte(`"worker_attempt":{`)) || !bytes.Contains(c, []byte(`"correlation":"`+tid("run", 1))) {
 			t.Errorf("bytes that are not there are read, or the attempt or its run is not named: %s %s", b, c)
 		}
+		events, _ := v.Events(ctx, 2, 1) // the result was saved as sequence 3
+		for i, b := range append(events, b, c) {
+			if !bytes.Contains(b, []byte(`"route":{"id":"`+tid("rte", 9))) || i == 0 && !bytes.Contains(b, []byte(`"attempt_binding.result_accepted"`)) {
+				t.Errorf("the event, the binding or the command's result doesn't name the attempt's Route: %s", b)
+			}
+		}
 		raw, err = v.Body(ctx, rec.Result.Digest)
 		if len(raw) != rec.Result.Size {
 			t.Errorf("%d bytes, and the record says %d", len(raw), rec.Result.Size)
@@ -288,8 +294,8 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 	is(t, r.send(t, secret, raw), released(10, 3)) // a rejection was not final
 	is(t, r.send(t, secret, raw), released(10, 3))
 	is(t, r.send(t, secret, r.message(t, 10, `{"a": 2}`)), rejected("command_conflict", 10, 3))
-	for want, sent := range map[attempts.Reason][]byte{attempts.Conflict: secret, "secret": []byte("wrong")} {
-		if _, why, err := r.Accept(ctx, tid("att", 1), sent, r.message(t, 10, `3`), true); err != nil || why != want {
+	for want, attempt := range map[attempts.Reason]string{attempts.Conflict: tid("att", 1), "binding": tid("att", 3)} { // 3 is nowhere
+		if _, why, err := r.Accept(ctx, attempt, secret, r.message(t, 10, `3`), true); err != nil || why != want {
 			t.Errorf("the controller's own reason is %q, want %q (%v)", why, want, err)
 		}
 	}
@@ -313,6 +319,13 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 	if _, _, err := r.Accept(ctx, tid("att", 1), secret, progress, true); !errors.Is(err, ErrNotResult) {
 		t.Fatal(err)
 	}
+}
+
+func TestAResultThatIsNotAllowedIsRejected(t *testing.T) {
+	r := begin(t)
+	secret, b := attempts.Bind(r.who(t, 1), start.Add(time.Hour), attempts.Progress)
+	_, _ = r.Bind(ctx, command(2), "work_item", b)
+	is(t, r.send(t, secret.Bytes(), r.message(t, 10, `1`)), rejected("not_allowed", 10, 2))
 }
 
 func TestOneOfManyResultsIsAccepted(t *testing.T) {
@@ -439,11 +452,13 @@ func TestARepeatedBindIsTheSameOrRefused(t *testing.T) {
 // A binding that isn't whole is an error, never a missing binding or one with an empty value.
 func TestABrokenBindingIsAnError(t *testing.T) {
 	r := begin(t)
-	for n := range 2 {
-		_, b := attempts.Bind(r.who(t, n+1), start.In(time.FixedZone("x", 3600)), attempts.Result)
+	var secrets [2]attempts.Secret
+	for n := range secrets {
+		secret, b := attempts.Bind(r.who(t, n+1), start.In(time.FixedZone("x", 3600)), attempts.Result)
 		if _, err := r.Bind(ctx, command(n+10), "requirement", b); err == nil {
 			t.Fatal("a Work Item is bound as another kind")
 		}
+		secrets[n] = secret
 		if a, err := r.Bind(ctx, command(n+2), "work_item", b); err != nil || a.Disposition != publication.Released {
 			t.Fatalf("bind: %+v %v", a, err)
 		}
@@ -454,7 +469,7 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 	for i, change := range []string{set + "substr(bytes, 1, 40)" + end, set + "json_remove(bytes, '$.expires')" + end, set + "json_set(bytes, '$.secret_digest', 'aa')" + end,
 		set + "json_set(bytes, '$.attempt.id', '" + tid("att", 2) + "')" + end, set + "(SELECT bytes FROM record_content WHERE kind = 'work_item')" + end, set + "'" + string(review) + "'" + end,
 		"DELETE FROM record_content WHERE kind = 'attempt_binding'", "DELETE FROM record_revision WHERE kind = 'attempt_binding'",
-		"UPDATE attempt_binding SET revision = 2, result_command_id = 'lost', result_digest = 'lost', result_size = 1"} {
+		"UPDATE attempt_binding SET revision = 2, result_command_id = 'lost', result_digest = 'lost', result_size = 1", "DELETE FROM record_content WHERE kind = 'worker_attempt'"} {
 		path := filepath.Join(r.dir, fmt.Sprint("broken", i))
 		if err := r.db.Copy(ctx, path); err != nil {
 			t.Fatal(err)
@@ -468,9 +483,14 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 		if err = errors.Join(err, file.Close(), e); err != nil {
 			t.Fatal(err)
 		}
-		k := Keeper{Published: query.New(v), Now: time.Now}
+		k := Keeper{Published: query.New(v), Generation: 7, Now: time.Now}
 		raw, whole, _ := v.Binding(ctx, tid("att", 1))
-		if got, found, err := k.Load(ctx, tid("att", 1)); err == nil || found || whole && raw == nil || !strings.Contains(err.Error(), tid("att", 1)) {
+		got, found, err := k.Load(ctx, tid("att", 1))
+		if i == 9 && err == nil { // the binding is whole, but not the record of its attempt
+			_, _, err = k.Accept(ctx, tid("att", 1), secrets[0].Bytes(), nil, true)
+			found = false
+		}
+		if err == nil || found || whole && raw == nil || !strings.Contains(err.Error(), tid("att", 1)) {
 			t.Errorf("%s: %+v %t %v", change, got, found, err)
 		}
 		v.Discard()
