@@ -14,7 +14,8 @@ import (
 // answered are the headers of an answer that a client gets.
 var answered = []string{"Accept-Ranges", "Cache-Control", "Content-Encoding", "Content-Length", "Content-Range", "Content-Type", "Date", "Etag", "Last-Modified", "Retry-After", "X-Amz-Meta-Litestream-Timestamp", "X-Amz-Request-Id"}
 
-// errUnsure doesn't say more: a client may send again after either, and a write that was applied meets its own condition.
+// errUnsure doesn't say which of the two it was. Whether to send again is the client's to decide: the first write may have
+// been stored, and a second one without a condition replaces it.
 var errUnsure = errors.New("not sent, or not answered")
 
 // ServeHTTP is the way for a client that speaks S3 itself, which is Litestream. It signs with its own secret, which opens
