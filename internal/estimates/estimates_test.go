@@ -43,7 +43,9 @@ func TestCorrect(t *testing.T) {
 		{"none", nil, [4]int64{}},
 		{"two", three[:2], [4]int64{}},
 		{"three", three, [4]int64{3, 200, 500, 325}},
-		{"four, so the mean of two", append(past("READ", [2]int64{100, 133}), three...), [4]int64{4, 167, 500, 287}},
+		{"four, so the mean of two", append(past("READ", [2]int64{300, 399}), three...), [4]int64{4, 167, 500, 243}},
+		{"a mean of 1.0025, rounded once", past("READ", [2]int64{200, 201}, [2]int64{100, 100}, [2]int64{100, 0}, [2]int64{100, 900}), [4]int64{4, 100, 900, 240}},
+		{"a mean of the largest counts", past("READ", [2]int64{Max, Max}, [2]int64{Max, Max}, [2]int64{Max - 1, Max}, [2]int64{Max - 1, Max}), [4]int64{4, 100, 100, 100}},
 		{"another basis", append(past("TRIAL", [2]int64{100, 9999}), three...), [4]int64{3, 200, 500, 325}},
 		{"one left out", out, [4]int64{3, 200, 500, 325}},
 		{"no ratio below 50, and none below zero", small, [4]int64{5, 150, 200, 250}},
@@ -109,7 +111,7 @@ func TestPlan(t *testing.T) {
 		t.Errorf("rate of nothing: got %v", got)
 	}
 	if got := Plan([]Corrected{{PRs: 1 << 50, PRsHigh: 1 << 50}}, Effort{1 << 40, 0}).Attempts; got != 461168601842739 {
-		t.Errorf("a plan past an int64: got %d attempts, want the largest", got)
+		t.Errorf("a plan past an int64: got %d attempts, want what half the largest int64 gives", got)
 	}
 	items := []Corrected{{PRs: 167, PRsHigh: 3}, {PRs: 100, PRsHigh: 1}}
 	if got, want := Plan(items, Effort{425, 0}), (Forecast{3, 4, 12, 17, 0, 0}); got != want {

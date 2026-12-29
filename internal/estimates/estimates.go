@@ -77,8 +77,8 @@ func Correct(results []Result, basis string) Correction {
 		actual, predicted = actual+past[i].Actual, predicted+past[i].Predicted
 	}
 	sorted := slices.SortedFunc(slices.Values(past), func(a, b Result) int { return cmp.Compare(a.Actual*b.Predicted, b.Actual*a.Predicted) })
-	low, high, top := sorted[(n-1)/2], sorted[n/2], sorted[up(int64(n)*highRank, 100)-1] // low is high when n is odd
-	return Correction{n, (hundredths(low.Actual, low.Predicted) + hundredths(high.Actual, high.Predicted) + 1) / 2,
+	low, high, top := sorted[(n-1)/2], sorted[n/2], sorted[up(int64(n)*highRank, 100)-1]                                  // low is high when n is odd
+	return Correction{n, hundredths(low.Actual*high.Predicted+high.Actual*low.Predicted, 2*low.Predicted*high.Predicted), // their mean, rounded once
 		hundredths(top.Actual, top.Predicted), hundredths(actual, predicted), past}
 }
 
@@ -135,7 +135,8 @@ func Rate(results []Result) (e Effort) {
 // when every item misses by its high ratio. Hundredths are rounded up at the end.
 type Forecast struct{ PRs, PRsHigh, Attempts, AttemptsHigh, Minutes, MinutesHigh int64 }
 
-// times returns a*b, or the largest int64 when that is less. Neither is negative.
+// times returns a*b, or half the largest int64 when that is less, so that up can
+// still add to it. Neither is negative.
 func times(a, b int64) int64 {
 	if b > 0 && a > math.MaxInt64/2/b {
 		return math.MaxInt64 / 2
