@@ -24,8 +24,8 @@ var estimateCorrection = []field{
 		req("work_item", text), // its ID, or its name in the record it was imported from
 		req("source", text),    // where its figures were read
 		req("basis", enum(bases...)),
-		req("predicted_lines", count),
-		req("lines_added", count), // of every piece, as is lines_removed
+		req("predicted_lines", count), // 0 for one below zero, which gets no ratio either way
+		req("lines_added", count),     // of every piece, as is lines_removed
 		req("lines_removed", count),
 		// What is not known is left out, never 0. The last three are the item's own.
 		opt("files", count),
@@ -66,8 +66,8 @@ func (c *checker) corrects(p string, m map[string]any) *history {
 	for i, v := range list {
 		o, _ := v.(map[string]any)
 		rp := fmt.Sprintf("%s.content.results[%d]", p, i)
-		n := map[string]int64{"pull_requests": -1, "attempts": -1, "active_minutes": -1} // not known
-		for _, name := range []string{"predicted_lines", "lines_added", "lines_removed", "pull_requests", "attempts", "active_minutes"} {
+		n := map[string]int64{"files": -1, "pull_requests": -1, "attempts": -1, "active_minutes": -1} // not known
+		for _, name := range []string{"predicted_lines", "lines_added", "lines_removed", "files", "pull_requests", "attempts", "active_minutes"} {
 			v, stated := o[name]
 			if _, unknown := n[name]; !stated && unknown {
 				continue
