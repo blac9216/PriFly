@@ -45,6 +45,8 @@ func TestRules(t *testing.T) {
 		{"ref field", ref(""), wiRef[:len(wiRef)-1] + `, "x": 1}`, []string{"unknown-field $.x: field is not part of S"}},
 		{"exact", exact("wi"), wiRef, nil},
 		{"exact prefix", exact("est"), wiRef, []string{`invalid-id $.id: want est_<32 lowercase hex>, got "wi_` + hex32 + `"`}},
+		{"path", list(1, inside), `["a", "a/b.go", "a/b/"]`, nil},
+		{"path outside", inside, `"../\u00e9"`, []string{`invalid-path $: want a file or folder in the repository, relative to its top, got "../\u00e9"`}},
 		{"list", list(0, text), `[]`, nil},
 		{"list length", list(1, text), `["a"]`, nil},
 		{"list empty", list(1, text), `[]`, []string{"empty-list $: want 1 or more items"}},
@@ -69,6 +71,10 @@ func TestRules(t *testing.T) {
 	var k checker
 	if k.values([]any{"02026-01-02T03:04:05Z", "2026-01-02T03:04:05Zx", "2026-01-02T03:04:05", "2026-01-02T03:04:05+00:00", "2026-01-32T03:04:05Z", "2026-01-02T24:04:05Z", "2026-01-02T03:60:05Z", "2026-01-02T03:04:60Z", "2026-01-02T03:04:05.1234567890Z"}, "$", "S", list(9, timestamp)); len(k) != 9 {
 		t.Errorf("times: got %v, want all nine refused", k)
+	}
+	k = nil
+	if k.values([]any{"", "/a", "../a", "a/../b", "a//b", ".", "./", "/", `a\b`}, "$", "S", list(9, inside)); len(k) != 9 {
+		t.Errorf("paths: got %v, want all nine refused", k)
 	}
 }
 

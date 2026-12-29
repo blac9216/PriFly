@@ -161,6 +161,7 @@ var hostile = map[string]func(dir string) error{
 	"invalid-artifact-revision": func(dir string) error { // referenced by the work item, which names revision 1
 		return replaceIn(dir, `a5a", "revision": 1, "schema"`, `a5a", "revision": 0, "schema"`)
 	},
+	"revision-too-large": func(dir string) error { return replaceIn(dir, `a5a", "revision": 1, "schema"`, `a5a", "revision": 9223372036854775808, "schema"`) },
 	"duplicate-key-trailing": func(dir string) error {
 		return errors.Join(replaceIn(dir, `"revision": 1`, `"revision": 1, "revision": 1`), replaceIn(dir, "\n}\n", "\n}\n}"))
 	},
@@ -614,6 +615,7 @@ func TestBundleInspectFixtures(t *testing.T) {
 			"reference-revision-mismatch " + bsl + ".refs[0].revision: reference names 3, artifact " + wi + " has revision 1",
 			"reference-digest-mismatch " + bsl + `.refs[0].sha256: reference names "` + bslSHA + `", artifact ` + wi + ` declares "` + wiSHA + `"`},
 		"invalid-artifact-revision": {"invalid-revision " + bsl + ".revision: want integer >= 1, got 0"},
+		"revision-too-large":        {"invalid-revision " + bsl + ".revision: want at most 9223372036854775807, got 9223372036854775808"},
 		"duplicate-key-trailing":    {notJSON, "duplicate-key $.revision" + repeated},
 		"duplicate-id":              {`duplicate-id $.artifacts[2].id: artifact ID "wi_8887ffc730f707abb82bb7cb7068e914" is already declared at ` + wi + ".id"},
 		// The repeated top-level key carries printable non-ASCII: a fault path is the only
@@ -1579,7 +1581,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 69}, {"Member", 2}} {
+	}{{"Quote", 71}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+

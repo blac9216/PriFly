@@ -94,6 +94,7 @@ type workItems struct {
 	corrections, enveloped []workItem
 	packages               []sizeLimit // of the packages proposed for execution
 	declared               []declaration
+	files                  []File // every file that was read, not decoded
 	top                    header // what the contents must agree with
 	unknown                bool
 	left                   int
