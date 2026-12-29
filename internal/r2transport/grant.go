@@ -86,7 +86,7 @@ func (a *Adapter) Open(g Grant) (*Account, error) {
 		a.opened = map[string]bool{}
 	}
 	a.opened[g.ID] = true
-	return &Account{mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, left: g.Room}, nil
+	return &Account{mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, out: new(int)}, nil
 }
 
 // Account is what is left of a grant, or of a part that was reserved from it. A part shares its grant's lock.
@@ -95,10 +95,14 @@ type Account struct {
 	from     *Account // nil: a grant itself
 	prefixes []string
 	until    time.Time // zero in a part: it outlives its grant's deadline
+	all      Room      // at the start
 	left     Room
 	each     int // how often one file may be written in it and its own parts, or 0 for any number
 	written  map[string]int
+	ends     map[Asked]End
+	asking   map[Asked]int // how often each is under way
 	closed   bool
+	out      *int // of the whole grant: its open parts, and the requests that are under way
 }
 
 // Reserve takes room out, which nothing else can then use. each is how often one file may be written there, if not 0.
@@ -112,7 +116,8 @@ func (a *Account) Reserve(r Room, each int) (*Account, error) {
 		return nil, fmt.Errorf("%w: %+v is asked for, and %+v is left", ErrNoRoom, r, a.left)
 	}
 	a.left = a.left.less(r)
-	return &Account{mu: a.mu, from: a, prefixes: a.prefixes, left: r, each: each, written: map[string]int{}}, nil
+	*a.out++
+	return &Account{mu: a.mu, from: a, prefixes: a.prefixes, all: r, left: r, each: each, written: map[string]int{}, ends: map[Asked]End{}, asking: map[Asked]int{}, out: a.out}, nil
 }
 
 func (a *Account) open() error {
@@ -127,6 +132,7 @@ func (a *Account) Release() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.from != nil && !a.closed {
+		*a.out--
 		to := a.from
 		for to.closed && to.from != nil {
 			to = to.from
@@ -137,33 +143,50 @@ func (a *Account) Release() {
 }
 
 // Charge takes a request's whole size, before it is sent. Nothing ever gives it back, whatever becomes of the request.
-func (a *Account) Charge(r Request) error {
+// ended must be told once how the request ended.
+func (a *Account) Charge(r Request) (ended func(Record), err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.open(); err != nil {
-		return err
+		return nil, err
 	}
 	use, key := Room{int64(len(r.Body)), 0, 1}, r.Key
 	if r.Key == "" { // a listing
 		key = r.Query.Get("prefix")
 	}
 	if !slices.ContainsFunc(a.prefixes, func(p string) bool { return strings.HasPrefix(key, p) }) {
-		return fmt.Errorf("%w: %q is outside its prefixes", ErrNoRoom, key)
+		return nil, fmt.Errorf("%w: %q is outside its prefixes", ErrNoRoom, key)
 	}
 	if r.Method == "PUT" {
 		use.Writes = 1
 		for p := a; p != nil; p = p.from {
 			if p.each > 0 && p.written[r.Key] >= p.each {
-				return fmt.Errorf("%w: %q was sent %d times", ErrNoRoom, r.Key, p.each)
+				return nil, fmt.Errorf("%w: %q was sent %d times", ErrNoRoom, r.Key, p.each)
 			}
 		}
 	}
 	if a.left.less(use).negative() {
-		return fmt.Errorf("%w: %+v is needed, and %+v is left", ErrNoRoom, use, a.left)
+		return nil, fmt.Errorf("%w: %+v is needed, and %+v is left", ErrNoRoom, use, a.left)
 	}
 	a.left = a.left.less(use)
 	for p := a; p.from != nil; p = p.from {
 		p.written[r.Key] += use.Writes
 	}
-	return nil
+	*a.out++
+	asked := Asked{r.Method, r.Key, canonicalQuery(r.Query), r.Header.Get("Range")}
+	if a.from != nil {
+		a.asking[asked]++
+	}
+	return func(rec Record) { a.end(asked, rec) }, nil
+}
+
+// Spent says what the requests of a whole grant were charged, once that can't change any more: its time is over, no part
+// of it is open, and no request is under way. Until then all of it counts.
+func (a *Account) Spent() (used Room, final bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.from != nil || time.Now().Before(a.until) || *a.out > 0 {
+		return a.all, false
+	}
+	return a.all.less(a.left), true
 }

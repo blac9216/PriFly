@@ -29,6 +29,8 @@ func put(key string, size int) Request {
 	return Request{Method: "PUT", Key: key, Body: make([]byte, size)}
 }
 
+func charge(a *Account, r Request) error { _, err := a.Charge(r); return err }
+
 func TestAGrantIsForOneAdapterOnce(t *testing.T) {
 	a, control := &Adapter{Name: "a1", Generation: 7}, Room{768 << 20, 3072, 24_576}
 	for name, change := range map[string]func(*Grant){
@@ -93,7 +95,7 @@ func TestEverySendIsChargedWhole(t *testing.T) {
 		{Request{Method: "GET", Key: "db/x"}, Room{}},
 	} {
 		before := a.left
-		err := a.Charge(c.r)
+		ended, err := a.Charge(c.r)
 		if c.left == (Room{}) {
 			if !errors.Is(err, ErrNoRoom) || a.left != before {
 				t.Errorf("request %d: %v, left %+v", i, err, a.left)
@@ -103,12 +105,15 @@ func TestEverySendIsChargedWhole(t *testing.T) {
 		if err != nil || a.left != c.left {
 			t.Fatalf("request %d: %v, left %+v", i, err, a.left)
 		}
+		if ended(Record{Err: errors.New("no answer")}); a.left != c.left {
+			t.Errorf("request %d came back: %+v", i, a.left)
+		}
 	}
 }
 
 func TestALostAnswerStaysCharged(t *testing.T) {
 	w, a := newWorld(t), opened(t, func(g *Grant) { g.Room = Room{10, 2, 3} })
-	w.Charge = func(_ string, r Request) error { return a.Charge(r) }
+	w.Charge = func(_ string, r Request) (func(Record), error) { return a.Charge(r) }
 	w.answer = func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 	for i, r := range []Request{put("a/x", 4), put("a/x", 7), {Method: "GET", Key: "a/x"}, {Method: "GET", Query: query("list-type=2&prefix=a/")}} {
 		if _, _, _, err := w.send(t, "factory", r); errors.Is(err, ErrNoRoom) != (i == 1) || errors.Is(err, ErrNoAnswer) != (i != 1) {
@@ -134,7 +139,7 @@ func TestAPartKeepsItsRoom(t *testing.T) {
 			t.Fatalf("%v, %v, left %+v and %+v", err, err2, a.left, ticket.left)
 		}
 		for i, r := range []Request{put("a/x", 10), put("a/x", 1), put("a/y", 21), put("c/x", 1), put("a/y", 5), {Method: "GET", Key: "a/x"}, {Method: "GET", Key: "a/z"}} {
-			err := step.Charge(r)
+			err := charge(step, r)
 			if refused := i >= 1 && i <= 3; errors.Is(err, ErrNoRoom) != refused || (err == nil) == refused {
 				t.Fatalf("request %d: %v", i, err)
 			}
@@ -144,9 +149,9 @@ func TestAPartKeepsItsRoom(t *testing.T) {
 		}
 		time.Sleep(10 * time.Minute) // the grant is over, but not what was reserved before
 		_, late := a.Reserve(Room{1, 0, 1}, 0)
-		direct := a.Charge(Request{Method: "GET", Key: "a/x"})
+		direct := charge(a, Request{Method: "GET", Key: "a/x"})
 		_, inside := ticket.Reserve(Room{1, 0, 1}, 0)
-		if err := step.Charge(put("a/z", 1)); err != nil || inside != nil || !errors.Is(late, ErrNoRoom) || !errors.Is(direct, ErrNoRoom) {
+		if err := charge(step, put("a/z", 1)); err != nil || inside != nil || !errors.Is(late, ErrNoRoom) || !errors.Is(direct, ErrNoRoom) {
 			t.Errorf("after the deadline: %v, %v, %v, %v", err, inside, late, direct)
 		}
 		for range 2 {
@@ -155,7 +160,7 @@ func TestAPartKeepsItsRoom(t *testing.T) {
 		if ticket.left != (Room{30 - 1 + 14, 3 + 0, 6 - 1 + 1}) {
 			t.Errorf("given back: %+v", ticket.left)
 		}
-		if err := step.Charge(put("a/w", 0)); !errors.Is(err, ErrNoRoom) {
+		if err := charge(step, put("a/w", 0)); !errors.Is(err, ErrNoRoom) {
 			t.Errorf("after its release: %v", err)
 		}
 		if _, err := step.Reserve(Room{}, 0); !errors.Is(err, ErrNoRoom) {
@@ -169,7 +174,7 @@ func TestAPartOfAPart(t *testing.T) {
 	ticket, err := a.Reserve(Room{60, 6, 12}, 1)
 	step, err2 := ticket.Reserve(Room{30, 3, 6}, 0)
 	other, err3 := ticket.Reserve(Room{10, 2, 2}, 0)
-	if err := errors.Join(err, err2, err3, step.Charge(put("a/x", 2))); err != nil {
+	if err := errors.Join(err, err2, err3, charge(step, put("a/x", 2))); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range []Room{{21, 0, 0}, {0, 2, 0}, {0, 0, 5}} {
@@ -179,14 +184,14 @@ func TestAPartOfAPart(t *testing.T) {
 	}
 	twice := func(key string) {
 		for i, part := range []*Account{step, other, ticket} {
-			if err := part.Charge(put(key, 0)); !errors.Is(err, ErrNoRoom) {
+			if err := charge(part, put(key, 0)); !errors.Is(err, ErrNoRoom) {
 				t.Errorf("%s sent twice where once is allowed, by %d: %v", key, i, err)
 			}
 		}
 	}
 	twice("a/x")
 	ticket.Release() // before its steps, which keep their room and its limit
-	if err := step.Charge(put("a/y", 3)); err != nil || a.left != (Room{60, 5, 12}) {
+	if err := charge(step, put("a/y", 3)); err != nil || a.left != (Room{60, 5, 12}) {
 		t.Errorf("%v, left %+v", err, a.left)
 	}
 	twice("a/y")
@@ -207,12 +212,12 @@ func TestFourSendersAtOnce(t *testing.T) {
 			}
 			for range 2000 {
 				if part, err := a.Reserve(Room{3, 1, 1}, 0); err == nil {
-					if part.Charge(put("a/x", 1)) == nil {
+					if charge(part, put("a/x", 1)) == nil {
 						sent.Add(1)
 					}
 					part.Release()
 				}
-				if a.Charge(put("a/x", 1)) == nil {
+				if charge(a, put("a/x", 1)) == nil {
 					sent.Add(1)
 				}
 				if part, err := a.Reserve(Room{1, 0, 0}, 0); err == nil {

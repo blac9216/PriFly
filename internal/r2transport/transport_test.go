@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +23,8 @@ type world struct {
 	bodies  []string
 	charged []string
 	records []Record
-	full    error // the accounting refuses
+	ended   []Record // what the accounting was told
+	full    error    // the accounting refuses
 	answer  http.HandlerFunc
 	*Transport
 }
@@ -46,11 +48,11 @@ func newWorld(t *testing.T) *world {
 	at, _ := url.Parse(back.URL + "/base/")
 	w.Transport = New(Transport{Storage: at, Bucket: "b", Region: "auto", Key: storageKey,
 		Clients: map[string]Client{"litestream": {Hide("LSECRET"), "db/1/"}, "factory": {Prefix: "a/"}, "nothing": {Hide("NSECRET"), ""}},
-		Charge: func(client string, r Request) error {
+		Charge: func(client string, r Request) (func(Record), error) {
 			w.Lock()
 			defer w.Unlock()
 			w.charged = append(w.charged, fmt.Sprint(client, " ", r.Method, " ", len(r.Body)))
-			return w.full
+			return func(r Record) { w.Lock(); w.ended = append(w.ended, r); w.Unlock() }, w.full
 		},
 		Done: func(r Record) { w.Lock(); w.records = append(w.records, r); w.Unlock() }}, &http.Transport{})
 	return w
@@ -176,7 +178,7 @@ func TestEachRequestIsRecordedOnce(t *testing.T) {
 	w.send(t, "factory", Request{Method: "GET", Key: "a/y"})
 	for i, want := range []Record{{Method: "PUT", Key: "a/x", Sent: 3, Status: 412, Code: "PreconditionFailed"}, {Method: "GET", Key: "a/y", Status: 200}} {
 		want.Client, want.Received, want.ETag, want.ID = "factory", 42, `"e-1"`, "i-1"
-		if want.Took = w.records[i].Took; w.records[i] != want || len(w.records) != 2 || want.Took <= 0 {
+		if want.Took = w.records[i].Took; w.records[i] != want || len(w.records) != 2 || want.Took <= 0 || !slices.Equal(w.ended, w.records) {
 			t.Errorf("recorded %+v", w.records)
 		}
 	}
@@ -186,11 +188,13 @@ func TestEachRequestIsRecordedOnce(t *testing.T) {
 }
 
 func TestAPanicTakesNoPlace(t *testing.T) {
-	for name, sent := range map[string]int{"in the accounting": 0, "in the connection": 1, "in the connection and Done": 1, "in Done": 1, "in reading the answer": 1} {
+	for name, sent := range map[string]int{"in the accounting": 0, "after it": 0, "in the connection": 1, "in the connection and Done": 1, "in Done": 1, "in reading the answer": 1} {
 		w := newWorld(t)
-		charge, done, over := w.Charge, w.Done, w.http.Transport
-		if sent == 0 {
-			w.Charge = func(string, Request) error { panic("x") }
+		charge, done, over, at := w.Charge, w.Done, w.http.Transport, w.Storage
+		if name == "after it" {
+			w.Storage = nil
+		} else if sent == 0 {
+			w.Charge = func(string, Request) (func(Record), error) { panic("x") }
 		}
 		if strings.HasSuffix(name, "Done") {
 			w.Done = func(r Record) { done(r); panic("y") }
@@ -217,7 +221,10 @@ func TestAPanicTakesNoPlace(t *testing.T) {
 		if len(w.records) != sent || sent == 1 && w.records[0].Err == nil || len(w.sending) != 0 {
 			t.Errorf("%s: recorded %+v, %d places taken", name, w.records, len(w.sending))
 		}
-		w.Charge, w.Done, w.http.Transport = charge, done, over
+		if told := len(w.ended); told != max(sent, strings.Count(name, "after it")) || told == 1 && w.ended[0].Err == nil {
+			t.Errorf("%s: the accounting was told %+v", name, w.ended)
+		}
+		w.Charge, w.Done, w.http.Transport, w.Storage = charge, done, over, at
 		if _, _, _, err := w.send(t, "factory", Request{Method: "PUT", Key: "a/x"}); err != nil {
 			t.Errorf("%s: the next write: %v", name, err)
 		}
