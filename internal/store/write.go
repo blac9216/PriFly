@@ -476,7 +476,11 @@ func refers(ctx context.Context, q queryer, value any) error {
 	case []any:
 		parts = v
 	case map[string]any:
-		parts = slices.Collect(maps.Values(v))
+		for name, part := range v {
+			if name != "divided_from" { // may name a Work Item that was never in this Factory
+				parts = append(parts, part)
+			}
+		}
 		kind, _ := v["kind"].(string)
 		if _, tabled := recordKinds[kind]; tabled {
 			var n int
