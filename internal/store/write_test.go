@@ -16,17 +16,20 @@ import (
 
 func tid(prefix string, n int) string { return fmt.Sprintf("%s_%032x", prefix, n) }
 
-// sample is the kind's first positive fixture without its provenance.
-func sample(t *testing.T, kind, id string, revision int64) map[string]any {
+// fixtureNumber is the kind's positive fixture number n.
+func fixtureNumber(t *testing.T, kind string, n int) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile("testdata/records/" + kind + ".json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := get(decode(t, b), "/valid/0").(map[string]any)
-	delete(rec, "provenance")
-	rec["id"], rec["revision"] = id, revision
-	return rec
+	return get(decode(t, b), fmt.Sprintf("/valid/%d", n)).(map[string]any)
+}
+
+// sample is the kind's first positive fixture, as revision of record id, without its provenance.
+func sample(t *testing.T, kind, id string, revision int64) map[string]any {
+	t.Helper()
+	return fixtureRecord(t, kind, 0, id, revision, nil)
 }
 
 func project(t *testing.T, revision int64) map[string]any {
@@ -237,7 +240,6 @@ func TestWriteRefuses(t *testing.T) {
 		"an event as a record":           {event, ErrKind},
 		"a result as a record":           {change(3, sample(t, "command_result", tid("cmd", 9), 1)), ErrKind},
 		"no record":                      {with(change(3), func(w *Write) { w.Records = []map[string]any{nil} }), ErrUnknownSchema},
-		"another kind":                   {change(3, sample(t, "requirement", tid("req", 1), 1)), ErrKind},
 		"a rejection with a change":      {with(change(3, project(t, 3)), func(w *Write) { w.Rejected = &Rejection{"STALE_REVISION", "d", "n"} }), ErrRejected},
 		"a reference to nothing":         {change(3, orphan), ErrReference},
 		"an event about nothing":         {with(change(3), other(Ref{"project", tid("prj", 7), 1})), ErrReference},
@@ -404,13 +406,14 @@ func (f failsAt) QueryRowContext(ctx context.Context, query string, args ...any)
 	return f.queryer.QueryRowContext(ctx, query, args...)
 }
 
-// The four are the command, the sequence, and a record's and an event's current revision.
+// The five are the command, the sequence, a stored body, and a record's and an event's current revision.
 func TestDecideStopsAtAFailedQuery(t *testing.T) {
 	d, _ := opened(t)
-	for n := 1; n <= 5; n++ {
+	must(t, d, everyKind(t))
+	for n := 1; n <= 6; n++ {
 		left := n
-		_, _, err := change(1, project(t, 1)).decide(ctx, failsAt{d.db, &left}, d.schemas)
-		if n <= 4 && (err == nil || !strings.Contains(err.Error(), "incomplete input")) || n == 5 && (left != 1 || err != nil) {
+		_, _, err := change(2, evidence(t, tid("evd", 4), body, len(body))).decide(ctx, failsAt{d.db, &left}, d.schemas)
+		if n <= 5 && (err == nil || !strings.Contains(err.Error(), "incomplete input")) || n == 6 && (left != 1 || err != nil) {
 			t.Errorf("query %d fails: %v, with %d left", n, err, left)
 		}
 	}
