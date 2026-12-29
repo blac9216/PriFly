@@ -11,6 +11,7 @@ import (
 func TestAnImageIsCheckedAndNeverWritten(t *testing.T) {
 	d, path := opened(t)
 	must(t, d, change(1))
+	must(t, d, change(2))
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +21,7 @@ func TestAnImageIsCheckedAndNeverWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Factory() != testFactory || v.Sequence() != 1 {
+	if v.Factory() != testFactory || v.Sequence() != 2 {
 		t.Errorf("Factory %s at %d", v.Factory(), v.Sequence())
 	}
 	if _, err := v.db.Exec("DELETE FROM factory_identity"); err == nil {

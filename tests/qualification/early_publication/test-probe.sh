@@ -138,13 +138,14 @@ if group accept; then
   ok "and if it arrived in part" acc "$work/charged" "$work/left" "$work/part"
   no "but not if a second one arrived with it" acc "$work/charged" "$work/left" "$work/most"
   no "a part that arrived uncharged is refused" acc "$t" "$work/daemons" "$work/part"
-  # A read of the first replica file in a lane step of run 1, which ends while the read is open: one more request in run 1's use.
+  # A read of the first replica file in a step of run 1, which ends while the read is open: one more request in run 1's use. It is
+  # an upload step, because Litestream still asks for listings and would use up a lane step's one request.
   python3 - "$d/work/run1" "$(jq -r 'select(.ev == "run" and .run == 1) | .prefix' "$t")" "$work/open" <<'EOF' &
 import socket, sys, time, urllib.request
 d, prefix, opened = sys.argv[1:]
 s = socket.socket(socket.AF_UNIX); s.connect(d + "/m.sock"); step = s.makefile("rw")
 def say(m): step.write(m + "\n"); step.flush(); return step.readline().split()
-name = say("open lane 0 0 1")[1]
+name = say("open upload 0 0 1")[1]
 url = f"http://127.0.0.1:{open(d + '/port').read()}/q13-bucket/{prefix}0000/{1:016x}-{1:016x}.ltx"
 answer = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
     urllib.request.Request(url, headers={"Authorization": f"AWS4-HMAC-SHA256 Credential={name}/"}))
