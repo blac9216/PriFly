@@ -20,8 +20,9 @@ type link struct {
 type recordKind struct {
 	columns []field
 	links   []link
-	exempt  bool // needs no event of its own
-	own     bool // made by the writer itself: no caller hands one in
+	exempt  bool   // needs no event of its own
+	own     bool   // made by the writer itself: no caller hands one in
+	adds    string // the one member that a later revision may add. Every other keeps its value
 }
 
 var inProject = field{"project_id", "project/id"}
@@ -39,6 +40,8 @@ var recordKinds = map[string]recordKind{
 	"work_item_blocker":    {columns: []field{{"work_item_id", "work_item/id"}, {"state", "state"}}},
 	"worker_attempt": {columns: []field{{"job_id", "job/id"}, {"work_item_id", "work_item/id"}, {"predecessor_id", "predecessor/id"},
 		{"state", "state"}, {"terminal_result", "terminal_result"}}},
+	"attempt_binding": {adds: "result", columns: []field{{"worker_attempt_id", "attempt/id"}, {"result_command_id", "result/command/id"},
+		{"result_digest", "result/digest"}, {"result_size", "result/size"}}},
 	"review_result": {columns: []field{{"work_item_id", "work_item/id"}, {"review_attempt_id", "attempt/id"}, {"round", "round"}, {"verdict", "verdict"}},
 		links: []link{{"review_result_finding", "review_result_id", "findings", []field{{"finding_id", "id"}}}}},
 	"finding": {columns: []field{inProject, {"subject_id", "subject/id"}, {"subject_revision", "subject/revision"},
@@ -78,17 +81,21 @@ func (r row) inline() (string, bool) {
 	return strings.CutPrefix(location, blobs)
 }
 
-// held is the digest and size of the body that the database is to hold for the record, if there is
-// one: a report's message always, evidence only where its location says so.
-func (r row) held() (digest, size any, ok bool) {
+// held is the body that the database is to hold for the record, if there is one: a report's message, a
+// binding's result once there is one, evidence only where its location says so.
+func (r row) held() (a Artifact, ok bool) {
+	if r.Kind == "attempt_binding" {
+		a = artifact(at(r.value, "result"))
+		a.Location = blobs + a.Digest
+		return a, a.Digest != ""
+	}
 	if r.Kind == "attempt_report" {
-		return at(r.value, "message/digest"), at(r.value, "message/size"), true
+		a = artifact(at(r.value, "message"))
+		a.Location = blobs + a.Digest
+		return a, true
 	}
-	d, ok := r.inline()
-	if ok && at(r.value, "artifact/digest") != any(d) {
-		return nil, nil, true // no body has two digests
-	}
-	return d, at(r.value, "artifact/size"), ok
+	_, ok = r.inline()
+	return artifact(at(r.value, "artifact")), ok
 }
 
 // current writes the record's current row and its links, in place of the previous revision's.

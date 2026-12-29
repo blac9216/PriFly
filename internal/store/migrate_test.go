@@ -18,7 +18,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "0ed0c63a1839f6ebdd574c878b9b82c6b69e75b05d8ac16eb88279983d7a5cbd"
+const wantFingerprint = "7d0e60acb891094c4f66d867862f537ce21e6d02249b906786af48a8f44997d9"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -146,7 +146,7 @@ func TestFreshCreation(t *testing.T) {
 }
 
 // TestMigrationsKeepTheRows stops before each migration that finds records, fills every table there
-// is, and compares the old columns and indexes once the rest is applied. The links must still hold.
+// is, one record with two revisions, and compares the old columns and indexes once the rest is applied. The links must still hold.
 func TestMigrationsKeepTheRows(t *testing.T) {
 	l := lineage(t)
 	for n := 2; n < len(l); n++ {
@@ -166,10 +166,15 @@ func TestMigrationsKeepTheRows(t *testing.T) {
 		for _, c := range all {
 			old[c.table] = append(old[c.table], c.name)
 		}
-		stmts := strings.Split(baseData(), ";\n")
+		stmts := strings.Split(baseData()+revision(id("wi", 1), 2, 1), ";\n")
+		stmts = slices.DeleteFunc(stmts, func(s string) bool {
+			_, table, _ := strings.Cut(s, "INSERT INTO ")
+			table, _, _ = strings.Cut(table, " ")
+			return table != "" && old[table] == nil
+		})
 		for p, k := range kinds {
 			if old[k] == nil {
-				stmts = slices.DeleteFunc(stmts, func(s string) bool { return strings.Contains(s, "('"+p+"_") || strings.Contains(s, "INTO "+k) })
+				stmts = slices.DeleteFunc(stmts, func(s string) bool { return strings.Contains(s, "('"+p+"_") })
 			}
 		}
 		if _, err := db.Exec("BEGIN; " + strings.Join(stmts, ";\n") + "; COMMIT;"); err != nil {

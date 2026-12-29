@@ -72,8 +72,8 @@ func short(s string) string {
 	return s
 }
 
-// kept checks that every record of w is stored as it was handed in, but for its provenance.
-func kept(t *testing.T, d *DB, w Write) {
+// asSent checks that every record of w is stored as it was handed in, but for its provenance.
+func asSent(t *testing.T, d *DB, w Write) {
 	t.Helper()
 	for _, rec := range w.Records {
 		var b []byte
@@ -99,7 +99,7 @@ func report(t *testing.T, n int, id string, attempt int, b []byte) map[string]an
 		"message": map[string]any{"digest": digest(b), "size": len(b)}})
 }
 
-// everyKind is one write of all 13 kinds that a project and a repository do not cover.
+// everyKind is one write of every kind but a project, a repository and an attempt binding.
 func everyKind(t *testing.T) Write {
 	prj, repo := named("project", tid("prj", 1)), named("repository", tid("repo", 1))
 	item := func(n int) map[string]any { return exact("work_item", tid("wi", n), 1) }
@@ -206,8 +206,8 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"package_annotation", "id, revision"}:                                                                      "ann1 2",
 		{"attention_item", "id, revision, state, " + n("owner_action_id")}:                                          "atn1 2 CLOSED -\natn2 1 CLOSED -",
 	})
-	kept(t, d, w)
-	kept(t, d, second)
+	asSent(t, d, w)
+	asSent(t, d, second)
 	if was := each(t, d, "r.content, instr(c.bytes, '"+tid("req", 2)+"') > 0", "record_revision r JOIN record_content c ON c.digest = r.content WHERE r.revision = 1 AND record_id = '"+tid("wi", 1)+"'"); was != old+" 1" {
 		t.Errorf("the earlier Work Item is now %s", was)
 	}
@@ -277,7 +277,7 @@ func TestEveryKindRefuses(t *testing.T) {
 		t.Errorf("a failed query for the statements gives %v", err)
 	}
 	// The save stops at a row that cannot be written, and at a link that cannot be removed.
-	for _, stop := range []string{"INSERT ON main.artifact_blob", "INSERT ON main.finding", "INSERT ON main.work_item_requirement", "DELETE ON main.work_item_requirement"} {
+	for _, stop := range []string{"INSERT ON main.artifact_blob", "INSERT ON main.artifact", "INSERT ON main.artifact_pin", "INSERT ON main.finding", "INSERT ON main.work_item_requirement", "DELETE ON main.work_item_requirement"} {
 		if _, err := d.write.Exec("DROP TRIGGER IF EXISTS temp.stop; CREATE TEMP TRIGGER stop BEFORE " + stop + " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"); err != nil {
 			t.Fatal(err)
 		}

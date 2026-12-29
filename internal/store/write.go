@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
-	"strconv"
 )
 
 // Each rule that refuses a write has its own error. A refused write leaves no trace.
@@ -32,13 +32,15 @@ var (
 	ErrUnnamed = errors.New("no event names this change")
 	// ErrRejected is returned for a rejected command that changes a record.
 	ErrRejected = errors.New("a rejected command changes no record")
-	// ErrBody is returned for a report, or for evidence whose body the database should hold, when
-	// that body is missing or does not match, and for a body that no such record names.
+	// ErrBody is returned for a report, a binding's result, or evidence whose body the database
+	// should hold, when that body is missing or does not match, and for a body that no such record names.
 	ErrBody = errors.New("the body is not the one its record names")
 	// ErrStatement is returned when a size statement names a Work Item that is not its attempt's.
 	ErrStatement = errors.New("the size statement's Work Item is not its attempt's")
+	// ErrBound is returned for a later revision that changes a value which its kind keeps.
+	ErrBound = errors.New("a later revision changes a bound value")
 	// ErrReference is returned when a record or the command names a record, or a revision of
-	// one, that is not stored. A kind that has no table yet, such as an actor, is not checked.
+	// one, that is not stored, or states another digest for it. A kind that has no table yet, such as an actor, is not checked.
 	ErrReference = errors.New("a reference names nothing")
 	// ErrUnclear is returned when the commit itself fails: the write may or may not have
 	// taken effect. Result with the command's ID settles it.
@@ -78,12 +80,13 @@ type Event struct {
 
 // Write is everything one command saves, in one transaction. Records are whole new
 // revisions without their provenance. Bodies are what the database itself is to hold: the messages of
-// attempt reports, and evidence whose location is "sqlite:artifact_blob/" and its digest.
+// reports and of bindings' results, and evidence whose location is "sqlite:artifact_blob/" and its digest.
 type Write struct {
 	Command  Command
 	Rejected *Rejection // nil: the command is RELEASED
 	Records  []map[string]any
 	Bodies   [][]byte
+	Proofs   []Artifact // of each external artifact that a record needs, unless an earlier write had it
 	Events   []Event
 }
 
@@ -184,6 +187,11 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 		if r.Revision != current+1 || written[r.Ref] {
 			return 0, nil, fmt.Errorf("%s revision %d, where %d is stored: %w", r.ID, r.Revision, current, ErrRevision)
 		}
+		if k.adds != "" && current > 0 {
+			if err := keeps(ctx, q, r, k.adds); err != nil {
+				return 0, nil, fmt.Errorf("%s revision %d: %w", r.ID, r.Revision, err)
+			}
+		}
 		written[r.Ref] = true
 		if !k.exempt {
 			unnamed[r.Ref] = true
@@ -211,6 +219,9 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	for ref := range unnamed {
 		return 0, nil, fmt.Errorf("%s revision %d: %w", ref.ID, ref.Revision, ErrUnnamed)
 	}
+	if err := proved(ctx, q, rows[1:], w.Proofs, handed); err != nil {
+		return 0, nil, err
+	}
 	for d := range handed {
 		if !claimed[d] {
 			return 0, nil, fmt.Errorf("no record names body %s: %w", d, ErrBody)
@@ -226,6 +237,30 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 func digestOf(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// keeps refuses a revision that differs from the one before it in more than the member adds.
+func keeps(ctx context.Context, q queryer, r row, adds string) error {
+	var b []byte
+	if err := q.QueryRowContext(ctx, "SELECT c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content WHERE r.record_id = ? AND r.revision = ?",
+		r.ID, r.Revision-1).Scan(&b); err != nil {
+		return err
+	}
+	before, err := decodeRecord(b)
+	if err != nil {
+		return err
+	}
+	bound := func(v any) any {
+		m := maps.Clone(v.(map[string]any))
+		for _, name := range []string{"revision", "provenance", adds} {
+			delete(m, name)
+		}
+		return m
+	}
+	if !reflect.DeepEqual(bound(before), bound(r.value)) {
+		return ErrBound
+	}
+	return nil
 }
 
 // result is the command's result record.
@@ -358,7 +393,7 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 			return err
 		}
 		d.at("history of a " + r.Kind)
-		if err := r.current(exec); err != nil {
+		if err := errors.Join(r.current(exec), r.pin(exec, seq)); err != nil {
 			return err
 		}
 		d.at("current row of a " + r.Kind)
@@ -369,23 +404,30 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 // claim checks the body that r names, if the database is to hold one, and marks it as named.
 // The body is handed in with the write, or an earlier command stored it.
 func claim(ctx context.Context, q queryer, r row, handed map[string]int, named map[string]bool) error {
-	digest, stated, held := r.held()
+	a, held := r.held()
 	if !held {
 		return nil
 	}
-	d, _ := digest.(string)
-	size, ok := handed[d]
+	if err := inside(ctx, q, a, handed); err != nil {
+		return err
+	}
+	named[a.Digest] = true
+	return nil
+}
+
+// inside checks that the database holds a's bytes, or gets them with this write.
+func inside(ctx context.Context, q queryer, a Artifact, handed map[string]int) error {
+	size, ok := handed[a.Digest]
 	if !ok {
-		if err := q.QueryRowContext(ctx, "SELECT size FROM artifact_blob WHERE digest = ?", d).Scan(&size); errors.Is(err, sql.ErrNoRows) {
+		if err := q.QueryRowContext(ctx, "SELECT size FROM artifact_blob WHERE digest = ?", a.Digest).Scan(&size); errors.Is(err, sql.ErrNoRows) {
 			return ErrBody
 		} else if err != nil {
 			return err
 		}
 	}
-	if stated != any(json.Number(strconv.Itoa(size))) {
+	if a.Location != blobs+a.Digest || a.Size != int64(size) {
 		return ErrBody
 	}
-	named[d] = true
 	return nil
 }
 
@@ -412,7 +454,8 @@ func (r row) stated(ctx context.Context, q queryer) error {
 	return nil
 }
 
-// refers refuses a value that names, at any depth, a record or a revision that is not stored.
+// refers refuses a value that names, at any depth, a record or a revision that is not stored, or
+// states a digest beside the name which is not that of the revision's bytes.
 // It asks once the rows are in, so the records of one write may name each other. It cannot ask
 // about a kind that has no table: whoever adds the table to recordKinds gets the check with it.
 func refers(ctx context.Context, q queryer, value any) error {
@@ -425,7 +468,7 @@ func refers(ctx context.Context, q queryer, value any) error {
 		kind, _ := v["kind"].(string)
 		if _, tabled := recordKinds[kind]; tabled {
 			var n int
-			if err := q.QueryRowContext(ctx, "SELECT count(*) FROM record_revision WHERE record_id = ?1 AND (?2 IS NULL OR revision = ?2)", v["id"], v["revision"]).Scan(&n); err != nil {
+			if err := q.QueryRowContext(ctx, "SELECT count(*) FROM record_revision WHERE record_id = ?1 AND (?2 IS NULL OR revision = ?2) AND (?3 IS NULL OR content = ?3)", v["id"], v["revision"], v["digest"]).Scan(&n); err != nil {
 				return err
 			} else if n == 0 {
 				return fmt.Errorf("%v revision %v: %w", v["id"], v["revision"], ErrReference)

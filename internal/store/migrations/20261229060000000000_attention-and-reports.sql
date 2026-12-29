@@ -11,7 +11,7 @@ CREATE TABLE record_revision (
     WHEN 'blk' THEN 'work_item_blocker' WHEN 'att' THEN 'worker_attempt' WHEN 'fnd' THEN 'finding'
     WHEN 'rvr' THEN 'review_result' WHEN 'vt' THEN 'validation_target' WHEN 'ann' THEN 'package_annotation'
     WHEN 'evd' THEN 'verification_evidence' WHEN 'cmd' THEN 'command_result' WHEN 'evt' THEN 'ledger_event'
-    WHEN 'atn' THEN 'attention_item' WHEN 'rpt' THEN 'attempt_report'
+    WHEN 'atb' THEN 'attempt_binding' WHEN 'atn' THEN 'attention_item' WHEN 'rpt' THEN 'attempt_report'
     END AND substr(record_id, length(record_id) - 32, 1) = '_'),
   content TEXT NOT NULL,
   application_sequence INTEGER NOT NULL REFERENCES application_transaction (sequence) DEFERRABLE INITIALLY DEFERRED,

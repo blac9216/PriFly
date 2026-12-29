@@ -85,10 +85,9 @@ func everythingIsThere(t *testing.T, who string, given map[string]Input) {
 		maps.DeleteFunc(want[name].(map[string]any), func(k string, v any) bool { return v == "" || k == "references" && names == nil })
 	}
 	top := decode(got)
-	if top["incomplete"] != "the tools are missing" || !reflect.DeepEqual(top["references"], references) {
-		t.Errorf("%s: it says of being incomplete: %v, or other references", who, top["incomplete"])
+	if !reflect.DeepEqual(top["references"], references) {
+		t.Errorf("%s: other references", who)
 	}
-	delete(top, "incomplete")
 	delete(top, "references")
 	have := map[string]any{}
 	flatten(have, "", top)
@@ -103,7 +102,7 @@ func everythingIsThere(t *testing.T, who string, given map[string]Input) {
 	}
 }
 
-func decode(got Incomplete) (top map[string]any) {
+func decode(got Packet) (top map[string]any) {
 	_ = json.Unmarshal(got.JSON, &top)
 	return top
 }
@@ -123,13 +122,16 @@ func flatten(out map[string]any, prefix string, m map[string]any) {
 func TestMissingGroupIsNamed(t *testing.T) {
 	each(t, func(who, name string, given map[string]Input) {
 		group := name[:strings.LastIndex(name, ".")+1]
-		first := name
+		first, category := name, given[group+"category"].Text
 		maps.DeleteFunc(given, func(n string, _ Input) bool {
 			if strings.HasPrefix(n, group) {
 				first = min(first, n)
 			}
 			return strings.HasPrefix(n, group)
 		})
+		if category != "" {
+			first = "tools." + category
+		}
 		refusedField(t, who, given, plenty, first, "missing")
 	})
 }
