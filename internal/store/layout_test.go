@@ -254,6 +254,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"pin of no artifact":              "UPDATE artifact_pin SET location = 'r2:b'",
 		"pin by no revision":              "UPDATE artifact_pin SET revision = 2",
 		"pinned artifact deleted":         "DELETE FROM artifact",
+		"launch ID of another kind":       fmt.Sprintf("UPDATE attempt_launch SET id = '%s'", prj),
 		"launch claimed later":            revision(id("lch", 1), 2, 1) + "UPDATE attempt_launch SET revision = 2",
 		"launch claimed never":            "UPDATE attempt_launch SET step = 'CREATE_ARMED'",
 		"launch by a guessed step":        revision(id("lch", 1), 2, 1) + "UPDATE attempt_launch SET revision = 2, step = 'GUESS', container = 'c'",
@@ -282,7 +283,6 @@ func TestLayoutRefuses(t *testing.T) {
 		"validation_target":     "'%[1]s', 1, '%[3]s', 'VALIDATED'",
 		"package_annotation":    "'%[1]s', 1, '%[3]s'",
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
-		"attempt_launch":        "'%[1]s', 1, '%[8]s', 'CLAIMED', 2, NULL",
 	} {
 		// A row whose ID is an existing record of another kind: every constraint but the
 		// table's own prefix check holds. The work item table borrows the project's ID.

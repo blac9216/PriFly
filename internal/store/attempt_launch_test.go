@@ -96,27 +96,28 @@ func TestAStepOnlyAddsItsOwn(t *testing.T) {
 		"create":  map[string]any{"name": "another", "labels": []any{"a=b"}, "settings": strings.Repeat("1", 64)},
 		"unknown": "why", "started": "2026-12-28T11:00:00Z", "pane": "NONE", "pane_lost": "ENDED", "exit": "GONE"}
 	own := map[string]string{"CREATE_ARMED": "create", "CREATE_OBSERVED": "container", "LAUNCH_UNKNOWN": "unknown", "SEEN_RUNNING": "started pane",
-		"PANE_KNOWN": "pane", "PANE_LOST": "pane_lost", "ENDED": "exit"}
+		"PANE_KNOWN": "pane", "PANE_LOST": "pane_lost", "ENDED": "exit started"}
 	for step, after := range followed {
-		from := strings.Fields(after)
-		d, rec := launched(t, from[len(from)-1])
-		for name, v := range other {
-			if slices.Contains(strings.Fields(own[step]), name) && rec[name] == nil {
-				continue
-			}
-			bad := next(t, rec, step)
-			bad[name] = v
-			if _, err := d.Write(ctx, change(20, bad)); !errors.Is(err, ErrBound) {
-				t.Errorf("%s with another %s: %v", step, name, err)
-			}
-			if rec[name] != nil {
-				delete(bad, name)
-				if _, err := d.Write(ctx, change(20, bad)); err == nil {
-					t.Errorf("%s without %s was saved", step, name)
+		for _, from := range strings.Fields(after) { // a member that one of them has said is missing after another
+			d, rec := launched(t, from)
+			for name, v := range other {
+				if slices.Contains(strings.Fields(own[step]), name) && rec[name] == nil {
+					continue
+				}
+				bad := next(t, rec, step)
+				bad[name] = v
+				if _, err := d.Write(ctx, change(20, bad)); !errors.Is(err, ErrBound) {
+					t.Errorf("%s after %s with another %s: %v", step, from, name, err)
+				}
+				if rec[name] != nil {
+					delete(bad, name)
+					if _, err := d.Write(ctx, change(20, bad)); err == nil {
+						t.Errorf("%s after %s without %s was saved", step, from, name)
+					}
 				}
 			}
+			must(t, d, change(20, next(t, rec, step)))
 		}
-		must(t, d, change(20, next(t, rec, step)))
 	}
 }
 
