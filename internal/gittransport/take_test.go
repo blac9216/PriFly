@@ -16,6 +16,12 @@ import (
 	"time"
 )
 
+// hash is what follows h1: in go.sum. secret looks like a credential, and is put together here, so that this file holds none.
+var (
+	hash   = "zQ8vN3xK7mR1tY5w" + "B9cF2hJ6pL4sD0gA" + "uE7iO3kM8nV"
+	secret = strings.Join([]string{"gh", "p_", "aB3dE6gH9jK2", "mN5pQ8sT1vW4", "xY7zC0fR2hL5"}, "")
+)
+
 var paths = []string{"src/", "docs/a.md", "go.sum", "a", "b"}
 
 var ctx, other = context.Background(), strings.Repeat("1", 40)
@@ -53,8 +59,14 @@ func (w worker) write(name, text string) {
 func (w worker) commit(name, text string) string {
 	w.Helper()
 	w.write(name, text)
+	return w.say("x")
+}
+
+// say commits everything with that text.
+func (w worker) say(text string) string {
+	w.Helper()
 	w.git("add", "-A")
-	w.git("commit", "-q", "-m", "x")
+	w.git("commit", "-q", "-m", text)
 	return w.git("rev-parse", "HEAD")
 }
 
@@ -62,7 +74,12 @@ func (w worker) commit(name, text string) string {
 func begin(t *testing.T) (c *Copy, base string, w worker) {
 	t.Helper()
 	top := t.TempDir()
-	c, w = &Copy{Dir: top + "/copy.git"}, worker{t, top + "/tree"}
+	scanner, err := exec.LookPath("gitleaks")
+	if err != nil && os.Getenv("CI") == "" {
+		t.Skip("there is no gitleaks here:", err)
+	}
+	c, w = &Copy{top + "/copy.git", scanner}, worker{t, top + "/tree"}
+	w.must(err)
 	w.must(os.Mkdir(w.tree, 0o755))
 	w.git("init", "-q", "-b", "main")
 	base = w.commit("docs/a.md", "a\n")
@@ -70,6 +87,17 @@ func begin(t *testing.T) (c *Copy, base string, w worker) {
 	w.must(os.Mkdir(c.Dir+"/hooks", 0o755)) // it has none, not even examples
 	w.must(git(ctx, c.Dir, nil, io.Discard, "fetch", "-q", w.tree, "main:refs/provider/main"))
 	return c, base, w
+}
+
+// both merges two branches that each add lines to go.sum, and keeps the lines of both.
+func (w worker) both(line string) string {
+	w.Helper()
+	w.git("checkout", "-q", "-b", "side")
+	w.commit("go.sum", line)
+	w.git("checkout", "-q", "main")
+	w.commit("go.sum", "a v1.1.0 h1:"+hash+"=\n")
+	w.git("merge", "-q", "--no-commit", "-X", "ours", "side")
+	return w.commit("go.sum", "a v1.1.0 h1:"+hash+"=\n"+line)
 }
 
 // large commits one text of that many bytes under each name.
@@ -163,15 +191,77 @@ func TestWhatIsTaken(t *testing.T) {
 			w.git("commit", "-q", "-m", "x")
 			return w.git("rev-parse", "HEAD")
 		}},
-		"too large":        {"its files: more than 128 MiB", func(w worker) string { return w.large((limit-2)/3+1, "a", "b", "src/c") }},
-		"too large before": {"what is new in it: more than 128 MiB", func(w worker) string { w.large(limit-100, "a"); return w.commit("a", "") }},
+		"too large":              {"its files: more than 128 MiB", func(w worker) string { return w.large((limit-2)/3+1, "a", "b", "src/c") }},
+		"too large before":       {"what is new in it: more than 128 MiB", func(w worker) string { w.large(limit-100, "a"); return w.commit("a", "") }},
+		"a secret in a name":     {"look like a secret", func(w worker) string { return w.commit("src/"+secret, secret+"\n") }},
+		"a secret like a hash":   {"1 places", func(w worker) string { return w.commit("go.sum", "example.com/a v1.1.0 h1:"+secret+"\n") }},
+		"a secret beside a hash": {"1 places", func(w worker) string { return w.commit("go.sum", "x = "+secret+" h1:"+hash+"=\n") }},
+		"a hash in go.sum":       {"", func(w worker) string { return w.commit("go.sum", "example.com/token v1.1.0 h1:"+hash+"=\n") }},
+		"a secret in go.sum":     {"go.sum", func(w worker) string { return w.commit("go.sum", "token "+secret+"\n") }},
+		"a secret": {"src/a.go", func(w worker) string {
+			w.write("a", "a\n")
+			w.write("src/b.go", "b\n")
+			return w.commit("src/a.go", "x = "+secret+"\n")
+		}},
+		"a secret taken away": {"1 places", func(w worker) string { w.commit("a", secret+"\n"); return w.commit("a", "") }},
+		"a secret in a text": {"2 places", func(w worker) string {
+			w.write("a", "")
+			return w.say("x\n\n@@ -1 +1 @@\n- " + secret + "\n--- " + secret)
+		}},
+		"a secret allowed there": {"1 places", func(w worker) string {
+			w.write("src/.gitattributes", "* -diff\n")
+			w.write("src/.gitleaks.toml", "[allowlist]\nregexes = ['.*']\n")
+			return w.commit("src/a.go", secret+" # gitleaks:allow\n")
+		}},
+		"a secret in a binary file": {"1 places", func(w worker) string {
+			return w.commit("a", "PK\x03\x04"+strings.Repeat("\x00", 200_000)+"\n"+secret+"\n")
+		}},
+		"a secret behind an archive": {"1 places", func(w worker) string { // it looks like one at byte 257 of what is scanned
+			w.write("a", "")
+			return w.say("xxx" + strings.Repeat("ustar", 60) + "\n\n" + secret)
+		}},
+		"a secret in a merge": {"1 places", func(w worker) string {
+			w.git("checkout", "-q", "-b", "side")
+			w.commit("a", "s\n")
+			w.git("checkout", "-q", "main")
+			w.commit("b", "m\n")
+			w.git("merge", "-q", "--no-commit", "side")
+			w.commit("a", secret+"\n")
+			return w.commit("a", "s\n")
+		}},
+		"a secret in a line like a name": {"1 places", func(w worker) string { return w.commit("a", "++ "+secret+"\n") }},
+		"a secret in a person's name": {"2 places", func(w worker) string {
+			w.write("a", "")
+			w.git("add", "a")
+			w.git("-c", "user.name="+secret, "commit", "-q", "-m", "x") // the author and the committer
+			return w.git("rev-parse", "HEAD")
+		}},
+		"a secret below its name":  {"1 places", func(w worker) string { return w.commit("a", "const apiKey =\n  \""+hash+"\";\n") }},
+		"a hash of another length": {"1 places", func(w worker) string { return w.commit("go.sum", "token v1 h1:"+hash[:30]+"=\n") }},
+		"a secret on a side branch": {"1 places", func(w worker) string {
+			w.git("checkout", "-q", "-b", "side")
+			w.commit("a", secret)
+			w.commit("a", "")
+			w.git("checkout", "-q", "main")
+			w.commit("b", "")
+			w.git("merge", "-q", "-m", "x", "side")
+			return w.git("rev-parse", "HEAD")
+		}},
+		"both sides' hashes in a merge":      {"", func(w worker) string { return w.both("token v1.1.0 h1:" + hash + "=\n") }},
+		"both sides' lines, one is a secret": {"2 places", func(w worker) string { return w.both(secret + "\n") }},
+		"many secrets":                       {"9000 places", func(w worker) string { return w.commit("a", strings.Repeat(secret+"\n", 9000)) }},
+		"a secret in a moved file": {"2 places", func(w worker) string {
+			w.commit("a", secret)
+			w.git("mv", "a", "b")
+			return w.say("x")
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			own, base, w := begin(t)
 			at := c.work(w)
 			w.hostile()
-			if n, err := own.Take(ctx, w.tree, Candidate{at, base, "", paths}); (err == nil) != (n > 100) || (err == nil) != (c.want == "") || err != nil && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want)) {
+			if n, err := own.Take(ctx, w.tree, Candidate{at, base, "", paths}); (err == nil) != (n > 100) || err != nil && strings.Contains(err.Error(), secret) || (err == nil) != (c.want == "") || err != nil && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want)) {
 				t.Error(err)
 			}
 			_, there := ask(ctx, own.Dir, "rev-list", "--objects", at)
@@ -214,7 +304,7 @@ func TestWhatIsNotTheWorkersFault(t *testing.T) {
 		{"the Worker's own base", w.tree, Candidate{next, at, "", nil}, "", "the copy doesn't have"},
 		{"an unknown branch", w.tree, Candidate{at, base, other, nil}, "", "the copy doesn't have"},
 		{"no folder", w.tree + "/none", Candidate{at, base, "", nil}, "", "not appear to be a git repository"},
-		{"a vast file", w.tree, Candidate{at, base, "", nil}, "f=" + w.tree + `/.git/objects/info/alternates; truncate -s 1100M $f; ` + real + ` "$@"; e=$?; rm $f; exit $e`, "limit of 1 GiB of memory. The commit may be the cause, but this isn't certain"},
+		{"a vast file", w.tree, Candidate{at, base, "", nil}, "f=" + w.tree + `/.git/objects/info/alternates; truncate -s 1100M $f; ` + real + ` "$@"; e=$?; rm $f; exit $e`, "limit of 1 GiB of memory. The commit, or the text, may be the cause, but this isn't certain"},
 		{"no answer on the base", w.tree, Candidate{at, base, "", nil}, ";; *--count*) exit 1", "git rev-list"},
 		{"no answer on the roots", w.tree, Candidate{at, base, "", nil}, ";; *--max-parents*) exit 1", "git rev-list"},
 		{"no memory", w.tree, Candidate{at, base, "", nil}, "echo is corrupt, cannot allocate memory >&2; exit 1", "limit of 1 GiB"},
@@ -321,6 +411,8 @@ func TestAMove(t *testing.T) {
 
 func TestWhatJustFits(t *testing.T) {
 	own, base, w := begin(t)
+	w.write("../scan", "#!/bin/sh\n/bin/cat >/dev/null; echo []\n") // gitleaks takes a minute for this
+	own.Scanner = filepath.Dir(w.tree) + "/scan"
 	files := w.large((limit-2)/3, "a", "b", "src/c") // the base has two bytes
 	w.git("checkout", "-q", "--detach", base)
 	for what, commit := range map[string]string{"files": files, "new": w.large(limit-2000, "a")} {

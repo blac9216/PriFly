@@ -33,6 +33,7 @@ type declaration struct {
 	kind  string
 	names map[string]bool
 	past  *history
+	holds [2]int64 // an envelope's attempts and Worker minutes, 0 when not known, -1 when too large
 }
 
 // typed returns v when it is a valid ID of type prefix, else "".
@@ -191,10 +192,11 @@ type predicted struct {
 	exception     string
 	basis         string         // the weakest that applies, of bases
 	lines         estimates.Size // at most estimates.Max each
-	sized         bool           // lines are as stated
+	sized         bool           // lines can be read
 	planned       map[string]bool
 	marked        bool
 	waits         []edge // what a mark waits for
+	expects       string // the pull requests a mark states, "" when that is not a valid count
 }
 
 // sizeLimit is the change size limit of the Review Package content at path: each
@@ -203,9 +205,11 @@ type sizeLimit struct {
 	path       string
 	most       [2]string
 	stated     bool
-	correction string // the EstimateCorrection it names, "" when that is not a valid ID
-	corrected  bool   // it names one
-	splits     bool   // it states a split rule
+	correction string         // the EstimateCorrection it names, "" when that is not a valid ID
+	corrected  bool           // it names one
+	forecast   map[string]any // nil when it states none that can be read
+	forecasts  bool           // it states one
+	splits     bool           // it states a split rule
 }
 
 // sized reads the predicted size of the WorkItem/v1 content m into b, with the
@@ -232,6 +236,7 @@ func (c *checker) sized(b *body, m map[string]any) {
 	b.size.lines, b.size.sized = estimates.Size{Expected: expected, High: high}, one && both
 	mark, _ := m["to_divide"].(map[string]any)
 	_, b.size.marked = m["to_divide"]
+	b.size.expects = revisionRE.FindString(numberText(mark["pull_requests"]))
 	waits, _ := mark["waits_for"].([]any)
 	for k, v := range waits {
 		b.size.waits = append(b.size.waits, edge{"waits_for", k, typed(v, "wi")})
@@ -280,6 +285,8 @@ func limited(p string, m map[string]any) sizeLimit {
 	r, _ := m["correction"].(map[string]any)
 	_, named := m["correction"]
 	_, l.splits = m["split_rule"]
+	l.forecast, _ = m["forecast"].(map[string]any)
+	_, l.forecasts = m["forecast"]
 	l.correction, l.corrected = typed(r["id"], "ecr"), named
 	return l
 }
@@ -365,6 +372,7 @@ func (c *checker) sizes(w workItems) (notices checker) {
 	if provisional > 0 {
 		notices.add(w.packages[0].path+".content.correction", "provisional-sizes", "too few earlier results have the basis of these sizes, so they stay as their authors state them: %d", provisional)
 	}
+	c.forecasts(&notices, w, past, limit)
 	return notices
 }
 
