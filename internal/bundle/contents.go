@@ -13,6 +13,8 @@ func Contents(dir string) (files map[string][]byte, reason string) {
 	raw, reason := ReadRegular(root, "bundle.json")
 	if reason != "" {
 		return nil, "bundle.json " + reason
+	} else if countValues(raw) > MaxValues {
+		return nil, "bundle.json holds too many JSON values"
 	}
 	files, total := map[string][]byte{"bundle.json": raw}, 0
 	doc, _ := decodeValue(raw)

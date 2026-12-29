@@ -305,7 +305,7 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 		b = w.read(c, p, schema, got, content)
 	}
 	n, _ := strconv.ParseInt(self.revision, 10, 64)
-	w.files = append(w.files, File{ID: self.id, Type: schema, Digest: got, Revision: n, Raw: content})
+	w.files = append(w.files, File{ID: self.id, Type: schema, Digest: got, Revision: n, Raw: content, Content: w.contents[got]})
 	return self, refs
 }
 
@@ -426,7 +426,7 @@ type File struct {
 	ID, Type, Digest string // Type is the schema that the manifest names
 	Revision         int64
 	Raw              []byte
-	Content          map[string]any
+	Content          map[string]any // one map for all files with the same bytes, so a caller must not change it
 }
 
 // Bundle is what Read found. Only a bundle without a diagnostic may be relied on.
@@ -457,7 +457,7 @@ func Read(dir string, trusted Profile) (b Bundle, diags, notices []Diagnostic) {
 		return
 	}
 	b.Digest = fmt.Sprintf("%x", sha256.Sum256(raw))
-	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
+	w := workItems{digest: map[string]int{}, contents: map[string]map[string]any{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
 	if w.values = countValues(raw); w.values > MaxValues {
 		c.add("$", "too-many-values", "bundle.json holds more than %d JSON values", MaxValues)
 		return
@@ -487,10 +487,6 @@ func Read(dir string, trusted Profile) (b Bundle, diags, notices []Diagnostic) {
 	b.Project = declared.project
 	if len(c) == 0 {
 		b.Files = w.files
-		for i := range b.Files {
-			v, _ := decodeValue(b.Files[i].Raw)
-			b.Files[i].Content, _ = v.(map[string]any)
-		}
 	}
 	return
 }

@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -15,13 +17,19 @@ import (
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 )
 
+// change changes the manifest in dir. A test that uses it fails when nothing changes.
+func change(dir, old, now string) {
+	raw, _ := os.ReadFile(filepath.Join(dir, "bundle.json"))
+	_ = os.WriteFile(filepath.Join(dir, "bundle.json"), bytes.Replace(raw, []byte(old), []byte(now), 1), 0o600)
+}
+
 // TestReadGivesTheBundle reads each example and a whole plan. An accepted one comes with every file as the
 // manifest lists it, and a refused one with the findings of Inspect and no file.
 func TestReadGivesTheBundle(t *testing.T) {
 	dirs, err := filepath.Glob("../../tests/fixtures/bundles/*")
 	plan, _ := bundletest.Plan(t).Put(t)
 	damaged, _ := bundletest.Plan(t).Put(t)
-	_ = os.WriteFile(filepath.Join(damaged, "wi1"), []byte("{}"), 0o600) // if this fails, the bundle is accepted
+	change(damaged, `"FEATURE"`, `"OTHER"`) // one finding, and no more
 	trusted := bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}, {Producer: "fixture producer session", Reviewer: "fixture reviewer session"}}
 	accepted := []string{}
 	for _, dir := range append(dirs, plan, damaged) {
@@ -61,5 +69,24 @@ func TestReadGivesTheBundle(t *testing.T) {
 	}
 	if err != nil || !slices.Equal(accepted, []string{"all-schemas", "valid", filepath.Base(plan)}) {
 		t.Errorf("accepted: %v, %v", accepted, err)
+	}
+}
+
+// TestReadMemory reads a plan in which 100 more entries name one target of 300,000 values, at the highest
+// revision. All that this allocates, and so all that it can hold at once, is within the 1 GiB of MaxValues.
+func TestReadMemory(t *testing.T) {
+	draft, more := bundletest.Plan(t), ""
+	bundletest.Set("vt1", "scenarios", slices.Repeat([]any{"a"}, 300000))(draft)
+	dir, digests := draft.Put(t)
+	for i := range 100 {
+		more += fmt.Sprintf(`{"id":"%s","revision":1,"schema":"ValidationTarget/v1","path":"vt1","sha256":"%s","refs":[]},`, bundletest.ID("vt", 100+i), digests["vt1"])
+	}
+	change(dir, `"revision":1,"schema":"Ext`, `"revision":9223372036854775807,"schema":"Ext`)
+	change(dir, `{"artifacts":[`, `{"artifacts":[`+more)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	b, found, _ := bundle.Read(dir, bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}})
+	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 1<<30 || len(b.Files) < 100 || b.Revision != math.MaxInt64 {
+		t.Errorf("%d bytes allocated for %d files of revision %d, %v", after.TotalAlloc-before.TotalAlloc, len(b.Files), b.Revision, found)
 	}
 }

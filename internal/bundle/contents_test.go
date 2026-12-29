@@ -42,8 +42,9 @@ func TestContentsReadsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	look("a file that bundle.json names does not resolve to a file inside the bundle directory", 0)
-	for at, want := range map[string]string{outside: "the bundle directory cannot be opened", t.TempDir(): "bundle.json does not resolve to a file inside the bundle directory"} {
-		if files, reason := Contents(at); reason != want || files != nil {
+	for at, want := range map[string]string{outside: "the bundle directory cannot be opened", t.TempDir(): "bundle.json does not resolve to a file inside the bundle directory",
+		writeBundle(t, zeros(524289)): "bundle.json holds too many JSON values", writeBundle(t, zeros(524288)): ""} {
+		if files, reason := Contents(at); reason != want || (files == nil) != (want != "") {
 			t.Errorf("%s: %d files, %q", at, len(files), reason)
 		}
 	}

@@ -73,8 +73,8 @@ func TestRules(t *testing.T) {
 		t.Errorf("times: got %v, want all nine refused", k)
 	}
 	k = nil
-	if k.values([]any{"", "/a", "../a", "a/../b", "a//b", ".", "./", "/", `a\b`}, "$", "S", list(9, inside)); len(k) != 9 {
-		t.Errorf("paths: got %v, want all nine refused", k)
+	if k.values([]any{"", "/a", "../a", "a/../b", "a//b", "a//", ".", "./", "/", `a\b`}, "$", "S", list(10, inside)); len(k) != 10 {
+		t.Errorf("paths: got %v, want all ten refused", k)
 	}
 }
 

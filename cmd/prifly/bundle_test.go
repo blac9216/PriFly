@@ -161,7 +161,9 @@ var hostile = map[string]func(dir string) error{
 	"invalid-artifact-revision": func(dir string) error { // referenced by the work item, which names revision 1
 		return replaceIn(dir, `a5a", "revision": 1, "schema"`, `a5a", "revision": 0, "schema"`)
 	},
-	"revision-too-large": func(dir string) error { return replaceIn(dir, `a5a", "revision": 1, "schema"`, `a5a", "revision": 9223372036854775808, "schema"`) },
+	"revision-too-large": func(dir string) error {
+		return replaceIn(dir, `a5a", "revision": 1, "schema"`, `a5a", "revision": 9223372036854775808, "schema"`)
+	},
 	"duplicate-key-trailing": func(dir string) error {
 		return errors.Join(replaceIn(dir, `"revision": 1`, `"revision": 1, "revision": 1`), replaceIn(dir, "\n}\n", "\n}\n}"))
 	},
