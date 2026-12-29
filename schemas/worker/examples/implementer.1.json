@@ -1,0 +1,52 @@
+{
+ "schema_version": 1,
+ "artifacts": [
+  {
+   "id": "test-log", "artifact": {
+    "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "size": 2048, "media_type": "text/plain",
+    "location": "example/test.log", "access": "example: this attempt", "requirement": "OPTIONAL", "retention": "example: with the Work Item"
+   }
+  }
+ ],
+ "evidence": [
+  {"id": "e1", "statement": "Example: an empty name is refused.", "basis": "EXECUTED", "source": "go test ./example -run TestName", "observed_at": "2027-01-01T12:00:00Z", "artifacts": ["test-log"]},
+  {"id": "e2", "statement": "Example: all tests pass.", "basis": "EXECUTED", "source": "go test ./...", "artifacts": []}
+ ],
+ "findings": [],
+ "usage": {},
+ "limitations": ["Example: a limit of this change."],
+ "contents": {
+  "candidate": {
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "base": "cccccccccccccccccccccccccccccccccccccccc", "paths": ["src/a.go", "docs/a.md"]
+  },
+  "outcomes": [
+   {"key": "O1", "status": "MET", "how": "Example: the name is checked before anything is saved.", "checks": ["e1"]},
+   {"key": "O2", "status": "UNCHECKED", "how": "Example: it needs a second machine, which was not there.", "checks": []}
+  ],
+  "checks": [
+   {
+    "evidence": "e1", "command": "go test ./example -run TestName",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "started_at": "2027-01-01T11:59:00Z", "ended_at": "2027-01-01T12:00:00Z", "exit_code": 0,
+    "expected": "Example: an empty name is refused.", "observed": "Example: ok, 1 test.",
+    "control": {"how": "Example: the same test without the change.", "exit_code": 1, "observed": "Example: FAIL, an empty name is accepted."}
+   },
+   {
+    "evidence": "e2", "command": "go test ./...",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "started_at": "2027-01-01T12:00:00Z", "ended_at": "2027-01-01T12:05:00Z", "exit_code": 0,
+    "expected": "Example: every test passes.", "observed": "Example: ok, 12 packages."
+   }
+  ],
+  "skipped": [{"check": "Example: the test on two machines", "reason": "Example: there is one machine."}],
+  "platform": "Example: Linux 6.1, Go 1.26",
+  "test_changes": ["Example: TestName is new, for O1."],
+  "deviations": ["Example: one file more, because the name is checked there."],
+  "draft": {
+   "title": "Example: refuse an empty name", "problem": "Example: an empty name was accepted.",
+   "change": "Example: the name is checked first.",
+   "risk": "Example: a caller that sent an empty name gets an error now.",
+   "rollback": "Example: revert the commit. Nothing that is stored changes.",
+   "validation": ["Example: try it on two machines."], "documentation": ["Example: docs/example.md says that a name is needed."], "related": ["Example: the Work Item that added names."]
+  }
+ }
+}

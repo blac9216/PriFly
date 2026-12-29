@@ -1,0 +1,40 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_implementer:1",
+ "description": "contents of an Implementer's result: the commit that it hands in, what shows each Required Outcome, and the draft of the pull request. These are claims. Factory compares them with Git and with the Work Item. Every number is a whole one of at most 64 bits: write any other value as text, such as \"87.5\", or in a smaller unit.",
+ "type": "object", "additionalProperties": false,
+ "required": ["candidate", "outcomes", "checks", "skipped", "platform", "test_changes", "deviations", "draft"],
+ "properties": {
+  "candidate": {"description": "tree is the commit's tree, base the commit of the target branch that the work began on, and paths each file that differs from it.", "type": "object", "additionalProperties": false, "required": ["commit", "tree", "base", "paths"],
+   "properties": {"commit": {"$ref": "#/$defs/git_object"}, "tree": {"$ref": "#/$defs/git_object"}, "base": {"$ref": "#/$defs/git_object"}, "paths": {"$ref": "#/$defs/texts"}}},
+  "outcomes": {"description": "One entry for each Required Outcome of the Work Item, by its key. MET names what was run to show it. UNCHECKED is done but could not be checked, and how says why. A check that failed can show neither. NOT_MET says what is left.", "type": "array", "items": {
+   "type": "object", "additionalProperties": false, "required": ["key", "status", "how", "checks"],
+   "properties": {"key": {"$ref": "#/$defs/text"}, "status": {"enum": ["MET", "UNCHECKED", "NOT_MET"]}, "how": {"$ref": "#/$defs/text"},
+    "checks": {"description": "Local IDs of evidence that has an entry in checks.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/local"}}}
+  }},
+  "checks": {"description": "What was run. evidence is the local ID of its statement, whose basis is EXECUTED. commit is what it ran on.", "type": "array", "items": {
+   "type": "object", "additionalProperties": false, "required": ["evidence", "command", "commit", "started_at", "ended_at", "exit_code", "expected", "observed"],
+   "properties": {
+    "evidence": {"$ref": "#/$defs/local"}, "command": {"$ref": "#/$defs/text"}, "commit": {"$ref": "#/$defs/git_object"}, "started_at": {"$ref": "#/$defs/timestamp"}, "ended_at": {"$ref": "#/$defs/timestamp"},
+    "exit_code": {"type": "integer"}, "expected": {"$ref": "#/$defs/text"}, "observed": {"$ref": "#/$defs/text"},
+    "control": {"description": "The same check where it has to fail, such as without the change. A check that never failed shows nothing.", "type": "object", "additionalProperties": false, "required": ["how", "exit_code", "observed"],
+     "properties": {"how": {"$ref": "#/$defs/text"}, "exit_code": {"type": "integer"}, "observed": {"$ref": "#/$defs/text"}}}
+   }
+  }},
+  "skipped": {"type": "array", "uniqueItems": true, "items": {"type": "object", "additionalProperties": false, "required": ["check", "reason"], "properties": {"check": {"$ref": "#/$defs/text"}, "reason": {"$ref": "#/$defs/text"}}}},
+  "platform": {"description": "What the checks ran on, with versions.", "$ref": "#/$defs/text"},
+  "test_changes": {"description": "Each test that was added, changed or taken away, and why.", "$ref": "#/$defs/texts"},
+  "deviations": {"description": "What was done differently from the Work Item.", "$ref": "#/$defs/texts"},
+  "draft": {"description": "What only the Implementer can say of the change. Factory adds the outcomes, the checks and the references. If there is no risk, risk says why.", "type": "object", "additionalProperties": false,
+   "required": ["title", "problem", "change", "risk", "rollback", "validation", "documentation", "related"],
+   "properties": {"title": {"$ref": "#/$defs/text"}, "problem": {"$ref": "#/$defs/text"}, "change": {"$ref": "#/$defs/text"}, "risk": {"$ref": "#/$defs/text"}, "rollback": {"$ref": "#/$defs/text"},
+    "validation": {"$ref": "#/$defs/texts"}, "documentation": {"$ref": "#/$defs/texts"}, "related": {"$ref": "#/$defs/texts"}}}
+ },
+ "$defs": {
+  "git_object": {"description": "A Git object name: 40 hex digits (SHA-1) or 64 (SHA-256).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+  "local": {"description": "An ID that means something only inside this body. It has no underscore, so it can't be a record's ID.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+  "text": {"type": "string", "minLength": 1},
+  "texts": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
+  "timestamp": {"description": "A UTC time, RFC 3339 with Z and up to nanoseconds.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$"}
+ }
+}
