@@ -10,7 +10,7 @@
   "git_object": {"description": "A Git object name: 40 hex digits (SHA-1) or 64 (SHA-256).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
   "typed": {
    "type": "object", "required": ["id"], "$comment": "kind is not listed as required: without it every prefix rule below applies, and no ID meets them all.",
-   "properties": {"kind": {"enum": ["project", "repository", "delivery_baseline", "requirement", "work_item", "work_item_dependency", "work_item_blocker", "worker_attempt", "attempt_binding", "finding", "review_result", "validation_target", "package_annotation", "verification_evidence", "command_result", "ledger_event", "attention_item", "attempt_report", "owner_action", "attempt_launch", "worker_job", "actor", "route", "planning_record", "phase_release", "review_package", "policy", "rubric_profile", "change_request", "goal", "constraint", "validation_environment", "lane", "implementation_envelope", "execution_envelope", "workspace", "workspace_lease", "verification_plan", "design_baseline"]}, "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}},
+   "properties": {"kind": {"enum": ["project", "repository", "delivery_baseline", "requirement", "work_item", "work_item_dependency", "work_item_blocker", "worker_attempt", "attempt_binding", "finding", "review_result", "validation_target", "package_annotation", "verification_evidence", "command_result", "ledger_event", "attention_item", "attempt_report", "storage_grant", "owner_action", "attempt_launch", "worker_job", "actor", "route", "planning_record", "phase_release", "review_package", "policy", "rubric_profile", "change_request", "goal", "constraint", "validation_environment", "lane", "implementation_envelope", "execution_envelope", "workspace", "workspace_lease", "verification_plan", "design_baseline"]}, "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}},
    "allOf": [
     {"if": {"properties": {"kind": {"const": "project"}}}, "then": {"properties": {"id": {"pattern": "^prj_"}}}},
     {"if": {"properties": {"kind": {"const": "repository"}}}, "then": {"properties": {"id": {"pattern": "^repo_"}}}},
@@ -30,6 +30,7 @@
     {"if": {"properties": {"kind": {"const": "ledger_event"}}}, "then": {"properties": {"id": {"pattern": "^evt_"}}}},
     {"if": {"properties": {"kind": {"const": "attention_item"}}}, "then": {"properties": {"id": {"pattern": "^atn_"}}}},
     {"if": {"properties": {"kind": {"const": "attempt_report"}}}, "then": {"properties": {"id": {"pattern": "^rpt_"}}}},
+    {"if": {"properties": {"kind": {"const": "storage_grant"}}}, "then": {"properties": {"id": {"pattern": "^stg_"}}}},
     {"if": {"properties": {"kind": {"const": "owner_action"}}}, "then": {"properties": {"id": {"pattern": "^oac_"}}}},
     {"if": {"properties": {"kind": {"const": "attempt_launch"}}}, "then": {"properties": {"id": {"pattern": "^lch_"}}}},
     {"if": {"properties": {"kind": {"const": "worker_job"}}}, "then": {"properties": {"id": {"pattern": "^job_"}}}},

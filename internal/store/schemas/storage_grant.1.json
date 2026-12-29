@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:storage_grant:1",
+ "description": "Storage grant (schemas.md): what one adapter of one Factory generation may send to the storage, under which prefixes, and for how long after its opening something new may be reserved from it. Revision 2, the last, retires it: by its own final sum, or by an inventory of everything that is stored under every grant's prefixes, taken once nothing sent under it can arrive any more.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "generation", "adapter", "class", "prefixes", "bytes", "writes", "requests", "seconds"],
+ "if": {"required": ["retired"]}, "then": {"properties": {"revision": {"const": 2}}}, "else": {"properties": {"revision": {"const": 1}}},
+ "properties": {
+  "kind": {"const": "storage_grant"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^stg_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "generation": {"type": "integer", "minimum": 1},
+  "adapter": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "class": {"enum": ["ORDINARY", "CONTROL"]},
+  "prefixes": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "bytes": {"type": "integer", "minimum": 0},
+  "writes": {"type": "integer", "minimum": 0},
+  "requests": {"type": "integer", "minimum": 0},
+  "seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+  "retired": {"type": "object", "additionalProperties": false, "required": ["by", "bytes"], "properties": {"by": {"enum": ["FINAL_SUM", "INVENTORY"]}, "bytes": {"type": "integer", "minimum": 0}}}
+ }
+}
