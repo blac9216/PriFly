@@ -60,6 +60,26 @@ type Receipt struct {
 	Reason  Reason  `json:"reason,omitempty"`
 }
 
+// Ref names a record at one revision.
+type Ref struct {
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+}
+
+// Reply is the whole answer to the sender of a message. For a sender that failed authentication it is
+// the receipt alone.
+type Reply struct {
+	Receipt
+	Provisional bool   `json:"provisional,omitempty"` // of a kind that nothing is saved of. It then holds only this and the receipt
+	Command     string `json:"command_id,omitempty"`
+	Changed     *Ref   `json:"changed,omitempty"` // the binding, only when released
+	Next        string `json:"next,omitempty"`    // what the sender does, only when unresolved
+	// The published sequence that the answer was given at, and the Factory generation.
+	Sequence   *int64 `json:"published_sequence,omitempty"`
+	Generation int64  `json:"generation,omitempty"`
+}
+
 // Answer is an accepted message that the caller remembers, with its answer as it is now:
 // for a result, Unresolved until it is published and Released after.
 type Answer struct {

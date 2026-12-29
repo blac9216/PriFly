@@ -69,15 +69,41 @@ state limits, the lowest counts.
 | Code | Meaning |
 |---|---|
 | `missing-size-limit` | Such a package states no `change_size_limit`. |
+| `too-large` | A figure is over 1,000,000: its limit in net lines, the upper end of an item's net lines, or the attempts or Worker minutes of an envelope. No corrected size is compared when the lowest limit is, and no total of a forecast when one of the others is. |
 | `missing-size` | A Work Item states no `predicted_size`. |
 | `missing-size-basis` | Its size names neither the code read nor another Work Item that will create it. Naming only the item itself counts as naming none. Two items that name only each other are not refused. |
-| `oversized-work-item` | The upper end of its net lines or files is over the limit, and it names no `exception`. |
+| `missing-correction` | Such a package names no `correction`. |
+| `different-correction` | Two such packages name different corrections. The first one's is used. |
+| `oversized-work-item` | The upper end of its net lines or files is over the limit, or its expected net lines are once corrected by earlier results of the same basis. A middle ratio of one or less changes nothing. It names no `exception` and is not marked `to_divide`. |
+| `needless-mark` | An item marked `to_divide` is within the limit by both figures. |
+| `unsupported-mark` | A marked item waits for one that its size does not rest on as code still to be written, or for itself. Two marked items that wait for each other are not refused, though neither could ever be divided. |
+| `missing-split-rule` | An item is marked and such a package states no `split_rule`. |
+| `missing-forecast` | A package states no `forecast`, though an earlier result says how many attempts a pull request takes. |
+| `no-forecast` | A notice: results are listed and none says so, so no attempts can be forecast. A forecast of the rest can still be stated, and is then checked. |
+| `wrong-forecast` | A figure of the forecast, or the `pull_requests` of a mark, is not what the Work Items give once corrected. Totals are not compared while an item, its size or its envelope is not known, or is `too-large`. |
+| `forecast-over-envelope` | A notice: the forecast takes more attempts or minutes than the items' envelopes hold. The owner's question has to say so; whether it does is not checked here. |
+| `provisional-sizes` | A notice: how many items have a size that is not corrected, because fewer than three earlier results are of its basis. Sizes below 50 lines are not counted: they are never corrected. Whether results are missing from the list is for the review to judge. |
 | `size-exception` | A notice: the Work Item gives a reason to be over the limit. It still needs a size and a basis. Whether the owner released the exception is not checked here. |
+
+The basis used is the weakest that applies: `ASSUMED` when planned items still have to write code
+that the item builds on, when no code is named, or when no basis is claimed; `TRIAL` only for a draft that lacks nothing;
+else `READ`. Whether the proof shows what is claimed, and whether a planned item has really not
+written its code yet, is not checked here.
 
 A Work Item whose pull request changes only documentation is held to the same checks, because the
 bundle does not say which items those are. Such a change is planned and reviewed by section, not by
 this limit. The item still needs a size and a basis. When it is over the limit, its author gives that
 reason as the `exception`, and the item is reported and not refused.
+
+## Earlier results
+
+These checks run on every `EstimateCorrection/v1` file, whatever the package proposes.
+
+| Code | Meaning |
+|---|---|
+| `wrong-ratio` | A ratio, or the number of results used, is not what the listed results give. Nothing is compared while a result cannot be read. |
+| `duplicate-result` | An item is listed twice. |
+| `too-large` | A count is over 1,000,000. |
 
 ## Cut text
 

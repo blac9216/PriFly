@@ -50,7 +50,7 @@ func TestLinkedPackagesHoldOnlyGoSource(t *testing.T) {
 // linkSets is, for the main package of each binary, the module packages
 // linkedNonGoSources derives it links, as directories of the module's root.
 var linkSets = map[string][]string{
-	"cmd/prifly":           {"cmd/prifly", "internal/buildinfo", "internal/bundle"},
+	"cmd/prifly":           {"cmd/prifly", "internal/buildinfo", "internal/bundle", "internal/estimates"},
 	"cmd/prifly-bootstrap": {"cmd/prifly-bootstrap", "internal/bootstrap"},
 }
 

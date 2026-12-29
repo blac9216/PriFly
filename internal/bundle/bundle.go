@@ -23,6 +23,7 @@ var artifactSchemas = map[string]string{
 	"Baseline/v1": "bsl", "PlanningGraph/v1": "pgr", "ReviewPackage/v1": "rpk",
 	"WorkItem/v1": "wi", "Estimate/v1": "est", "ExecutionEnvelope/v1": "xen",
 	"ValidationTarget/v1": "vt", "QualityEvaluation/v1": "qev", "PhaseRelease/v1": "rel",
+	"EstimateCorrection/v1": "ecr",
 }
 
 // jobs is the supported job/version set: the admitted initial Worker jobs (C5).
@@ -272,6 +273,10 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 			w.baselines = append(w.baselines, workItem{p, self.id, b})
 		} else if schema == "Estimate/v1" && self.id != "" {
 			w.estimated = append(w.estimated, workItem{p, self.id, b})
+		} else if schema == "ExecutionEnvelope/v1" && self.id != "" {
+			w.enveloped = append(w.enveloped, workItem{p, self.id, b})
+		} else if schema == "EstimateCorrection/v1" && self.id != "" {
+			w.corrections = append(w.corrections, workItem{p, self.id, b})
 		}
 	}()
 	name, ok := c.str(m, p, "path")

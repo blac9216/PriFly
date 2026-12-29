@@ -689,6 +689,8 @@ func TestBundleInspectFixtures(t *testing.T) {
 			`unknown-field $["caf\u00e9"]` + notPartOf},
 		"non-ascii-bundle-schema": {`unsupported-schema $.schema: want "ExternalPlanningBundle/v1", got "ExternalPlanningBundle/v2\u00e9"`},
 		"all-schemas": {`untrusted-binding $.artifacts[7].content: producer "fixture producer session" and reviewer "fixture reviewer session" are not a pair the owner-attested trust profile names`,
+			`notice: provisional-sizes $.artifacts[2].content.correction: too few earlier results have the basis of these sizes, so they stay as their authors state them: 2`,
+			`notice: forecast-over-envelope $.artifacts[2].content.forecast: the Work Items are expected to take 8 attempts and 180 minutes, and their envelopes hold 6 and 720`,
 			`notice: size-exception $.artifacts[3].content.predicted_size.exception: Work Item "wi_d02ee4d2de066812d7bd97a7afe74b9a" names itself an exception to the change size limit: "fixture exception"`},
 		"top-level-array": {notObject}, "top-level-null": {notObject}, "top-level-string": {notObject},
 		"enabler-consumer": {shared(at(0, ""), 2, ownXen(slice(2, 2))), shared(at(1, ""), 2, ownXen(slice(2, 2)))},
@@ -862,7 +864,7 @@ func TestBundleInspectFixtures(t *testing.T) {
 			before := snapshot(filepath.Dir(dir))
 			if !strings.HasPrefix(want[0], "result: ok") {
 				listed := len(want)
-				if strings.HasPrefix(want[listed-1], "notice: ") {
+				for strings.HasPrefix(want[listed-1], "notice: ") {
 					listed--
 				}
 				result := fmt.Sprintf("diagnostics=%d (", listed)
@@ -1098,7 +1100,7 @@ func TestBundleUsageErrors(t *testing.T) {
 // consequence holds only together with it.
 func TestBundleImportsNoNetworkOrProcess(t *testing.T) {
 	const module = "github.com/blac9216/PriFly/"
-	allowed := []string{"bytes", "crypto/sha256", "encoding/json", "errors", "fmt", "io", "io/fs", "os", "regexp", "slices", "strconv", "strings", "unicode/utf8"}
+	allowed := []string{"bytes", "cmp", "crypto/sha256", "encoding/json", "errors", "fmt", "io", "io/fs", "math", "os", "regexp", "slices", "strconv", "strings", "time", "unicode/utf8"}
 	forbidden := []string{"StartProcess", "Command", "CommandContext", "Exec", "ForkExec", "WriteFile", "Create", "CreateTemp",
 		"OpenFile", "Mkdir", "MkdirAll", "MkdirTemp", "Remove", "RemoveAll", "Rename", "Link", "Symlink", "Chmod", "Chown",
 		"Lchown", "Chtimes", "Truncate", "Write", "WriteAt", "WriteString", "CopyFS"}
@@ -1577,7 +1579,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"Quote", 55}, {"Member", 2}} {
+	}{{"Quote", 69}, {"Member", 2}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in %s = %d, want %d: give a new site a case above driving a printable "+
 				"non-ASCII character through it, or, if its value is validated to a fixed ASCII shape before "+
@@ -1633,7 +1635,7 @@ func TestBundleDiagnosticsRenderASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Sprintf", 25}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
+	}{{"fmt.Sprintf", 28}, {"fmt.Sprint", 1}, {"fmt.Appendf", 1}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s sites in %s = %d, want %d (at %v): give a new site a case above driving a printable "+

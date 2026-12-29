@@ -684,6 +684,14 @@ same "age-install: only age and age-keygen are extracted, and their directory is
 same "age-install: the pin is the source register's archive digest (S76)" 1 \
   "$(grep '^\*\*S76 — ' "$HERE/../../docs/reference/source-register.md" | grep -cF "\`age-$(sed -n 's/^VERSION=//p' "$LIVE/age-install.sh")-linux-amd64.tar.gz\`, whose SHA-256 is \`$(sed -n 's/^SHA256=//p' "$LIVE/age-install.sh")\`")"
 
+# --- gitleaks-install.sh (#650), through a curl shim that gives a stand-in archive.
+mkdir -p "$work/glbin"; printf '#!/bin/sh\necho stand-in gitleaks\n' >"$work/glbin/gitleaks"; chmod +x "$work/glbin/gitleaks"
+tar -C "$work/glbin" -czf "$work/gl.tgz" gitleaks
+sed "s|$work/aga.tgz|$work/gl.tgz|" "$work/agebin/curl" >"$work/glbin/curl"; chmod +x "$work/glbin/curl"
+set +e; env PATH="$work/glbin:$PATH" bash "$LIVE/gitleaks-install.sh" --path-file "$work/gl-path" --into "$work/gl" >"$work/out" 2>&1; rc=$?; set -e
+check "gitleaks-install: a stand-in archive is not the pinned one, and refuses" 1 "$rc" "" "$work/out"
+same "gitleaks-install: nothing is extracted from it, and no PATH line is written" "" "$(ls "$work/gl/gitleaks" "$work/gl-path" 2>/dev/null)"
+
 # q13-probe-env.sh: the command runs with its arguments, and exactly PATH, HOME and the probe's Q13_* names
 # reach it (read from /proc, as exec gave them), each from its source.
 QE_ENV=(MF_BUCKET_REF=r2-bucket:prifly MF_PREFIX=prifly-400-7/ R2_ENDPOINT=https://acct.r2.cloudflarestorage.com R2_BUCKET=prifly-probe

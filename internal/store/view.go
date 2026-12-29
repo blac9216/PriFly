@@ -105,6 +105,25 @@ func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err
 	return b, err == nil, err
 }
 
+// Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
+// whose record is missing is an error.
+func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM attempt_binding a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
+		LEFT JOIN record_content c ON c.digest = r.content WHERE a.worker_attempt_id = ?`, attempt).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	} else if err == nil && b == nil {
+		err = errors.New("its record is missing")
+	}
+	return b, err == nil, err
+}
+
+// Body returns the exact bytes that the database holds under digest.
+func (v *View) Body(ctx context.Context, digest string) (b []byte, err error) {
+	err = v.db.QueryRowContext(ctx, "SELECT bytes FROM artifact_blob WHERE digest = ?", digest).Scan(&b)
+	return b, err
+}
+
 // Events returns the bytes of the Ledger events above sequence after, in order, at most limit.
 // A limit below 1 gives none.
 func (v *View) Events(ctx context.Context, after int64, limit int) (out [][]byte, err error) {

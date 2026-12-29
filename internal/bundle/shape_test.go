@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/blac9216/PriFly/internal/estimates"
 )
 
 const allSchemas = "../../tests/fixtures/bundles/all-schemas/"
@@ -82,6 +84,7 @@ func checkShape(t *testing.T, schema, file string, free, empty []string) {
 	edits(doc, func(path, name, edit string, was any) {
 		content, _ := json.Marshal(doc)
 		c, _ := readShape(schema, content)
+		c = slices.DeleteFunc(c, func(d Diagnostic) bool { return d.Code == "wrong-ratio" }) // follows from another field
 		if l, isList := was.([]any); isList && len(l) == 0 && edit == "emptied" {
 			t.Errorf("%s holds no item in %s, so the rule on its items is not tested", path, file)
 		}
@@ -95,4 +98,24 @@ func checkShape(t *testing.T, schema, file string, free, empty []string) {
 
 func TestEstimateShape(t *testing.T) {
 	checkShape(t, "Estimate/v1", "est.json", []string{"tokens", "predecessor"}, []string{"comparables", "assumptions", "exclusions"})
+}
+
+func TestEstimateCorrectionShape(t *testing.T) {
+	checkShape(t, "EstimateCorrection/v1", "ecr.json", []string{"results.files", "results.pull_requests", "results.attempts", "results.active_minutes", "results.left_out"}, []string{"results"})
+}
+
+// TestUnknownEffort pins that effort a result does not state is unknown and not 0,
+// that an unfinished result counts for its size alone, and that one left out counts
+// for nothing.
+func TestUnknownEffort(t *testing.T) {
+	result := func(item, rest string) string {
+		return `{"work_item": "` + item + `", "basis": "READ", "predicted_lines": 100, "lines_added": 210, "lines_removed": 10, "ended_at": "2026-01-02T03:04:05Z", ` + rest + `}`
+	}
+	doc, _ := DecodeJSON([]byte(`{"results": [` + strings.Join([]string{result("a", `"size": "FINAL", "pull_requests": 2, "attempts": 9, "active_minutes": 60`), result("b", `"size": "FINAL", "pull_requests": 1`), result("c", `"size": "FINAL", "attempts": 50`),
+		result("d", `"size": "AT_LEAST", "pull_requests": 1, "attempts": 50, "active_minutes": 50`), result("e", `"left_out": "r", "size": "FINAL", "pull_requests": 1, "attempts": 50`)}, ", ") + `]}`))
+	var c checker
+	h := c.corrects("$", doc.(map[string]any))
+	if len(c) > 0 || h == nil || h.listed != 5 || h.rate != (estimates.Effort{Attempts: 450, Minutes: 3000}) || h.of["READ"].Used != 4 || h.of["READ"].Middle != 200 {
+		t.Errorf("got %v and %v, want 4 results at 200, 450 attempts and 3000 minutes", c, h)
+	}
 }

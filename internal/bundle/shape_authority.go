@@ -17,7 +17,22 @@ var reviewPackage = []field{
 	req("unresolved_questions", list(0, text)),
 	req("proposed_release", phases),
 	opt("change_size_limit", object(req("net_lines", positive), req("files", positive))),
+	opt("correction", ref("ecr")),
+	opt("forecast", object(forecast...)),
+	opt("split_rule", text), // how items marked to be divided are cut, and what covers the pieces
 	opt("question", object(question...)),
+}
+
+// forecast is what the corrected predictions of the bundle's Work Items come to in
+// pull requests, attempts and active minutes, beside what their envelopes hold (PRD
+// 11.8). Each high figure is for every item missing by its high ratio at once.
+var forecast = []field{
+	req("items", list(1, object(req("work_item", typedID("wi")), req("net_lines", count), req("net_lines_high", count)))),
+	req("pull_requests", count), req("pull_requests_high", count),
+	opt("attempts", count), opt("attempts_high", count), // absent when no result says, as are the minutes
+	opt("active_minutes", count), opt("active_minutes_high", count),
+	req("envelope_attempts", count), req("envelope_minutes", count),
+	req("to_divide", count), req("to_divide_percent", count), // the items marked, and their share of the pull requests
 }
 
 // question holds the parts of the question to the owner that the package's

@@ -23,6 +23,9 @@ var workItemFields = []field{
 	req("implementation_envelope", list(1, text)),
 	req("predicted_footprint", list(1, text)),
 	opt("predicted_size", object(predictedSize...)),
+	// The item is too big and is cut once the planned Work Items it waits for have
+	// written the code it needs; pull_requests is how many its pieces are expected to take.
+	opt("to_divide", object(req("waits_for", list(1, typedID("wi"))), req("pull_requests", positive))),
 	opt("divided_from", typedID("wi")), // the Work Item this one was cut from, which need not be in the bundle
 	req("collision_keys", list(0, text)),
 	req("capabilities", list(1, object(req("job", text), req("route", text)))),
