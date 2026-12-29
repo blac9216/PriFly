@@ -82,6 +82,14 @@ func TestAGrantTellsWhenANewOneWouldHelp(t *testing.T) {
 		for _, r := range []Room{{1 << 30, 4096, 10_000}, {11, 1, 1}, {1, 2, 1}, {1, 1, 12}} {
 			ask(a, r, 0, r)
 		}
+		g.ID, g.Class = "c", Control // a new one of its class has other limits
+		if a, err = ad.Open(g); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []Room{{768<<20 + 1, 1, 1}, {1, 3073, 1}, {1, 1, 24_577}} {
+			ask(a, r, 0)
+		}
+		ask(a, Room{768 << 20, 3072, 24_576}, 0, Room{768 << 20, 3072, 24_576})
 		time.Sleep(10 * time.Minute)
 		ask(a, Room{0, 0, 1}, 0, Room{0, 0, 1})
 	})

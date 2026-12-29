@@ -368,6 +368,7 @@ func TestAnUnclearCommitIsSettled(t *testing.T) {
 		} else {
 			want(t, a, Unresolved, 0, 0)
 		}
+		r.back(t, 1) // the group kept its ticket until this was clear
 		r.lane.db = r.db
 		want(t, r.submit(t, bg, command(1, "project.change", "a"), change(1, 1)), Released, 1, 2)
 	}
@@ -376,6 +377,7 @@ func TestAnUnclearCommitIsSettled(t *testing.T) {
 	aimed := command(1, "project.change", "a")
 	aimed.Target = &store.Ref{Kind: "project", ID: tid("prj", 9), Revision: 1}
 	want(t, r.submit(t, bg, aimed, reject(1, "STALE_REVISION")), Rejected, 1, 0)
+	r.back(t, 1)
 	r = begin(t, start(t)) // the database can't say yet whether the commit took effect
 	r.lane.turn <- struct{}{}
 	r.lane.pending = &pending{done: make(chan struct{})}
