@@ -67,12 +67,12 @@ func TestEstimateCorrectionContent(t *testing.T) {
 
 // TestCorrectedSizes pins what is printed for Work Items whose sizes are held to a
 // limit of 400 lines with earlier results that were read taking twice their
-// prediction, and those that were assumed three times: which basis counts, and what is
-// over once corrected.
+// prediction, and those that were assumed three times: which basis counts, what is
+// over once corrected, and when an item may be marked to be divided.
 func TestCorrectedSizes(t *testing.T) {
 	const enabler, code, draft = "wi_95dbf730a48380c035df32a112c222ba", `"code": [{"path": "p", "commit": "5555555555555555555555555555555555555555"}]`,
 		`, "draft": {"sha256": "` + wiSHA + `", "commit": "5555555555555555555555555555555555555555", "lines_added": 1, "lines_removed": 0, "files": 1`
-	const planned = `"planned": ["` + enabler + `"]`
+	const planned, rule = `"planned": ["` + enabler + `"]`, `, "split_rule": "r"`
 	double, triple := []string{}, []string{}
 	for _, item := range []string{"a", "b", "c"} {
 		double = append(double, pastResult(item, 200, ""))
@@ -94,7 +94,7 @@ func TestCorrectedSizes(t *testing.T) {
 	less := strings.Replace(correction(ratios(50, 50, 50), small...), `"ASSUMED": {"results_used": 0, "middle": 0, "high": 0, "total": 0}`, `"ASSUMED": `+ratios(100, 100, 100), 1)
 	const limit = `"change_size_limit": {"net_lines": 400, "files": 15}, `
 	named, other := byCorrection(0, ecr), byCorrection(1, less)
-	held := []string{limit + named}
+	held, ruled := []string{limit + named}, []string{limit + named + rule}
 	at := func(lines int) string { return strings.Replace(limit, "400", fmt.Sprint(lines), 1) }
 	upTo := func(lines int) string {
 		return fmt.Sprintf(`oversized-work-item $.artifacts[0].content.predicted_size.net_lines.high: Work Item "%s" predicts up to %d net lines, over the change size limit of 400`, wiN(-1), lines)
@@ -102,11 +102,18 @@ func TestCorrectedSizes(t *testing.T) {
 	size := func(expected, high int, basis, rest string) string {
 		return fmt.Sprintf(`"predicted_size": {"net_lines": {"low": 0, "expected": %d, "high": %d}, "files": {"low": 0, "expected": 0, "high": 1}, "basis": {%s}%s}, `, expected, high, basis, rest)
 	}
+	mark := func(waits string) string {
+		return `"to_divide": {"waits_for": ["` + waits + `"], "pull_requests": 3}, `
+	}
 	const read, trial = `"rests_on": "READ", `, `"rests_on": "TRIAL", `
 	over := func(lines int, basis string) string {
 		return fmt.Sprintf(`oversized-work-item $.artifacts[0].content.predicted_size.net_lines.expected: Work Item "%s" is expected to take %d net lines once corrected by earlier results that were %s, over the change size limit of 400`, wiN(-1), lines, basis)
 	}
-	const pkg = `$.artifacts[5].content.correction: `
+	const marked, pkg = `$.artifacts[0].content.to_divide`, `$.artifacts[5].content.correction: `
+	unsupported := func(id string) string {
+		return `unsupported-mark ` + marked + `.waits_for[0]: the size of Work Item "` + wiN(-1) + `" does not rest on code that "` + id + `" will create`
+	}
+	needless := `needless-mark ` + marked + `: Work Item "` + wiN(-1) + `" is within the change size limit, so there is nothing to divide`
 	for _, c := range []struct {
 		name, item string
 		packages   []string // what each says of a correction
@@ -129,6 +136,21 @@ func TestCorrectedSizes(t *testing.T) {
 		{"a limit too large", size(600000, 1000000, read+code, ""), []string{at(1000001) + named}, []string{"too-large $.artifacts[5].content.change_size_limit.net_lines: want at most 1000000, got 1000001"}},
 		{"the lowest limit, which comes second", size(201, 400, read+code, ""), []string{at(500) + named, limit + named}, []string{over(402, "READ")}},
 		{"code still to be written is assumed", size(134, 400, trial+code+draft+"}, "+planned, ""), held, []string{over(402, "ASSUMED")}},
+		{"marked", mark(enabler) + size(134, 400, planned, ""), ruled, nil},
+		{"marked, over by its author's figure", mark(enabler) + size(50, 401, planned, ""), ruled, nil},
+		{"marked within the limit", mark(enabler) + size(133, 400, planned, ""), ruled, []string{needless}},
+		{"marked, one package states no rule", mark(enabler) + size(134, 400, planned, ""), []string{limit + named + rule, limit + named},
+			[]string{`missing-split-rule ` + marked + `: Work Item "` + wiN(-1) + `" is to be divided and the package states no split_rule`}},
+		{"marked, its code can be read", mark(enabler) + size(201, 400, read+code, ""), ruled, []string{unsupported(enabler)}},
+		{"marked, waiting for itself too", mark(enabler+`", "`+wiN(-1)) + size(134, 400, `"planned": ["`+wiN(-1)+`", "`+enabler+`"]`, ""), ruled, []string{strings.Replace(unsupported(wiN(-1)), "for[0]", "for[1]", 1)}},
+		{"a mark that cannot be read", strings.Replace(mark("x"), "3", "0", 1) + size(134, 400, planned, ""), ruled,
+			[]string{"invalid-count " + marked + ".pull_requests: want integer >= 1, got 0", "invalid-id " + marked + `.waits_for[0]: want wi_<32 lowercase hex>, got "x"`}},
+		{"marked, over by its files alone", mark(enabler) + strings.Replace(size(50, 400, planned, ""), `"high": 1}`, `"high": 16}`, 1), ruled, nil},
+		{"marked, its expected size cannot be read", mark(enabler) + strings.Replace(size(50, 400, planned, ""), `50`, `"x"`, 1), ruled, []string{`invalid-count $.artifacts[0].content.predicted_size.net_lines.expected: want integer >= 0, got "x"`}},
+		{"marked, its files cannot be read", mark(enabler) + strings.Replace(size(50, 400, planned, ""), `"high": 1}`, `"high": "x"}`, 1), ruled, []string{`invalid-count $.artifacts[0].content.predicted_size.files.high: want integer >= 0, got "x"`}},
+		{"marked, with no correction to use", mark(enabler) + size(50, 400, planned, ""), []string{limit + `"split_rule": "r"`}, []string{"missing-correction " + pkg + "a package proposed for execution names no correction of its predictions"}},
+		{"marked, with a limit too large to hold it to", mark(enabler) + size(1, 1, planned, ""), []string{at(1000001) + named + rule}, []string{"too-large $.artifacts[5].content.change_size_limit.net_lines: want at most 1000000, got 1000001"}},
+		{"marked, with no limit to hold it to", mark(enabler) + size(1, 1, planned, ""), []string{named + rule}, []string{"missing-size-limit $.artifacts[5].content.change_size_limit: a package proposed for execution states no change size limit"}},
 		{"no correction", size(1, 1, code, ""), []string{limit + `"split_rule": "r"`}, []string{"missing-correction " + pkg + "a package proposed for execution names no correction of its predictions"}},
 		{"one of two without a correction", size(201, 400, read+code, ""), []string{limit + `"split_rule": "r"`, limit + named}, []string{over(402, "READ"), "missing-correction " + pkg + "a package proposed for execution names no correction of its predictions"}},
 		{"packages that differ", size(1, 1, code, ""), []string{limit + named, limit + other}, []string{"different-correction $.artifacts[6].content.correction: packages proposed for execution name different corrections"}},
