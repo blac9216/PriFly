@@ -5,6 +5,7 @@ package gittransport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 )
+
+var paths = []string{"src/", "docs/a.md", "go.sum", "a", "b"}
 
 var ctx, other = context.Background(), strings.Repeat("1", 40)
 
@@ -64,8 +67,17 @@ func begin(t *testing.T) (c *Copy, base string, w worker) {
 	base = w.commit("docs/a.md", "a\n")
 	w.must(empty(ctx, c.Dir))
 	w.must(os.Mkdir(c.Dir+"/hooks", 0o755)) // it has none, not even examples
-	w.must(git(ctx, c.Dir, io.Discard, "fetch", "-q", w.tree, "main:refs/provider/main"))
+	w.must(git(ctx, c.Dir, nil, io.Discard, "fetch", "-q", w.tree, "main:refs/provider/main"))
 	return c, base, w
+}
+
+// large commits one text of that many bytes under each name.
+func (w worker) large(size int64, names ...string) string {
+	for _, name := range names {
+		w.write(name, "")
+		w.must(os.Truncate(filepath.Join(w.tree, name), size))
+	}
+	return w.commit("src/a.go", "")
 }
 
 // damaged gives a commit that needs an object which holds something else, or is missing if that is "".
@@ -97,7 +109,6 @@ func TestWhatIsTaken(t *testing.T) {
 		work func(w worker) string
 	}{
 		"two commits":         {"", func(w worker) string { w.commit("src/a.go", "a\n"); return w.commit("src/b/c.go", "b\n") }},
-		"as large as allowed": {"", func(w worker) string { return w.commit("a", strings.Repeat("a", limit)) }},
 		"cut off at the base": {"", func(w worker) string { w.write(".git/shallow", w.git("rev-parse", "@")); return w.commit("a", "") }},
 		"cut off after it":    {"doesn't go on from", func(w worker) string { w.write(".git/shallow", w.commit("a", "")+"\n"); return w.commit("b", "") }},
 		"nothing":             {"nothing new", func(w worker) string { return w.git("rev-parse", "HEAD") }},
@@ -124,13 +135,42 @@ func TestWhatIsTaken(t *testing.T) {
 			w.must(errors.Join(os.Rename(w.tree+"/.git", w.tree+"/../old"), os.Symlink("../other/.git", w.tree+"/.git")))
 			return w.commit("src/a.go", "another project's\n")
 		}},
+		"a file beside":            {`"docs/b.md"`, func(w worker) string { return w.commit("docs/b.md", "b\n") }},
+		"a name that begins alike": {"not in its scope", func(w worker) string { return w.commit("docs/a.md.x", "b\n") }},
+		"a file taken away":        {`"docs/c.md"`, func(w worker) string { w.git("mv", "docs/a.md", "docs/c.md"); return w.commit("a", "") }},
+		"a file beside, put back": {"not in its scope", func(w worker) string {
+			w.commit("docs/b.md", "")
+			w.git("rm", "-q", "docs/b.md")
+			return w.commit("a", "")
+		}},
+		"a file beside in a merge, put back in one": {`"docs/b.md"`, func(w worker) string {
+			for _, text := range []string{"added", ""} {
+				w.git("checkout", "-q", "-B", "side", "HEAD")
+				w.commit("a", text)
+				w.git("checkout", "-q", "main")
+				w.commit("b", text+"b")
+				w.git("merge", "-q", "--no-commit", "-s", "ours", "side")
+				if w.write("docs/b.md", text); text == "" {
+					w.must(os.Remove(w.tree + "/docs/b.md"))
+				}
+				w.commit("b", text)
+			}
+			return w.git("rev-parse", "HEAD")
+		}},
+		"a submodule": {"submodule", func(w worker) string {
+			w.git("update-index", "--add", "--cacheinfo", "160000,"+other+",src/sub")
+			w.git("commit", "-q", "-m", "x")
+			return w.git("rev-parse", "HEAD")
+		}},
+		"too large":        {"its files: more than 128 MiB", func(w worker) string { return w.large((limit-2)/3+1, "a", "b", "src/c") }},
+		"too large before": {"what is new in it: more than 128 MiB", func(w worker) string { w.large(limit-100, "a"); return w.commit("a", "") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			own, base, w := begin(t)
 			at := c.work(w)
 			w.hostile()
-			if err := own.Take(ctx, w.tree, Candidate{at, base, ""}); (err == nil) != (c.want == "") || err != nil && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want)) {
+			if n, err := own.Take(ctx, w.tree, Candidate{at, base, "", paths}); (err == nil) != (n > 100) || (err == nil) != (c.want == "") || err != nil && (!errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want)) {
 				t.Error(err)
 			}
 			_, there := ask(ctx, own.Dir, "rev-list", "--objects", at)
@@ -165,35 +205,40 @@ func TestWhatIsNotTheWorkersFault(t *testing.T) {
 		instead    string // what happens when the commit is to be copied from the tree. $d is where it goes
 		want       string
 	}{
-		{"a short ID", w.tree, Candidate{at[:7], base, ""}, "", "not full"},
-		{"something before", w.tree, Candidate{"1" + at, base, ""}, "", "not full"},
-		{"something after", w.tree, Candidate{at + "1", base, ""}, "", "not full"},
-		{"a base's name", w.tree, Candidate{at, "refs/provider/main", ""}, "", "not full"},
-		{"a branch's name", w.tree, Candidate{at, base, "refs/provider/main"}, "", "not full"},
-		{"the Worker's own base", w.tree, Candidate{next, at, ""}, "", "the copy doesn't have"},
-		{"an unknown branch", w.tree, Candidate{at, base, other}, "", "the copy doesn't have"},
-		{"no folder", w.tree + "/none", Candidate{at, base, ""}, "", "not appear to be a git repository"},
-		{"a vast file", w.tree, Candidate{at, base, ""}, "f=" + w.tree + `/.git/objects/info/alternates; truncate -s 1100M $f; ` + real + ` "$@"; e=$?; rm $f; exit $e`, "emory"},
-		{"no answer on the base", w.tree, Candidate{at, base, ""}, ";; *--count*) exit 1", "git rev-list"},
-		{"no answer on the roots", w.tree, Candidate{at, base, ""}, ";; *--max-parents*) exit 1", "git rev-list"},
-		{"no room", w.tree, Candidate{at, base, ""}, "ulimit -f 1", "git fetch"},
-		{"Git killed", w.tree, Candidate{at, base, ""}, "echo Could not read from remote repository >&2; kill -9 $$", "killed"},
-		{"no time", w.tree, Candidate{at, base, ""}, "sleep 60; exit", "deadline exceeded"},
-		{"too much", w.tree, Candidate{at, base, ""}, "truncate -s 200M $d/a; truncate -s 57M $d/b; sleep 60; exit", "refused: more than 256 MiB arrived"},
-		{"much", w.tree, Candidate{at, base, ""}, "truncate -s 200M $d/a; truncate -s 55M $d/b; sleep 0.2", ""},
-		{"beside its branch", w.tree, Candidate{beside, base, at}, "", "refused: it doesn't go on from " + at},
-		{"the folder gone", w.tree, Candidate{at, base, ""}, real + ` "$@"; rm -rf $d; exit`, "git cat-file"},
-		{"after its branch", w.tree, Candidate{next, base, at}, "", ""},
-		{"Git's settings", w.tree, Candidate{beside, base, ""}, `[ "$LC_ALL$GIT_CONFIG_NOSYSTEM$GIT_NO_LAZY_FETCH $3" = "C11 maintenance.auto=false" ] || exit 7`, ""},
-		{"beside its base", w.tree, Candidate{next, beside, base}, "", "refused: it doesn't go on from " + beside},
-		{"a long answer", w.tree, Candidate{at, base, ""}, "seq 9999 >&2; echo not our ref >&2; exit 1", "refused: it can't be taken"},
+		{"a short ID", w.tree, Candidate{at[:7], base, "", nil}, "", "not full"},
+		{"something before", w.tree, Candidate{"1" + at, base, "", nil}, "", "not full"},
+		{"something after", w.tree, Candidate{at + "1", base, "", nil}, "", "not full"},
+		{"a base's name", w.tree, Candidate{at, "refs/provider/main", "", nil}, "", "not full"},
+		{"a branch's name", w.tree, Candidate{at, base, "refs/provider/main", nil}, "", "not full"},
+		{"the Worker's own base", w.tree, Candidate{next, at, "", nil}, "", "the copy doesn't have"},
+		{"an unknown branch", w.tree, Candidate{at, base, other, nil}, "", "the copy doesn't have"},
+		{"no folder", w.tree + "/none", Candidate{at, base, "", nil}, "", "not appear to be a git repository"},
+		{"a vast file", w.tree, Candidate{at, base, "", nil}, "f=" + w.tree + `/.git/objects/info/alternates; truncate -s 1100M $f; ` + real + ` "$@"; e=$?; rm $f; exit $e`, "limit of 1 GiB of memory. The commit may be the cause, but this isn't certain"},
+		{"no answer on the base", w.tree, Candidate{at, base, "", nil}, ";; *--count*) exit 1", "git rev-list"},
+		{"no answer on the roots", w.tree, Candidate{at, base, "", nil}, ";; *--max-parents*) exit 1", "git rev-list"},
+		{"no memory", w.tree, Candidate{at, base, "", nil}, "echo is corrupt, cannot allocate memory >&2; exit 1", "limit of 1 GiB"},
+		{"many new objects", w.tree, Candidate{at, base, "", nil}, ";; *--no-object-names*) exec head -c 99M /dev/zero", "refused: it names too many files"},
+		{"many sizes", w.tree, Candidate{at, base, "", nil}, ";; *--batch-check*) exec head -c 99M /dev/zero", "refused: it names too many files"},
+		{"no room", w.tree, Candidate{at, base, "", nil}, "ulimit -f 1", "git fetch"},
+		{"Git killed", w.tree, Candidate{at, base, "", nil}, "echo Could not read from remote repository >&2; kill -9 $$", "killed"},
+		{"no time", w.tree, Candidate{at, base, "", nil}, "sleep 60; exit", "deadline exceeded"},
+		{"too much", w.tree, Candidate{at, base, "", nil}, "truncate -s 200M $d/a; truncate -s 57M $d/b; sleep 60; exit", "refused: more than 256 MiB arrived"},
+		{"much", w.tree, Candidate{at, base, "", nil}, "truncate -s 200M $d/a; truncate -s 55M $d/b; sleep 0.2", ""},
+		{"beside its branch", w.tree, Candidate{beside, base, at, nil}, "", "refused: it doesn't go on from " + at},
+		{"the folder gone", w.tree, Candidate{at, base, "", nil}, real + ` "$@"; rm -rf $d; exit`, "git cat-file"},
+		{"after its branch", w.tree, Candidate{next, base, at, nil}, "", ""},
+		{"Git's settings", w.tree, Candidate{beside, base, "", nil}, `[ "$LC_ALL$GIT_CONFIG_NOSYSTEM$GIT_NO_LAZY_FETCH $3" = "C11 maintenance.auto=false" ] || exit 7`, ""},
+		{"beside its base", w.tree, Candidate{next, beside, base, nil}, "", "refused: it doesn't go on from " + beside},
+		{"a long answer", w.tree, Candidate{at, base, "", nil}, "seq 9999 >&2; echo not our ref >&2; exit 1", "refused: it can't be taken"},
 	} {
 		w.write("../git", "#!/bin/sh\nd=${1#*=}\ncase \"$*\" in *:refs/taken/new) "+c.instead+"\nesac\nexec "+real+" \"$@\"\n")
 		w.must(os.Rename(w.tree+"/../git", bin+"/git"))
 		if slow = time.Minute; c.what == "no time" {
 			slow = 2 * time.Second
 		}
-		began, err := time.Now(), own.Take(ctx, c.tree, c.k)
+		began := time.Now()
+		c.k.Paths = paths
+		_, err := own.Take(ctx, c.tree, c.k)
 		if (err == nil) != (c.want == "") || err != nil && (len(err.Error()) > 2000 || !strings.Contains(err.Error(), c.want) || errors.Is(err, ErrRefused) != strings.HasPrefix(c.want, "refused")) || time.Since(began) > 9*time.Second {
 			t.Error(c.what, time.Since(began), err)
 		}
@@ -205,18 +250,75 @@ func TestWhatIsNotTheWorkersFault(t *testing.T) {
 	}
 }
 
+func TestWhatCantBeChecked(t *testing.T) {
+	own, base, w := begin(t)
+	for _, paths := range [][]string{{"/"}, {""}, {"./"}, {"src/../"}, {"/src/"}, {}} {
+		if err := scope(ctx, own.Dir, Candidate{base, base, "", paths}); err == nil || errors.Is(err, ErrRefused) {
+			t.Error(paths, err)
+		}
+	}
+	file := "100644 blob " + w.git("hash-object", "-w", "/dev/null")
+	folder := func(list string) string {
+		var out text
+		w.must(git(ctx, w.tree+"/.git", strings.NewReader(list), &out, "mktree"))
+		return "040000 tree " + strings.TrimSpace(out.String())
+	}
+	deep, long := file, file
+	for range 8 { // in the end, folders in each other give one empty file 100 million names
+		list := ""
+		for i := range 10 {
+			list += fmt.Sprintf("%s\t%d\n", deep, i)
+		}
+		deep, long = folder(list), folder(long+"\t"+strings.Repeat("x", 999)+"\n")
+	}
+	for want, tree := range map[string]string{"too many files": deep, "xxx\", which is not in its scope": long} {
+		at := w.git("commit-tree", "-p", base, "-m", "x", tree[len("040000 tree "):])
+		if _, err := own.Take(ctx, w.tree, Candidate{at, base, "", paths}); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want) || len(err.Error()) > 2000 {
+			t.Errorf("%s: %.2000v", want, err)
+		}
+	}
+}
+
+// A merge can undo what the target got meanwhile. No commit on the way shows that, only the end.
+func TestAMergeThatUndoes(t *testing.T) {
+	own, _, w := begin(t)
+	w.git("checkout", "-q", "-b", "work")
+	w.commit("a", "a\n")
+	w.git("checkout", "-q", "main")
+	base := w.commit("docs/a.md", "somebody else's\n")
+	w.must(git(ctx, own.Dir, nil, io.Discard, "fetch", "-q", w.tree, "main:refs/provider/new"))
+	for how, want := range map[string]string{"ours": `"docs/a.md"`, "ort": "<nil>"} {
+		w.git("checkout", "-q", "-B", how, "work")
+		w.git("merge", "-q", "-s", how, "-m", "x", "main")
+		if _, err := own.Take(ctx, w.tree, Candidate{w.git("rev-parse", "HEAD"), base, "", []string{"a"}}); !strings.Contains(fmt.Sprint(err), want) {
+			t.Error(how, err)
+		}
+	}
+}
+
+func TestWhatJustFits(t *testing.T) {
+	own, base, w := begin(t)
+	files := w.large((limit-2)/3, "a", "b", "src/c") // the base has two bytes
+	w.git("checkout", "-q", "--detach", base)
+	for what, commit := range map[string]string{"files": files, "new": w.large(limit-2000, "a")} {
+		if _, err := own.Take(ctx, w.tree, Candidate{commit, base, "", paths}); err != nil {
+			t.Error(what, err)
+		}
+	}
+}
+
 func TestFaultsOfTheHost(t *testing.T) {
 	own, base, w := begin(t)
-	k := Candidate{w.commit("a", ""), base, ""}
+	k := Candidate{w.commit("a", ""), base, "", paths}
 	w.git("repack", "-adq")
 	pack, _ := filepath.Glob(w.tree + "/.git/objects/pack/*.pack")
 	w.must(errors.Join(os.Chmod(pack[0], 0), os.Rename(w.tree+"/.git", w.tree+"/../git"), os.Symlink("../git", w.tree+"/.git")))
-	if err := own.Take(ctx, w.tree, k); os.Getuid() != 0 && (err == nil || errors.Is(err, ErrRefused)) { // root reads it
+	if _, err := own.Take(ctx, w.tree, k); os.Getuid() != 0 && (err == nil || errors.Is(err, ErrRefused)) { // root reads it
 		t.Error("a file that can't be read:", err)
 	}
 	w.must(errors.Join(os.Chmod(pack[0], 0o644), os.RemoveAll(own.Dir+"/objects/pack")))
 	worker{t, own.Dir}.write("objects/"+base[:2]+"/"+base[2:], "x")
-	if err := own.Take(ctx, w.tree, k); err == nil || errors.Is(err, ErrRefused) {
+	if _, err := own.Take(ctx, w.tree, k); err == nil || errors.Is(err, ErrRefused) {
 		t.Error("a damaged copy:", err)
 	}
 }
