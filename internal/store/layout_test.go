@@ -18,7 +18,7 @@ var kinds = map[string]string{
 	"wi": "work_item", "dep": "work_item_dependency", "blk": "work_item_blocker", "att": "worker_attempt",
 	"fnd": "finding", "rvr": "review_result", "vt": "validation_target", "ann": "package_annotation",
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
-	"atn": "attention_item", "rpt": "attempt_report",
+	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -67,12 +67,13 @@ INSERT INTO artifact_blob VALUES ('%[17]s', %[18]d, CAST('%[19]s' AS BLOB));
 INSERT INTO verification_evidence VALUES ('%[20]s', 1, '%[2]s', '%[6]s', '%[10]s', '%[17]s', %[18]d, '%[17]s');
 INSERT INTO attention_item VALUES ('%[23]s', 1, 'OWNER_GATE', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', '%[24]s', '%[17]s');
 INSERT INTO attempt_report VALUES ('%[25]s', 1, 'SIZE_STATEMENT', '%[10]s', '%[6]s', '%[17]s', %[18]d);
+INSERT INTO storage_grant VALUES ('%[26]s', 1, 10, NULL, NULL);
 INSERT INTO artifact VALUES ('r2:a', '%[17]s', 1, 1);
 INSERT INTO artifact_pin VALUES ('%[20]s', 1, 'r2:a');
 INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 `, id("cmd", 1), id("prj", 1), id("repo", 1), id("dbl", 1), id("req", 1), id("wi", 1), id("wi", 2),
 		id("dep", 1), id("blk", 1), id("att", 1), id("job", 1), id("rvr", 1), id("evt", 1), id("fnd", 1),
-		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1), id("atn", 1), id("oac", 1), id("rpt", 1))
+		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1), id("atn", 1), id("oac", 1), id("rpt", 1), id("stg", 1))
 	return b.String()
 }
 
@@ -291,6 +292,16 @@ func TestLayoutRefuses(t *testing.T) {
 		"launch as root":                  "UPDATE attempt_launch SET user = 0",
 		"launch claimed with a container": "UPDATE attempt_launch SET container = 'c'",
 		"launch started without one":      revision(id("lch", 1), 2, 1) + "UPDATE attempt_launch SET revision = 2, step = 'START_ARMED'",
+		"grant bytes negative":            "UPDATE storage_grant SET bytes = -1",
+		"grant retired by nothing":        revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_bytes = 1",
+		"grant retired with no number":    revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_by = 'INVENTORY'",
+		"grant retired by a guess":        revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_by = 'GUESS', retired_bytes = 1",
+		"grant charged more than it had":  revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_by = 'FINAL_SUM', retired_bytes = 11",
+		"grant with less than nothing":    revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_by = 'INVENTORY', retired_bytes = -1",
+		"grant retired in revision 1":     "UPDATE storage_grant SET retired_by = 'FINAL_SUM', retired_bytes = 1",
+		"grant not retired in revision 2": revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2",
+		"grant in a third revision":       revision(id("stg", 1), 3, 1) + "UPDATE storage_grant SET revision = 3",
+		"grant revision missing":          "UPDATE storage_grant SET revision = 2, retired_by = 'FINAL_SUM', retired_bytes = 1",
 		"evidence size negative":          "UPDATE verification_evidence SET artifact_size = -1, inline_digest = NULL",
 		"evidence size not its blob's":    "UPDATE verification_evidence SET artifact_size = 999",
 		"evidence inline is another blob": fmt.Sprintf("UPDATE verification_evidence SET artifact_digest = '%s'", okSum),
@@ -315,6 +326,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
 		"attention_item":        "'%[1]s', 1, 'OBSERVATION', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', NULL, NULL",
 		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
+		"storage_grant":         "'%[1]s', 1, 1, NULL, NULL",
 	} {
 		// A row whose ID is an existing record of another kind: every constraint but the
 		// table's own prefix check holds. The work item table borrows the project's ID.
@@ -400,7 +412,7 @@ var nullable = map[string]bool{
 	"verification_evidence.inline_digest": true, "attention_item.owner_action_id": true,
 	"attention_item.owner_action_digest": true, "attempt_report.work_item_id": true,
 	"attempt_binding.result_command_id": true, "attempt_binding.result_digest": true, "attempt_binding.result_size": true,
-	"attempt_launch.container": true,
+	"attempt_launch.container": true, "storage_grant.retired_by": true, "storage_grant.retired_bytes": true,
 }
 
 // TestLayoutRefusesNull checks that exactly the columns outside nullable are NOT NULL, and
@@ -452,8 +464,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 34 {
-		t.Errorf("%d primary key columns, want 34", len(keys))
+	if len(keys) != 35 {
+		t.Errorf("%d primary key columns, want 35", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {
