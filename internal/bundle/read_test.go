@@ -86,7 +86,7 @@ func TestReadMemory(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	b, found, _ := bundle.Read(dir, bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}})
-	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 1<<30 || len(b.Files) < 100 || b.Revision != math.MaxInt64 {
-		t.Errorf("%d bytes allocated for %d files of revision %d, %v", after.TotalAlloc-before.TotalAlloc, len(b.Files), b.Revision, found)
+	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 1<<30 || len(b.Files) < 100 || b.Revision != math.MaxInt64 || slices.ContainsFunc(b.Files, func(f bundle.File) bool { return f.Content == nil }) {
+		t.Errorf("%d bytes allocated for %d files of revision %d, or one without content; %v", after.TotalAlloc-before.TotalAlloc, len(b.Files), b.Revision, found)
 	}
 }
