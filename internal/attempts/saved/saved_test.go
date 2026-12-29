@@ -428,6 +428,9 @@ func TestAResultThatWaitsForTheLaneIsNotLate(t *testing.T) {
 	}
 	is(t, r.send(t, secret, raw), notSaved)
 	is(t, r.send(t, []byte("wrong"), raw), refused)
+	if r.waits(tid("att", 1)) {
+		t.Error("a message that got its answer, though not a receipt, still holds the end up")
+	}
 	r.now = start.Add(time.Minute)
 	is(t, r.send(t, secret, raw), notSaved)
 	r.now = start.Add(2 * time.Hour)

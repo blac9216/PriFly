@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -206,43 +207,59 @@ type reader func()
 
 func (r reader) Read(b []byte) (int, error) { r(); return len(b), nil }
 
-// A killed controller finds a claim whole, or not there. Its first random ID is made just before the commit.
-func TestAKilledClaim(t *testing.T) {
+// A killed controller finds each step whole, or not there. Its first random ID is made just before the commit.
+func TestAKilledLaunch(t *testing.T) {
+	way := []string{"CLAIMED ADMITTED", "CREATE_ARMED ADMITTED", "CREATE_OBSERVED ADMITTED", "START_ARMED ADMITTED", "SEEN_RUNNING RUNNING", "ENDED DRAINING"}
+	take := func(r *rig, last int) error {
+		if last == 0 {
+			_, err := r.claim(t, 3, range5)
+			return err
+		}
+		step, _, _ := strings.Cut(way[last], " ")
+		steps = 300 + last // the same command in both processes
+		return r.step(3, step, said(3, step))
+	}
 	kill := func() { _ = syscall.Kill(os.Getpid(), syscall.SIGKILL) }
-	if dir := os.Getenv("CLAIM_KILLED"); dir != "" {
+	if dir := os.Getenv("LAUNCH_KILLED"); dir != "" {
 		r := open(t, dir, "before")
-		_, b := attempts.Bind(r.who(t, 3), start.Add(time.Hour), attempts.Result)
-		if os.Getenv("CLAIM_AFTER") == "" {
+		if os.Getenv("LAUNCH_AFTER") == "" {
 			rand.Reader = io.Reader(reader(kill))
 		}
 		r.port.fail.Store((*context.CancelFunc)(&kill))
-		_, _ = r.Claim(ctx, command(10), "work_item", b, range5)
+		last, _ := strconv.Atoi(os.Getenv("LAUNCH_STEP"))
+		_ = take(r, last)
 		os.Exit(0) // it was not killed
 	}
 	for _, after := range []string{"", "yes"} {
-		r := admitted(t)
-		if err := errors.Join(r.db.Copy(ctx, filepath.Join(r.dir, "before")), r.db.Close()); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledClaim$")
-		cmd.Env = append(os.Environ(), "CLAIM_KILLED="+r.dir, "CLAIM_AFTER="+after)
-		if out, err := cmd.CombinedOutput(); err == nil || err.Error() != "signal: killed" {
-			t.Fatalf("the child ended with %v: %s", err, out)
-		}
-		r = open(t, r.dir, "before")
-		if _, _, pending := r.Lane.Pending(); pending != (after != "") {
-			t.Fatalf("after %q: pending %t", after, pending)
-		}
-		if err := r.Lane.Retry(ctx); err != nil {
-			t.Fatal(err)
-		}
-		_, claimed, err := r.Launch(ctx, tid("att", 3))
-		_, bound, err2 := r.Load(ctx, tid("att", 3))
-		if err != nil || err2 != nil || claimed != (after != "") || bound != claimed {
-			t.Fatalf("after %q: claimed %t, bound %t, %v %v", after, claimed, bound, err, err2)
-		}
-		if _, err := r.claim(t, 3, range5); (err == nil) != (after == "") {
-			t.Errorf("after %q: %v", after, err)
+		r, was := admitted(t), " ADMITTED"
+		for last, want := range way {
+			_ = os.Remove(filepath.Join(r.dir, "before"))
+			if err := errors.Join(r.db.Copy(ctx, filepath.Join(r.dir, "before")), r.db.Close()); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledLaunch$")
+			cmd.Env = append(os.Environ(), "LAUNCH_KILLED="+r.dir, "LAUNCH_AFTER="+after, fmt.Sprint("LAUNCH_STEP=", last))
+			if out, err := cmd.CombinedOutput(); err == nil || err.Error() != "signal: killed" {
+				t.Fatalf("the child ended with %v: %s", err, out)
+			}
+			r = open(t, r.dir, "before")
+			if _, _, pending := r.Lane.Pending(); pending != (after != "") {
+				t.Fatalf("%s, after %q: pending %t", want, after, pending)
+			}
+			if err := r.Lane.Retry(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if after != "" {
+				was = want
+			}
+			_, bound, err := r.Load(ctx, tid("att", 3))
+			if got := r.at(t, 3); got != was || err != nil || bound != (was != " ADMITTED") {
+				t.Fatalf("after %q: %q, want %q; bound %t, %v", after, got, was, bound, err)
+			}
+			if err := take(r, last); (err == nil) != (after == "" || last > 0) { // a claim has a new secret, so it isn't the same command
+				t.Fatalf("%s, after %q: %v", want, after, err)
+			}
+			was = want
 		}
 	}
 }
