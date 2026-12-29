@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 // lane opens a lane on what the rig's database holds.
@@ -31,7 +34,7 @@ func TestAnUnpublishedGroupHoldsTheLane(t *testing.T) {
 		if err := l.Retry(ctx); !errors.Is(err, lost) {
 			t.Fatal(err)
 		}
-		if g, failed, holds := l.Pending(); !holds || !errors.Is(failed, lost) || g.First != 1 || g.Last != 1 || len(l.turn) != 1 {
+		if g, failed, holds := l.Pending(); !holds || !errors.Is(failed, lost) || !reflect.DeepEqual(g, Group{1, 1, []string{tid("cmd", 1)}}) || len(l.turn) != 1 {
 			t.Fatalf("pending %+v %v %t", g, failed, holds)
 		}
 	}
@@ -41,6 +44,9 @@ func TestAnUnpublishedGroupHoldsTheLane(t *testing.T) {
 	for range 2 {
 		if err := l.Retry(ctx); !errors.Is(err, os.ErrNotExist) || l.pending != p || len(l.turn) != 1 || r.shows(t) != "sequence 0, project 0, 0 events" {
 			t.Fatalf("not shown: %v", err)
+		}
+		if _, failed, _ := l.Pending(); !errors.Is(failed, os.ErrNotExist) {
+			t.Fatalf("the last error isn't kept: %v", failed)
 		}
 	}
 	l.dir = r.dir
@@ -90,6 +96,29 @@ func TestAnAttemptEndsWithItsCaller(t *testing.T) {
 	r.commit(t, 2)
 	if err := r.lane(t).Retry(ctx); !errors.Is(err, context.Canceled) || len(r.port.groups) != 1 {
 		t.Fatalf("the port doesn't learn that the caller left: %v", err)
+	}
+}
+
+// failing is a database that can't be read from the nth read on.
+type failing struct {
+	Local
+	n int
+}
+
+func (f *failing) After(ctx context.Context, sequence int64) ([]store.Pending, error) {
+	if f.n--; f.n <= 0 {
+		return nil, os.ErrClosed
+	}
+	return f.Local.After(ctx, sequence)
+}
+
+func TestNewReadsWhatIsCommittedOrFails(t *testing.T) {
+	r := start(t)
+	r.commit(t, 1)
+	for n := range 2 { // the position is read first, and then what is committed after it
+		if l, err := New(context.Background(), &failing{r.db, n + 1}, r.port, r.snap, r.dir); !errors.Is(err, os.ErrClosed) || l != nil {
+			t.Fatalf("read %d fails: %v", n+1, err)
+		}
 	}
 }
 

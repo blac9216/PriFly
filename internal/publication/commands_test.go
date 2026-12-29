@@ -15,7 +15,8 @@ func TestOnlyADeclaredTypeMayShare(t *testing.T) {
 		shares         bool
 	}{
 		{nil, nil, false}, {nil, []string{"a"}, false}, {[]string{}, []string{"a"}, true},
-		{[]string{"a"}, []string{"b"}, true}, {[]string{"a"}, []string{"b", "a"}, false},
+		{[]string{"a"}, []string{"b"}, true}, {[]string{"a"}, []string{"b", "a"}, false}, {[]string{"a"}, []string{"a", "b"}, false},
+		{[]string{"a", "b"}, []string{"b"}, false}, {[]string{"a", "b"}, []string{"a"}, false},
 	} {
 		if got := (Type{Needs: c.needs}).Shares(c.earlier...); got != c.shares {
 			t.Errorf("needs %q after %q: %t", c.needs, c.earlier, got)
@@ -41,7 +42,7 @@ func TestAStoredResultAnswersItsOwnRequest(t *testing.T) {
 			t.Errorf("other bytes: %+v %v", got, err)
 		}
 	}
-	if _, err := published("cmd_1", "", store.Stored{Result: []byte("{")}); err == nil || errors.Is(err, ErrConflict) {
+	if _, err := published("cmd_1", "", store.Stored{Result: []byte("{")}); err == nil || errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "cmd_1") {
 		t.Errorf("a broken result: %v", err)
 	}
 }
