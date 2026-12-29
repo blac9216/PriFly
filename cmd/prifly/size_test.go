@@ -27,6 +27,9 @@ func TestPredictedSizes(t *testing.T) {
 	}
 	const long = "1844674407370955161600000"
 	fits, planned := size("400", "15", read), func(id string) string { return `"basis": {"planned": ["` + id + `"]}` }
+	draft := func(added, removed string) string {
+		return `"rests_on": "TRIAL", "draft": {"sha256": "` + wiSHA + `", "commit": "` + strings.Repeat("5", 40) + `", "lines_added": ` + added + `, "lines_removed": ` + removed + `, "files": 1}`
+	}
 	waits := ownerQuestion("b", "b", `, "confirms": "a"`) // recommends another option than the one that confirming chooses
 	pkg := func(phase, limit string) string {
 		return `{"package_kind": "FEATURE", "inputs": [{"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}],
@@ -71,6 +74,8 @@ func TestPredictedSizes(t *testing.T) {
 		{"over the lowest limit", size("401", "15", read), size("400", "9", read), []string{pkg("EXECUTION", strings.Replace(limit, "15", "9", 1)), pkg("EXECUTION", strings.Replace(limit, "400", "300", 1)), pkg("EXECUTION", strings.Replace(limit, "400", "1000", 1)), pkg("EXECUTION", "")}, false,
 			[]string{over("files", "15", "files", "9"), over("net_lines", "401", "net lines", "300"), overOther, noLimit(8)}},
 		{"no basis", size("1", "1", `"basis": {}`), fits, execution, false, []string{noBasis}},
+		{"basis only a draft", size("1", "1", `"basis": {`+draft("1", "0")+`}`), fits, execution, false, []string{noBasis}},
+		{"one draft, a part in each", size("0", "9", read[:len(read)-1]+`, `+draft("20", "305")+`}`), size("50", "3", read[:len(read)-1]+`, `+draft("50", "0")+`}`), execution, false, nil},
 		{"basis only itself", size("1", "1", planned(wiN(-1)+`", "`+wiN(-1))), fits, execution, false, []string{noBasis}},
 		{"basis itself and more", size("1", "1", planned(wiN(-1)+`", "`+enabler)), size("1", "1", strings.Replace(planned(enabler), "{", "{"+read[len(`"basis": {`):len(read)-1]+", ", 1)), execution, false, nil},
 		{"basis another and itself", size("1", "1", planned(enabler+`", "`+wiN(-1))), fits, execution, false, nil},
