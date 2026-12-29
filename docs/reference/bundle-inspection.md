@@ -71,8 +71,16 @@ state limits, the lowest counts.
 | `missing-size-limit` | Such a package states no `change_size_limit`. |
 | `missing-size` | A Work Item states no `predicted_size`. |
 | `missing-size-basis` | Its size names neither the code read nor another Work Item that will create it. Naming only the item itself counts as naming none. Two items that name only each other are not refused. |
-| `oversized-work-item` | The upper end of its net lines or files is over the limit, and it names no `exception`. |
+| `missing-correction` | Such a package names no `correction`. |
+| `different-correction` | Two such packages name different corrections. The first one's is used. |
+| `oversized-work-item` | The upper end of its net lines or files is over the limit, or its expected net lines are once corrected by earlier results of the same basis. It names no `exception`. |
+| `provisional-sizes` | A notice: how many items have a size that is not corrected, because fewer than three earlier results are of its basis. Sizes below 50 lines are not counted: they are never corrected. Whether results are missing from the list is for the review to judge. |
 | `size-exception` | A notice: the Work Item gives a reason to be over the limit. It still needs a size and a basis. Whether the owner released the exception is not checked here. |
+
+The basis used is the weakest that applies: `ASSUMED` when planned items still have to write code
+that the item builds on, or when no basis is claimed; `TRIAL` only for a draft that lacks nothing;
+else `READ`. Whether the proof shows what is claimed, and whether a planned item has really not
+written its code yet, is not checked here.
 
 A Work Item whose pull request changes only documentation is held to the same checks, because the
 bundle does not say which items those are. Such a change is planned and reviewed by section, not by
