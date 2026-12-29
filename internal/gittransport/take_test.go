@@ -4,6 +4,7 @@ package gittransport
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -217,6 +218,10 @@ func TestWhatIsNotTheWorkersFault(t *testing.T) {
 		{"no answer on the base", w.tree, Candidate{at, base, "", nil}, ";; *--count*) exit 1", "git rev-list"},
 		{"no answer on the roots", w.tree, Candidate{at, base, "", nil}, ";; *--max-parents*) exit 1", "git rev-list"},
 		{"no memory", w.tree, Candidate{at, base, "", nil}, "echo is corrupt, cannot allocate memory >&2; exit 1", "limit of 1 GiB"},
+		{"no answer on the end", w.tree, Candidate{at, base, "", nil}, ";; *diff-tree*) exit 1", "git diff-tree"},
+		{"no answer on the way", w.tree, Candidate{at, base, "", nil}, ";; *--name-only*--format*) exit 1", "git log"},
+		{"no answer on a size", w.tree, Candidate{at, base, "", nil}, ";; *--batch-check*) cat >$d/x; echo missing; exit", "invalid syntax"},
+		{"no pack", w.tree, Candidate{at, base, "", nil}, `;; *--quiet\ --revs*) exit 1`, "git pack-objects"},
 		{"many new objects", w.tree, Candidate{at, base, "", nil}, ";; *--no-object-names*) exec head -c 99M /dev/zero", "refused: it names too many files"},
 		{"many sizes", w.tree, Candidate{at, base, "", nil}, ";; *--batch-check*) exec head -c 99M /dev/zero", "refused: it names too many files"},
 		{"no room", w.tree, Candidate{at, base, "", nil}, "ulimit -f 1", "git fetch"},
@@ -296,6 +301,24 @@ func TestAMergeThatUndoes(t *testing.T) {
 	}
 }
 
+// A move takes a file away where it was. The pack holds what is new, and not the large file that the base has.
+func TestAMove(t *testing.T) {
+	own, _, w := begin(t)
+	content := make([]byte, 9999)
+	_, _ = rand.Read(content)
+	base := w.commit("go.sum", string(content))
+	w.must(git(ctx, own.Dir, nil, io.Discard, "fetch", "-q", w.tree, "main:refs/provider/new"))
+	w.git("mv", "docs/a.md", "b")
+	k := Candidate{w.commit("a", ""), base, "", []string{"a", "b"}}
+	if _, err := own.Take(ctx, w.tree, k); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), `"docs/a.md"`) {
+		t.Error(err)
+	}
+	k.Paths = paths
+	if n, err := own.Take(ctx, w.tree, k); err != nil || n > 1000 {
+		t.Error(n, err)
+	}
+}
+
 func TestWhatJustFits(t *testing.T) {
 	own, base, w := begin(t)
 	files := w.large((limit-2)/3, "a", "b", "src/c") // the base has two bytes
@@ -304,6 +327,10 @@ func TestWhatJustFits(t *testing.T) {
 		if _, err := own.Take(ctx, w.tree, Candidate{commit, base, "", paths}); err != nil {
 			t.Error(what, err)
 		}
+	}
+	base = w.git("rev-parse", "HEAD") // the copy has it now, and what it holds isn't new
+	if _, err := own.Take(ctx, w.tree, Candidate{w.large(limit-3000, "a"), base, "", paths}); err != nil {
+		t.Error("as much again:", err)
 	}
 }
 
