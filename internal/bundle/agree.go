@@ -191,6 +191,7 @@ type predicted struct {
 	exception     string
 	basis         string         // the weakest that applies, of bases
 	lines         estimates.Size // at most estimates.Max each
+	sized         bool           // lines are as stated
 }
 
 // sizeLimit is the change size limit of the Review Package content at path: each
@@ -222,8 +223,9 @@ func (c *checker) sized(b *body, m map[string]any) {
 	items, _ := basis["planned"].([]any)
 	b.size.basis = proved(basis)
 	lines, _ := o["net_lines"].(map[string]any)
-	b.size.lines.Expected, _ = bounded(lines["expected"])
-	b.size.lines.High, _ = bounded(lines["high"])
+	expected, one := bounded(lines["expected"])
+	high, both := bounded(lines["high"])
+	b.size.lines, b.size.sized = estimates.Size{Expected: expected, High: high}, one && both
 	for k, v := range items {
 		id := typed(v, "wi")
 		if id != "" {
@@ -293,6 +295,9 @@ func (c *checker) sizes(w workItems) (notices checker) {
 		if !l.stated {
 			c.add(l.path+".content.change_size_limit", "missing-size-limit", "a package proposed for execution states no change size limit")
 		}
+		if _, ok := bounded(json.Number(l.most[0])); !ok && l.most[0] != "" {
+			c.add(l.path+".content.change_size_limit.net_lines", "too-large", "want at most %d, got %s", estimates.Max, l.most[0])
+		}
 		for i, n := range l.most {
 			if n != "" && (most[i] == "" || less(n, most[i])) {
 				most[i] = n
@@ -300,7 +305,10 @@ func (c *checker) sizes(w workItems) (notices checker) {
 		}
 	}
 	past := w.firsts(w.corrections)[named].past
-	limit, _ := bounded(json.Number(most[0]))
+	limit, ok := bounded(json.Number(most[0]))
+	if !ok {
+		limit = 0 // none that a corrected size can be held to
+	}
 	provisional := 0
 	for _, it := range w.items {
 		if it.body < 0 || w.bodies[it.body].size == nil {
@@ -321,7 +329,8 @@ func (c *checker) sizes(w workItems) (notices checker) {
 			notices.add(p+".exception", "size-exception", "Work Item %s names itself an exception to the change size limit: %s", Quote(it.id), Quote(s.exception))
 			continue
 		}
-		if past != nil && limit > 0 && past.of[s.basis].Over(estimates.Size{Expected: s.lines.Expected}, limit) {
+		// A ratio of one or less changes nothing: the author's upper end is held to the limit below.
+		if past != nil && limit > 0 && s.sized && past.of[s.basis].Middle > 100 && past.of[s.basis].Over(estimates.Size{Expected: s.lines.Expected}, limit) {
 			c.add(p+".net_lines.expected", "oversized-work-item", "Work Item %s is expected to take %d net lines once corrected by earlier results that were %s, over the change size limit of %s",
 				Quote(it.id), past.of[s.basis].Apply(s.lines, limit).Expected, s.basis, most[0])
 		}

@@ -86,9 +86,19 @@ func TestCorrectedSizes(t *testing.T) {
 		return fmt.Sprintf(`{"results_used": 3, "middle": %d, "high": %d, "total": %d}`, middle, high, total)
 	}
 	ecr := strings.Replace(correction(ratios(200, 260, 220), append(double, triple...)...), `"ASSUMED": {"results_used": 0, "middle": 0, "high": 0, "total": 0}`, `"ASSUMED": `+ratios(300, 300, 300), 1)
+	// One basis whose results took half their prediction, and one whose took all of it.
+	small := []string{}
+	for _, item := range []string{"a", "b", "c"} {
+		small = append(small, pastResult(item, 50, ""), strings.Replace(pastResult("all "+item, 100, ""), "READ", "ASSUMED", 1))
+	}
+	less := strings.Replace(correction(ratios(50, 50, 50), small...), `"ASSUMED": {"results_used": 0, "middle": 0, "high": 0, "total": 0}`, `"ASSUMED": `+ratios(100, 100, 100), 1)
 	const limit = `"change_size_limit": {"net_lines": 400, "files": 15}, `
-	named, other := byCorrection(0, ecr), byCorrection(1, noResultsFile)
+	named, other := byCorrection(0, ecr), byCorrection(1, less)
 	held := []string{limit + named}
+	at := func(lines int) string { return strings.Replace(limit, "400", fmt.Sprint(lines), 1) }
+	upTo := func(lines int) string {
+		return fmt.Sprintf(`oversized-work-item $.artifacts[0].content.predicted_size.net_lines.high: Work Item "%s" predicts up to %d net lines, over the change size limit of 400`, wiN(-1), lines)
+	}
 	size := func(expected, high int, basis, rest string) string {
 		return fmt.Sprintf(`"predicted_size": {"net_lines": {"low": 0, "expected": %d, "high": %d}, "files": {"low": 0, "expected": 0, "high": 1}, "basis": {%s}%s}, `, expected, high, basis, rest)
 	}
@@ -110,6 +120,14 @@ func TestCorrectedSizes(t *testing.T) {
 		{"a trial that names no draft is read", size(201, 400, trial+code, ""), held, []string{over(402, "READ")}},
 		{"too small to correct, with too few results", size(49, 400, trial+code+draft+"}", ""), held, nil},
 		{"no claim is assumed", size(134, 400, code, ""), held, []string{over(402, "ASSUMED")}},
+		{"a claim of assumed, with code named", size(134, 400, `"rests_on": "ASSUMED", `+code, ""), held, []string{over(402, "ASSUMED")}},
+		{"a ratio below one changes nothing", size(500, 500, read+code, ""), []string{limit + other}, []string{upTo(500)}},
+		{"over by the author's upper end alone", size(100, 500, read+code, ""), held, []string{upTo(500)}},
+		{"nor does a ratio of one", size(500, 500, code, ""), []string{limit + other}, []string{upTo(500)}},
+		{"a size too large to correct", size(1000001, 1000001, read+code, ""), held, []string{upTo(1000001)}},
+		{"the largest limit", size(500001, 1000000, read+code, ""), []string{at(1000000) + named}, []string{strings.Replace(over(1000002, "READ"), "of 400", "of 1000000", 1)}},
+		{"a limit too large", size(600000, 1000000, read+code, ""), []string{at(1000001) + named}, []string{"too-large $.artifacts[5].content.change_size_limit.net_lines: want at most 1000000, got 1000001"}},
+		{"the lowest limit, which comes second", size(201, 400, read+code, ""), []string{at(500) + named, limit + named}, []string{over(402, "READ")}},
 		{"code still to be written is assumed", size(134, 400, trial+code+draft+"}, "+planned, ""), held, []string{over(402, "ASSUMED")}},
 		{"no correction", size(1, 1, code, ""), []string{limit + `"split_rule": "r"`}, []string{"missing-correction " + pkg + "a package proposed for execution names no correction of its predictions"}},
 		{"one of two without a correction", size(201, 400, read+code, ""), []string{limit + `"split_rule": "r"`, limit + named}, []string{over(402, "READ"), "missing-correction " + pkg + "a package proposed for execution names no correction of its predictions"}},
@@ -126,7 +144,7 @@ func TestCorrectedSizes(t *testing.T) {
 					"required_reviews": ["r"], "annotations": [], "unresolved_questions": [], "proposed_release": "EXECUTION", "question": `+ownerQuestion("b", "a", "")+`, `+says+`}`)
 			}
 			if err := errors.Join(insertIn(dir, "work-item.json", c.item), insertIn(dir, "enabler.json", size(1, 1, code, "")), estimated(dir),
-				addArtifacts(dir, "rpk", "ReviewPackage/v1", packages...), addArtifacts(dir, "ecr", "EstimateCorrection/v1", ecr, noResultsFile)); err != nil {
+				addArtifacts(dir, "rpk", "ReviewPackage/v1", packages...), addArtifacts(dir, "ecr", "EstimateCorrection/v1", ecr, less)); err != nil {
 				t.Fatal(err)
 			}
 			inspectLines(t, dir, c.want...)
