@@ -273,6 +273,8 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 			w.baselines = append(w.baselines, workItem{p, self.id, b})
 		} else if schema == "Estimate/v1" && self.id != "" {
 			w.estimated = append(w.estimated, workItem{p, self.id, b})
+		} else if schema == "ExecutionEnvelope/v1" && self.id != "" {
+			w.enveloped = append(w.enveloped, workItem{p, self.id, b})
 		} else if schema == "EstimateCorrection/v1" && self.id != "" {
 			w.corrections = append(w.corrections, workItem{p, self.id, b})
 		}

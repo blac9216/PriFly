@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,6 +52,7 @@ type rig struct {
 	port *port
 	dir  string
 	now  time.Time
+	gone bool // the attempt doesn't run
 }
 
 // open opens a keeper on dir, whose published position is the copy named from.
@@ -109,7 +112,7 @@ func begin(t *testing.T) *rig {
 	}
 	exact := func(kind, prefix string) map[string]any { m := at(kind, prefix); m["revision"] = 1; return m }
 	none := []any{} // the writer refuses names of records that aren't saved
-	attempt := map[string]any{"route": map[string]any{"kind": "route", "id": tid("rte", 9)}, "work_item": at("work_item", "wi"), "inputs": none, "outputs": none, "evidence": none}
+	attempt := map[string]any{"state": "RUNNING", "terminal_result": nil, "route": map[string]any{"kind": "route", "id": tid("rte", 9)}, "work_item": at("work_item", "wi"), "inputs": none, "outputs": none, "evidence": none}
 	w := store.Write{Command: command(1), Records: []map[string]any{
 		fixture(t, "project", 0, tid("prj", 1), map[string]any{"documentation_locations": none}),
 		fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": at("project", "prj"), "capabilities": none, "protection_evidence": nil}),
@@ -166,6 +169,11 @@ func (r *rig) message(t *testing.T, n int, body string) []byte {
 	return append(b, " \n"...)
 }
 
+// progress is the result raw as a message of another kind.
+func progress(raw []byte) []byte {
+	return bytes.Replace(bytes.Replace(raw, []byte(`"result"`), []byte(`"progress","number":1`), 1), []byte(`"status":"completed",`), nil, 1)
+}
+
 // caller is a context to call with. While the storage fails its caller leaves: at once if a group
 // holds the lane, and else when the port is asked.
 func (r *rig) caller() (context.Context, func()) {
@@ -196,7 +204,12 @@ func (r *rig) send(t *testing.T, secret, raw []byte) string {
 	t.Helper()
 	wait, cancel := r.caller()
 	defer cancel()
-	reply, _, err := r.Accept(wait, tid("att", 1), secret, raw, true)
+	return r.sendIn(t, wait, secret, raw)
+}
+
+func (r *rig) sendIn(t *testing.T, wait context.Context, secret, raw []byte) string {
+	t.Helper()
+	reply, _, err := r.Accept(wait, tid("att", 1), secret, raw, !r.gone)
 	if errors.Is(err, ErrNotSaved) {
 		return notSaved
 	} else if err != nil {
@@ -315,8 +328,7 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 	if cmd, got := r.saved(t); cmd != tid("cmd", 10) || !bytes.Equal(got, raw) {
 		t.Fatalf("saved %s %q", cmd, got)
 	}
-	progress := bytes.Replace(bytes.Replace(raw, []byte(`"result"`), []byte(`"progress","number":1`), 1), []byte(`"status":"completed",`), nil, 1)
-	if _, _, err := r.Accept(ctx, tid("att", 1), secret, progress, true); !errors.Is(err, ErrNotResult) {
+	if _, _, err := r.Accept(ctx, tid("att", 1), secret, progress(raw), true); !errors.Is(err, ErrNotResult) {
 		t.Fatal(err)
 	}
 }
@@ -373,19 +385,218 @@ func TestAFailingStorageRejectsNoResult(t *testing.T) {
 	is(t, r.send(t, secret, raw), released(10, 3))
 	is(t, r.send(t, secret, r.message(t, 11, `2`)), rejected("already_ended", 11, 3))
 	// Whether a result is saved can't always be known, and then nobody says that it isn't.
-	r.port.fail.Store(new(context.CancelFunc))
-	_, b := attempts.Bind(r.who(t, 2), start.Add(time.Hour), attempts.Result)
+	r.hold(t)
 	c, _ := r.caller()
-	if a, err := r.Bind(c, command(3), "work_item", b); err != nil || a.Disposition != publication.Unresolved {
-		t.Fatal(a, err)
-	}
-	c, _ = r.caller()
 	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true); err != ErrNotSaved {
 		t.Error(err)
 	}
 	r.db.Close()
 	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true); err == nil || err == ErrNotSaved {
 		t.Error(err)
+	}
+}
+
+// hold makes the storage fail while another attempt's command holds the lane.
+func (r *rig) hold(t *testing.T) {
+	t.Helper()
+	r.port.fail.Store(new(context.CancelFunc))
+	_, b := attempts.Bind(r.who(t, 2), start.Add(time.Hour), attempts.Result)
+	c, _ := r.caller()
+	if a, err := r.Bind(c, command(3), "work_item", b); err != nil || a.Disposition != publication.Unresolved {
+		t.Fatal(a, err)
+	}
+}
+
+// waiting is how many results of attempt 1 are noted.
+func (r *rig) waiting() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.arrived[tid("att", 1)])
+}
+
+// While another command holds the lane, a result is judged by the moment it first came.
+func TestAResultThatWaitsForTheLaneIsNotLate(t *testing.T) {
+	r := begin(t)
+	secret, raw, late, early := r.bound(t), r.message(t, 10, `1`), r.message(t, 11, `2`), r.message(t, 12, `3`)
+	r.hold(t)
+	if err := r.Arrived(ctx, tid("att", 1), secret, early); err != nil {
+		t.Fatal(err)
+	}
+	is(t, r.send(t, secret, raw), notSaved)
+	is(t, r.send(t, []byte("wrong"), raw), refused)
+	r.now = start.Add(time.Minute)
+	is(t, r.send(t, secret, raw), notSaved)
+	r.now = start.Add(2 * time.Hour)
+	is(t, r.send(t, secret, raw), notSaved)
+	is(t, r.send(t, secret, late), notSaved)
+	if at, _ := r.first(tid("att", 1), sha256.Sum256(raw)); r.waiting() != 2 || !at.Equal(start) {
+		t.Errorf("%d results are noted, want the 2 that came in time; one at %s, not when it first came", r.waiting(), at)
+	}
+	r.works(t)
+	is(t, r.send(t, secret, late), rejected("expired", 11, 3))
+	r.gone = true
+	is(t, r.send(t, secret, early), rejected("not_running", 12, 3))
+	r.gone = false
+	if ended, err := r.Ended(ctx, tid("att", 1)); ended || err != nil {
+		t.Fatal(ended, err)
+	}
+	is(t, r.send(t, secret, early), released(12, 4))
+	left := r.waiting()
+	if ended, err := r.Ended(ctx, tid("att", 1)); left != 0 || !ended || err != nil {
+		t.Errorf("%d still noted; ended %t %v", left, ended, err)
+	}
+}
+
+// Every call that finds the published result drops the notes, whatever its answer is.
+func TestNotesAreDroppedOnceTheResultIsPublished(t *testing.T) {
+	begins := func() (*rig, []byte) {
+		r := begin(t)
+		secret := r.bound(t)
+		r.port.fail.Store(new(context.CancelFunc))
+		is(t, r.send(t, secret, r.message(t, 10, `1`)), unresolved(10, 2)) // its sender leaves, and does not come again
+		r.arrived[tid("att", 2)] = make([]note, 1)
+		return r, secret
+	}
+	dropped := func(r *rig, by string) {
+		if n := r.waiting(); n != 0 || len(r.arrived) != 1 {
+			t.Errorf("%s: %d results are still noted, or another attempt's are not", by, n)
+		}
+	}
+	for want, call := range map[string]func(r *rig, secret []byte) string{
+		rejected("expired", 11, 3): func(r *rig, secret []byte) string {
+			r.now = start.Add(2 * time.Hour)
+			return r.send(t, secret, r.message(t, 11, `2`))
+		},
+		rejected("not_running", 11, 3):      func(r *rig, secret []byte) string { r.gone = true; return r.send(t, secret, r.message(t, 11, `2`)) },
+		rejected("command_conflict", 10, 3): func(r *rig, secret []byte) string { return r.send(t, secret, r.message(t, 10, `2`)) },
+		rejected("already_ended", 11, 3):    func(r *rig, secret []byte) string { return r.send(t, secret, r.message(t, 11, `2`)) },
+		"arrived <nil>": func(r *rig, secret []byte) string {
+			return fmt.Sprint("arrived ", r.Arrived(ctx, tid("att", 1), secret, r.message(t, 11, `2`)))
+		},
+		"ended true <nil>": func(r *rig, _ []byte) string {
+			ended, err := r.Ended(ctx, tid("att", 1))
+			return fmt.Sprint("ended ", ended, " ", err)
+		},
+	} {
+		r, secret := begins()
+		r.works(t)
+		if n := r.waiting(); n != 1 {
+			t.Errorf("%d results are noted before the call", n)
+		}
+		is(t, call(r, secret), want)
+		dropped(r, want)
+	}
+	// Also a call that waited while the result was published.
+	for why, gone := range map[string]bool{"already_ended": false, "not_running": true} {
+		r, secret := begins()
+		r.gone = gone
+		answer, other := make(chan string), r.message(t, 11, `2`)
+		go func() { answer <- r.sendIn(t, ctx, secret, other) }()
+		for r.waiting() != 2 {
+			time.Sleep(time.Millisecond)
+		}
+		r.works(t)
+		is(t, <-answer, rejected(why, 11, 3))
+		dropped(r, "waiting, "+why)
+	}
+}
+
+// An attempt that is closed gets no result accepted, however early it came.
+func TestAClosedAttemptTakesNoResult(t *testing.T) {
+	for _, set := range []map[string]any{{"state": "ADMITTED"}, {"state": "DRAINING"}, {"state": "TERMINATED", "terminal_result": "COMPLETED"}, {"cancellation": map[string]any{"command": at("command_result", "cmd"), "reason": "test"}},
+		{"superseded_by": map[string]any{"kind": "worker_attempt", "id": tid("att", 2)}}} {
+		r := begin(t)
+		secret, raw := r.bound(t), r.message(t, 10, `1`)
+		r.hold(t)
+		is(t, r.send(t, secret, raw), notSaved)
+		r.works(t)
+		r.port.fail.Store(new(context.CancelFunc))
+		c, _ := r.caller()
+		closing := command(4)
+		closing.Type, closing.TypeVersion = BindType, 1 // a type that the lane knows
+		if a, err := r.Lane.Submit(c, closing, func(v *store.View) (store.Write, error) {
+			b, _, err := v.Record(ctx, tid("att", 1))
+			d, rec := json.NewDecoder(bytes.NewReader(b)), map[string]any{}
+			d.UseNumber()
+			err = errors.Join(err, d.Decode(&rec))
+			delete(rec, "provenance")
+			maps.Copy(rec, set)
+			rec["revision"] = 2
+			return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: tid("evt", 99), Type: "test.closed", TypeVersion: 1,
+				Subject: store.Ref{Kind: "worker_attempt", ID: tid("att", 1), Revision: 2}}}}, err
+		}); err != nil || a.Disposition != publication.Unresolved {
+			t.Fatal(set, a, err)
+		}
+		answer, waited := make(chan string), r.message(t, 11, `2`)
+		go func() { answer <- r.sendIn(t, ctx, secret, waited) }()
+		for r.waiting() != 2 {
+			time.Sleep(time.Millisecond)
+		}
+		r.works(t)
+		if set["state"] == "ADMITTED" {
+			is(t, <-answer, released(11, 5))
+			continue
+		}
+		is(t, <-answer, rejected("not_running", 11, 4))
+		is(t, r.send(t, secret, raw), rejected("not_running", 10, 4))
+	}
+}
+
+// No attempt can fill the memory with results that wait.
+func TestFewWaitingResultsAreRemembered(t *testing.T) {
+	r := begin(t)
+	secret := r.bound(t)
+	if err := r.Arrived(ctx, tid("att", 1), secret, progress(r.message(t, 9, `1`))); err != nil || r.waiting() != 0 {
+		t.Fatal("a message of another kind is noted", err)
+	}
+	for n := range 2 * remembered {
+		if err := r.Arrived(ctx, tid("att", 1), secret, r.message(t, 10, fmt.Sprint(n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := r.waiting(); n != remembered {
+		t.Errorf("%d results are remembered", n)
+	}
+	if size := cap(r.arrived[tid("att", 1)]) * int(reflect.TypeFor[note]().Size()) / remembered; size >= 100 {
+		t.Errorf("a note takes %d bytes", size)
+	}
+}
+
+func TestAKilledAcceptance(t *testing.T) {
+	if dir := os.Getenv("SAVED_KILLED"); dir != "" {
+		r, kill := open(t, dir, "bound"), context.CancelFunc(func() { _ = syscall.Kill(os.Getpid(), syscall.SIGKILL) })
+		looks := 0
+		r.Now = func() time.Time { // the second look at the clock is in the lane, just before the save
+			if looks++; looks == 2 && os.Getenv("SAVED_AFTER") == "" {
+				kill()
+			}
+			return start
+		}
+		r.port.fail.Store(&kill)
+		secret, _ := os.ReadFile(filepath.Join(dir, "secret"))
+		r.sendIn(t, ctx, secret, r.message(t, 10, `1`))
+		os.Exit(0) // it was not killed
+	}
+	for _, after := range []string{"", "yes"} {
+		r := begin(t)
+		secret := r.bound(t)
+		if err := errors.Join(r.db.Copy(ctx, filepath.Join(r.dir, "bound")), r.db.Close(), os.WriteFile(filepath.Join(r.dir, "secret"), secret, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledAcceptance$")
+		cmd.Env = append(os.Environ(), "SAVED_KILLED="+r.dir, "SAVED_AFTER="+after)
+		if out, err := cmd.CombinedOutput(); err == nil || err.Error() != "signal: killed" {
+			t.Fatalf("the child ended with %v: %s", err, out)
+		}
+		r = open(t, r.dir, "bound")
+		if _, _, pending := r.Lane.Pending(); pending != (after != "") {
+			t.Fatalf("after %q: pending %t", after, pending)
+		}
+		if err := r.Lane.Retry(ctx); err != nil {
+			t.Fatal(err)
+		}
+		is(t, r.send(t, secret, r.message(t, 10, `1`)), released(10, 3))
+		is(t, r.send(t, secret, r.message(t, 11, `1`)), rejected("already_ended", 11, 3))
 	}
 }
 
@@ -466,10 +677,13 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 	review, _ := store.Canonical(fixture(t, "review_result", 0, tid("rvr", 1), map[string]any{"attempt": at("worker_attempt", "att"),
 		"provenance": map[string]any{"actor": at("actor", "act"), "causation": at("command_result", "cmd"), "application_sequence": 1}}))
 	const set, end = "UPDATE record_content SET bytes = CAST(", " AS BLOB) WHERE kind = 'attempt_binding'"
+	const ofAttempt = " AS BLOB) WHERE kind = 'worker_attempt'"
 	for i, change := range []string{set + "substr(bytes, 1, 40)" + end, set + "json_remove(bytes, '$.expires')" + end, set + "json_set(bytes, '$.secret_digest', 'aa')" + end,
 		set + "json_set(bytes, '$.attempt.id', '" + tid("att", 2) + "')" + end, set + "(SELECT bytes FROM record_content WHERE kind = 'work_item')" + end, set + "'" + string(review) + "'" + end,
 		"DELETE FROM record_content WHERE kind = 'attempt_binding'", "DELETE FROM record_revision WHERE kind = 'attempt_binding'",
-		"UPDATE attempt_binding SET revision = 2, result_command_id = 'lost', result_digest = 'lost', result_size = 1", "DELETE FROM record_content WHERE kind = 'worker_attempt'"} {
+		"UPDATE attempt_binding SET revision = 2, result_command_id = 'lost', result_digest = 'lost', result_size = 1", "DELETE FROM record_content WHERE kind = 'worker_attempt'", // from this one on, the binding is whole
+		set + "json_remove(bytes, '$.route')" + ofAttempt, set + "json_remove(bytes, '$.state')" + ofAttempt,
+		set + "json_set(bytes, '$.id', '" + tid("att", 2) + "')" + ofAttempt, set + "(SELECT bytes FROM record_content WHERE kind = 'work_item')" + ofAttempt} {
 		path := filepath.Join(r.dir, fmt.Sprint("broken", i))
 		if err := r.db.Copy(ctx, path); err != nil {
 			t.Fatal(err)
@@ -485,12 +699,14 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 		}
 		k := Keeper{Published: query.New(v), Generation: 7, Now: time.Now}
 		raw, whole, _ := v.Binding(ctx, tid("att", 1))
-		got, found, err := k.Load(ctx, tid("att", 1))
-		if i == 9 && err == nil { // the binding is whole, but not the record of its attempt
-			_, _, err = k.Accept(ctx, tid("att", 1), secrets[0].Bytes(), nil, true)
-			found = false
+		_, _, accept := k.Accept(ctx, tid("att", 1), secrets[0].Bytes(), nil, true)
+		if arrived := k.Arrived(ctx, tid("att", 1), secrets[0].Bytes(), nil); accept == nil || arrived == nil {
+			t.Errorf("%s: a message is judged: %v %v", change, accept, arrived)
 		}
-		if err == nil || found || whole && raw == nil || !strings.Contains(err.Error(), tid("att", 1)) {
+		_, ended := k.Ended(ctx, tid("att", 1))
+		if got, found, err := k.Load(ctx, tid("att", 1)); i >= 9 && err == nil && ended == nil {
+			continue
+		} else if err == nil || ended == nil || found || whole && raw == nil || !strings.Contains(err.Error(), tid("att", 1)) {
 			t.Errorf("%s: %+v %t %v", change, got, found, err)
 		}
 		v.Discard()

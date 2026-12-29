@@ -47,19 +47,23 @@ type Keeper struct {
 	Generation int64 // Factory's current one
 	Actor      string
 	Now        func() time.Time
+
+	mu      sync.Mutex
+	arrived map[string][]note // by attempt
 }
 
-// Reply is the answer to the sender of a result.
-type Reply struct {
-	attempts.Receipt
-	Command string     `json:"command_id,omitempty"`
-	Changed *store.Ref `json:"changed,omitempty"` // the binding, only when released
-	Next    string     `json:"next,omitempty"`    // what the sender does, only when unresolved
-	// The published sequence that the answer was given at, and the Factory generation. Neither
-	// is there for a sender that failed authentication.
-	Sequence   *int64 `json:"published_sequence,omitempty"`
-	Generation int64  `json:"generation,omitempty"`
+// note is when the message with this digest first came.
+type note struct {
+	digest [sha256.Size]byte
+	at     time.Time
 }
+
+// remembered is of how many results of one attempt it is kept when they first came, if they could
+// have been accepted then. A result waits for the lane as long as the storage fails, and must not
+// be late for that. It is kept in memory only, so a restart forgets it. When there are 64, each
+// takes 64 bytes: a digest, a time, and its share of the room that the list keeps free. The
+// attempt's own entry in the map comes on top, once for all of them.
+const remembered = 64
 
 // again is what the sender of an unresolved result does.
 const again = "send the same bytes again, or ask for the status of this command; never make a new command ID"
@@ -81,6 +85,8 @@ type record struct {
 	Allowed       []attempts.Kind    `json:"allowed"`
 	SecretDigest  string             `json:"secret_digest"`
 	Result        *result            `json:"result,omitempty"`
+
+	by string // the attempt's Route, which is not in this record
 }
 
 // subject is the message's subject with its kind, by which the writer checks that it is stored.
@@ -134,20 +140,26 @@ func newID(prefix string) string {
 
 var schemas = sync.OnceValues(store.RecordSchemas)
 
+// whole reads a record that the store gave into to. One that is incomplete is an error, because
+// what is missing would read as a zero.
+func whole(raw []byte, err error, to any) error {
+	s, e := schemas()
+	if err = errors.Join(err, e); err == nil {
+		err = s.ValidateRecord(raw)
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, to)
+	}
+	return err
+}
+
 // load returns the published binding of an attempt.
 func load(ctx context.Context, v *store.View, attempt string) (r record, b attempts.Binding, found bool, err error) {
 	raw, found, err := v.Binding(ctx, attempt)
 	if err == nil && !found {
 		return r, b, false, nil
 	}
-	s, e := schemas()
-	if err = errors.Join(err, e); err == nil {
-		err = s.ValidateRecord(raw) // also that nothing is missing, which would read as a zero
-	}
-	if err == nil {
-		err = json.Unmarshal(raw, &r)
-	}
-	if err == nil && (r.Kind != "attempt_binding" || r.Attempt.ID != attempt) {
+	if err = whole(raw, err, &r); err == nil && (r.Kind != "attempt_binding" || r.Attempt.ID != attempt) {
 		err = errors.New("its record is another's")
 	}
 	if err != nil {
@@ -159,63 +171,123 @@ func load(ctx context.Context, v *store.View, attempt string) (r record, b attem
 	return r, b, err == nil, err
 }
 
+// look returns the Route that a stored attempt names, and whether it still takes a result. One that
+// is draining, ended, cancelled or superseded does not, whenever the result came.
+func look(ctx context.Context, v *store.View, attempt string) (route string, open bool, err error) {
+	var a struct {
+		ID           string
+		Route        ref
+		State        string
+		Cancellation json.RawMessage
+		SupersededBy json.RawMessage `json:"superseded_by"`
+	}
+	raw, _, err := v.Record(ctx, attempt)
+	if err = whole(raw, err, &a); err == nil && a.ID != attempt { // an ID also says the kind
+		err = errors.New("it is another's")
+	}
+	if err != nil { // also if there is none
+		err = fmt.Errorf("the record of %s: %w", attempt, err)
+	}
+	return a.Route.ID, (a.State == "ADMITTED" || a.State == "RUNNING") && a.Cancellation == nil && a.SupersededBy == nil, err
+}
+
 // decide applies the rules to one message, on the published state.
 func (k *Keeper) decide(ctx context.Context, v *store.View, attempt string, presented, raw []byte, now time.Time, running bool) (record, attempts.Decision, error) {
 	r, b, found, err := load(ctx, v, attempt)
 	if err != nil || !found {
 		return r, attempts.Decision{Receipt: attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Refused}, Why: "binding"}, err
 	}
-	s := attempts.State{Now: now, Generation: k.Generation, Running: running}
+	by, open, err := look(ctx, v, attempt)
+	r.by = by
+	s := attempts.State{Now: now, Generation: k.Generation, Running: running && open}
 	if r.Result != nil { // the lane answers the same command again, so only another one comes here
 		s.Earlier = []attempts.Answer{{CommandID: r.Result.Command.ID, Kind: attempts.Result, Receipt: attempts.Receipt{Outcome: attempts.Released}}}
 	}
-	return r, attempts.Decide(b, presented, raw, s), nil
+	return r, attempts.Decide(b, presented, raw, s), err
 }
 
-// route returns the Route that a stored attempt names.
-func route(ctx context.Context, v *store.View, attempt string) (string, error) {
-	var a struct{ Route ref }
-	raw, _, err := v.Record(ctx, attempt)
-	if err = errors.Join(err, json.Unmarshal(raw, &a)); err != nil { // also if it isn't there
-		err = fmt.Errorf("the record of %s: %w", attempt, err)
+// Arrived notes that a result came, before anybody asks whether its attempt runs.
+func (k *Keeper) Arrived(ctx context.Context, attempt string, presented, raw []byte) error {
+	_, _, err := k.arrive(ctx, attempt, presented, raw)
+	return err
+}
+
+// arrive judges a message on the published state, also for a caller that is out of time, and
+// notes a result that would be accepted. If it finds that the attempt has a published result, it
+// drops the notes, whatever the answer to the message is.
+func (k *Keeper) arrive(ctx context.Context, attempt string, presented, raw []byte) (by string, d attempts.Decision, err error) {
+	k.mu.Lock() // also while it reads, so that no note comes after the notes were dropped
+	defer k.mu.Unlock()
+	now := k.Now()
+	err = k.Published.Read(func(v *store.View) (err error) {
+		r, dec, err := k.decide(context.WithoutCancel(ctx), v, attempt, presented, raw, now, true)
+		by, d = r.by, dec
+		if r.Result != nil {
+			delete(k.arrived, attempt)
+		}
+		return err
+	})
+	if err != nil || d.Message == nil || d.Message.Kind != attempts.Result {
+		return by, d, err
 	}
-	return a.Route.ID, err
+	if _, noted := k.first(attempt, d.Digest); !noted && len(k.arrived[attempt]) < remembered {
+		if k.arrived == nil {
+			k.arrived = map[string][]note{}
+		}
+		k.arrived[attempt] = append(k.arrived[attempt], note{d.Digest, now})
+	}
+	return by, d, nil
+}
+
+// first returns when a result first came, if that is noted. Its caller holds k.mu.
+func (k *Keeper) first(attempt string, digest [sha256.Size]byte) (at time.Time, noted bool) {
+	for _, n := range k.arrived[attempt] {
+		if n.digest == digest {
+			return n.at, true
+		}
+	}
+	return at, false
+}
+
+// since is the time to judge a result by: that of its arrival, if it was noted.
+func (k *Keeper) since(attempt string, digest [sha256.Size]byte) time.Time {
+	now := k.Now()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if at, noted := k.first(attempt, digest); noted {
+		return at
+	}
+	return now
 }
 
 // Accept answers the message raw, sent with the secret presented, for an attempt. running says
 // whether the attempt runs. When ctx ends first, the outcome is unresolved if the result is
-// saved, and ErrNotSaved if it isn't. why is the controller's own reason for a rejection.
-func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply Reply, why attempts.Reason, err error) {
-	var d attempts.Decision
-	var by string // the attempt's Route
-	err = k.Published.Read(func(v *store.View) (err error) {
-		if _, d, err = k.decide(context.WithoutCancel(ctx), v, attempt, presented, raw, k.Now(), running); err == nil && d.Receipt.Reason != attempts.Refused {
-			by, err = route(context.WithoutCancel(ctx), v, attempt)
-		}
-		return err
-	})
+// saved, and ErrNotSaved if it isn't. A storage failure never rejects a result: it is judged by
+// the moment it first arrived. why is the controller's own reason for a rejection.
+func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply attempts.Reply, why attempts.Reason, err error) {
+	by, d, err := k.arrive(ctx, attempt, presented, raw)
 	if err != nil {
-		return Reply{}, "", err
+		return attempts.Reply{}, "", err
 	}
 	// Whether a message is authentic depends on its binding alone, which never changes. Every
 	// other reason may be out of date: the same result can be pending.
 	if d.Receipt.Reason == attempts.Refused {
-		return Reply{Receipt: d.Receipt}, d.Why, nil
+		return attempts.Reply{Receipt: d.Receipt}, d.Why, nil
 	}
 	var m attempts.Message
 	if d.Receipt.Reason == attempts.TooLarge || d.Receipt.Reason == attempts.Malformed {
 		var seq int64
 		err := k.Published.Read(func(v *store.View) error { seq = v.Sequence(); return nil })
-		return Reply{Receipt: d.Receipt, Sequence: &seq, Generation: k.Generation}, d.Why, err
+		return attempts.Reply{Receipt: d.Receipt, Sequence: &seq, Generation: k.Generation}, d.Why, err
 	} else if err := json.Unmarshal(raw, &m); err != nil {
-		return Reply{}, "", err
+		return attempts.Reply{}, "", err
 	} else if m.Kind != attempts.Result {
-		return Reply{}, "", ErrNotResult
+		return attempts.Reply{}, "", ErrNotResult
 	}
 	sum := sha256.Sum256(raw)
 	c := store.Command{ID: m.CommandID, Type: AcceptType, TypeVersion: 1, Actor: k.Actor, Attempt: attempt, Route: by, Correlation: m.Run, RequestDigest: hex.EncodeToString(sum[:])}
 	a, err := k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
-		r, d, err := k.decide(ctx, v, attempt, presented, raw, k.Now(), running)
+		r, d, err := k.decide(ctx, v, attempt, presented, raw, k.since(attempt, sum), running)
 		if err != nil {
 			return store.Write{}, err
 		}
@@ -226,22 +298,24 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 		r.Revision, r.Result = 2, &result{ref{"command_result", m.CommandID}, c.RequestDigest, len(raw)}
 		return r.write("attempt_binding.result_accepted", raw)
 	})
-	reply = Reply{Command: m.CommandID, Sequence: &a.Sequence, Generation: a.Generation}
+	// A result may have been published since arrive looked. If this can't tell, a later call will.
+	_, _ = k.Ended(context.WithoutCancel(ctx), attempt)
+	reply = attempts.Reply{Command: m.CommandID, Sequence: &a.Sequence, Generation: a.Generation}
 	switch {
 	case errors.Is(err, publication.ErrConflict):
 		err = k.Published.Read(func(v *store.View) error { a.Sequence = v.Sequence(); return nil })
 		reply.Receipt, reply.Generation = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Conflict}, k.Generation
 		return reply, attempts.Conflict, err
 	case err != nil:
-		return Reply{}, "", err
+		return attempts.Reply{}, "", err
 	case a.Disposition == publication.Declined:
 		reply.Receipt = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Reason(a.Rejection.Reason)}
 		return reply, why, nil
 	case a.Disposition == publication.Unresolved:
 		if saved, err := k.Lane.Saved(context.WithoutCancel(ctx), c); err != nil {
-			return Reply{}, "", err // nobody knows
+			return attempts.Reply{}, "", err // nobody knows
 		} else if !saved {
-			return Reply{}, "", ErrNotSaved
+			return attempts.Reply{}, "", ErrNotSaved
 		}
 		reply.Receipt, reply.Next = attempts.Receipt{Outcome: attempts.Unresolved}, again
 		return reply, "", nil
@@ -249,7 +323,7 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 	reply.Receipt = attempts.Receipt{Outcome: attempts.Released}
 	for _, r := range a.Changed {
 		if r.Kind == "attempt_binding" {
-			reply.Changed = &r
+			reply.Changed = &attempts.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}
 		}
 	}
 	return reply, "", nil
@@ -260,4 +334,17 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 func (k *Keeper) Load(ctx context.Context, attempt string) (b attempts.Binding, found bool, err error) {
 	err = k.Published.Read(func(v *store.View) (err error) { _, b, found, err = load(ctx, v, attempt); return err })
 	return b, found, err
+}
+
+// Ended reports whether the attempt has a published result. If so, it also drops the attempt's
+// notes. The controller must call it for each attempt that ends: if no message comes after the
+// result is published, nothing else drops them.
+func (k *Keeper) Ended(ctx context.Context, attempt string) (ended bool, err error) {
+	err = k.Published.Read(func(v *store.View) error { r, _, _, err := load(ctx, v, attempt); ended = r.Result != nil; return err })
+	if ended {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		delete(k.arrived, attempt)
+	}
+	return ended, err
 }
