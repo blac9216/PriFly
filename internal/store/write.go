@@ -10,10 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
-
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Each rule that refuses a write has its own error. A refused write leaves no trace.
@@ -37,9 +35,8 @@ var (
 	// ErrBody is returned for evidence whose body the database should hold, when that body is
 	// missing or does not match, and for a body that no evidence names.
 	ErrBody = errors.New("the evidence body is not the one its record names")
-	// ErrReference is returned when a column or link of a record, or an event's subject, names
-	// something that is not stored. Only what the tables tie by a foreign key is checked: not a
-	// command's cause or target, nor a reference that is only in a record's bytes.
+	// ErrReference is returned when a record or the command names a record, or a revision of
+	// one, that is not stored. A kind that has no table yet, such as an actor, is not checked.
 	ErrReference = errors.New("a reference names nothing")
 	// ErrUnclear is returned when the commit itself fails: the write may or may not have
 	// taken effect. Result with the command's ID settles it.
@@ -270,21 +267,22 @@ func stored(ctx context.Context, q queryer, command string) (s Stored, found boo
 // Result returns the stored result of a command, and whether there is one. A stored result is
 // final. RELEASED here does not mean published: the caller decides what a reader may see.
 func (d *DB) Result(ctx context.Context, command string) (Stored, bool, error) {
-	return stored(ctx, d.db, command)
+	return stored(ctx, d.read, command)
 }
 
 // Write saves everything in w in one transaction, and returns its application sequence and
 // its result. It refuses a write that breaks a rule, and then nothing of it is saved. After
 // ErrUnclear, only Result can tell whether it was saved.
 //
-// The database's lock keeps each write whole even if another runs at the same time.
+// One Write runs at a time; the others wait. The database's lock keeps each one whole even if
+// a second process writes to the same file, but that there is only one is not checked here.
 func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("write command %s: %w", w.Command.ID, err)
 		}
 	}()
-	conn, err := d.db.Conn(ctx)
+	conn, err := d.write.Conn(ctx)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -295,7 +293,7 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 			return
 		}
 		if _, e := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); e != nil {
-			// Discard it: still in the transaction, it would show Result what was never saved.
+			// Discard it: while it is still in the transaction, no other write could begin.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
@@ -311,11 +309,13 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 	if err := d.save(ctx, conn, w.Command.ID, seq, rows, w.Bodies); err != nil {
 		return Stored{}, err
 	}
-	if err := d.commit(context.WithoutCancel(ctx), conn); err != nil {
-		var e *sqlite.Error
-		if errors.As(err, &e) && e.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
-			return Stored{}, fmt.Errorf("%w: %w", ErrReference, err) // SQLite checks this before it writes
+	for _, r := range rows {
+		if err := refers(ctx, conn, r.value); err != nil {
+			return Stored{}, fmt.Errorf("%s: %w", r.ID, err)
 		}
+	}
+	d.at("references")
+	if err := d.commit(context.WithoutCancel(ctx), conn); err != nil {
 		return Stored{}, fmt.Errorf("%w: %w", ErrUnclear, err)
 	}
 	saved = true
@@ -380,5 +380,33 @@ func claim(ctx context.Context, q queryer, r row, handed map[string]int, named m
 		return ErrBody
 	}
 	named[d] = true
+	return nil
+}
+
+// refers refuses a value that names, at any depth, a record or a revision that is not stored.
+// It asks once the rows are in, so the records of one write may name each other. It cannot ask
+// about a kind that has no table: whoever adds the table to recordKinds gets the check with it.
+func refers(ctx context.Context, q queryer, value any) error {
+	var parts []any
+	switch v := value.(type) {
+	case []any:
+		parts = v
+	case map[string]any:
+		parts = slices.Collect(maps.Values(v))
+		kind, _ := v["kind"].(string)
+		if _, tabled := recordKinds[kind]; tabled {
+			var n int
+			if err := q.QueryRowContext(ctx, "SELECT count(*) FROM record_revision WHERE record_id = ?1 AND (?2 IS NULL OR revision = ?2)", v["id"], v["revision"]).Scan(&n); err != nil {
+				return err
+			} else if n == 0 {
+				return fmt.Errorf("%v revision %v: %w", v["id"], v["revision"], ErrReference)
+			}
+		}
+	}
+	for _, p := range parts {
+		if err := refers(ctx, q, p); err != nil {
+			return err
+		}
+	}
 	return nil
 }
