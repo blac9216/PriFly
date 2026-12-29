@@ -1,6 +1,8 @@
 // Package store holds PriFly's canonical SQLite layout: the migration lineage under
 // migrations/, the calls that create and open a database of exactly that layout, a migration
-// applier for disposable and test databases, and the schema fingerprint.
+// applier for disposable and test databases, the schema fingerprint, and the one call that
+// writes records, Write. SQLite's lock keeps each write whole even if a second PriFly process
+// runs. Proving that there is only one writer after a restart is #462's, not this package's.
 // docs/adr/0032-implement-migrations-without-a-library.md records the choices.
 //
 // Open and Create never upgrade a database. ApplyDisposable is for disposable and test databases
@@ -113,7 +115,7 @@ func ApplyDisposable(ctx context.Context, db *sql.DB, lineage []Migration, facto
 	}
 	var applied []string
 	for _, m := range lineage[len(recorded):] {
-		if err := applyInOne(ctx, conn, []Migration{m}, factoryVersion, now); err != nil {
+		if err := applyInOne(ctx, conn, []Migration{m}, factoryVersion, now, func() error { return nil }); err != nil {
 			return applied, err
 		}
 		applied = append(applied, m.ID)
@@ -172,8 +174,8 @@ func readLedger(ctx context.Context, conn *sql.Conn) ([]ledgerRow, error) {
 	return out, rows.Err()
 }
 
-// applyInOne applies ms, each with its ledger row, in one transaction.
-func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVersion string, now func() time.Time) (err error) {
+// applyInOne applies ms, each with its ledger row, and then runs last, in one transaction.
+func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVersion string, now func() time.Time, last func() error) (err error) {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -186,6 +188,9 @@ func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVers
 		if err := applyOne(ctx, conn, m, factoryVersion, now().UTC()); err != nil {
 			return fmt.Errorf("apply migration %s: %w", m.ID, err)
 		}
+	}
+	if err := last(); err != nil {
+		return err
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
