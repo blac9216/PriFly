@@ -84,22 +84,22 @@ type workItem struct {
 // sharing bytes share their references and diagnostics, so memory is linear in
 // the bundle's bytes, not entries × bytes.
 type workItems struct {
-	items       []workItem
-	bodies      []body
-	digest      map[string]int
-	schemaIDs   map[string]bool // schema + " " + ID
-	envelopes   []identity
-	baselines   []workItem
-	estimated   []workItem
-	corrections []workItem
-	packages    []sizeLimit // of the packages proposed for execution
-	declared    []declaration
-	top         header // what the contents must agree with
-	unknown     bool
-	left        int
-	values      int        // the JSON values counted so far, past MaxValues once a content is refused
-	trusted     Profile    // the external producer/reviewer pairs trusted
-	refs        []identity // the references contents hold that closure resolves
+	items                  []workItem
+	bodies                 []body
+	digest                 map[string]int
+	schemaIDs              map[string]bool // schema + " " + ID
+	envelopes              []identity
+	baselines              []workItem
+	estimated              []workItem
+	corrections, enveloped []workItem
+	packages               []sizeLimit // of the packages proposed for execution
+	declared               []declaration
+	top                    header // what the contents must agree with
+	unknown                bool
+	left                   int
+	values                 int        // the JSON values counted so far, past MaxValues once a content is refused
+	trusted                Profile    // the external producer/reviewer pairs trusted
+	refs                   []identity // the references contents hold that closure resolves
 }
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
@@ -145,6 +145,7 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 		c.planning(p, m)
 	case "ExecutionEnvelope/v1":
 		c.envelope(p, m)
+		b, w.declared = len(w.declared), append(w.declared, declaration{holds: holds(m)})
 	case "QualityEvaluation/v1":
 		w.refs = append(w.refs, c.evaluation(p, m, w.trusted)...)
 		c.undeclared("profile", m["profile"], p+".content.profile", w.top.profiles)
