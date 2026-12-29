@@ -3,6 +3,8 @@ package r2transport
 import (
 	"errors"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -60,11 +62,11 @@ func TestAGrantIsForOneAdapterOnce(t *testing.T) {
 	if _, err := (&Adapter{Generation: 7}).Open(Grant{ID: "g", Generation: 7, Class: Standby, Prefixes: []string{"a/"}, Until: time.Now().Add(time.Minute)}); err == nil {
 		t.Error("an adapter without a name opened a grant without one")
 	}
-	for i, id := range []string{"g", "g", "h", "control", "standby"} {
+	for i, id := range []string{"g", "g", "h", "control", "standby", "too long"} {
 		g := full(id)
 		if class := map[string]Class{"control": Control, "standby": Standby}[id]; class != "" {
 			g.Class, g.Room = class, control // a standby grant that this adapter has claimed
-		}
+		} // "too long" was refused above, which doesn't use a grant up
 		if _, err := a.Open(g); (err == nil) != (i != 1) {
 			t.Errorf("grant %d: %v", i, err)
 		}
@@ -131,9 +133,9 @@ func TestAPartKeepsItsRoom(t *testing.T) {
 		if err != nil || err2 != nil || a.left != (Room{40, 4, 8}) || ticket.left != (Room{30, 3, 6}) {
 			t.Fatalf("%v, %v, left %+v and %+v", err, err2, a.left, ticket.left)
 		}
-		for i, r := range []Request{put("a/x", 10), put("a/x", 1), put("a/y", 21), put("a/y", 5), {Method: "GET", Key: "a/x"}, {Method: "GET", Key: "a/x"}} {
+		for i, r := range []Request{put("a/x", 10), put("a/x", 1), put("a/y", 21), put("c/x", 1), put("a/y", 5), {Method: "GET", Key: "a/x"}, {Method: "GET", Key: "a/z"}} {
 			err := step.Charge(r)
-			if refused := i == 1 || i == 2; errors.Is(err, ErrNoRoom) != refused || (err == nil) == refused {
+			if refused := i >= 1 && i <= 3; errors.Is(err, ErrNoRoom) != refused || (err == nil) == refused {
 				t.Fatalf("request %d: %v", i, err)
 			}
 		}
@@ -166,36 +168,60 @@ func TestAPartOfAPart(t *testing.T) {
 	a := opened(t, func(g *Grant) { g.Room = Room{100, 10, 20} })
 	ticket, err := a.Reserve(Room{60, 6, 12}, 1)
 	step, err2 := ticket.Reserve(Room{30, 3, 6}, 0)
-	if err := errors.Join(err, err2, step.Charge(put("a/x", 2))); err != nil {
+	other, err3 := ticket.Reserve(Room{10, 2, 2}, 0)
+	if err := errors.Join(err, err2, err3, step.Charge(put("a/x", 2))); err != nil {
 		t.Fatal(err)
 	}
-	if err, err2 := step.Charge(put("a/x", 0)), ticket.Charge(put("a/x", 0)); !errors.Is(err, ErrNoRoom) || !errors.Is(err2, ErrNoRoom) {
-		t.Errorf("sent twice where once is allowed: %v, %v", err, err2)
+	for _, r := range []Room{{21, 0, 0}, {0, 2, 0}, {0, 0, 5}} {
+		if _, err := ticket.Reserve(r, 0); !errors.Is(err, ErrNoRoom) {
+			t.Errorf("%+v, more than the ticket has left: %v", r, err)
+		}
 	}
-	ticket.Release() // before its step, which keeps its room
-	if err := step.Charge(put("a/y", 3)); err != nil || a.left != (Room{70, 7, 14}) {
+	twice := func(key string) {
+		for i, part := range []*Account{step, other, ticket} {
+			if err := part.Charge(put(key, 0)); !errors.Is(err, ErrNoRoom) {
+				t.Errorf("%s sent twice where once is allowed, by %d: %v", key, i, err)
+			}
+		}
+	}
+	twice("a/x")
+	ticket.Release() // before its steps, which keep their room and its limit
+	if err := step.Charge(put("a/y", 3)); err != nil || a.left != (Room{60, 5, 12}) {
 		t.Errorf("%v, left %+v", err, a.left)
 	}
+	twice("a/y")
+	other.Release()
 	if step.Release(); a.left != (Room{95, 8, 18}) {
 		t.Errorf("at the end, left %+v", a.left)
 	}
 }
 
-func TestFourSendersNeverChargeTooMuch(t *testing.T) {
-	a := opened(t, func(g *Grant) { g.Room = Room{50, 50, 50} })
-	did := make(chan int)
+func TestFourSendersAtOnce(t *testing.T) {
+	adapter, a := &Adapter{Name: "a1", Generation: 7}, opened(t, func(g *Grant) { g.Room = Room{9000, 3000, 3000} })
+	var sent, opens atomic.Int64
+	var all sync.WaitGroup
 	for range 4 {
-		go func() {
-			n := 0
-			for range 50 {
-				if err := a.Charge(put("a/x", 1)); err == nil {
-					n++
+		all.Go(func() {
+			if _, err := adapter.Open(full("g")); err == nil {
+				opens.Add(1)
+			}
+			for range 2000 {
+				if part, err := a.Reserve(Room{3, 1, 1}, 0); err == nil {
+					if part.Charge(put("a/x", 1)) == nil {
+						sent.Add(1)
+					}
+					part.Release()
+				}
+				if a.Charge(put("a/x", 1)) == nil {
+					sent.Add(1)
+				}
+				if part, err := a.Reserve(Room{1, 0, 0}, 0); err == nil {
+					part.Release() // unused
 				}
 			}
-			did <- n
-		}()
+		})
 	}
-	if all := <-did + <-did + <-did + <-did; all != 50 {
-		t.Errorf("sent %d", all)
+	if all.Wait(); sent.Load() != 3000 || opens.Load() != 1 || a.left != (Room{6000, 0, 0}) {
+		t.Errorf("sent %d, opened %d times, left %+v", sent.Load(), opens.Load(), a.left)
 	}
 }
