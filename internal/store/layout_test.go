@@ -17,7 +17,7 @@ var kinds = map[string]string{
 	"prj": "project", "repo": "repository", "dbl": "delivery_baseline", "req": "requirement",
 	"wi": "work_item", "dep": "work_item_dependency", "blk": "work_item_blocker", "att": "worker_attempt",
 	"fnd": "finding", "rvr": "review_result", "vt": "validation_target", "ann": "package_annotation",
-	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event",
+	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -56,6 +56,7 @@ INSERT INTO work_item_dependency VALUES ('%[8]s', 1, '%[6]s', '%[7]s', 1);
 INSERT INTO work_item_blocker VALUES ('%[9]s', 1, '%[6]s', 'ACTIVE');
 INSERT INTO worker_attempt VALUES ('%[10]s', 1, '%[11]s', '%[6]s', NULL, 'TERMINATED', 'COMPLETED');
 INSERT INTO review_result VALUES ('%[12]s', 1, '%[6]s', '%[10]s', 1, 'CHANGES_REQUESTED');
+INSERT INTO attempt_binding VALUES ('%[21]s', 1, '%[10]s', NULL, NULL, NULL);
 INSERT INTO ledger_event VALUES ('%[13]s', 1, 1, 0, 'work_item.created', 1, '%[6]s', 1, 'factory', '%[1]s');
 INSERT INTO finding VALUES ('%[14]s', 1, '%[2]s', '%[6]s', 1, '%[10]s', NULL, 'FOLLOW_UP', 'AWAITING_TRIAGE', '%[6]s', NULL);
 INSERT INTO review_result_finding VALUES ('%[12]s', '%[14]s');
@@ -67,7 +68,7 @@ INSERT INTO artifact VALUES ('r2:a', '%[17]s', 1, 1);
 INSERT INTO artifact_pin VALUES ('%[20]s', 1, 'r2:a');
 `, id("cmd", 1), id("prj", 1), id("repo", 1), id("dbl", 1), id("req", 1), id("wi", 1), id("wi", 2),
 		id("dep", 1), id("blk", 1), id("att", 1), id("job", 1), id("rvr", 1), id("evt", 1), id("fnd", 1),
-		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1))
+		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1))
 	return b.String()
 }
 
@@ -225,6 +226,19 @@ func TestLayoutRefuses(t *testing.T) {
 		"annotation project missing":  fmt.Sprintf("UPDATE package_annotation SET project_id = '%s'", id("prj", 9)),
 		"annotation revision missing": "UPDATE package_annotation SET revision = 2",
 
+		"binding attempt missing":         fmt.Sprintf("UPDATE attempt_binding SET worker_attempt_id = '%s'", id("att", 9)),
+		"binding revision missing":        fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
+		"binding with an early result":    fmt.Sprintf("UPDATE attempt_binding SET result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
+		"binding with half a result":      revision(id("atb", 1), 2, 1) + fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s'", cmd),
+		"binding result without a size":   revision(id("atb", 1), 2, 1) + fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s'", cmd, digest(blob)),
+		"binding result without a digest": revision(id("atb", 1), 2, 1) + fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_size = %d", cmd, len(blob)),
+		"binding result of no command":    revision(id("atb", 1), 2, 1) + fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_digest = '%s', result_size = %d", digest(blob), len(blob)),
+		"binding ID of another kind":      fmt.Sprintf("UPDATE attempt_binding SET id = '%s'", prj),
+		"binding result command missing":  revision(id("atb", 1), 2, 1) + fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s', result_size = %d", id("cmd", 9), digest(blob), len(blob)),
+		"binding result bytes missing":    revision(id("atb", 1), 2, 1) + fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)+1),
+		"a third revision of a binding":   revision(id("atb", 1), 3, 1) + "UPDATE attempt_binding SET revision = 3",
+		"a second binding of an attempt":  revision(id("atb", 2), 1, 1) + fmt.Sprintf("INSERT INTO attempt_binding VALUES ('%s', 1, '%s', NULL, NULL, NULL)", id("atb", 2), att),
+
 		"blob size not its length":        fmt.Sprintf("INSERT INTO artifact_blob VALUES ('%s', 2, x'01')", digest([]byte{1})),
 		"evidence project missing":        fmt.Sprintf("UPDATE verification_evidence SET project_id = '%s'", id("prj", 9)),
 		"evidence work item missing":      fmt.Sprintf("UPDATE verification_evidence SET work_item_id = '%s'", none),
@@ -244,7 +258,6 @@ func TestLayoutRefuses(t *testing.T) {
 		"evidence inline is another blob": fmt.Sprintf("UPDATE verification_evidence SET artifact_digest = '%s'", okSum),
 		"evidence inline blob missing":    fmt.Sprintf("UPDATE verification_evidence SET artifact_digest = '%[1]s', inline_digest = '%[1]s'", okSum),
 	}
-	_ = att
 	wi2, repo, dbl, job := id("wi", 2), id("repo", 1), id("dbl", 1), id("job", 1)
 	for table, values := range map[string]string{
 		"command_result":        "'%[1]s', 1, 'x', 1, 'RELEASED'",
@@ -344,6 +357,7 @@ var nullable = map[string]bool{
 	"finding.source_event_id": true, "finding.work_item_id": true, "finding.duplicate_of_id": true,
 	"verification_evidence.work_item_id": true, "verification_evidence.worker_attempt_id": true,
 	"verification_evidence.inline_digest": true,
+	"attempt_binding.result_command_id":   true, "attempt_binding.result_digest": true, "attempt_binding.result_size": true,
 }
 
 // TestLayoutRefusesNull checks that exactly the columns outside nullable are NOT NULL, and
@@ -395,8 +409,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 30 {
-		t.Errorf("%d primary key columns, want 30", len(keys))
+	if len(keys) != 31 {
+		t.Errorf("%d primary key columns, want 31", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {
