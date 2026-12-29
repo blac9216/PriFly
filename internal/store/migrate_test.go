@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,7 +18,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "69765d5190a18a73a21d35d9de4dc0054d4a550d92b3effca4a056527c6c5edb"
+const wantFingerprint = "5b256f977cbfe5035b2afcfc548bf2699aa036b384902002c8eb944fd23b1709"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -144,6 +145,66 @@ func TestFreshCreation(t *testing.T) {
 	}
 }
 
+// TestMigrationsKeepTheRows stops before each migration that finds records, fills every table there
+// is, one record with two revisions, and compares the old columns and indexes once the rest is applied. The links must still hold.
+func TestMigrationsKeepTheRows(t *testing.T) {
+	l := lineage(t)
+	for n := 2; n < len(l); n++ {
+		db := openDB(t)
+		text := func(q string) (s string) {
+			t.Helper()
+			if err := db.QueryRow(q).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		if _, err := ApplyDisposable(ctx, db, l[:n], "v-test", fixedNow); err != nil {
+			t.Fatal(err)
+		}
+		all, _ := columns(t, db)
+		old := map[string][]string{}
+		for _, c := range all {
+			old[c.table] = append(old[c.table], c.name)
+		}
+		stmts := strings.Split(baseData()+revision(id("wi", 1), 2, 1), ";\n")
+		stmts = slices.DeleteFunc(stmts, func(s string) bool {
+			_, table, _ := strings.Cut(s, "INSERT INTO ")
+			table, _, _ = strings.Cut(table, " ")
+			return table != "" && old[table] == nil
+		})
+		for p, k := range kinds {
+			if old[k] == nil {
+				stmts = slices.DeleteFunc(stmts, func(s string) bool { return strings.Contains(s, "('"+p+"_") })
+			}
+		}
+		if _, err := db.Exec("BEGIN; " + strings.Join(stmts, ";\n") + "; COMMIT;"); err != nil {
+			t.Fatalf("before %s: %v", l[n].ID, err)
+		}
+		state := func() []string {
+			s := strings.Split(text("SELECT group_concat(sql, ';') FROM (SELECT sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name)"), ";")
+			for table, names := range old {
+				if table != "schema_migration" {
+					s = append(s, text("SELECT group_concat(r, char(10)) FROM (SELECT concat_ws(' ', '"+table+"', quote("+strings.Join(names, "), quote(")+")) AS r FROM "+table+" ORDER BY 1)"))
+				}
+			}
+			return s
+		}
+		before := state()
+		if _, err := ApplyDisposable(ctx, db, l, "v-test", fixedNow); err != nil {
+			t.Fatal(err)
+		}
+		after := state()
+		for _, s := range before {
+			if !slices.Contains(after, s) {
+				t.Errorf("%s changed or lost %s", l[n].ID, s)
+			}
+		}
+		if s := text("SELECT count(*) FROM pragma_foreign_key_check"); s != "0" {
+			t.Errorf("after %s, %s links are broken", l[n].ID, s)
+		}
+	}
+}
+
 // synthetic is a two-migration lineage whose first migration creates the ledger table
 // with the real layout's definition.
 func synthetic(t *testing.T) []Migration {
@@ -153,7 +214,7 @@ func synthetic(t *testing.T) []Migration {
 	end := start + strings.Index(real[start:], ") STRICT;") + len(") STRICT;")
 	fsys := fstest.MapFS{
 		"m/20260101000000000001_one.sql": {Data: []byte(real[start:end] + "\nCREATE TABLE t1 (x INTEGER PRIMARY KEY) STRICT;\n")},
-		"m/20260101000000000002_two.sql": {Data: []byte("CREATE TABLE t2 (x INTEGER) STRICT;\n")},
+		"m/20260101000000000002_two.sql": {Data: []byte("CREATE TABLE t2 (x INTEGER) STRICT;\nCREATE TABLE factory_identity (singleton INTEGER PRIMARY KEY, id TEXT) STRICT;\n")},
 	}
 	l, err := ReadLineage(fsys, "m")
 	if err != nil {

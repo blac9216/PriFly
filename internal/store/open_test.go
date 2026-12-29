@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-var ctx = context.Background()
+var (
+	ctx         = context.Background()
+	testFactory = tid("fac", 1)
+)
 
 func approvedProfile(t *testing.T) profile {
 	t.Helper()
@@ -34,7 +37,7 @@ func made(t *testing.T, stmt string) string { return madeFrom(t, approvedProfile
 func madeFrom(t *testing.T, p profile, stmt string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "a?b%20 #.db")
-	if err := p.create(ctx, path, "v-test", fixedNow); err != nil {
+	if err := p.create(ctx, path, testFactory, "v-test", fixedNow); err != nil {
 		t.Fatal(err)
 	}
 	db := unchecked(t, path)
@@ -72,7 +75,7 @@ func refuses(t *testing.T, p profile, path, want string) {
 
 func TestCreateThenOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "d.db")
-	if err := Create(ctx, path, "v-test", fixedNow); err != nil {
+	if err := Create(ctx, path, testFactory, "v-test", fixedNow); err != nil {
 		t.Fatal(err)
 	}
 	if i, err := os.Stat(path); err != nil || i.Mode().Perm() != 0o600 {
@@ -83,11 +86,11 @@ func TestCreateThenOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if fp, err := Fingerprint(ctx, d.db); err != nil || fp != wantFingerprint {
+	if fp, err := Fingerprint(ctx, d.write); err != nil || fp != wantFingerprint {
 		t.Fatalf("fingerprint %s %v", fp, err)
 	}
 	for range 3 {
-		c, err := d.db.Conn(ctx)
+		c, err := d.read.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +103,7 @@ func TestCreateThenOpen(t *testing.T) {
 			t.Fatalf("a connection reads back %q %v", got, err)
 		}
 	}
-	if _, err := d.db.Exec("CREATE TABLE written (a)"); err != nil {
+	if _, err := d.write.Exec("CREATE TABLE written (a)"); err != nil {
 		t.Fatalf("an opened database can't be written: %v", err)
 	}
 }
@@ -193,7 +196,7 @@ func TestCreateRefusesAnExistingPath(t *testing.T) {
 	}
 	for _, path := range []string{made(t, ""), empty} {
 		before, _ := os.ReadFile(path)
-		if err := p.create(ctx, path, "v-test", fixedNow); !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), cutShort) {
+		if err := p.create(ctx, path, testFactory, "v-test", fixedNow); !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), cutShort) {
 			t.Fatalf("creating over a file gives %v", err)
 		}
 		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
@@ -201,7 +204,7 @@ func TestCreateRefusesAnExistingPath(t *testing.T) {
 		}
 	}
 	refuses(t, p, empty, cutShort)
-	if err := p.create(ctx, empty+"2\x00junk", "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), "NUL byte") {
+	if err := p.create(ctx, empty+"2\x00junk", testFactory, "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), "NUL byte") {
 		t.Fatalf("creating at a path with a NUL byte gives %v", err)
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
@@ -209,7 +212,7 @@ func TestCreateRefusesAnExistingPath(t *testing.T) {
 		if err := os.WriteFile(path+suffix, []byte("other"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := p.create(ctx, path, "v-test", fixedNow)
+		err := p.create(ctx, path, testFactory, "v-test", fixedNow)
 		if left, _ := os.ReadFile(path + suffix); !errors.Is(err, fs.ErrExist) || string(left) != "other" {
 			t.Fatalf("creating beside a %s file gives %v and leaves %q", suffix, err, left)
 		}
@@ -245,13 +248,17 @@ func TestAFailedCreationLeavesNoFile(t *testing.T) {
 	p.lineage = synthetic(t)
 	p.lineage[1].SQL = "CREATE TABLE t1 (x)"
 	dir := t.TempDir()
-	if err := p.create(ctx, filepath.Join(dir, "d.db"), "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), p.lineage[1].ID) {
+	if err := p.create(ctx, filepath.Join(dir, "d.db"), testFactory, "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), p.lineage[1].ID) {
 		t.Fatalf("a failing second migration gives %v", err)
+	}
+	p.lineage = p.lineage[:1]
+	if err := p.create(ctx, filepath.Join(dir, "d.db"), testFactory, "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), "factory_identity") {
+		t.Fatalf("a layout with no place for the identity gives %v", err)
 	}
 	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
 		t.Fatalf("a failed creation left %v %v", left, err)
 	}
-	if err := p.create(ctx, filepath.Join(dir, "d.db"), "", fixedNow); err == nil {
+	if err := p.create(ctx, filepath.Join(dir, "d.db"), testFactory, "", fixedNow); err == nil {
 		t.Fatal("a creation without a Factory version is accepted")
 	}
 }
@@ -266,14 +273,14 @@ func TestCreateMakesItsOwnChecks(t *testing.T) {
 	} {
 		p, dir := approvedProfile(t), t.TempDir()
 		change(&p)
-		if err := p.create(ctx, filepath.Join(dir, "d.db"), "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), want) {
+		if err := p.create(ctx, filepath.Join(dir, "d.db"), testFactory, "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("creating gives %v, want a refusal containing %q", err, want)
 		}
 		if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
 			t.Errorf("a creation refused for %q left %v %v", want, left, err)
 		}
 	}
-	if err := Create(ctx, filepath.Join(t.TempDir(), "none", "d.db"), "v-test", fixedNow); !errors.Is(err, fs.ErrNotExist) {
+	if err := Create(ctx, filepath.Join(t.TempDir(), "none", "d.db"), testFactory, "v-test", fixedNow); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("creating in a folder that doesn't exist gives %v", err)
 	}
 }
@@ -284,22 +291,23 @@ func TestAKilledCreation(t *testing.T) {
 	p.lineage = synthetic(t)
 	if path := os.Getenv("STORE_KILLED_CREATION"); path != "" {
 		n := int(os.Getenv("STORE_KILL_AT")[0] - '0')
-		_ = p.create(ctx, path, "v-test", func() time.Time {
+		step := func() {
 			if n--; n == 0 {
 				_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 			}
-			return fixedNow()
-		})
+		}
+		p.identity = step
+		_ = p.create(ctx, path, testFactory, "v-test", func() time.Time { step(); return fixedNow() })
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 	}
-	for at, want := range map[string]string{"1": "holds no layout" + cutShort, "2": "holds no layout" + cutShort, "9": ""} {
+	for at, want := range map[string]string{"1": "holds no layout" + cutShort, "2": "holds no layout" + cutShort, "3": "holds no layout" + cutShort, "9": ""} {
 		path := filepath.Join(t.TempDir(), "d.db")
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledCreation$")
 		cmd.Env = append(os.Environ(), "STORE_KILLED_CREATION="+path, "STORE_KILL_AT="+at)
 		if err := cmd.Run(); err == nil || err.Error() != "signal: killed" {
 			t.Fatalf("the child ended with %v", err)
 		}
-		if err := p.create(ctx, path, "v-test", fixedNow); !errors.Is(err, fs.ErrExist) {
+		if err := p.create(ctx, path, testFactory, "v-test", fixedNow); !errors.Is(err, fs.ErrExist) {
 			t.Fatalf("creating over what a kill left gives %v", err)
 		}
 		if want != "" {
@@ -308,6 +316,28 @@ func TestAKilledCreation(t *testing.T) {
 			t.Fatal(err)
 		} else {
 			d.Close()
+		}
+	}
+}
+
+func TestTheFactoryIdentity(t *testing.T) {
+	p := approvedProfile(t)
+	d, _ := opened(t)
+	if d.Factory() != testFactory {
+		t.Errorf("opening gives Factory %q", d.Factory())
+	}
+	if _, err := d.write.Exec("INSERT INTO factory_identity VALUES (2, ?)", tid("fac", 2)); err == nil {
+		t.Error("a second identity is stored")
+	}
+	refuses(t, p, made(t, "DELETE FROM factory_identity"), "names no Factory")
+	good := testFactory
+	for _, id := range []string{"", "x" + good, "prj" + good[3:], "fac" + good[4:], good[:35], good + "0", strings.ToUpper(good), "fac_" + strings.Repeat("A", 32), good[:35] + "g", good + "\n"} {
+		dir := t.TempDir()
+		if err := p.create(ctx, filepath.Join(dir, "d.db"), id, "v-test", fixedNow); err == nil || !strings.Contains(err.Error(), "not a Factory ID") {
+			t.Errorf("creating for %q gives %v", id, err)
+		}
+		if left, _ := os.ReadDir(dir); len(left) != 0 {
+			t.Errorf("creating for %q left %v", id, left)
 		}
 	}
 }

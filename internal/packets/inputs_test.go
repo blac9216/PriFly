@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,21 +17,40 @@ const (
 	reviewer = "reviewer.implementation/v1"
 )
 
-// emptiable is the list of the issue: what each may be given empty, by the input's last name.
+// emptiable is the lists of #568 and #533: what each may be given empty, by the field's last name.
 var emptiable = map[string]string{
-	"implementer.implementation/v1":           "vocabulary repository_instructions dependency_versions pr_template",
-	"implementer.current-correction/v1":       "vocabulary repository_instructions dependency_versions pr_template",
-	reviewer:                                  "vocabulary repository_instructions prior_reviews correction_responses finding_set",
-	"rebaser.semantic-conflict-correction/v1": "vocabulary repository_instructions prior_review",
-	"validator.target-execution/v1":           "vocabulary repository_instructions evaluations fixture_and_secret_handles",
+	"implementer.implementation/v1":           always + "dependency_versions pr_template",
+	"implementer.current-correction/v1":       always + "dependency_versions pr_template",
+	reviewer:                                  always + "prior_reviews correction_responses finding_set expected_state",
+	"rebaser.semantic-conflict-correction/v1": always + "prior_review",
+	"validator.target-execution/v1":           always + "evaluations fixture_and_secret_handles roots baseline_and_head expected_state",
 	pilot:                                     "intake project_baseline attention review_package owner_action",
 }
+
+const always = "vocabulary repository_instructions exclusions parent_scope delegation protected_surfaces " +
+	"dependency_manifests services evidence unresolved_requests changes "
+
+const report = "@schema @example destination receipt"
+
+// outside lists the fields outside the inputs, by group. An @ marks one that holds references.
+var outside = map[string]string{
+	"identity":     "factory project job_id attempt run generation snapshot",
+	"assignment":   "@subject goal scope exclusions deliverable success_conditions stopping_conditions parent_scope",
+	"authority":    "@release @delegation phase allowed_actions protected_surfaces execution_allowance cancellation",
+	"environment":  "@dependency_manifests roots baseline_and_head expected_state output_locations runtime services restrictions",
+	"continuation": "@checkpoints @evidence @current_subject completed_work unresolved_requests remaining_allowance changes",
+	"io.result":    report, "io.context_request": report, "io.blocker": report, "io.submission_status": report, "io.contract_error": report,
+}
+
+var outsidePilot = map[string]string{"identity": "session factory", "authority": "permissions",
+	"io.registration": report, "io.orientation": report, "io.status": report}
 
 var contents = map[string]Content{} // what the reader called records holds, by ID
 
 var inAttempt = context.WithValue(context.Background(), attempt{}, true)
 
-// The reader called records answers only in the attempt's context.
+// The reader called records answers only in the attempt's context. The same one called
+// not_given is no tool of the job.
 var records = map[string]Reader{"records": func(ctx context.Context, args map[string]string) Content {
 	if ctx.Value(attempt{}) == nil {
 		return Content{Unavailable: true}
@@ -40,9 +58,11 @@ var records = map[string]Reader{"records": func(ctx context.Context, args map[st
 	return contents[args["first"]+args["rest"]]
 }}
 
+func init() { records["not_given"] = records["records"] }
+
 // about returns a reference to content of its own, through the reader for every second one.
 func about(id string, n int) Reference {
-	text := strings.Repeat("content of "+id+"\n", 10)
+	text := strings.Repeat("content of "+id+", with ${x} and {{x}}\n", 10)
 	c := Content{Bytes: []byte(text), Digest: digestOf(text), Revision: "3"}
 	contents[id] = c
 	r := Reference{Kind: "record", ID: id, Source: "factory", Authority: "governing", Scope: "all of it", Revision: "3", Digest: c.Digest, Attached: &c}
@@ -52,10 +72,20 @@ func about(id string, n int) Reference {
 	return r
 }
 
-// complete returns every input that who must be given.
+const pilotKinds = "session_registration orientation query intake_write work_request action_preparation status"
+
+// toolFor names the tool of the category kinds[i]. The last one is the reader.
+func toolFor(kinds []string, i int) string {
+	if i == len(kinds)-1 {
+		return "records"
+	}
+	return "tool_" + strconv.Itoa(i)
+}
+
+// complete returns everything that who must be given.
 func complete(t *testing.T, who string) map[string]Input {
 	t.Helper()
-	names := []string{"inputs.orientation", "inputs.intake", "inputs.project_baseline", "inputs.attention",
+	kinds, names := strings.Fields(pilotKinds), []string{"inputs.orientation", "inputs.intake", "inputs.project_baseline", "inputs.attention",
 		"inputs.review_package", "inputs.owner_action"}
 	if who != pilot {
 		names = []string{"inputs.common.governing", "inputs.common.vocabulary", "inputs.common.repository_instructions",
@@ -64,34 +94,59 @@ func complete(t *testing.T, who string) map[string]Input {
 		if err != nil {
 			t.Fatal(err)
 		}
+		kinds = append(j.Tools, "ContextRead")
 		for _, name := range j.Inputs {
 			names = append(names, "inputs.task."+name)
 		}
 	}
-	given := map[string]Input{}
+	groups, given := maps.Clone(outside), map[string]Input{}
+	if who == pilot {
+		groups = maps.Clone(outsidePilot)
+	}
+	for i := range kinds {
+		groups["tools."+toolFor(kinds, i)] = "@input @output category exposed_name need purpose effects invocation errors"
+	}
+	for group, fields := range groups {
+		for _, f := range strings.Fields(fields) {
+			if name, ok := strings.CutPrefix(f, "@"); ok {
+				names = append(names, group+"."+name)
+			} else {
+				given[group+"."+f] = Input{Text: strings.Repeat("größe <"+group+"."+f+"> ", 20)}
+			}
+		}
+	}
+	for i, kind := range kinds {
+		given["tools."+toolFor(kinds, i)+".category"] = Input{Text: kind}
+		given["tools."+toolFor(kinds, i)+".need"] = Input{Text: []string{"required", "optional"}[i%2]}
+	}
+	for _, name := range strings.Fields("result context_request blocker submission_status contract_error registration orientation status") {
+		if name = "io." + name + ".destination"; given[name].Text != "" {
+			given[name] = Input{Text: "/out/" + given[name].Text}
+		}
+	}
 	for i, name := range names {
-		given[name] = Input{References: []Reference{about(name, i)}}
+		given[name] = Input{References: []Reference{about(name, i), about(name+" 2", i+1)}}
 	}
 	return given
 }
 
-func resolveFor(who string, given map[string]Input) (map[string]ResolvedInput, error) {
+func assembleFor(who string, given map[string]Input, limit int) (Packet, error) {
 	if who == pilot {
-		return PilotInputs(inAttempt, given, records)
+		return ForPilot(inAttempt, given, records, limit)
 	}
-	return JobInputs(inAttempt, who, given, records)
+	return ForJob(inAttempt, who, given, records, limit)
 }
 
-func refusedInput(t *testing.T, who string, given map[string]Input, name string, want Reason) {
+func refusedField(t *testing.T, who string, given map[string]Input, limit int, name string, want Reason) {
 	t.Helper()
-	got, err := resolveFor(who, given)
+	got, err := assembleFor(who, given, limit)
 	var r *Refusal
-	if !errors.As(err, &r) || *r != (Refusal{name, want}) || got != nil || err.Error() != "packets: "+name+": "+string(want) {
-		t.Errorf("%s: got %v, %v; want %s refused as %q", who, got, err, name, want)
+	if !errors.As(err, &r) || *r != (Refusal{name, want}) || got.JSON != nil || got.Digest != "" || err.Error() != "packets: "+name+": "+string(want) {
+		t.Errorf("%s: got %s, %v; want %s refused as %q", who, got.JSON, err, name, want)
 	}
 }
 
-// each calls check for every input of every job and of Pilot, with a complete set to change.
+// each calls check for every field of every job and of Pilot, with a complete set to change.
 func each(t *testing.T, check func(who, name string, given map[string]Input)) {
 	t.Helper()
 	if want := append(prompts.Jobs(), pilot); len(want) != len(emptiable) {
@@ -104,50 +159,16 @@ func each(t *testing.T, check func(who, name string, given map[string]Input)) {
 	}
 }
 
-// TestEveryInputIsResolved gives every input, and then marks all that may be empty at once, as
-// a first review can.
-func TestEveryInputIsResolved(t *testing.T) {
-	for who, names := range emptiable {
-		given := complete(t, who)
-		// A collection keeps its order, and may name the same content twice.
-		first := slices.Sorted(maps.Keys(given))[0]
-		many := given[first].References
-		for i := range 400 {
-			many = append(many, about(strconv.Itoa(999-i), i))
-		}
-		given[first] = Input{References: append(many, many[0])}
-		for range 2 {
-			got, err := resolveFor(who, given)
-			if err != nil || len(got) != len(given) {
-				t.Fatalf("%s: %d inputs of %d, %v", who, len(got), len(given), err)
-			}
-			for name, in := range given {
-				if got[name].Empty != in.Empty || len(got[name].References) != len(in.References) {
-					t.Fatalf("%s: %s became %+v", who, name, got[name])
-				}
-				for i, r := range in.References {
-					if want, _ := r.resolve(inAttempt, records); !reflect.DeepEqual(got[name].References[i], want) || want.ID != r.ID {
-						t.Errorf("%s: %s became %+v", who, name, got[name])
-					}
-				}
-				if slices.Contains(strings.Fields(names), name[strings.LastIndex(name, ".")+1:]) {
-					given[name] = Input{Empty: "there is no " + name}
-				}
-			}
-		}
-	}
-}
-
 func TestMissingInputIsNamed(t *testing.T) {
 	each(t, func(who, name string, given map[string]Input) {
 		delete(given, name)
-		refusedInput(t, who, given, name, "missing")
+		refusedField(t, who, given, plenty, name, "missing")
 		given[name] = Input{}
-		refusedInput(t, who, given, name, "missing")
+		refusedField(t, who, given, plenty, name, "missing")
 	})
 	for who := range emptiable {
-		if got, err := resolveFor(who, nil); err == nil || got != nil {
-			t.Errorf("%s: no input at all gave %v", who, got)
+		if got, err := assembleFor(who, nil, plenty); err == nil || got.JSON != nil {
+			t.Errorf("%s: nothing at all gave %s", who, got.JSON)
 		}
 	}
 }
@@ -158,21 +179,35 @@ func TestEmptyInputs(t *testing.T) {
 		for reason, want := range map[string]Reason{strings.Repeat("there are none: größe. ", 200): "", "": "empty_without_reason", " \n": "empty_without_reason", "see {{x}}": "placeholder", "\xff": "not_text"} {
 			given[name] = Input{References: []Reference{}, Empty: reason}
 			if !allowed {
-				refusedInput(t, who, given, name, "may_not_be_empty")
+				refusedField(t, who, given, plenty, name, "may_not_be_empty")
 			} else if want != "" {
-				refusedInput(t, who, given, name, want)
-			} else if got, err := resolveFor(who, given); err != nil || !reflect.DeepEqual(got[name], ResolvedInput{Empty: reason}) {
-				t.Errorf("%s: %s may be empty, but gave %+v, %v", who, name, got[name], err)
+				refusedField(t, who, given, plenty, name, want)
+			} else {
+				everythingIsThere(t, who, given)
 			}
 		}
-		given[name] = Input{References: []Reference{about(name, 1)}, Empty: "there are none"}
-		refusedInput(t, who, given, name, "malformed")
+		for _, in := range []Input{{References: []Reference{about(name, 1)}, Empty: "there are none"},
+			{Text: "a text", Empty: "there are none"}, {References: []Reference{about(name, 1)}, Text: "a text"}} {
+			given[name] = in
+			refusedField(t, who, given, plenty, name, "malformed")
+		}
 	})
 }
 
-// TestOtherContentIsNamed spoils the last reference of each input.
+// TestOtherContentIsNamed spoils the last reference of each field, or its text.
 func TestOtherContentIsNamed(t *testing.T) {
 	each(t, func(who, name string, given map[string]Input) {
+		if given[name].Text != "" {
+			for text, want := range map[string]Reason{" \n": "malformed", "\xff": "not_text", "a {{x}}": "placeholder"} {
+				given[name] = Input{Text: text}
+				refusedField(t, who, given, plenty, name, want)
+			}
+			given[name] = Input{References: []Reference{about(name, 1)}}
+			refusedField(t, who, given, plenty, name, "malformed")
+			return
+		}
+		given[name] = Input{Text: "a text"}
+		refusedField(t, who, given, plenty, name, "malformed")
 		for want, spoil := range map[Reason]func(*Reference){
 			"wrong_revision": func(r *Reference) { r.Revision = "30" }, "wrong_digest": func(r *Reference) { r.Digest = digestOf("other") },
 			"unavailable": func(r *Reference) { r.Attached = &Content{Unavailable: true} }, "truncated": func(r *Reference) { r.Attached.Bytes = nil },
@@ -181,7 +216,7 @@ func TestOtherContentIsNamed(t *testing.T) {
 			last := about(name, 1)
 			spoil(&last)
 			given[name] = Input{References: []Reference{about("first", 1), last}}
-			refusedInput(t, who, given, name, want)
+			refusedField(t, who, given, plenty, name, want)
 		}
 	})
 }
@@ -189,24 +224,26 @@ func TestOtherContentIsNamed(t *testing.T) {
 func TestUndeclaredInputs(t *testing.T) {
 	for who := range emptiable {
 		for _, name := range []string{"inputs.task.producer_transcript", "inputs.common.producer_transcript", "inputs.memories",
-			"inputs.task", "governing", "common.governing", "inputs.common.governin", "inputs.common.governing2", "inputs.common.work_item", "inputs.task.release_candidates", strings.Repeat("a_1.z", 12)} {
+			"inputs.task", "governing", "common.governing", "inputs.common.governin", "inputs.common.governing2", "inputs.common.work_item", "inputs.task.release_candidates",
+			"identity.token", "identity.job", "identity.role", "identity.shared_text", "identity.job_text", "identity.pilot_text", "identity.digest", "identity.schema_version",
+			"assignment.secret", "authority.token", "environment.secret", "continuation.token", "io.result.secret", "tools.records.token", "io.archive.schema", "references.x", strings.Repeat("a_1.z", 12)} {
 			for _, in := range []Input{{References: []Reference{about(name, 1)}}, {Empty: "there are none"}, {}} {
 				given := complete(t, who)
 				given[name] = in
-				refusedInput(t, who, given, name, "undeclared")
+				refusedField(t, who, given, plenty, name, "undeclared")
 			}
 		}
 		for _, name := range []string{"a Secret value", "a secret value", "inputs.Token", "sk-1", "1-sk", "größe", "", strings.Repeat("a", 61)} {
 			given := complete(t, who)
 			given[name] = Input{}
-			refusedInput(t, who, given, "an input whose name is not plain", "undeclared")
+			refusedField(t, who, given, plenty, "an input whose name is not plain", "undeclared")
 		}
 	}
 	given := complete(t, "implementer.implementation/v1")
 	given["inputs.task.diff"] = complete(t, reviewer)["inputs.task.diff"]
-	refusedInput(t, "implementer.implementation/v1", given, "inputs.task.diff", "undeclared")
-	for _, job := range []string{"", pilot, "review.candidate/v2", "reviewer.implementation/v2"} {
-		refusedInput(t, job+" ", complete(t, reviewer), "job", "undeclared")
+	refusedField(t, "implementer.implementation/v1", given, plenty, "inputs.task.diff", "undeclared")
+	for _, job := range []string{"", pilot + " ", "review.candidate/v2", "reviewer.implementation/v2"} {
+		refusedField(t, job, complete(t, reviewer), plenty, "job", "undeclared")
 	}
 }
 
@@ -214,10 +251,10 @@ func TestUndeclaredInputs(t *testing.T) {
 func TestNothingIsReadForARefusedSet(t *testing.T) {
 	given := complete(t, reviewer)
 	delete(given, "inputs.task.work_item")
-	_, err := JobInputs(context.Background(), reviewer, given, map[string]Reader{"records": func(context.Context, map[string]string) Content {
+	_, err := ForJob(context.Background(), reviewer, given, map[string]Reader{"records": func(context.Context, map[string]string) Content {
 		t.Error("a reader was asked")
 		return Content{}
-	}})
+	}}, plenty)
 	if err == nil {
 		t.Error("the set was accepted")
 	}

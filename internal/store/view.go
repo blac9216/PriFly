@@ -1,0 +1,138 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+)
+
+// Pending is one committed command.
+type Pending struct {
+	Command  string
+	Sequence int64
+}
+
+// After returns the committed commands with a sequence above after, in order.
+func (d *DB) After(ctx context.Context, after int64) (out []Pending, err error) {
+	rows, err := d.read.QueryContext(ctx, "SELECT command_id, sequence FROM application_transaction WHERE sequence > ? ORDER BY sequence", after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p Pending
+		if err := rows.Scan(&p.Command, &p.Sequence); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// Copy writes a copy of the database, as it is now, to a new file at path. Like the database,
+// only its owner can read it. If it fails, it leaves nothing of the copy.
+func (d *DB) Copy(ctx context.Context, path string) error {
+	path, err := absolute(path) // SQLite would read "file:x" and ":memory:" in its own way
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err = f.Close(); err == nil {
+		_, err = d.read.ExecContext(ctx, "VACUUM INTO ?", path) // it accepts an empty file
+	}
+	if err != nil {
+		os.Remove(path)
+		os.Remove(path + "-journal") // SQLite leaves it when it can't write
+	}
+	return err
+}
+
+// View reads one file that no writer has open: a copy of the database at one sequence.
+type View struct {
+	db       *sql.DB
+	path     string
+	sequence int64
+}
+
+// OpenView opens the copy at path, after the checks that Open makes.
+func OpenView(ctx context.Context, path string) (*View, error) {
+	p, err := approved()
+	if err != nil {
+		return nil, err
+	}
+	return p.openView(ctx, path)
+}
+
+func (p profile) openView(ctx context.Context, path string) (*View, error) {
+	db, err := p.connect(path, "ro", "delete")
+	if err != nil {
+		return nil, err
+	}
+	v := &View{db: db, path: path}
+	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, new(string))); err == nil {
+		err = db.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence)
+	}
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open copy %q: %w", path, err)
+	}
+	return v, nil
+}
+
+// Discard closes the copy and deletes its file.
+func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.path)) }
+
+// Sequence is the last application sequence in the copy.
+func (v *View) Sequence() int64 { return v.sequence }
+
+// Result returns the stored result of a command, and whether there is one.
+func (v *View) Result(ctx context.Context, command string) (Stored, bool, error) {
+	return stored(ctx, v.db, command)
+}
+
+// Record returns the bytes of a record's current revision, and whether there is one.
+func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content
+		WHERE r.record_id = ? ORDER BY r.revision DESC LIMIT 1`, id).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	return b, err == nil, err
+}
+
+// Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
+// whose record is missing is an error.
+func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM attempt_binding a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
+		LEFT JOIN record_content c ON c.digest = r.content WHERE a.worker_attempt_id = ?`, attempt).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	} else if err == nil && b == nil {
+		err = errors.New("its record is missing")
+	}
+	return b, err == nil, err
+}
+
+// Events returns the bytes of the Ledger events above sequence after, in order, at most limit.
+// A limit below 1 gives none.
+func (v *View) Events(ctx context.Context, after int64, limit int) (out [][]byte, err error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT c.bytes FROM ledger_event e JOIN record_revision r ON r.record_id = e.id
+		JOIN record_content c ON c.digest = r.content WHERE e.application_sequence > ? ORDER BY e.application_sequence, e.event_index LIMIT ?`, after, max(limit, 0))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
