@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 //go:embed profile.json
@@ -117,4 +118,39 @@ func (r *relay) run(ctx context.Context, args ...string) (string, error) {
 		err = fmt.Errorf("%s: %w: %s", args[0], err, end.Stderr)
 	}
 	return strings.TrimSpace(string(out)), err
+}
+
+// patience is how long Serena may take to end once nobody asks any more.
+var patience = 10 * time.Second
+
+// Serve answers the harness on in and out until in ends. Both speak MCP, one message a line. That Serena has ended shows at the
+// next question, or when in ends.
+func Serve(ctx context.Context, t Tree, in io.Reader, out, log io.Writer) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	r, err := open(ctx, t)
+	if err != nil {
+		return err
+	}
+	r.out = out
+	c := exec.CommandContext(ctx, "serena", "start-mcp-server", "--project", t.Dir, "--context", "ide", "--transport", "stdio")
+	c.Dir, c.Env, c.Stderr, c.WaitDelay = t.Dir, r.env, log, patience
+	if r.serena, err = c.StdinPipe(); err != nil {
+		return err
+	}
+	said, err := c.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := c.Start(); err != nil {
+		return err
+	}
+	r.said = lines(said)
+	asked := lines(in)
+	for err == nil && asked.Scan() {
+		err = r.answer(asked.Bytes())
+	}
+	r.serena.Close()
+	defer time.AfterFunc(patience, stop).Stop()
+	return errors.Join(err, asked.Err(), c.Wait())
 }
