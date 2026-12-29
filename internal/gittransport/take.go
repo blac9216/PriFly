@@ -3,11 +3,10 @@
 // Package gittransport brings what a Worker committed to the provider. A Worker's tree is hostile: Git runs what a
 // repository's settings name. So nothing runs in it but what a fetch starts to read it, which is made for a hostile tree.
 // Its commit is taken into a copy that is PriFly's own, checked there, and sent from there (C4, C7).
-//
-// Nothing may use this package yet: Take doesn't look for secrets before #650 is closed.
 package gittransport
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -24,7 +23,8 @@ import (
 
 // Copy is PriFly's own copy of one repository at the provider. No attempt can write to it.
 type Copy struct {
-	Dir string // an absolute path. Nobody else puts anything there
+	Dir     string // an absolute path. Nobody else puts anything there
+	Scanner string // the absolute path of gitleaks
 }
 
 const limit = 128 << 20 // what the files of a commit, and what is new in it, may come to: C4
@@ -59,18 +59,24 @@ func git(ctx context.Context, dir string, in io.Reader, out io.Writer, args ...s
 	err := git.Run()
 	if t, ok := out.(*text); ok && t.over {
 		return refused("it names too many files: a list of them passes %d MiB", limit>>21)
-	} else if err != nil && memory.Match(said) {
-		return fmt.Errorf("git %s reached PriFly's limit of 1 GiB of memory. The commit may be the cause, but this isn't certain: %w: %q", args[0], err, said)
 	} else if err != nil {
-		return fmt.Errorf("git %s: %w: %q", args[0], errors.Join(err, ctx.Err()), strings.TrimSpace(string(said)))
+		return failed("git "+args[0], errors.Join(err, ctx.Err()), said)
 	}
 	return nil
 }
 
-// memory is what Git says if it gets no more.
+// failed says how a program ended that says nothing about the commit, or that it got no more memory.
+func failed(what string, err error, said []byte) error {
+	if memory.Match(said) {
+		what += " reached PriFly's limit of 1 GiB of memory. The commit, or the text, may be the cause, but this isn't certain"
+	}
+	return fmt.Errorf("%s: %w: %.1000q", what, err, bytes.TrimSpace(said))
+}
+
+// memory is what a program says if it gets no more.
 var memory = regexp.MustCompile(`(?i)out of memory|cannot allocate memory`)
 
-// text keeps what Git says, if that isn't too much: a few small folders can name more files than fit into any memory.
+// text keeps what a program says, if that isn't too much: a few small folders can name more files than fit into any memory.
 type text struct {
 	strings.Builder
 	over bool
@@ -104,7 +110,7 @@ type Candidate struct {
 }
 
 // ErrRefused is what a Worker has to put right. Whatever else goes wrong says nothing about its work.
-var ErrRefused = errors.New("the commit is refused")
+var ErrRefused = errors.New("refused")
 
 func refused(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrRefused}, args...)...)
@@ -142,7 +148,7 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, 
 	} else if err != nil {
 		return 0, err
 	}
-	for _, check := range []func(context.Context, string, Candidate) error{c.history, size, scope} {
+	for _, check := range []func(context.Context, string, Candidate) error{c.history, size, scope, c.secrets} {
 		if err := check(ctx, dir, k); err != nil {
 			return 0, err
 		}
