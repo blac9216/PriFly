@@ -70,7 +70,7 @@ func TestAnAttemptHasOneBindingAndOneResult(t *testing.T) {
 		"revision 2 without a result":     {change(3, bare), nil},
 		"a subject that isn't stored":     {about(tid("wi", 9), 1, stored), ErrReference},
 		"a revision that isn't stored":    {about(tid("wi", 1), 9, stored), ErrReference},
-		"another digest than its bytes'":  {about(tid("wi", 1), 1, digest(body)), ErrReference},
+		"another record's digest":         {about(tid("wi", 1), 1, each(t, d, "content", "record_revision WHERE record_id = '"+tid("wi", 2)+"'")), ErrReference},
 		"no event":                        {silent, ErrUnnamed},
 		"no message":                      {change(3, accepted(t, d, 1, 3, message, none)), ErrBody},
 		"another message":                 {with(change(3, accepted(t, d, 1, 3, message, none)), []byte("other")), ErrBody},

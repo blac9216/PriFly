@@ -105,6 +105,17 @@ func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err
 	return b, err == nil, err
 }
 
+// Binding returns the bytes of a Worker Attempt's current binding, and whether it has one.
+func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
+	var id string
+	if err = v.db.QueryRowContext(ctx, "SELECT id FROM attempt_binding WHERE worker_attempt_id = ?", attempt).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	return v.Record(ctx, id)
+}
+
 // Events returns the bytes of the Ledger events above sequence after, in order, at most limit.
 // A limit below 1 gives none.
 func (v *View) Events(ctx context.Context, after int64, limit int) (out [][]byte, err error) {
