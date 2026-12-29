@@ -78,6 +78,10 @@ state limits, the lowest counts.
 | `needless-mark` | An item marked `to_divide` is within the limit by both figures. |
 | `unsupported-mark` | A marked item waits for one that its size does not rest on as code still to be written, or for itself. Two marked items that wait for each other are not refused, though neither could ever be divided. |
 | `missing-split-rule` | An item is marked and such a package states no `split_rule`. |
+| `missing-forecast` | A package states no `forecast`, though an earlier result says how many attempts a pull request takes. |
+| `no-forecast` | A notice: results are listed, none says so, and nothing can be forecast. |
+| `wrong-forecast` | A figure of the forecast, or the `pull_requests` of a mark, is not what the Work Items give once corrected. Totals are not compared while an item, its size or its envelope is not known, or is over 1,000,000. |
+| `forecast-over-envelope` | A notice: the forecast takes more attempts or minutes than the items' envelopes hold. The owner's question has to say so; whether it does is not checked here. |
 | `provisional-sizes` | A notice: how many items have a size that is not corrected, because fewer than three earlier results are of its basis. Sizes below 50 lines are not counted: they are never corrected. Whether results are missing from the list is for the review to judge. |
 | `size-exception` | A notice: the Work Item gives a reason to be over the limit. It still needs a size and a basis. Whether the owner released the exception is not checked here. |
 
