@@ -10,15 +10,15 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// ClaimType is the command type that begins a launch (C4).
-const ClaimType = "attempt.claim"
+// The command types of a launch (C4): the claim that begins it, and each later step.
+const ClaimType, StepType = "attempt.claim", "attempt.step"
 
-// Whoever asks for a refused claim gets one of these, and nothing is saved.
+// Whoever asks for a refused claim or step gets one of these, store.ErrStep or store.ErrBound, and nothing is saved.
 var (
 	ErrClaimed    = errors.New("the attempt was claimed before, or is not admitted")
 	ErrNoUser     = errors.New("an attempt holds every Linux user of the range")
 	ErrRange      = errors.New("the range of Linux users is empty, or reaches past what Linux can use")
-	ErrGeneration = errors.New("the binding is of another generation")
+	ErrGeneration = errors.New("another generation than the one that launches the attempt")
 )
 
 // Users is the range of Linux users that attempts get, both ends included.
@@ -37,6 +37,7 @@ type Launch struct {
 	Generation    int64  `json:"generation"`
 	User          int64  `json:"user"`
 	Step          string `json:"step"`
+	Said
 }
 
 // Claim saves in one write that this generation launches the attempt of b, b itself, and the lowest Linux user of the
@@ -74,20 +75,20 @@ func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b atte
 
 // Launch is an attempt's published launch, and whether it was claimed.
 func (k *Keeper) Launch(ctx context.Context, attempt string) (l Launch, found bool, err error) {
-	err = k.Published.Read(func(v *store.View) error {
-		b, there, err := v.Launch(ctx, attempt)
-		if err == nil && !there {
-			return nil
-		}
-		if err = whole(b, err, &l); err == nil && (l.Kind != "attempt_launch" || l.Attempt.ID != attempt) {
-			err = errors.New("its record is another's")
-		}
-		if err != nil {
-			l = Launch{}
-			return fmt.Errorf("the launch of %s: %w", attempt, err)
-		}
-		found = true
-		return nil
-	})
+	err = k.Published.Read(func(v *store.View) (err error) { l, found, err = launched(ctx, v, attempt); return err })
 	return l, found, err
+}
+
+func launched(ctx context.Context, v *store.View, attempt string) (l Launch, found bool, err error) {
+	b, there, err := v.Launch(ctx, attempt)
+	if err == nil && !there {
+		return l, false, nil
+	}
+	if err = whole(b, err, &l); err == nil && (l.Kind != "attempt_launch" || l.Attempt.ID != attempt) {
+		err = errors.New("its record is another's")
+	}
+	if err != nil {
+		return Launch{}, false, fmt.Errorf("the launch of %s: %w", attempt, err)
+	}
+	return l, true, nil
 }
