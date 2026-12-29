@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/results"
@@ -278,17 +279,14 @@ func TestWhatIsMissing(t *testing.T) {
 		{object{verdict: changes, "findings/0/proposal": "CURRENT_CORRECTION", o + "result": "FAIL"}, nil, ""},
 		{object{verdict: changes, "findings/0/proposal": "PLANNING_CHANGE", o + "result": "FAIL", w + "result": "UNKNOWN", w + "evidence": none}, nil, ""},
 		{object{verdict: changes, "contents/prior/0/disposition": "UNRESOLVED", p + "0/outcome": "NOT_PROBED", p + "0/reason": "Example: no time."}, nil, ""},
-		{object{q + "reason": strings.Repeat("long ", 400), "contents/checks": none, q + "accepted": list{evd + "1"}, "contents/accepted/0/revision": 3, "contents/accepted/0/evidence": evd + "2", "contents/conformance/1/accepted": list{evd + "2"}, q + "evidence": none}, nil, im3 + " names " + evd + "1, which it didn't accept\nnothing shows that " + im3 + " is PASS"},
+		{object{q + "reason": strings.Repeat("long ", 400), "contents/checks": none, q + "accepted": list{evd + "1"}, "contents/accepted/0/revision": 3, "contents/accepted/0/evidence": evd + "2", "contents/conformance/1/accepted": list{evd + "2"}, q + "evidence": none}, nil, im3 + ` names what it didn't accept: ["` + evd + `1"]` + "\nnothing shows that " + im3 + " is PASS"},
 		{object{verdict: changes, "findings/0/proposal": "CURRENT_CORRECTION", w + "result": "FAIL"}, nil, only + uncorrected},
 		{object{"contents/checks/0/evidence": "f1"}, nil, `a check names "f1", which is no evidence`},
 		{object{"findings/0/severity/reason": "-"}, nil, `the severity of Finding "f1" gives no reason: "-"`},
-		{object{"evidence/1/observed_at": nil}, nil, `Finding "f1" names "e2", which doesn't say when it was seen`},
+		{object{"evidence/1/observed_at": nil}, nil, `Finding "f1" names what doesn't say when it was seen: ["e2"]`},
 		// what was given
 		{object{"contents/subject/pull_request": 13}, nil, "it reviewed {Candidate:cnd_00000000000000000000000000000001 Commit:" + strings.Repeat("a", 40) + " Tree:" + strings.Repeat("b", 40) + " Base:" + strings.Repeat("c", 40) + " PullRequest:13}, and was given {Candidate:cnd_00000000000000000000000000000001 Commit:" + strings.Repeat("a", 40) + " Tree:" + strings.Repeat("b", 40) + " Base:" + strings.Repeat("c", 40) + " PullRequest:12}"},
 		{object{q2 + "criterion": "IM-03"}, nil, im3 + " is there twice\nnothing is said of " + im4},
-		{object{q + "version": "v2"}, nil, `criterion "IM-03" of "implementation-quality" "v2" was not given` + "\nnothing is said of " + im3},
-		{object{p + "2/probe_version": "v2"}, nil, `probe "AA-08" "v2" of "ai-code-traps" "v1" was not given` + "\nnothing is said of " + aa8},
-		{object{p + "2/version": "v2"}, nil, `probe "AA-08" "v1" of "ai-code-traps" "v2" was not given` + "\nnothing is said of " + aa8},
 		{object{"contents/prior/0/revision": 2}, nil, "Finding " + fnd + "1 of revision 2 was not given\nnothing is said of Finding " + fnd + "1 of revision 1"},
 		{object{"contents/accepted/0/revision": 2}, nil, "evidence " + evd + "1 of revision 2 was not given"},
 		{nil, func(g *Given) {
@@ -303,18 +301,19 @@ func TestWhatIsMissing(t *testing.T) {
 		{object{"findings": list{finding("f1", "CURRENT_CORRECTION", "e1"), finding("f2", "FOLLOW_UP", "e1"), finding("f3", "PLANNING_CHANGE", "e1")}, q2 + "result": "UNKNOWN", o + "result": "FAIL", p + "1/outcome": "NOT_PROBED", p + "1/reason": "Example: no time.", p + "2/outcome": "NOT_PROBED", "contents/prior": list{stored("finding", fnd+"1", "disposition", "UNRESOLVED", "x"), stored("finding", fnd+"2", "disposition", "UNRESOLVED", "x")}}, func(g *Given) { g.Prior = append(g.Prior, store.Ref{ID: fnd + "2", Revision: 1}) },
 			not + strings.Join([]string{`Finding "f1" is a CURRENT_CORRECTION`, `Finding "f3" is a PLANNING_CHANGE`, im4 + " is UNKNOWN", `obligation "O1" is FAIL`, aa6 + " is NOT_PROBED", aa8 + " is NOT_PROBED", "Finding " + fnd + "1 of revision 1 is UNRESOLVED", "Finding " + fnd + "2 of revision 1 is UNRESOLVED"}, "\n"+not)},
 		{object{verdict: changes}, nil, "changes are requested, and no Finding asks for one"},
+		{object{verdict: changes, w + "result": "UNKNOWN", p + "0/outcome": "NOT_PROBED", p + "0/reason": "x"}, nil, "changes are requested, and no Finding asks for one"},
 		{object{verdict: changes, "evidence": list{told("e1", "EXECUTED", "2027-01-01T12:00:00Z"), told("e2", "READ", nil), told("e3", "SUPPLIED", "2027-01-01T12:00:00Z"), told("e4", "INFERRED", nil), told("e5", "ASSUMED", nil)},
 			"findings":          list{finding("f1", "FOLLOW_UP", "e1"), finding("f2", "FOLLOW_UP", "e3", "e4", "e5"), finding("f3", "CURRENT_CORRECTION", "e3", "e1"), finding("f4", "PLANNING_CHANGE", "e1", "e2")},
 			"contents/checks":   list{check("e1"), check("e8"), check("e2"), check("e7")},
 			"contents/accepted": list{accept(evd+"1", "LGTM"), accept(evd+"2", "x"), accept(evd+"3", "-"), accept(evd+"1", "LGTM")},
 			"contents/conformance": list{judged("O1", "PASS", "x", list{"e2"}, none, none), judged("O2", "PASS", "x", none, list{evd + "3"}, none), judged("O3", "FAIL", "x", list{"e4", "e2"}, none, list{"f1", "f2", "f4"}), judged("O1", "UNKNOWN", "x", none, none, none),
-				judged("O4", "PASS", "x", list{"e4"}, none, none), judged("O5", "FAIL", "yes", list{"e5", "e3", "e9"}, list{evd + "2", evd + "4"}, list{"f1", "e1", "f2", "f9"}), judged("O6", "UNKNOWN", "x", list{"f1"}, none, list{"f8"}), judged("O7", "FAIL", "x", list{"e3"}, list{evd + "5"}, list{"f1", "f3"})},
+				judged("O4", "PASS", "x", list{"e4"}, none, none), judged("O5", "FAIL", "yes", list{"e5", "e3", "e9", "e8"}, list{evd + "2", evd + "4", evd + "6"}, list{"f1", "e1", "f2", "f9"}), judged("O6", "UNKNOWN", "x", list{"f1"}, none, list{"f8"}), judged("O7", "FAIL", "x", list{"e3"}, list{evd + "5"}, list{"f1", "f3"})},
 			"contents/probes": list{probe("AA-06", "FOUND", object{"findings": list{"f1", "f2"}, "inspected": list{"-", "a"}}), probe("AA-02", "FOUND_NOTHING", object{"inspected": list{"a"}, "coverage": "all"}), probe("AA-01", "NOT_PROBED", object{"reason": "tbd"}), probe("AA-06", "NOT_APPLICABLE", object{"reason": "x"})},
 			"contents/prior":  list{stored("finding", fnd+"1", "disposition", "RESOLVED", "x"), stored("finding", fnd+"2", "disposition", "UNRESOLVED", "none"), stored("finding", fnd+"1", "disposition", "UNRESOLVED", "x")}}, nil,
-			strings.Join([]string{"accepting " + evd + `1 gives no reason: "LGTM"`, "accepting " + evd + `3 gives no reason: "-"`, `Finding "f2" names "e4", which doesn't say when it was seen`, `Finding "f2" names "e5", which doesn't say when it was seen`, `Finding "f2" rests on nothing that the Reviewer ran or read`,
-				`Finding "f4" names "e2", which doesn't say when it was seen`, `a check names "e8", which is no evidence`, `a check names "e7", which is no evidence`, `nothing shows that obligation "O4" is PASS`, `obligation "O5" gives no reason: "yes"`, `obligation "O5" names "e5", which is only ASSUMED`, `obligation "O5" names "e3", which is only SUPPLIED`,
-				`obligation "O5" names "e9", which is no evidence`, `obligation "O5" names ` + evd + "4, which it didn't accept", `obligation "O5" names "e1", which is no Finding`, `obligation "O5" names "f9", which is no Finding`, `obligation "O5"` + uncorrected,
-				`obligation "O6" names "f1", which is no evidence`, `obligation "O6" names "f8", which is no Finding`, `obligation "O7" names "e3", which is only SUPPLIED`, `obligation "O7" names ` + evd + "5, which it didn't accept", `nothing shows that obligation "O7" is FAIL`,
+			strings.Join([]string{"accepting " + evd + `1 gives no reason: "LGTM"`, "accepting " + evd + `3 gives no reason: "-"`, `Finding "f2" names what doesn't say when it was seen: ["e4" "e5"]`, `Finding "f2" rests on nothing that the Reviewer ran or read`,
+				`Finding "f4" names what doesn't say when it was seen: ["e2"]`, `a check names "e8", which is no evidence`, `a check names "e7", which is no evidence`, `nothing shows that obligation "O4" is PASS`, `obligation "O5" gives no reason: "yes"`, `obligation "O5" names what is no evidence: ["e9" "e8"]`,
+				`obligation "O5" names what is only assumed or supplied: ["e5" "e3"]`, `obligation "O5" names what it didn't accept: ["` + evd + `4" "` + evd + `6"]`, `obligation "O5" names what is no Finding: ["e1" "f9"]`, `obligation "O5"` + uncorrected,
+				`obligation "O6" names what is no evidence: ["f1"]`, `obligation "O6" names what is no Finding: ["f8"]`, `obligation "O7" names what is only assumed or supplied: ["e3"]`, `obligation "O7" names what it didn't accept: ["` + evd + `5"]`, `nothing shows that obligation "O7" is FAIL`,
 				aa1 + ` gives no reason: "tbd"`, "Finding " + fnd + `2 of revision 1 gives no reason: "none"`, "evidence " + evd + "2 of revision 1 was not given", "evidence " + evd + "3 of revision 1 was not given", "evidence " + evd + "1 of revision 1 is there twice",
 				`obligation "O3" was not given`, `obligation "O1" is there twice`, `obligation "O4" was not given`, `obligation "O5" was not given`, `obligation "O6" was not given`, `obligation "O7" was not given`, `probe "AA-02" "v1" of "ai-code-traps" "v1" was not given`, aa6 + " is there twice",
 				"Finding " + fnd + "2 of revision 1 was not given", "Finding " + fnd + "1 of revision 1 is there twice", "nothing is said of " + aa8}, "\n")},
@@ -330,13 +329,22 @@ func TestWhatIsMissing(t *testing.T) {
 	for outcome, want := range map[string][]string{"FOUND": {aa1 + " doesn't say what was inspected"}, "FOUND_NOTHING": {aa1 + " doesn't say what was inspected", aa1 + " is FOUND_NOTHING, and names 1 Findings", "the coverage of " + aa1 + ` gives no reason: ""`},
 		"NOT_APPLICABLE": {aa1 + ` gives no reason: ""`}, "NOT_PROBED": {aa1 + ` gives no reason: ""`, not + aa1 + " is NOT_PROBED"}} {
 		wrong(object{p + "0/outcome": outcome, p + "0/evidence": list{"e9"}, p + "0/accepted": list{evd + "2"}, p + "0/findings": list{"f9"}, p + "0/inspected": nil, p + "0/coverage": nil}, nil,
-			lines(aa1+` names "e9", which is no evidence`+"\n"+aa1+" names "+evd+"2, which it didn't accept\n"+aa1+` names "f9", which is no Finding`, want...))
+			lines(aa1+` names what is no evidence: ["e9"]`+"\n"+aa1+` names what it didn't accept: ["`+evd+`2"]`+"\n"+aa1+` names what is no Finding: ["f9"]`, want...))
 	}
 	for proposal, want := range map[string][]string{"FOLLOW_UP": nil, "CURRENT_CORRECTION": {not + `Finding "f1" is a CURRENT_CORRECTION`}, "PLANNING_CHANGE": {not + `Finding "f1" is a PLANNING_CHANGE`}} {
 		wrong(object{"evidence/1/basis": "INFERRED", w + "evidence": list{"e1"}, "findings/0/proposal": proposal}, nil, lines(`Finding "f1" rests on nothing that the Reviewer ran or read`, want...))
 	}
 	for disposition, want := range map[string][]string{"RESOLVED": nil, "UNRESOLVED": {not + "Finding " + fnd + "1 of revision 1 is UNRESOLVED"}} {
 		wrong(object{"contents/prior/0/disposition": disposition, "contents/prior/0/reason": "-"}, nil, lines("Finding "+fnd+`1 of revision 1 gives no reason: "-"`, want...))
+	}
+	// A name counts only as it was given.
+	for _, one := range [][2]string{{o + "obligation", "o1"}, {o + "obligation", " O1"}, {o + "obligation", "O1\n"}, {o + "obligation", `O"1`}, {o + "obligation", "O11"}, {q + "criterion", "im-03"}, {q + "profile", "Implementation-quality"}, {q + "version", "v1 "},
+		{w + "condition", "Only this candidate"}, {p + "0/probe", "aa-01"}, {p + "0/profile", "AI-code-traps"}, {p + "0/version", "V1"}, {p + "0/probe_version", " v1"}} {
+		body := example(t)
+		set(body, one[0], one[1])
+		if _, _, missing := complete(t, body, given()); len(missing) != 2 || !strings.Contains(missing[0], fmt.Sprintf("%q", one[1])) {
+			t.Errorf("%q: %q", one, missing)
+		}
 	}
 	wrong(object{verdict: "MAYBE"}, nil, "the result can't be read: worker message refused: contents")
 	for i, change := range []func(*Subject){func(s *Subject) { s.Candidate += "1" }, func(s *Subject) { s.Commit = s.Commit[1:] + "b" }, func(s *Subject) { s.Tree = "a" + s.Tree[1:] }, func(s *Subject) { s.Base = s.Base[1:] + "d" }, func(s *Subject) { s.PullRequest = 112 }} {
@@ -347,13 +355,41 @@ func TestWhatIsMissing(t *testing.T) {
 		}
 	}
 	for says, all := range map[bool][]string{
-		false: {" ", "...", "**TBD**", "To do.", "to-do", "tbc", "FIXME", "n/a", "N.A.", "Not applicable.", "None.", "nothing", "(unknown)", "placeholder", "See above.", "as below", "OK", "okay", "Yes.", "done", "pass", "Passed", "fail", "failed", "fine", "good", "LGTM", "Looks good to me!", "is fine", "looks ok"},
-		true:  {"0", "x", "It passed on both machines.", "None: only a test changes.", "Nothing else calls it.", "nab", "é", "ok, 14 tests", "looks good because it fails first"},
+		false: {" ", "...", "**TBD**", "To do.", "to-do", "tbc", "FIXME", "n/a", "N.A.", "Not applicable.", "None.", "nothing", "(unknown)", "placeholder", "See above.", "as below", "\n\n", "ok\n", "OK", "okay", "Yes.", "done", "pass", "Passed", "fail", "failed", "fine", "good", "LGTM", "Looks good to me!", "is fine", "looks ok"},
+		true:  {"0", "x", "It passed on both machines.", "None: only a test changes.", "Nothing else calls it.", "nab", "é", "ok, 14 tests", "looks good because it fails first", "It was read.\n\nIt was run.", "ok\n\nIt was run."},
 	} {
 		for _, text := range all {
 			if empty.MatchString(text) == says {
 				t.Errorf("%q: %t", text, !says)
 			}
+		}
+	}
+}
+
+// TestTheLargestResult has a list that would be a thousand times as large as the result if a line for each ID repeated the name.
+func TestTheLargestResult(t *testing.T) {
+	var ids, undated, u list
+	for i := range 3750 {
+		ids = append(ids, fmt.Sprintf("z%x", i))
+	}
+	for i := range 250 {
+		u = append(u, fmt.Sprintf("u%d", i))
+		undated = append(undated, object{"id": u[i], "statement": "x", "basis": "ASSUMED", "source": "x", "artifacts": list{}})
+	}
+	const o, q, p, long = "contents/conformance/0/", "contents/quality/0/", "contents/probes/1/", 30_000
+	name := strings.Repeat("o", long)
+	for i, change := range []object{{o + "obligation": name, o + "evidence": ids}, {q + "criterion": name, q + "findings": ids}, {p + "probe": name, p + "evidence": ids}, {"evidence": undated, "findings/0/id": name, "findings/0/evidence": u}} {
+		body, size, start := example(t), 0, time.Now()
+		for path, value := range change {
+			set(body, path, value)
+		}
+		raw, _ := json.Marshal(body)
+		_, _, missing := complete(t, body, given())
+		for _, line := range missing {
+			size += len(line)
+		}
+		if size < long || size > 10*len(raw) || len(raw) > attempts.MaxMessageBytes || time.Since(start) > 5*time.Second {
+			t.Errorf("%d: %d bytes of %d, %v", i, size, len(raw), time.Since(start))
 		}
 	}
 }

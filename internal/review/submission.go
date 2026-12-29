@@ -131,10 +131,17 @@ func Complete(r *results.Registry, p results.Promise, m attempts.Message, g Give
 var empty = regexp.MustCompile(`(?i)^[^\pL\pN]*(to[ -]?do|tbd|tbc|fixme|n[^\pL\pN]*a|not applicable|none|nothing|unknown|placeholder|(see|as) (above|below)|ok(ay)?|yes|done|pass(ed)?|fail(ed)?|fine|good|lgtm|(looks|is) (ok|fine|good)( to me)?)?[^\pL\pN]*$`)
 
 func (s Submission) missing(g Given, b results.Body) []string {
-	out := []string{}
+	out, said := []string{}, map[string]bool{}
 	say := func(format string, args ...any) {
-		if text := fmt.Sprintf(format, args...); !slices.Contains(out, text) {
+		if text := fmt.Sprintf(format, args...); !said[text] {
+			said[text] = true
 			out = append(out, text)
+		}
+	}
+	// names says once which of ids are not fine. A line for each would repeat a long name thousands of times.
+	names := func(name, what string, ids []string, fine func(string) bool) {
+		if ids = slices.DeleteFunc(slices.Clone(ids), fine); len(ids) > 0 {
+			say("%s names what %s: %q", name, what, ids)
 		}
 	}
 	explained := func(what, text string) {
@@ -156,9 +163,9 @@ func (s Submission) missing(g Given, b results.Body) []string {
 		may = append(may, stored("evidence", r.ID, r.Revision))
 	}
 	var against []string // what keeps it from being approved
-	basis, seen, proposal := map[string]string{}, map[string]bool{}, map[string]string{}
+	basis, seen, at, proposal := map[string]string{}, map[string]bool{}, map[string]string{}, map[string]string{}
 	for _, e := range b.Evidence {
-		basis[e.ID], seen[e.ID] = e.Basis, e.Basis == "EXECUTED" || e.Basis == "READ"
+		basis[e.ID], seen[e.ID], at[e.ID] = e.Basis, e.Basis == "EXECUTED" || e.Basis == "READ", e.ObservedAt
 	}
 	for _, f := range b.Findings {
 		name := fmt.Sprintf("Finding %q", f.ID)
@@ -167,37 +174,18 @@ func (s Submission) missing(g Given, b results.Body) []string {
 		}
 		proposal[f.ID] = f.Proposal
 		explained("the severity of "+name, f.Severity.Reason)
-		for _, e := range b.Evidence {
-			if slices.Contains(f.Evidence, e.ID) && e.ObservedAt == "" {
-				say("%s names %q, which doesn't say when it was seen", name, e.ID)
-			}
-		}
+		names(name, "doesn't say when it was seen", f.Evidence, func(id string) bool { return at[id] != "" })
 		if !slices.ContainsFunc(f.Evidence, func(id string) bool { return seen[id] }) {
 			say("%s rests on nothing that the Reviewer ran or read", name)
 		}
 	}
 	// shown says whether something that was seen or accepted is in on, and names what can't be there.
-	shown := func(name string, on Support) (ok bool) {
-		for _, id := range on.Evidence {
-			if how := basis[id]; how == "" {
-				say("%s names %q, which is no evidence", name, id)
-			} else if how == "ASSUMED" || how == "SUPPLIED" {
-				say("%s names %q, which is only %s", name, id, how)
-			}
-			ok = ok || seen[id]
-		}
-		for _, id := range on.Accepted {
-			if !accepted[id] {
-				say("%s names %s, which it didn't accept", name, id)
-			}
-			ok = ok || accepted[id]
-		}
-		for _, id := range on.Findings {
-			if proposal[id] == "" {
-				say("%s names %q, which is no Finding", name, id)
-			}
-		}
-		return ok
+	shown := func(name string, on Support) bool {
+		names(name, "is no evidence", on.Evidence, func(id string) bool { return basis[id] != "" })
+		names(name, "is only assumed or supplied", on.Evidence, func(id string) bool { return basis[id] != "ASSUMED" && basis[id] != "SUPPLIED" })
+		names(name, "it didn't accept", on.Accepted, func(id string) bool { return accepted[id] })
+		names(name, "is no Finding", on.Findings, func(id string) bool { return proposal[id] != "" })
+		return slices.ContainsFunc(on.Evidence, func(id string) bool { return seen[id] }) || slices.ContainsFunc(on.Accepted, func(id string) bool { return accepted[id] })
 	}
 	for _, c := range s.Checks {
 		if basis[c.Evidence] == "" {
