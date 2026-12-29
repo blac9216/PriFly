@@ -29,6 +29,11 @@ func TestACopyIsCheckedLikeTheDatabase(t *testing.T) {
 	refused(approvedProfile(t), copied+"2", "unable to open")
 	refused(approvedProfile(t), path, "journal_mode answers wal") // the writer's own file
 	refused(approvedProfile(t), copied, `"table extra"`)
+	nameless := filepath.Join(t.TempDir(), "copy")
+	if _, err := d.write.Exec("DELETE FROM factory_identity"); err != nil || d.Copy(ctx, nameless) != nil {
+		t.Fatal(err)
+	}
+	refused(approvedProfile(t), nameless, "names no Factory")
 }
 
 func TestACopyIsWholeAndInItsPlaceOrNowhere(t *testing.T) {
@@ -44,7 +49,7 @@ func TestACopyIsWholeAndInItsPlaceOrNowhere(t *testing.T) {
 	late, stop := context.WithCancel(ctx)
 	stop()
 	stopped := d.Copy(late, "late")
-	_, grown := d.db.Exec("CREATE TABLE large AS SELECT zeroblob(1 << 22) AS b") // more than SQLite keeps in memory
+	_, grown := d.write.Exec("CREATE TABLE large AS SELECT zeroblob(1 << 22) AS b") // more than SQLite keeps in memory
 	var was syscall.Rlimit
 	err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was)
 	limited := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 1 << 14, Max: was.Max})
