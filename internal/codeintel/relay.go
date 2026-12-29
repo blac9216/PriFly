@@ -4,6 +4,7 @@ package codeintel
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,7 +57,7 @@ func (r *relay) ask(method string, params json.RawMessage) (message, error) {
 			err = send(r.serena, message{ID: m.ID, Error: notHere})
 		case m.Method != "":
 			err = send(r.out, m)
-		case string(m.ID) == id && (m.Result == nil) != (m.Error == nil):
+		case string(m.ID) == id && (m.Result == nil) != (m.Error == nil) && bytes.HasPrefix(append(m.Result, m.Error...), []byte("{")): // both are objects
 			return m, nil
 		case string(m.ID) == id, m.ID == nil, string(m.ID) == "null": // the last two may well be about this question
 			err = errors.New("that is no answer")

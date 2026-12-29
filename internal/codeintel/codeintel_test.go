@@ -130,36 +130,58 @@ func faked(said string) (r *relay, asked, out *bytes.Buffer) {
 }
 
 func TestWhatSerenaSaysMeanwhile(t *testing.T) {
-	long := `"` + strings.Repeat("größe <&> ", 200_000) + `"` // over 2 MB
-	other := strings.Repeat(`{"id":0,"result":"nobody's"}`+"\n"+`{"id":"1","result":"nobody's"}`+"\n"+`{"id":"q","method":"roots/list"}`+"\n"+`{"method":"notifications/message","params":[1]}`+"\n", 3)
+	long := `{"text":"` + strings.Repeat("größe <&> ", 2_600_000) + `"}` // 30 of the 32 MiB that a line may have
+	r, asked, out := faked(strings.Repeat(`{"id":0,"result":{}}
+{"id":"1","result":{}}
+{"id":10,"result":{}}
+{"id":1,"method":"roots/list"}
+{"id":"q","method":"x"}
+{"id":23,"method":"x"}
+{"method":"notifications/message","params":[1]}
+`, 3) + `{"id":1,"result":` + long + `}
+{"id":1,"result":{"late":1}}
+{"id":2,"error":{"code":1}}
+{"id":2,"result":{"late":1}}
+{"id":3,"result":{}}
+`)
+	for i, want := range []string{long, `{"code":1}`, "{}"} {
+		if m, err := r.ask("some/thing", json.RawMessage(`{"a":1}`)); err != nil || string(m.Result)+string(m.Error) != want || (m.Error != nil) != (i == 1) {
+			t.Errorf("answer %d: %.80s %s %v", i+1, m.Result, m.Error, err)
+		}
+	}
+	refused, question := "", `{"jsonrpc":"2.0","id":%d,"method":"some/thing","params":{"a":1}}`+"\n"
+	for _, id := range []string{"1", `"q"`, "23"} {
+		refused += `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32601,"message":"not here"}}` + "\n"
+	}
+	if got := asked.String(); got != fmt.Sprintf(question+"%s"+question+question, 1, strings.Repeat(refused, 3), 2, 3) {
+		t.Error("Serena heard", got)
+	}
+	if got := out.String(); got != strings.Repeat(`{"jsonrpc":"2.0","method":"notifications/message","params":[1]}`+"\n", 3) {
+		t.Error("the harness heard", got)
+	}
+}
+
+func TestNoAnswerIsAnError(t *testing.T) {
 	for said, want := range map[string]string{
-		other + `{"id":1,"result":` + long + "}\n":   "",
-		`{"id":1,"error":{"code":1}}` + "\n":         "",
-		`{"id":2,"result":"ours"}` + "\n":            "serena gave no answer",
-		"":                                           "serena gave no answer",
-		`{"id":1,"result":"cut`:                      "serena said",
-		"no JSON\n" + `{"id":1,"result":"x"}` + "\n": `serena said "no JSON"`,
-		`{"id":1}` + "\n":                            "that is no answer",
-		`{"id":1,"result":1,"error":{}}` + "\n":      "that is no answer",
-		`{"id":null,"error":{"code":1}}` + "\n":      "that is no answer",
-		`{"error":{"code":1}}` + "\n":                "that is no answer",
-		strings.Repeat("x", 5000) + "\n":             "serena said",
-		strings.Repeat("x", 32<<20+1):                "token too long",
+		`{"id":2,"result":{}}`:                "serena gave no answer",
+		"":                                    "serena gave no answer",
+		`{"id":1,"result":{"cut`:              "serena said",
+		"no JSON\n" + `{"id":1,"result":{}}`:  `serena said "no JSON"`,
+		`{"id":1}`:                            "that is no answer",
+		`{"id":1,"result":null}`:              "that is no answer",
+		`{"id":1,"error":null}`:               "that is no answer",
+		`{"id":1,"result":null,"error":null}`: "that is no answer",
+		`{"id":1,"result":"text"}`:            "that is no answer",
+		`{"id":1,"error":"text"}`:             "that is no answer",
+		`{"id":1,"result":{},"error":{}}`:     "that is no answer",
+		`{"id":null,"error":{"code":1}}`:      "that is no answer",
+		`{"error":{"code":1}}`:                "that is no answer",
+		strings.Repeat("x", 5000):             "serena said",
+		strings.Repeat("x", 32<<20+1):         "token too long",
 	} {
-		r, asked, out := faked(said)
-		m, err := r.ask("some/thing", json.RawMessage(`{"a":1}`))
-		if want != "" {
-			if err == nil || !strings.Contains(err.Error(), want) || m.Result != nil || len(err.Error()) > 400 {
-				t.Errorf("%.80s: %.300v, want %s", said, err, want)
-			}
-			continue
-		}
-		n := strings.Count(said, "roots/list")
-		if err != nil || !strings.HasSuffix(said, `:`+string(m.Result)+string(m.Error)+"}\n") || out.String() != strings.Repeat(`{"jsonrpc":"2.0","method":"notifications/message","params":[1]}`+"\n", n) {
-			t.Errorf("%.80s: %.80s %s %v, and the harness heard %s", said, m.Result, m.Error, err, out)
-		}
-		if got := asked.String(); got != `{"jsonrpc":"2.0","id":1,"method":"some/thing","params":{"a":1}}`+"\n"+strings.Repeat(`{"jsonrpc":"2.0","id":"q","error":{"code":-32601,"message":"not here"}}`+"\n", n) {
-			t.Error(got)
+		r, _, _ := faked(said)
+		if m, err := r.ask("x", nil); err == nil || !strings.Contains(err.Error(), want) || m.Result != nil || len(err.Error()) > 400 {
+			t.Errorf("%.80s: %.300v, want %s", said, err, want)
 		}
 	}
 }

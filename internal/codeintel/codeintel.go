@@ -40,9 +40,11 @@ var ErrProfile = errors.New("this isn't the admitted tool")
 
 // Tree is what a Worker may look up.
 type Tree struct {
-	Dir    string
-	Home   string // a private folder of this attempt, outside Dir, for settings and caches
-	Writes bool   // with the tools that write, for an Implementer; a Reviewer gets none of them
+	Dir string
+	// Home is a private folder outside Dir, for settings and caches. Who starts the go-between makes a new one for each attempt:
+	// what lies there already isn't looked at, not even a link that leads into Dir.
+	Home   string
+	Writes bool // with the tools that write, for an Implementer; a Reviewer gets none of them
 }
 
 type relay struct {
