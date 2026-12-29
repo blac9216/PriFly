@@ -55,7 +55,7 @@ INSERT INTO work_item VALUES ('%[7]s', 1, '%[2]s', '%[3]s', '%[4]s', 'INTEGRATED
 INSERT INTO work_item_requirement VALUES ('%[6]s', '%[5]s', 1);
 INSERT INTO work_item_dependency VALUES ('%[8]s', 1, '%[6]s', '%[7]s', 1);
 INSERT INTO work_item_blocker VALUES ('%[9]s', 1, '%[6]s', 'ACTIVE');
-INSERT INTO worker_attempt VALUES ('%[10]s', 1, '%[11]s', '%[6]s', NULL, 'TERMINATED', 'COMPLETED');
+INSERT INTO worker_attempt (id, revision, job_id, work_item_id, predecessor_id, state, terminal_result) VALUES ('%[10]s', 1, '%[11]s', '%[6]s', NULL, 'TERMINATED', 'COMPLETED');
 INSERT INTO review_result VALUES ('%[12]s', 1, '%[6]s', '%[10]s', 1, 'CHANGES_REQUESTED');
 INSERT INTO attempt_binding VALUES ('%[21]s', 1, '%[10]s', NULL, NULL, NULL);
 INSERT INTO ledger_event VALUES ('%[13]s', 1, 1, 0, 'work_item.created', 1, '%[6]s', 1, 'factory', '%[1]s');
@@ -204,6 +204,11 @@ func TestLayoutRefuses(t *testing.T) {
 		"attempt terminal result unknown": "UPDATE worker_attempt SET terminal_result = 'SUCCEEDED'",
 		"attempt result before terminal":  "UPDATE worker_attempt SET state = 'DRAINING'",
 		"attempt revision missing":        "UPDATE worker_attempt SET revision = 2",
+		"attempt with item and subject":   fmt.Sprintf("UPDATE worker_attempt SET subject_id = '%s', subject_revision = 1", id("vt", 1)),
+		"attempt with neither":            "UPDATE worker_attempt SET work_item_id = NULL",
+		"attempt subject not exact":       fmt.Sprintf("UPDATE worker_attempt SET work_item_id = NULL, subject_id = '%s'", id("vt", 1)),
+		"attempt revision of nothing":     "UPDATE worker_attempt SET subject_revision = 1",
+		"attempt subject unknown":         fmt.Sprintf("UPDATE worker_attempt SET work_item_id = NULL, subject_id = '%s', subject_revision = 9", id("vt", 1)),
 
 		"review work item missing":       fmt.Sprintf("UPDATE review_result SET work_item_id = '%s'", none),
 		"review attempt missing":         fmt.Sprintf("UPDATE review_result SET review_attempt_id = '%s'", id("att", 9)),
@@ -302,7 +307,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"work_item":             "'%[1]s', 1, '%[3]s', '%[4]s', '%[5]s', 'READY'",
 		"work_item_dependency":  "'%[1]s', 1, '%[2]s', '%[2]s', 1",
 		"work_item_blocker":     "'%[1]s', 1, '%[2]s', 'ACTIVE'",
-		"worker_attempt":        "'%[1]s', 1, '%[7]s', '%[2]s', NULL, 'RUNNING', NULL",
+		"worker_attempt":        "'%[1]s', 1, '%[7]s', '%[2]s', NULL, 'RUNNING', NULL, NULL, NULL",
 		"review_result":         "'%[1]s', 1, '%[2]s', '%[8]s', 2, 'APPROVED'",
 		"finding":               "'%[1]s', 1, '%[3]s', '%[2]s', 1, '%[8]s', NULL, 'FOLLOW_UP', 'HELD', NULL, NULL",
 		"validation_target":     "'%[1]s', 1, '%[3]s', 'VALIDATED'",
@@ -388,7 +393,8 @@ func columns(t *testing.T, db *sql.DB) (all []column, notNull []column) {
 // reference, or a result not yet recorded. Every other such column is NOT NULL.
 var nullable = map[string]bool{
 	"delivery_baseline.predecessor_id": true, "worker_attempt.predecessor_id": true,
-	"worker_attempt.terminal_result": true, "finding.producing_attempt_id": true,
+	"worker_attempt.terminal_result": true, "worker_attempt.work_item_id": true,
+	"worker_attempt.subject_id": true, "worker_attempt.subject_revision": true, "finding.producing_attempt_id": true,
 	"finding.source_event_id": true, "finding.work_item_id": true, "finding.duplicate_of_id": true,
 	"verification_evidence.work_item_id": true, "verification_evidence.worker_attempt_id": true,
 	"verification_evidence.inline_digest": true, "attention_item.owner_action_id": true,
