@@ -26,7 +26,10 @@ type remote struct {
 	answer func(Group) error
 }
 
-func (r *remote) Publish(_ context.Context, g Group) error {
+func (r *remote) Publish(ctx context.Context, g Group) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	r.groups = append(r.groups, g)
 	answer := r.answer
