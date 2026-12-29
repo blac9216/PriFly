@@ -429,8 +429,8 @@ func TestAResultThatWaitsForTheLaneIsNotLate(t *testing.T) {
 	r.now = start.Add(2 * time.Hour)
 	is(t, r.send(t, secret, raw), notSaved)
 	is(t, r.send(t, secret, late), notSaved)
-	if n, at := r.waiting(), r.arrived[tid("att", 1)][sha256.Sum256(raw)]; n != 2 || !at.Equal(start) {
-		t.Errorf("%d results are noted, want the 2 that came in time; one at %s, not when it first came", n, at)
+	if at, _ := r.first(tid("att", 1), sha256.Sum256(raw)); r.waiting() != 2 || !at.Equal(start) {
+		t.Errorf("%d results are noted, want the 2 that came in time; one at %s, not when it first came", r.waiting(), at)
 	}
 	r.works(t)
 	is(t, r.send(t, secret, late), rejected("expired", 11, 3))
@@ -447,38 +447,63 @@ func TestAResultThatWaitsForTheLaneIsNotLate(t *testing.T) {
 	}
 }
 
-// Notes are dropped with the first call after the result is published, whoever makes it.
+// Every call that finds the published result drops the notes, whatever its answer is.
 func TestNotesAreDroppedOnceTheResultIsPublished(t *testing.T) {
-	for _, waits := range []bool{false, true} {
+	begins := func() (*rig, []byte) {
 		r := begin(t)
-		secret, raw, other := r.bound(t), r.message(t, 10, `1`), r.message(t, 11, `2`)
+		secret := r.bound(t)
 		r.port.fail.Store(new(context.CancelFunc))
-		is(t, r.send(t, secret, raw), unresolved(10, 2)) // its sender leaves, and does not come again
-		r.arrived[tid("att", 2)] = map[[sha256.Size]byte]time.Time{}
-		answer := make(chan string, 1)
-		if waits {
-			go func() { answer <- r.sendIn(t, ctx, secret, other) }()
-			for r.waiting() != 2 {
-				time.Sleep(time.Millisecond)
-			}
+		is(t, r.send(t, secret, r.message(t, 10, `1`)), unresolved(10, 2)) // its sender leaves, and does not come again
+		r.arrived[tid("att", 2)] = make([]note, 1)
+		return r, secret
+	}
+	dropped := func(r *rig, by string) {
+		if n := r.waiting(); n != 0 || len(r.arrived) != 1 {
+			t.Errorf("%s: %d results are still noted, or another attempt's are not", by, n)
+		}
+	}
+	for want, call := range map[string]func(r *rig, secret []byte) string{
+		rejected("expired", 11, 3): func(r *rig, secret []byte) string {
+			r.now = start.Add(2 * time.Hour)
+			return r.send(t, secret, r.message(t, 11, `2`))
+		},
+		rejected("not_running", 11, 3):      func(r *rig, secret []byte) string { r.gone = true; return r.send(t, secret, r.message(t, 11, `2`)) },
+		rejected("command_conflict", 10, 3): func(r *rig, secret []byte) string { return r.send(t, secret, r.message(t, 10, `2`)) },
+		rejected("already_ended", 11, 3):    func(r *rig, secret []byte) string { return r.send(t, secret, r.message(t, 11, `2`)) },
+		"arrived <nil>": func(r *rig, secret []byte) string {
+			return fmt.Sprint("arrived ", r.Arrived(ctx, tid("att", 1), secret, r.message(t, 11, `2`)))
+		},
+		"ended true <nil>": func(r *rig, _ []byte) string {
+			ended, err := r.Ended(ctx, tid("att", 1))
+			return fmt.Sprint("ended ", ended, " ", err)
+		},
+	} {
+		r, secret := begins()
+		r.works(t)
+		if n := r.waiting(); n != 1 {
+			t.Errorf("%d results are noted before the call", n)
+		}
+		is(t, call(r, secret), want)
+		dropped(r, want)
+	}
+	// Also a call that waited while the result was published.
+	for why, gone := range map[string]bool{"already_ended": false, "not_running": true} {
+		r, secret := begins()
+		r.gone = gone
+		answer, other := make(chan string), r.message(t, 11, `2`)
+		go func() { answer <- r.sendIn(t, ctx, secret, other) }()
+		for r.waiting() != 2 {
+			time.Sleep(time.Millisecond)
 		}
 		r.works(t)
-		if !waits {
-			if ended, err := r.Ended(ctx, tid("att", 1)); !ended || err != nil || r.waiting() != 0 {
-				t.Errorf("ended %t %v, %d still noted", ended, err, r.waiting())
-			}
-			answer <- r.send(t, secret, other)
-		}
-		is(t, <-answer, rejected("already_ended", 11, 3))
-		if n := r.waiting(); n != 0 || len(r.arrived) != 1 {
-			t.Errorf("waits %t: %d results are still noted, or another attempt's are not", waits, n)
-		}
+		is(t, <-answer, rejected(why, 11, 3))
+		dropped(r, "waiting, "+why)
 	}
 }
 
 // An attempt that is closed gets no result accepted, however early it came.
 func TestAClosedAttemptTakesNoResult(t *testing.T) {
-	for _, set := range []map[string]any{{"state": "ADMITTED"}, {"state": "DRAINING"}, {"cancellation": map[string]any{"command": at("command_result", "cmd"), "reason": "test"}},
+	for _, set := range []map[string]any{{"state": "ADMITTED"}, {"state": "DRAINING"}, {"state": "TERMINATED", "terminal_result": "COMPLETED"}, {"cancellation": map[string]any{"command": at("command_result", "cmd"), "reason": "test"}},
 		{"superseded_by": map[string]any{"kind": "worker_attempt", "id": tid("att", 2)}}} {
 		r := begin(t)
 		secret, raw := r.bound(t), r.message(t, 10, `1`)
@@ -531,6 +556,9 @@ func TestFewWaitingResultsAreRemembered(t *testing.T) {
 	}
 	if n := r.waiting(); n != remembered {
 		t.Errorf("%d results are remembered", n)
+	}
+	if size := cap(r.arrived[tid("att", 1)]) * int(reflect.TypeFor[note]().Size()) / remembered; size >= 100 {
+		t.Errorf("a note takes %d bytes", size)
 	}
 }
 
