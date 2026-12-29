@@ -131,6 +131,8 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 	case "Estimate/v1":
 		b, w.declared = len(w.declared), append(w.declared, declaration{names: estimated(m)})
 		c.ranges(p+".content.", m, "active_minutes", "review_minutes", "setup_minutes", "tokens")
+	case "EstimateCorrection/v1":
+		c.corrects(p, m)
 	case "ReviewPackage/v1":
 		c.asks(p, m)
 		if m["proposed_release"] == "EXECUTION" {

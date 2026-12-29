@@ -23,6 +23,7 @@ var artifactSchemas = map[string]string{
 	"Baseline/v1": "bsl", "PlanningGraph/v1": "pgr", "ReviewPackage/v1": "rpk",
 	"WorkItem/v1": "wi", "Estimate/v1": "est", "ExecutionEnvelope/v1": "xen",
 	"ValidationTarget/v1": "vt", "QualityEvaluation/v1": "qev", "PhaseRelease/v1": "rel",
+	"EstimateCorrection/v1": "ecr",
 }
 
 // jobs is the supported job/version set: the admitted initial Worker jobs (C5).

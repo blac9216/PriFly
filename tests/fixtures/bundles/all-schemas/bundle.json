@@ -21,7 +21,8 @@
     {"id": "rel_1540646eaaff0719fb8b55b85552cee8", "revision": 1, "schema": "PhaseRelease/v1", "path": "artifacts/rel.json", "sha256": "e243c052a5d3bd0900f9bc2b44195b6988343b671a3e96fc4b3158e4a9535ee3", "refs": []},
     {"id": "wi_5f1e7c3a92b84d06a1c9e07d3b6f2485", "revision": 1, "schema": "WorkItem/v1", "path": "artifacts/wi2.json", "sha256": "a05b2db880c152d25f27b7b4ca4cfc56455e8b115c27b088cde9c3c889860692", "refs": [{"id": "bsl_685f1af78c217ea1f77bae25f1755329", "revision": 1, "sha256": "0875ecb8dd5dffbb4948f26cb3ec1536944bd83e643a163b48914242b872b788"}]},
     {"id": "xen_c07a4e91d25b4f38b6e1f9a03d7c8e52", "revision": 1, "schema": "ExecutionEnvelope/v1", "path": "artifacts/xen2.json", "sha256": "b3007c5808dd53d3962167bc00c0a1599d6bfe1b5e0d3108a0065c7c491c56ee", "refs": []},
-    {"id": "bsl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/bsl2.json", "sha256": "b5e75e4951d71869b5210805804283ead0e271425e41268767a20a9eb39e0168", "refs": []}
+    {"id": "bsl_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revision": 1, "schema": "Baseline/v1", "path": "artifacts/bsl2.json", "sha256": "b5e75e4951d71869b5210805804283ead0e271425e41268767a20a9eb39e0168", "refs": []},
+    {"id": "ecr_99999999999999999999999999999999", "revision": 1, "schema": "EstimateCorrection/v1", "path": "artifacts/ecr.json", "sha256": "f97c2102d4bc420f8983f28c3af2be1ca4f5dc0a8e0a47137c165fec6ee4dc66", "refs": []}
   ],
   "scope": {"project": "prj_4f1c2a9e0b7d4c35a6e8d0917b2c5f3a", "initiative": "ini_0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d"},
   "package_kind": "FEATURE",
