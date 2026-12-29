@@ -15,7 +15,7 @@ import (
 // fake is a storage with one object and a list of what happens to each send, the last one for every further send.
 type fake struct {
 	// "ok", a status, "lost" (applied, no answer), "gone" (no answer), "hang" (applied, no answer in 60 s), "full" (the
-	// accounting refuses), "end" (503 after 60 s, and the caller gives up), "left" (a hang, and the caller gives up after
+	// accounting refuses), "slow" (503 after 8 s), "end" (503 after 60 s, and the caller gives up), "left" (a hang, and the caller gives up after
 	// 1 s), "cut" (applied, but the answer breaks off), or a status with " cut"
 	script []string
 	stored []byte
@@ -24,6 +24,21 @@ type fake struct {
 	at     []time.Duration
 	start  time.Time
 	stop   func()
+	waits  []time.Duration // of each write for its place, the last one for every further one
+	late   time.Duration   // the place comes so much later, whether or not ctx has ended
+	taken  int
+}
+
+func (f *fake) Place(ctx context.Context) (func(), error) {
+	select {
+	case <-time.After(f.waits[0]):
+		f.waits = f.waits[min(1, len(f.waits)-1):]
+		time.Sleep(f.late)
+		f.taken++
+		return func() { f.taken-- }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (f *fake) Send(ctx context.Context, r Request) (Answer, error) {
@@ -43,6 +58,9 @@ func (f *fake) Send(ctx context.Context, r Request) (Answer, error) {
 	what := "read"
 	if r.Create {
 		what = "create"
+	}
+	if r.Create != (f.taken == 1) {
+		what += " with the wrong places"
 	}
 	f.sent, f.at = append(f.sent, what), append(f.at, time.Since(f.start))
 	apply := func() Answer {
@@ -81,6 +99,9 @@ func (f *fake) Send(ctx context.Context, r Request) (Answer, error) {
 			f.sent = append(f.sent, "and hung on")
 		}
 		return Answer{Err: errors.New("no answer")}, nil
+	case "slow":
+		time.Sleep(8 * time.Second)
+		return Answer{Status: 503}, nil
 	case "end":
 		time.Sleep(60 * time.Second)
 		f.stop()
@@ -142,6 +163,7 @@ func TestCreate(t *testing.T) {
 		"left at the second read-back": {[]string{"ok", "503", "left"}, "", 4, context.Canceled, "create read read"},
 		"the caller gives up":          {many(1, "end"), "", 4, context.Canceled, "create"},
 		"and it was the only send":     {many(1, "end"), "", 1, context.Canceled, "create"},
+		"and no other send fits":       {[]string{"slow", "end"}, "", 4, context.Canceled, "create create"},
 		"and at the last look":         {many(4, "503", "end"), "", 4, context.Canceled, c4 + " read"},
 	}
 	for _, s := range []string{"408", "429", "500", "503", "599", "gone", "cut", "403 cut"} { // temporary, wherever it comes
@@ -159,9 +181,9 @@ func TestCreate(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				f := &fake{script: c.script, stored: []byte(c.there), there: c.there != "", stop: cancel}
+				f := &fake{waits: []time.Duration{0}, script: c.script, stored: []byte(c.there), there: c.there != "", stop: cancel}
 				err := Create(ctx, f, "k", "text/plain", []byte("body"), c.sends)
-				if got := strings.Join(f.sent, " "); !is(err, c.want) || got != c.sent {
+				if got := strings.Join(f.sent, " "); !is(err, c.want) || got != c.sent || f.taken != 0 {
 					t.Errorf("got %v after %q, want %v after %q", err, got, c.want, c.sent)
 				}
 				if c.there != "" && string(f.stored) != c.there {
@@ -199,10 +221,13 @@ func TestARoundKeepsItsTimes(t *testing.T) {
 	for _, takes := range [][]time.Duration{{10100}, {9900, 500}, {4000, 4000, 1000}} {
 		synctest.Test(t, func(t *testing.T) {
 			n, all, start := 0, time.Duration(0), time.Now()
-			slow := transport(func(context.Context, Request) (Answer, error) {
+			slow := transport(func(ctx context.Context, _ Request) (Answer, error) {
 				d := takes[min(n, len(takes)-1)] * time.Millisecond
 				n, all = n+1, all+d
 				time.Sleep(d)
+				if ctx.Err() != nil {
+					t.Errorf("send %d was cut off with the round", n)
+				}
 				return Answer{Status: 503}, nil
 			})
 			if _, err := Read(context.Background(), slow, "k", 4); !errors.Is(err, ErrRanOut) || n != len(takes) || time.Since(start) != all {
@@ -225,6 +250,8 @@ func TestARoundKeepsItsTimes(t *testing.T) {
 }
 
 type transport func(context.Context, Request) (Answer, error)
+
+func (transport) Place(context.Context) (func(), error) { return func() {}, nil }
 
 func (f transport) Send(ctx context.Context, r Request) (Answer, error) { return f(ctx, r) }
 
@@ -251,4 +278,59 @@ func TestWhatACreateSends(t *testing.T) {
 			t.Errorf("sent %s, not %s: %v", sent, want, err)
 		}
 	}
+}
+
+func TestAWriteWaitsForItsPlace(t *testing.T) {
+	const s = time.Second
+	hour := 3600 * s
+	for name, c := range map[string]struct {
+		waits     []time.Duration
+		late      time.Duration
+		give      time.Duration // the caller gives up after it
+		want      error
+		sent      string
+		from, end time.Duration // of the whole
+	}{
+		"30 s before the first":        {[]time.Duration{30 * s, 0}, 0, hour, ErrRanOut, "create create create create read", 37700 * time.Millisecond, 39200 * time.Millisecond},
+		"5 s before the second":        {[]time.Duration{0, 5 * s, 0}, 0, hour, ErrRanOut, "create create create read", 8300 * time.Millisecond, 9300 * time.Millisecond},
+		"20 s before the second":       {[]time.Duration{0, 20 * s}, 0, hour, ErrRanOut, "create read", 10 * s, 10 * s},
+		"8 s, and the place 2 s late":  {[]time.Duration{0, 8 * s}, 2 * s, hour, ErrRanOut, "create read", 11100 * time.Millisecond, 13600 * time.Millisecond},
+		"given up before the second":   {[]time.Duration{0, 20 * s}, 0, 3 * s, context.DeadlineExceeded, "create", 3 * s, 3 * s},
+		"given up before the first":    {[]time.Duration{20 * s}, 0, 3 * s, context.DeadlineExceeded, "", 3 * s, 3 * s},
+		"given up, and then the place": {[]time.Duration{0, 8 * s}, 5 * s, 17 * s, context.DeadlineExceeded, "create", 19 * s, 20 * s},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), c.give)
+			defer cancel()
+			f := &fake{script: []string{"503"}, waits: c.waits, late: c.late}
+			start := time.Now()
+			err := Create(ctx, f, "k", "", nil, 4)
+			if got, took := strings.Join(f.sent, " "), time.Since(start); !is(err, c.want) || got != c.sent || f.taken != 0 || took < c.from || took > c.end {
+				t.Errorf("%s: %v after %q in %v, %d places taken", name, err, got, took, f.taken)
+			}
+		})
+	}
+	refused := errors.New("no longer allowed") // by a Place that asks more than the time
+	for n := range 2 {
+		synctest.Test(t, func(t *testing.T) {
+			f := &fake{script: []string{"503"}, waits: []time.Duration{0}}
+			if err := Create(t.Context(), &refusing{f, n, refused}, "k", "", nil, 4); !is(err, refused) || len(f.sent) != n {
+				t.Errorf("refused after %d sends: %v after %q", n, err, f.sent)
+			}
+		})
+	}
+}
+
+// refusing gives n places, and then none.
+type refusing struct {
+	*fake
+	n   int
+	err error
+}
+
+func (r *refusing) Place(ctx context.Context) (func(), error) {
+	if r.n--; r.n < 0 {
+		return nil, r.err
+	}
+	return r.fake.Place(ctx)
 }

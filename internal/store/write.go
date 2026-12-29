@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 )
 
 // Each rule that refuses a write has its own error. A refused write leaves no trace.
@@ -82,6 +81,7 @@ type Write struct {
 	Rejected *Rejection // nil: the command is RELEASED
 	Records  []map[string]any
 	Bodies   [][]byte
+	Proofs   []Artifact // of each external artifact that a record needs, unless an earlier write had it
 	Events   []Event
 }
 
@@ -208,6 +208,9 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	}
 	for ref := range unnamed {
 		return 0, nil, fmt.Errorf("%s revision %d: %w", ref.ID, ref.Revision, ErrUnnamed)
+	}
+	if err := proved(ctx, q, rows[1:], w.Proofs, handed); err != nil {
+		return 0, nil, err
 	}
 	for d := range handed {
 		if !claimed[d] {
@@ -353,7 +356,7 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 			return err
 		}
 		d.at("history of a " + r.Kind)
-		if err := r.current(exec); err != nil {
+		if err := errors.Join(r.current(exec), r.pin(exec, seq)); err != nil {
 			return err
 		}
 		d.at("current row of a " + r.Kind)
@@ -368,18 +371,26 @@ func claim(ctx context.Context, q queryer, r row, handed map[string]int, named m
 	if !held {
 		return nil
 	}
-	size, ok := handed[d]
+	if err := inside(ctx, q, artifact(at(r.value, "artifact")), handed); err != nil {
+		return err
+	}
+	named[d] = true
+	return nil
+}
+
+// inside checks that the database holds a's bytes, or gets them with this write.
+func inside(ctx context.Context, q queryer, a Artifact, handed map[string]int) error {
+	size, ok := handed[a.Digest]
 	if !ok {
-		if err := q.QueryRowContext(ctx, "SELECT size FROM artifact_blob WHERE digest = ?", d).Scan(&size); errors.Is(err, sql.ErrNoRows) {
+		if err := q.QueryRowContext(ctx, "SELECT size FROM artifact_blob WHERE digest = ?", a.Digest).Scan(&size); errors.Is(err, sql.ErrNoRows) {
 			return ErrBody
 		} else if err != nil {
 			return err
 		}
 	}
-	if at(r.value, "artifact/digest") != any(d) || at(r.value, "artifact/size") != any(json.Number(strconv.Itoa(size))) {
+	if a.Location != blobs+a.Digest || a.Size != int64(size) {
 		return ErrBody
 	}
-	named[d] = true
 	return nil
 }
 

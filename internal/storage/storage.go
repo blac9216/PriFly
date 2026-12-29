@@ -40,14 +40,18 @@ type Answer struct {
 }
 
 // Transport sends one request to the storage, once, and charges it first. An error is the accounting's: nothing went out.
+// Send never waits before it sends, because a round's times count from there. Place waits, until a write may start: P12b
+// allows two at a time, whoever sends them. leave gives the place back. A read needs none.
 type Transport interface {
+	Place(ctx context.Context) (leave func(), err error)
 	Send(ctx context.Context, r Request) (Answer, error)
 }
 
 var (
 	// ErrRanOut says that a round ended without an outcome. The request may have been applied.
 	ErrRanOut = errors.New("the storage kept failing for a moment")
-	// ErrFinal says that the storage gave an answer that repeating won't change.
+	// ErrFinal says that the storage gave an answer that repeating won't change. A send before it may have been
+	// applied.
 	ErrFinal = errors.New("the storage gave a final answer")
 	// ErrOtherBytes says that other bytes are at an object's place. They are never replaced.
 	ErrOtherBytes = errors.New("other bytes are stored under this name")
@@ -66,16 +70,39 @@ func (a Answer) as(kind error, what string) error {
 	return fmt.Errorf("%s: %w: status %d", what, kind, a.Status)
 }
 
-// round sends r until an answer isn't temporary, or none of its sends is left. It always sends once, and fails only if
-// the caller gives up or the accounting refuses.
+// round sends r until an answer isn't temporary, or none of its sends is left. It sends at least once, and fails only
+// if the caller gives up, Place fails or the accounting refuses. A write holds a place only while it is sent. The round's time
+// starts when its first send does, and a later one waits for its place no longer than the round lasts.
 func round(ctx context.Context, t Transport, r Request, sends int) (Answer, error) {
-	first := time.Now()
+	var a Answer
+	var last time.Time
+	within := ctx
 	for n := 0; ; n++ {
 		if err := ctx.Err(); err != nil {
-			return Answer{}, err
+			return a, err
+		}
+		leave, err := func() {}, error(nil)
+		if r.Create {
+			leave, err = t.Place(within)
 		}
 		start := time.Now()
-		a, err := t.Send(ctx, r)
+		if n > 0 && !start.Before(last) { // the place came too late, if at all
+			if err == nil {
+				leave()
+			}
+			return a, ctx.Err()
+		}
+		if err != nil {
+			return a, err
+		}
+		if n == 0 {
+			last = start.Add(repeatWindow)
+			var stop func()
+			within, stop = context.WithDeadline(ctx, last)
+			defer stop()
+		}
+		a, err = t.Send(ctx, r)
+		leave()
 		if err != nil {
 			return a, fmt.Errorf("%w: %w", ErrRefused, err)
 		}
@@ -83,7 +110,7 @@ func round(ctx context.Context, t Transport, r Request, sends int) (Answer, erro
 			return a, ctx.Err()
 		}
 		next := start.Add(repeatAfter[n] + rand.N(repeatJitter))
-		if last := first.Add(repeatWindow); next.After(last) || time.Now().After(last) {
+		if next.After(last) {
 			return a, ctx.Err()
 		}
 		select {
