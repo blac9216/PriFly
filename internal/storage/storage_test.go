@@ -15,7 +15,8 @@ import (
 // fake is a storage with one object and a list of what happens to each send, the last one for every further send.
 type fake struct {
 	// "ok", a status, "lost" (applied, no answer), "gone" (no answer), "hang" (applied, no answer in 60 s), "full" (the
-	// accounting refuses), or "end" (503 after 60 s, and the caller gives up)
+	// accounting refuses), "end" (503 after 60 s, and the caller gives up), "left" (a hang, and the caller gives up after
+	// 1 s), "cut" (applied, but the answer breaks off), or a status with " cut"
 	script []string
 	stored []byte
 	there  bool
@@ -68,12 +69,28 @@ func (f *fake) Send(ctx context.Context, r Request) (Answer, error) {
 		apply()
 		time.Sleep(60 * time.Second)
 		return Answer{Err: errors.New("no progress")}, nil
+	case "cut":
+		a := apply()
+		a.Body, a.Err = a.Body[:len(a.Body)/2], errors.New("cut short")
+		return a, nil
+	case "left":
+		time.AfterFunc(time.Second, f.stop)
+		select {
+		case <-ctx.Done():
+		case <-time.After(60 * time.Second):
+			f.sent = append(f.sent, "and hung on")
+		}
+		return Answer{Err: errors.New("no answer")}, nil
 	case "end":
 		time.Sleep(60 * time.Second)
 		f.stop()
 		return Answer{Status: 503}, nil
 	}
+	do, cut := strings.CutSuffix(do, " cut")
 	status, _ := strconv.Atoi(do)
+	if cut {
+		return Answer{Status: status, Err: errors.New("cut short")}, nil
+	}
 	return Answer{Status: status}, nil
 }
 
@@ -117,11 +134,17 @@ func TestCreate(t *testing.T) {
 		"no room for the read-back":    {[]string{"ok", "full"}, "", 4, ErrRefused, "create"},
 		"no room for the last look":    {many(4, "503", "full"), "", 4, ErrRanOut, c4},
 		"the last look fails":          {many(4, "503", "403"), "body", 4, ErrRanOut, c4 + " read"},
+		"the last look is cut short":   {many(4, "503", "cut"), "body", 4, ErrRanOut, c4 + " read"},
+		"left at the first send":       {many(1, "left"), "", 4, context.Canceled, "create"},
+		"left at the second send":      {[]string{"503", "left"}, "", 4, context.Canceled, "create create"},
+		"left at the last look":        {many(4, "503", "left"), "", 4, context.Canceled, c4 + " read"},
+		"left at the read-back":        {[]string{"ok", "left"}, "", 4, context.Canceled, "create read"},
+		"left at the second read-back": {[]string{"ok", "503", "left"}, "", 4, context.Canceled, "create read read"},
 		"the caller gives up":          {many(1, "end"), "", 4, context.Canceled, "create"},
 		"and it was the only send":     {many(1, "end"), "", 1, context.Canceled, "create"},
 		"and at the last look":         {many(4, "503", "end"), "", 4, context.Canceled, c4 + " read"},
 	}
-	for _, s := range []string{"408", "429", "500", "503", "599", "gone"} { // temporary, wherever it comes
+	for _, s := range []string{"408", "429", "500", "503", "599", "gone", "cut", "403 cut"} { // temporary, wherever it comes
 		cases[s+" once"] = one{[]string{s, "ok"}, "", 4, nil, "create create read"}
 		cases[s+" three times"] = one{many(3, s, "ok"), "", 4, nil, c4 + " read"}
 		cases[s+" once at the read-back"] = one{[]string{"ok", s, "ok"}, "", 4, nil, "create read read"}
@@ -150,7 +173,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestARoundKeepsItsTimes(t *testing.T) {
-	seen := map[time.Duration]bool{}
+	var seen [3][]time.Duration
 	for range 50 {
 		synctest.Test(t, func(t *testing.T) {
 			f := &fake{script: []string{"503"}}
@@ -161,12 +184,15 @@ func TestARoundKeepsItsTimes(t *testing.T) {
 				if d := f.at[i+1] - f.at[i]; d < least*time.Millisecond || d > (least+500)*time.Millisecond {
 					t.Errorf("send %d came %v after the one before", i+2, d)
 				}
+				seen[i] = append(seen[i], f.at[i+1]-f.at[i])
 			}
-			seen[f.at[1]] = true
 		})
 	}
-	if len(seen) < 25 {
-		t.Errorf("only %d different waits", len(seen))
+	for i, waits := range seen { // each has its own random part
+		slices.Sort(waits)
+		if waits[49]-waits[0] < 250*time.Millisecond || len(slices.Compact(waits)) < 25 {
+			t.Errorf("wait %d is hardly random: %v", i+1, waits)
+		}
 	}
 	// A slow send counts from its start. No send starts later than 10 s after the first, whether the one before ended
 	// too late or the next one's turn comes too late.
