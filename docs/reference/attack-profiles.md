@@ -6,18 +6,20 @@ Kind: reference
 
 Quality rubrics state engineering criteria; requirements/design state the project obligation; an **Attack Profile** states how Reviewer should try to disprove the candidate's claims. The profile and mandatory probes are pinned before the review. The initial profile adapts the useful techniques from the original review skill [P6](source-register.md#source-p6), not its Reviewer-owned merge or product-edit authority.
 
-| Probe | Initial investigation intent |
+#### General probes: `candidate-probes/v1`
+
+| ID and probe | Initial investigation intent |
 |---|---|
-| Spec fidelity and boundaries | Verify every acceptance obligation, exclusions, edge values, empty/null states, and scope creep. |
-| Silent failure | Inspect swallowed errors, misleading fallbacks, log-and-continue behavior, and defaults that conceal damage. |
-| Meaningful tests | Check negative/error cases and whether tests would expose a real regression instead of reproducing implementation assumptions. |
-| Concurrency and ordering | Probe races, retries, idempotency, partial failure, stale state, and startup dependencies. |
-| Security and trust | Examine injection, credentials, permissions, untrusted content, and relevant protected surfaces. |
-| Drift and history | Check duplicated closed sets, migrations, prior findings, changed assumptions, and literal cited-source claims. |
-| Documentation and standards | Check affected docs/comments against behavior and declared coding rules. Inspect misleading claims, stale scaffolding, unused artifacts, and commentary that obscures the actual contract. Distinguish demonstrated defects from stylistic preference; required rationale, public documentation, and generated artifacts remain legitimate. |
-| Guard-test mutation | In the isolated review environment, break a claimed guard condition and establish whether its test fails. Restore temporary probe material afterward. |
-| Filesystem failure | Where traversal is relevant, introduce an unreadable/permission-denied entry and verify failure is surfaced rather than interpreted as absence. |
-| Combined-tree behavior | Where shared contracts or concurrent changes matter, exercise the intended combined tree in a disposable review environment and record exact identities. |
+| **AP-01 — Spec fidelity and boundaries** | Verify every acceptance obligation, exclusions, edge values, empty/null states, and scope creep. |
+| **AP-02 — Silent failure** | Inspect swallowed errors, misleading fallbacks, log-and-continue behavior, and defaults that conceal damage. |
+| **AP-03 — Meaningful tests** | Check negative/error cases and whether tests would expose a real regression instead of reproducing implementation assumptions. |
+| **AP-04 — Concurrency and ordering** | Probe races, retries, idempotency, partial failure, stale state, and startup dependencies. |
+| **AP-05 — Security and trust** | Examine injection, credentials, permissions, untrusted content, and relevant protected surfaces. |
+| **AP-06 — Drift and history** | Check duplicated closed sets, migrations, prior findings, changed assumptions, and literal cited-source claims. |
+| **AP-07 — Documentation and standards** | Check affected docs/comments against behavior and declared coding rules. Inspect misleading claims, stale scaffolding, unused artifacts, and commentary that obscures the actual contract. Distinguish demonstrated defects from stylistic preference; required rationale, public documentation, and generated artifacts remain legitimate. |
+| **AP-08 — Guard-test mutation** | In the isolated review environment, break a claimed guard condition and establish whether its test fails. Restore temporary probe material afterward. |
+| **AP-09 — Filesystem failure** | Where traversal is relevant, introduce an unreadable/permission-denied entry and verify failure is surfaced rather than interpreted as absence. |
+| **AP-10 — Combined-tree behavior** | Where shared contracts or concurrent changes matter, exercise the intended combined tree in a disposable review environment and record exact identities. |
 
 #### AI-assisted-code traps: `ai-code-traps/v1`
 
