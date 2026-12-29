@@ -1,0 +1,26 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:attempt_binding:1",
+ "description": "Attempt binding (schemas.md): what one Worker Attempt's secret is bound to, with the secret's digest and never the secret. Revision 1 is the binding. Revision 2, the last, adds the one accepted final result: the command that sent it, and the digest and size of the message's exact bytes, which artifact_blob holds.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "attempt", "run", "generation", "role", "job", "subject", "manifests", "expires", "allowed", "secret_digest"],
+ "if": {"required": ["result"]}, "then": {"properties": {"revision": {"const": 2}}}, "else": {"properties": {"revision": {"const": 1}}},
+ "properties": {
+  "kind": {"const": "attempt_binding"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^atb_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "attempt": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}},
+  "run": {"type": "string", "pattern": "^run_[0-9a-f]{32}$"},
+  "generation": {"type": "integer", "minimum": 1},
+  "role": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "job": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "subject": {"$ref": "urn:prifly:schema:common:1#/$defs/typed", "unevaluatedProperties": false, "required": ["revision", "digest"], "properties": {"revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"}, "digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}}},
+  "manifests": {"type": "object", "additionalProperties": false, "required": ["prompt", "tool", "output"], "properties": {"prompt": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}, "tool": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}, "output": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}}},
+  "expires": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"},
+  "allowed": {"type": "array", "uniqueItems": true, "items": {"enum": ["progress", "result", "context_request", "blocker", "contract_error"]}},
+  "secret_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
+  "result": {"type": "object", "additionalProperties": false, "required": ["command", "digest", "size"], "properties": {"command": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "command_result"}}}, "digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}, "size": {"type": "integer", "minimum": 1}}}
+ }
+}

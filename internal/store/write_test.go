@@ -60,6 +60,7 @@ func change(n int, records ...map[string]any) Write {
 	for i, ref := range about {
 		w.Events = append(w.Events, Event{tid("evt", 100*n+i), "record.changed", 2, ref})
 	}
+	w.Proofs = w.Needs()
 	return w
 }
 
@@ -471,14 +472,15 @@ func (f failsAt) QueryRowContext(ctx context.Context, query string, args ...any)
 	return f.queryer.QueryRowContext(ctx, query, args...)
 }
 
-// The five are the command, the sequence, a stored body, and a record's and an event's current revision.
+// The thirteen are the command, the sequence, a stored body, two records' and two events' current
+// revisions, and then what the two need: that body again, and five artifacts.
 func TestDecideStopsAtAFailedQuery(t *testing.T) {
 	d, _ := opened(t)
 	must(t, d, everyKind(t))
-	for n := 1; n <= 6; n++ {
+	for n := 1; n <= 14; n++ {
 		left := n
-		_, _, err := change(2, evidence(t, tid("evd", 4), body, len(body))).decide(ctx, failsAt{d.write, &left}, d.schemas)
-		if n <= 5 && (err == nil || !strings.Contains(err.Error(), "incomplete input")) || n == 6 && (left != 1 || err != nil) {
+		_, _, err := change(2, evidence(t, tid("evd", 4), body, len(body)), fixtureRecord(t, "verification_evidence", 0, tid("evd", 5), 1, nil)).decide(ctx, failsAt{d.write, &left}, d.schemas)
+		if n <= 13 && (err == nil || !strings.Contains(err.Error(), "incomplete input")) || n == 14 && (left != 1 || err != nil) {
 			t.Errorf("query %d fails: %v, with %d left", n, err, left)
 		}
 	}

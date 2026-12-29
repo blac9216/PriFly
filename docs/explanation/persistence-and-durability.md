@@ -96,6 +96,8 @@ This is a focused conformance obligation for the selected persistence implementa
 
 Required external artifacts are uploaded and their identity verified before the authoritative record that depends on them is accepted. **Acceptance Evidence Manifest** lists required evidence, optional diagnostics, and code recovery roots. **Recovery Root Manifest** lists the database checkpoint and external Git/evidence/key references needed to honor that supported checkpoint.
 
+The database enforces the order. `store.Write` refuses a record that names a `REQUIRED` external artifact, unless this write or an earlier one brings the proof that it was read back. The table `artifact` keeps what was proved, one artifact for each place, and `artifact_pin` which record revision needs it. No write removes a row of either. An `OPTIONAL` artifact is neither proved nor pinned. The proof is the caller's word: the database cannot see whether the bytes were really read.
+
 Manifests are immutable. A separate lifecycle records whether a root remains supported or is retired. Cleanup protects both current required pins and every supported recovery root. Root retirement is itself authoritative before the final dependency can be deleted. Uncertain reachability favors retaining data over destructive cleanup.
 
 ### Figure 35 — Evidence before acceptance, pins before cleanup

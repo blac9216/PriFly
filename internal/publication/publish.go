@@ -29,6 +29,8 @@ type Port interface {
 
 // Local is the database that groups are committed to: *store.DB.
 type Local interface {
+	Write(context.Context, store.Write) (store.Stored, error)
+	Result(ctx context.Context, command string) (store.Stored, bool, error)
 	After(ctx context.Context, sequence int64) ([]store.Pending, error)
 	Copy(ctx context.Context, path string) error
 }

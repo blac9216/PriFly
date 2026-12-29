@@ -134,7 +134,7 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 
 ### What an Implementer hands in
 
-[`implementer.1.json`](../../schemas/worker/implementer.1.json) defines the `contents` of an Implementer's result, and [an example](../../schemas/worker/examples/implementer.1.json) shows it. `internal/candidate` names what such a result lacks by itself: an outcome of the Work Item that it says nothing of, for example, or a check that names no evidence. All of it is the Implementer's own word: nothing here compares it with Git.
+[`implementer.1.json`](../../schemas/worker/implementer.1.json) defines the `contents` of an Implementer's result, and [an example](../../schemas/worker/examples/implementer.1.json) shows it. `internal/candidate` names everything that such a result lacks by itself, each thing once, so that one correction can cover it. All of it is the Implementer's own word: nothing here compares it with Git.
 
 ### A Worker that can't go on
 

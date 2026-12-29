@@ -18,9 +18,8 @@ const (
 	TooLarge Reason = "over_the_size_limit"
 )
 
-// Incomplete is everything that one job, or Pilot, is given but its tools. It says so itself
-// and must not be used to start a Worker.
-type Incomplete struct {
+// Packet is everything that one job, or Pilot, is given beside its instructions.
+type Packet struct {
 	// JSON is the canonical encoding, whose length the size limit is held to. A field such as
 	// authority.release is an object in it with a text, the reason in empty, or the names of
 	// its references, such as authority.release.1, which are members of the group references.
@@ -52,12 +51,15 @@ func addReports(declared map[string]rule, names string) {
 // ForJob puts together what the job that planning bundles call name is given. Each field is
 // given by its full name, such as authority.release or inputs.task.work_item. The Job's ID is
 // identity.job_id: identity.job is name. A first attempt gives the field continuation, with
-// the reason, in place of that whole group. The limit is in bytes of JSON, so it doesn't
-// count content that is read through a reader.
-func ForJob(ctx context.Context, name string, given map[string]Input, readers map[string]Reader, limit int) (Incomplete, error) {
+// the reason, in place of that whole group. A tool is given under a short name of the
+// caller's, such as tools.read_record.input, which readers and reports' destinations use. The
+// name that the Worker calls is in its exposed_name, and its need is required or optional. One
+// that the job lacks has only a category, a purpose and the reason in unavailable. The limit
+// is in bytes of JSON, so it doesn't count content that is read through a reader.
+func ForJob(ctx context.Context, name string, given map[string]Input, readers map[string]Reader, limit int) (Packet, error) {
 	j, err := prompts.ForJob(name)
 	if err != nil {
-		return Incomplete{}, refuse("job", Undeclared) // err quotes the name
+		return Packet{}, refuse("job", Undeclared) // err quotes the name
 	}
 	declared := jobInputs(j)
 	add(declared, "identity", "", "factory project job_id attempt run generation snapshot", "")
@@ -81,30 +83,42 @@ func ForJob(ctx context.Context, name string, given map[string]Input, readers ma
 		add(declared, "continuation", "checkpoints evidence current_subject",
 			"completed_work unresolved_requests remaining_allowance changes", "evidence unresolved_requests changes")
 	}
-	return assemble(ctx, declared, given, readers, limit, map[string]string{"role": j.Role.Name, "job": j.Name,
+	return assemble(ctx, declared, given, readers, limit, append(j.Tools, "ContextRead"), true, map[string]string{"role": j.Role.Name, "job": j.Name,
 		"shared_text": j.Shared.Name, "job_text": j.Module.Name})
 }
 
-// ForPilot puts together what Pilot is given, in the same way.
-func ForPilot(ctx context.Context, given map[string]Input, readers map[string]Reader, limit int) (Incomplete, error) {
+// pilotTools holds the kinds of tool that the document names for Pilot.
+var pilotTools = words("session_registration orientation query intake_write work_request action_preparation status")
+
+// ForPilot puts together what Pilot is given, in the same way. Pilot may lack a kind of tool
+// if it is named as unavailable.
+func ForPilot(ctx context.Context, given map[string]Input, readers map[string]Reader, limit int) (Packet, error) {
 	declared := pilotInputs()
 	add(declared, "identity", "", "session factory", "")
 	add(declared, "authority", "", "permissions", "")
 	addReports(declared, "registration orientation status")
-	return assemble(ctx, declared, given, readers, limit, map[string]string{"pilot_text": prompts.ForPilot().Text.Name})
+	return assemble(ctx, declared, given, readers, limit, pilotTools, false, map[string]string{"pilot_text": prompts.ForPilot().Text.Name})
 }
 
-// assemble resolves and encodes the declared fields. It adds fixed to the identity.
-func assemble(ctx context.Context, declared map[string]rule, given map[string]Input, readers map[string]Reader, limit int, fixed map[string]string) (Incomplete, error) {
+// assemble resolves and encodes the declared fields and the tools of the given categories,
+// each of which must be there, if needed is set, or be named. It adds fixed to the identity.
+func assemble(ctx context.Context, declared map[string]rule, given map[string]Input, readers map[string]Reader, limit int,
+	categories []string, needed bool, fixed map[string]string) (Packet, error) {
 	if limit <= 0 {
-		return Incomplete{}, refuse("limit", NoLimit)
+		return Packet{}, refuse("limit", NoLimit)
+	}
+	if err := addTools(declared, given); err != nil {
+		return Packet{}, err
 	}
 	fields, err := resolveInputs(ctx, declared, given, readers)
+	if err == nil {
+		err = checkTools(fields, categories, needed)
+	}
 	if err != nil {
-		return Incomplete{}, err
+		return Packet{}, err
 	}
 	references := map[string]any{}
-	top := map[string]any{"references": references, "incomplete": "the tools are missing"}
+	top := map[string]any{"references": references}
 	fixed["schema_version"] = "1"
 	for name, text := range fixed {
 		put(top, "identity."+name+".text", text)
@@ -126,19 +140,19 @@ func assemble(ctx context.Context, declared map[string]rule, given map[string]In
 	}
 	bare, err := store.Canonical(top)
 	if err != nil {
-		return Incomplete{}, err
+		return Packet{}, err
 	}
 	sum := sha256.Sum256(bare)
 	digest := hex.EncodeToString(sum[:])
 	put(top, "identity.digest.text", digest)
 	full, err := store.Canonical(top)
 	if err != nil {
-		return Incomplete{}, err
+		return Packet{}, err
 	}
 	if len(full) > limit {
-		return Incomplete{}, refuse("limit", TooLarge)
+		return Packet{}, refuse("limit", TooLarge)
 	}
-	return Incomplete{full, digest}, nil
+	return Packet{full, digest}, nil
 }
 
 // put sets the member of top called name, where a.b is the member b of the member a.
