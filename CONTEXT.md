@@ -228,6 +228,10 @@ Canonical vocabulary. Relationships belong in [the domain model](docs/explanatio
 
 **Change Size Limit** — Most net lines and files one Work Item's code PR may change, named before decomposition. not: effort estimate.
 
+**Prediction Result** — A Work Item's first released prediction joined with the size and effort its whole original scope took. not: result of one split piece.
+
+**Estimate Correction** — Ratios computed from Prediction Results under a pinned method and applied to later predictions. not: quality score, envelope change.
+
 **Rehearsal** — Free run of a costly run's exact procedure with the real programs, which also shows that every criterion can be judged. not: the costly run's evidence.
 
 **Delegation** — Explicit bounded authority for routine decisions/actions without repeated owner confirmation. not: blanket autonomy.

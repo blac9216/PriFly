@@ -16,6 +16,7 @@ Kind: explanation
 | Validation defects are treated as ordinary low-priority cleanup | Product stays broken while nominal throughput appears high. | Explicit target-blocking links and scheduling contribution, visible failed/pending age, release/closeout gates. |
 | General “UNKNOWN” spreads without actionable routing | Workflow stops with no clear next step. | Typed reason, evidence gap, responsible role, permitted action, and attention/timeout policy for every unresolved condition. |
 | Work stops while every individual state looks valid | Weeks pass before anyone notices. | Progress alarms on idle Projects, items, and recurring jobs; reminders of unanswered questions; questions raised before the work they hold runs out. |
+| Predictions keep missing in one direction | Every later item is too large, and envelopes run out one after another. | Predictions corrected from recorded results, results kept by what each prediction rested on, whole original items compared as well as split pieces, forecast effort shown beside the requested envelope. |
 | Reviewer's test execution recursively spawns more reviewers | Unbounded cost and no final verdict. | Same-review evidence gathering; fresh reviewer only for a changed artifact or a separately justified job. |
 
 ### Limits of what is known
