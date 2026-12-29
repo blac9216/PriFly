@@ -34,7 +34,7 @@ func TestPredictedSizes(t *testing.T) {
 	pkg := func(phase, limit string) string {
 		return `{"package_kind": "FEATURE", "inputs": [{"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "` + bslSHA + `"}],
 			"baseline_commits": [{"repository": "r", "commit": "5555555555555555555555555555555555555555"}], "manifest": [{"path": "p", "kind": "k", "form": "SOURCE", "sha256": "` + wiSHA + `"}],
-			"required_reviews": ["plan-quality/v1"], "annotations": [], "unresolved_questions": [], "proposed_release": "` + phase + `", "question": ` + waits + limit + `}`
+			"required_reviews": ["plan-quality/v1"], "annotations": [], "unresolved_questions": [], ` + noResults + `, "proposed_release": "` + phase + `", "question": ` + waits + limit + `}`
 	}
 	execution := []string{pkg("EXECUTION", limit)}
 	at := func(n int, code, rest string) string {
@@ -70,7 +70,8 @@ func TestPredictedSizes(t *testing.T) {
 		{"over", size("401", "16", read), fits, execution, false, []string{over("files", "16", "files", "15"), over("net_lines", "401", "net lines", "400")}},
 		{"files over, released", size("400", "16", read), fits, execution, true, []string{over("files", "16", "files", "15")}},
 		{"lines over", size("401", "15", read), fits, execution, false, []string{over("net_lines", "401", "net lines", "400")}},
-		{"past a machine integer", size(long+"1", "15", read), size(long+"0", "15", read), []string{pkg("EXECUTION", strings.Replace(limit, "400", long+"0", 1))}, false, []string{over("net_lines", long+"1", "net lines", long+"0")}},
+		{"past a machine integer", size(long+"1", "15", read), size(long+"0", "15", read), []string{pkg("EXECUTION", strings.Replace(limit, "400", long+"0", 1))}, false, []string{over("net_lines", long+"1", "net lines", long+"0"),
+			"too-large $.artifacts[5].content.change_size_limit.net_lines: want at most 1000000, got " + long + "0"}},
 		{"over the lowest limit", size("401", "15", read), size("400", "9", read), []string{pkg("EXECUTION", strings.Replace(limit, "15", "9", 1)), pkg("EXECUTION", strings.Replace(limit, "400", "300", 1)), pkg("EXECUTION", strings.Replace(limit, "400", "1000", 1)), pkg("EXECUTION", "")}, false,
 			[]string{over("files", "15", "files", "9"), over("net_lines", "401", "net lines", "300"), overOther, noLimit(8)}},
 		{"no basis", size("1", "1", `"basis": {}`), fits, execution, false, []string{noBasis}},
@@ -94,7 +95,7 @@ func TestPredictedSizes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := bundleCopy(t, "valid")
-			err := errors.Join(insertIn(dir, "work-item.json", c.item), insertIn(dir, "enabler.json", c.other), estimated(dir), addArtifacts(dir, "rpk", "ReviewPackage/v1", c.packages...))
+			err := errors.Join(insertIn(dir, "work-item.json", c.item), insertIn(dir, "enabler.json", c.other), estimated(dir), addArtifacts(dir, "rpk", "ReviewPackage/v1", c.packages...), addArtifacts(dir, "ecr", "EstimateCorrection/v1", noResultsFile))
 			if c.released {
 				err = errors.Join(err, addArtifacts(dir, "rel", "PhaseRelease/v1", `{"package": {"id": "rpk_`+strings.Repeat("0", 32)+`", "revision": 1, "sha256": "`+fmt.Sprintf("%x", sha256.Sum256([]byte(c.packages[0])))+`"},
 					"planning_record": {"id": "plr_11111111111111111111111111111111", "revision": 1}, "authorized_phase": "EXECUTION", "scope": "s", "budget": {"attempts": 1, "worker_minutes": 1}, "limitations": [], "baselines": [],
@@ -103,27 +104,34 @@ func TestPredictedSizes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			refused := 0
-			for _, line := range c.want {
-				if !strings.HasPrefix(line, "notice: ") {
-					refused++
-				}
-			}
-			code, result := 1, fmt.Sprintf("result: invalid diagnostics=%d (nothing staged or started)", refused)
-			if refused == 0 {
-				manifest, _ := os.ReadFile(dir + "/bundle.json")
-				code, result = 0, fmt.Sprintf("result: ok manifest_sha256=%x (nothing staged or started)", sha256.Sum256(manifest))
-			}
-			want := strings.Join(append(c.want, result), "\n")
-			var stdout, asJSON, stderr bytes.Buffer
-			got, gotJSON := run([]string{"bundle", "inspect", dir}, &stdout, &stderr), run([]string{"bundle", "inspect", "--json", dir}, &asJSON, &stderr)
-			if got != code || stdout.String() != want+"\n" || stderr.Len() > 0 {
-				t.Errorf("exit=%d stdout:\n%s\nstderr: %q; want exit %d:\n%s", got, stdout.String(), stderr.String(), code, want)
-			}
-			if lines := strings.Join(textOf(t, asJSON.Bytes()), "\n"); gotJSON != code || lines != want {
-				t.Errorf("--json: exit=%d, as text:\n%s\nwant exit %d:\n%s", gotJSON, lines, code, want)
-			}
+			inspectLines(t, dir, c.want...)
 		})
+	}
+}
+
+// inspectLines pins the lines printed for dir, as text and as JSON, and what they
+// make of the result: only a line that is no notice refuses it.
+func inspectLines(t *testing.T, dir string, lines ...string) {
+	t.Helper()
+	refused := 0
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "notice: ") {
+			refused++
+		}
+	}
+	code, result := 1, fmt.Sprintf("result: invalid diagnostics=%d (nothing staged or started)", refused)
+	if refused == 0 {
+		manifest, _ := os.ReadFile(dir + "/bundle.json")
+		code, result = 0, fmt.Sprintf("result: ok manifest_sha256=%x (nothing staged or started)", sha256.Sum256(manifest))
+	}
+	want := strings.Join(append(lines, result), "\n")
+	var stdout, asJSON, stderr bytes.Buffer
+	got, gotJSON := run([]string{"bundle", "inspect", dir}, &stdout, &stderr), run([]string{"bundle", "inspect", "--json", dir}, &asJSON, &stderr)
+	if got != code || stdout.String() != want+"\n" || stderr.Len() > 0 {
+		t.Errorf("exit=%d stdout:\n%s\nstderr: %q; want exit %d:\n%s", got, stdout.String(), stderr.String(), code, want)
+	}
+	if text := strings.Join(textOf(t, asJSON.Bytes()), "\n"); gotJSON != code || text != want {
+		t.Errorf("--json: exit=%d, as text:\n%s\nwant exit %d:\n%s", gotJSON, text, code, want)
 	}
 }
 
@@ -144,7 +152,7 @@ func TestSizesOfFaultyItems(t *testing.T) {
 	dir := bundleCopy(t, "valid")
 	err := errors.Join(insertIn(dir, "work-item.json", size), insertIn(dir, "enabler.json", size),
 		addItems(dir, `[]`, strings.Replace(slice(), "{", "{"+size, 1), strings.Replace(slice(), "{", "{ "+size, 1)),
-		addArtifacts(dir, "rpk", "ReviewPackage/v1", `{"proposed_release": "EXECUTION", "question": `+ownerQuestion("b", "a", "")+`, "change_size_limit": {"net_lines": 4, "files": 1}}`),
+		addArtifacts(dir, "rpk", "ReviewPackage/v1", `{"proposed_release": "EXECUTION", `+noResults+`, "question": `+ownerQuestion("b", "a", "")+`, "change_size_limit": {"net_lines": 4, "files": 1}}`), addArtifacts(dir, "ecr", "EstimateCorrection/v1", noResultsFile),
 		os.Remove(dir+"/artifacts/wi2.json"), replaceIn(dir, `"`+wiN(1)+`"`, `"caf\u00e9"`), estimated(dir))
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +184,7 @@ func TestExceptionsCutShort(t *testing.T) {
 	const cut, size = "notice: incomplete-notices $: more notices were found than are listed", `"predicted_size": {"net_lines": {"low": 0, "expected": 0, "high": 9}, ` + read + `"files": {"low": 0, "expected": 0, "high": 1}}, `
 	rpk, err := os.ReadFile("../../tests/fixtures/bundles/all-schemas/artifacts/rpk.json")
 	inputs := regexp.MustCompile(`"inputs": \[.*?\]`).ReplaceAllString(string(rpk), `"inputs": [{"id": "`+xenID+`", "revision": 1, "sha256": "`+xenSHA+`"}]`)
+	inputs = regexp.MustCompile(`"correction": .*"split_rule"`).ReplaceAllString(inputs, noResults+`, "split_rule"`)
 	for _, c := range []struct {
 		items      int
 		basis, end string // of every item, and how the result line starts
@@ -189,7 +198,7 @@ func TestExceptionsCutShort(t *testing.T) {
 		for i := range items { // each its own bytes, so its own envelope
 			items[i] = strings.Replace(slice(), "{", "{"+strings.Replace(size, read, c.basis+`"exception": "e", `, 1), 1) + strings.Repeat(" ", i)
 		}
-		if err = errors.Join(err, insertIn(dir, "work-item.json", size), insertIn(dir, "enabler.json", size), addItems(dir, items...), addArtifacts(dir, "rpk", "ReviewPackage/v1", inputs)); err != nil {
+		if err = errors.Join(err, insertIn(dir, "work-item.json", size), insertIn(dir, "enabler.json", size), addItems(dir, items...), addArtifacts(dir, "rpk", "ReviewPackage/v1", inputs), addArtifacts(dir, "ecr", "EstimateCorrection/v1", noResultsFile)); err != nil {
 			t.Fatal(err)
 		}
 		var text, asJSON, stderr bytes.Buffer

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -18,6 +20,15 @@ func correction(read string, results ...string) string {
 	const none = `{"results_used": 0, "middle": 0, "high": 0, "total": 0}`
 	return `{"method": "estimate-correction/v1", "predictor": "EXTERNAL_PLANNER", "results": [` + strings.Join(results, ", ") + `],
 		"ratios": {"TRIAL": ` + none + `, "READ": ` + read + `, "ASSUMED": ` + none + `}, "limitations": ["l"]}`
+}
+
+// noResultsFile is an EstimateCorrection of no results, and noResults how a package
+// names it once addArtifacts has declared it alone.
+var noResultsFile = correction(`{"results_used": 0, "middle": 0, "high": 0, "total": 0}`)
+var noResults = byCorrection(0, noResultsFile)
+
+func byCorrection(n int, ecr string) string {
+	return fmt.Sprintf(`"correction": {"id": "ecr_%032x", "revision": 1, "sha256": "%x"}`, n, sha256.Sum256([]byte(ecr)))
 }
 
 // TestEstimateCorrectionContent pins the lines printed for ratios the results do not
@@ -51,5 +62,92 @@ func TestEstimateCorrectionContent(t *testing.T) {
 		{`"a"`, `""`, "empty-text .results[0].work_item: want a non-empty string"}, {"2026-01-02T03:04:05Z", "soon", `invalid-timestamp .results[0].ended_at: want a UTC time such as 2026-01-02T03:04:05Z, got "soon"`},
 		{`_added": 100`, `_added": -1`, "invalid-count .results[0].lines_added: want integer >= 0, got -1"}} {
 		inspectContent(t, "ecr", "EstimateCorrection/v1", correction(wrong, strings.Replace(a, bad[0], bad[1], 1), b, c), bad[2])
+	}
+}
+
+// TestCorrectedSizes pins what is printed for Work Items whose sizes are held to a
+// limit of 400 lines with earlier results that were read taking twice their
+// prediction, and those that were assumed three times: which basis counts, and what is
+// over once corrected.
+func TestCorrectedSizes(t *testing.T) {
+	const enabler, code, draft = "wi_95dbf730a48380c035df32a112c222ba", `"code": [{"path": "p", "commit": "5555555555555555555555555555555555555555"}]`,
+		`, "draft": {"sha256": "` + wiSHA + `", "commit": "5555555555555555555555555555555555555555", "lines_added": 1, "lines_removed": 0, "files": 1`
+	const planned = `"planned": ["` + enabler + `"]`
+	double, triple := []string{}, []string{}
+	for _, item := range []string{"a", "b", "c"} {
+		double = append(double, pastResult(item, 200, ""))
+		triple = append(triple, strings.Replace(pastResult("caf\\u00e9"+item, 300, ""), "READ", "ASSUMED", 1))
+	}
+	// What is not known is left out, and is no 0.
+	triple[0] = strings.Replace(strings.Replace(triple[0], `"files": 1,`, "", 1), `"attempts": 4, `, "", 1)
+	triple[1] = strings.Replace(triple[1], `"pull_requests": 1, `, "", 1)
+	double[2] = pastResult("c", 260, "")
+	ratios := func(middle, high, total int) string {
+		return fmt.Sprintf(`{"results_used": 3, "middle": %d, "high": %d, "total": %d}`, middle, high, total)
+	}
+	ecr := strings.Replace(correction(ratios(200, 260, 220), append(double, triple...)...), `"ASSUMED": {"results_used": 0, "middle": 0, "high": 0, "total": 0}`, `"ASSUMED": `+ratios(300, 300, 300), 1)
+	// One basis whose results took half their prediction, and one whose took all of it.
+	small := []string{}
+	for _, item := range []string{"a", "b", "c"} {
+		small = append(small, pastResult(item, 50, ""), strings.Replace(pastResult("all "+item, 100, ""), "READ", "ASSUMED", 1))
+	}
+	less := strings.Replace(correction(ratios(50, 50, 50), small...), `"ASSUMED": {"results_used": 0, "middle": 0, "high": 0, "total": 0}`, `"ASSUMED": `+ratios(100, 100, 100), 1)
+	const limit = `"change_size_limit": {"net_lines": 400, "files": 15}, `
+	named, other := byCorrection(0, ecr), byCorrection(1, less)
+	held := []string{limit + named}
+	at := func(lines int) string { return strings.Replace(limit, "400", fmt.Sprint(lines), 1) }
+	upTo := func(lines int) string {
+		return fmt.Sprintf(`oversized-work-item $.artifacts[0].content.predicted_size.net_lines.high: Work Item "%s" predicts up to %d net lines, over the change size limit of 400`, wiN(-1), lines)
+	}
+	size := func(expected, high int, basis, rest string) string {
+		return fmt.Sprintf(`"predicted_size": {"net_lines": {"low": 0, "expected": %d, "high": %d}, "files": {"low": 0, "expected": 0, "high": 1}, "basis": {%s}%s}, `, expected, high, basis, rest)
+	}
+	const read, trial = `"rests_on": "READ", `, `"rests_on": "TRIAL", `
+	over := func(lines int, basis string) string {
+		return fmt.Sprintf(`oversized-work-item $.artifacts[0].content.predicted_size.net_lines.expected: Work Item "%s" is expected to take %d net lines once corrected by earlier results that were %s, over the change size limit of 400`, wiN(-1), lines, basis)
+	}
+	const pkg = `$.artifacts[5].content.correction: `
+	for _, c := range []struct {
+		name, item string
+		packages   []string // what each says of a correction
+		want       []string
+	}{
+		{"read, at the limit once corrected", size(200, 400, read+code, ""), held, nil},
+		{"read, over once corrected", size(201, 400, read+code, ""), held, []string{over(402, "READ")}},
+		{"an exception", size(201, 400, read+code, `, "exception": "e"`), held, []string{`notice: size-exception $.artifacts[0].content.predicted_size.exception: Work Item "` + wiN(-1) + `" names itself an exception to the change size limit: "e"`}},
+		{"a trial, of which there are too few results", size(400, 400, trial+code+draft+"}", ""), held, []string{"notice: provisional-sizes " + pkg + "too few earlier results have the basis of these sizes, so they stay as their authors state them: 1"}},
+		{"a trial that lacks something is read", size(201, 400, trial+code+draft+`, "lacks": "l"}`, ""), held, []string{over(402, "READ")}},
+		{"a trial that names no draft is read", size(201, 400, trial+code, ""), held, []string{over(402, "READ")}},
+		{"too small to correct, with too few results", size(49, 400, trial+code+draft+"}", ""), held, nil},
+		{"no claim is assumed", size(134, 400, code, ""), held, []string{over(402, "ASSUMED")}},
+		{"a claim of assumed, with code named", size(134, 400, `"rests_on": "ASSUMED", `+code, ""), held, []string{over(402, "ASSUMED")}},
+		{"a ratio below one changes nothing", size(500, 500, read+code, ""), []string{limit + other}, []string{upTo(500)}},
+		{"over by the author's upper end alone", size(100, 500, read+code, ""), held, []string{upTo(500)}},
+		{"nor does a ratio of one", size(500, 500, code, ""), []string{limit + other}, []string{upTo(500)}},
+		{"a size too large to correct", size(1000001, 1000001, read+code, ""), held, []string{upTo(1000001)}},
+		{"the largest limit", size(500001, 1000000, read+code, ""), []string{at(1000000) + named}, []string{strings.Replace(over(1000002, "READ"), "of 400", "of 1000000", 1)}},
+		{"a limit too large", size(600000, 1000000, read+code, ""), []string{at(1000001) + named}, []string{"too-large $.artifacts[5].content.change_size_limit.net_lines: want at most 1000000, got 1000001"}},
+		{"the lowest limit, which comes second", size(201, 400, read+code, ""), []string{at(500) + named, limit + named}, []string{over(402, "READ")}},
+		{"code still to be written is assumed", size(134, 400, trial+code+draft+"}, "+planned, ""), held, []string{over(402, "ASSUMED")}},
+		{"no correction", size(1, 1, code, ""), []string{limit + `"split_rule": "r"`}, []string{"missing-correction " + pkg + "a package proposed for execution names no correction of its predictions"}},
+		{"one of two without a correction", size(201, 400, read+code, ""), []string{limit + `"split_rule": "r"`, limit + named}, []string{over(402, "READ"), "missing-correction " + pkg + "a package proposed for execution names no correction of its predictions"}},
+		{"packages that differ", size(1, 1, code, ""), []string{limit + named, limit + other}, []string{"different-correction $.artifacts[6].content.correction: packages proposed for execution name different corrections"}},
+		{"a package that names another record", size(1, 1, code, ""), []string{limit + named, limit + strings.Replace(named, "ecr", "rpk", 1)}, []string{`invalid-id $.artifacts[6].content.correction.id: want ecr_<32 lowercase hex>, got "` + fmt.Sprintf("rpk_%032x", 0) + `"`}},
+		{"no limit", size(201, 400, read+code, ""), []string{named}, []string{"missing-size-limit $.artifacts[5].content.change_size_limit: a package proposed for execution states no change size limit"}},
+		{"a draft beside nothing is assumed", size(134, 400, `"rests_on": "TRIAL"`+draft+"}", ""), held, []string{"missing-size-basis $.artifacts[0].content.predicted_size.basis: Work Item \"" + wiN(-1) + "\" names neither the code its size was read against nor another Work Item that will create it", over(402, "ASSUMED")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, packages := bundleCopy(t, "valid"), []string{}
+			for _, says := range c.packages {
+				packages = append(packages, `{"package_kind": "FEATURE", "inputs": [{"id": "bsl_6e73c229223db574a3c8fa28dd5a1a5a", "revision": 1, "sha256": "`+bslSHA+`"}],
+					"baseline_commits": [{"repository": "r", "commit": "5555555555555555555555555555555555555555"}], "manifest": [{"path": "p", "kind": "k", "form": "SOURCE", "sha256": "`+wiSHA+`"}],
+					"required_reviews": ["r"], "annotations": [], "unresolved_questions": [], "proposed_release": "EXECUTION", "question": `+ownerQuestion("b", "a", "")+`, `+says+`}`)
+			}
+			if err := errors.Join(insertIn(dir, "work-item.json", c.item), insertIn(dir, "enabler.json", size(1, 1, code, "")), estimated(dir),
+				addArtifacts(dir, "rpk", "ReviewPackage/v1", packages...), addArtifacts(dir, "ecr", "EstimateCorrection/v1", ecr, less)); err != nil {
+				t.Fatal(err)
+			}
+			inspectLines(t, dir, c.want...)
+		})
 	}
 }

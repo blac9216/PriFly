@@ -82,21 +82,22 @@ type workItem struct {
 // sharing bytes share their references and diagnostics, so memory is linear in
 // the bundle's bytes, not entries × bytes.
 type workItems struct {
-	items     []workItem
-	bodies    []body
-	digest    map[string]int
-	schemaIDs map[string]bool // schema + " " + ID
-	envelopes []identity
-	baselines []workItem
-	estimated []workItem
-	packages  []sizeLimit // of the packages proposed for execution
-	declared  []declaration
-	top       header // what the contents must agree with
-	unknown   bool
-	left      int
-	values    int        // the JSON values counted so far, past MaxValues once a content is refused
-	trusted   Profile    // the external producer/reviewer pairs trusted
-	refs      []identity // the references contents hold that closure resolves
+	items       []workItem
+	bodies      []body
+	digest      map[string]int
+	schemaIDs   map[string]bool // schema + " " + ID
+	envelopes   []identity
+	baselines   []workItem
+	estimated   []workItem
+	corrections []workItem
+	packages    []sizeLimit // of the packages proposed for execution
+	declared    []declaration
+	top         header // what the contents must agree with
+	unknown     bool
+	left        int
+	values      int        // the JSON values counted so far, past MaxValues once a content is refused
+	trusted     Profile    // the external producer/reviewer pairs trusted
+	refs        []identity // the references contents hold that closure resolves
 }
 
 // read checks content of schema, whose SHA-256 is digest, at the entry path p
@@ -127,12 +128,12 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 		c.inScope(p, m, w.top)
 	case "Baseline/v1":
 		kind, _ := m["baseline_kind"].(string)
-		b, w.declared = len(w.declared), append(w.declared, declaration{kind, declaredKeys(m)})
+		b, w.declared = len(w.declared), append(w.declared, declaration{kind: kind, names: declaredKeys(m)})
 	case "Estimate/v1":
 		b, w.declared = len(w.declared), append(w.declared, declaration{names: estimated(m)})
 		c.ranges(p+".content.", m, "active_minutes", "review_minutes", "setup_minutes", "tokens")
 	case "EstimateCorrection/v1":
-		c.corrects(p, m)
+		b, w.declared = len(w.declared), append(w.declared, declaration{past: c.corrects(p, m)})
 	case "ReviewPackage/v1":
 		c.asks(p, m)
 		if m["proposed_release"] == "EXECUTION" {
