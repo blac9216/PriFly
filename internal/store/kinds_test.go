@@ -233,7 +233,7 @@ func TestEveryKindRefuses(t *testing.T) {
 		}
 	}
 	// The save stops at a row that cannot be written, and at a link that cannot be removed.
-	for _, stop := range []string{"INSERT ON main.artifact_blob", "INSERT ON main.finding", "INSERT ON main.work_item_requirement", "DELETE ON main.work_item_requirement"} {
+	for _, stop := range []string{"INSERT ON main.artifact_blob", "INSERT ON main.artifact", "INSERT ON main.artifact_pin", "INSERT ON main.finding", "INSERT ON main.work_item_requirement", "DELETE ON main.work_item_requirement"} {
 		if _, err := d.write.Exec("DROP TRIGGER IF EXISTS temp.stop; CREATE TEMP TRIGGER stop BEFORE " + stop + " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"); err != nil {
 			t.Fatal(err)
 		}
