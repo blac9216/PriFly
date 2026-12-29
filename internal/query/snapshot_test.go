@@ -53,7 +53,7 @@ func copied(t *testing.T, db *store.DB, path string) *store.View {
 func database(t *testing.T) (*store.DB, string) {
 	t.Helper()
 	dir := t.TempDir()
-	must(t, store.Create(ctx, filepath.Join(dir, "factory.db"), "v-test", time.Now))
+	must(t, store.Create(ctx, filepath.Join(dir, "factory.db"), tid("fac", 1), "v-test", time.Now))
 	db, err := store.Open(ctx, filepath.Join(dir, "factory.db"))
 	must(t, err)
 	t.Cleanup(func() { db.Close() })

@@ -16,7 +16,7 @@ type Pending struct {
 
 // After returns the committed commands with a sequence above after, in order.
 func (d *DB) After(ctx context.Context, after int64) (out []Pending, err error) {
-	rows, err := d.db.QueryContext(ctx, "SELECT command_id, sequence FROM application_transaction WHERE sequence > ? ORDER BY sequence", after)
+	rows, err := d.read.QueryContext(ctx, "SELECT command_id, sequence FROM application_transaction WHERE sequence > ? ORDER BY sequence", after)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +43,7 @@ func (d *DB) Copy(ctx context.Context, path string) error {
 		return err
 	}
 	if err = f.Close(); err == nil {
-		_, err = d.db.ExecContext(ctx, "VACUUM INTO ?", path) // it accepts an empty file
+		_, err = d.read.ExecContext(ctx, "VACUUM INTO ?", path) // it accepts an empty file
 	}
 	if err != nil {
 		os.Remove(path)
@@ -69,12 +69,12 @@ func OpenView(ctx context.Context, path string) (*View, error) {
 }
 
 func (p profile) openView(ctx context.Context, path string) (*View, error) {
-	db, err := p.connect(path, "delete")
+	db, err := p.connect(path, "ro", "delete")
 	if err != nil {
 		return nil, err
 	}
 	v := &View{db: db, path: path}
-	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db)); err == nil {
+	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, new(string))); err == nil {
 		err = db.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence)
 	}
 	if err != nil {
