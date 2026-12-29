@@ -65,18 +65,6 @@ type note struct {
 // attempt's own entry in the map comes on top, once for all of them.
 const remembered = 64
 
-// Reply is the answer to the sender of a result.
-type Reply struct {
-	attempts.Receipt
-	Command string     `json:"command_id,omitempty"`
-	Changed *store.Ref `json:"changed,omitempty"` // the binding, only when released
-	Next    string     `json:"next,omitempty"`    // what the sender does, only when unresolved
-	// The published sequence that the answer was given at, and the Factory generation. Neither
-	// is there for a sender that failed authentication.
-	Sequence   *int64 `json:"published_sequence,omitempty"`
-	Generation int64  `json:"generation,omitempty"`
-}
-
 // again is what the sender of an unresolved result does.
 const again = "send the same bytes again, or ask for the status of this command; never make a new command ID"
 
@@ -276,25 +264,25 @@ func (k *Keeper) since(attempt string, digest [sha256.Size]byte) time.Time {
 // whether the attempt runs. When ctx ends first, the outcome is unresolved if the result is
 // saved, and ErrNotSaved if it isn't. A storage failure never rejects a result: it is judged by
 // the moment it first arrived. why is the controller's own reason for a rejection.
-func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply Reply, why attempts.Reason, err error) {
+func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply attempts.Reply, why attempts.Reason, err error) {
 	by, d, err := k.arrive(ctx, attempt, presented, raw)
 	if err != nil {
-		return Reply{}, "", err
+		return attempts.Reply{}, "", err
 	}
 	// Whether a message is authentic depends on its binding alone, which never changes. Every
 	// other reason may be out of date: the same result can be pending.
 	if d.Receipt.Reason == attempts.Refused {
-		return Reply{Receipt: d.Receipt}, d.Why, nil
+		return attempts.Reply{Receipt: d.Receipt}, d.Why, nil
 	}
 	var m attempts.Message
 	if d.Receipt.Reason == attempts.TooLarge || d.Receipt.Reason == attempts.Malformed {
 		var seq int64
 		err := k.Published.Read(func(v *store.View) error { seq = v.Sequence(); return nil })
-		return Reply{Receipt: d.Receipt, Sequence: &seq, Generation: k.Generation}, d.Why, err
+		return attempts.Reply{Receipt: d.Receipt, Sequence: &seq, Generation: k.Generation}, d.Why, err
 	} else if err := json.Unmarshal(raw, &m); err != nil {
-		return Reply{}, "", err
+		return attempts.Reply{}, "", err
 	} else if m.Kind != attempts.Result {
-		return Reply{}, "", ErrNotResult
+		return attempts.Reply{}, "", ErrNotResult
 	}
 	sum := sha256.Sum256(raw)
 	c := store.Command{ID: m.CommandID, Type: AcceptType, TypeVersion: 1, Actor: k.Actor, Attempt: attempt, Route: by, Correlation: m.Run, RequestDigest: hex.EncodeToString(sum[:])}
@@ -312,22 +300,22 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 	})
 	// A result may have been published since arrive looked. If this can't tell, a later call will.
 	_, _ = k.Ended(context.WithoutCancel(ctx), attempt)
-	reply = Reply{Command: m.CommandID, Sequence: &a.Sequence, Generation: a.Generation}
+	reply = attempts.Reply{Command: m.CommandID, Sequence: &a.Sequence, Generation: a.Generation}
 	switch {
 	case errors.Is(err, publication.ErrConflict):
 		err = k.Published.Read(func(v *store.View) error { a.Sequence = v.Sequence(); return nil })
 		reply.Receipt, reply.Generation = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Conflict}, k.Generation
 		return reply, attempts.Conflict, err
 	case err != nil:
-		return Reply{}, "", err
+		return attempts.Reply{}, "", err
 	case a.Disposition == publication.Declined:
 		reply.Receipt = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Reason(a.Rejection.Reason)}
 		return reply, why, nil
 	case a.Disposition == publication.Unresolved:
 		if saved, err := k.Lane.Saved(context.WithoutCancel(ctx), c); err != nil {
-			return Reply{}, "", err // nobody knows
+			return attempts.Reply{}, "", err // nobody knows
 		} else if !saved {
-			return Reply{}, "", ErrNotSaved
+			return attempts.Reply{}, "", ErrNotSaved
 		}
 		reply.Receipt, reply.Next = attempts.Receipt{Outcome: attempts.Unresolved}, again
 		return reply, "", nil
@@ -335,7 +323,7 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 	reply.Receipt = attempts.Receipt{Outcome: attempts.Released}
 	for _, r := range a.Changed {
 		if r.Kind == "attempt_binding" {
-			reply.Changed = &r
+			reply.Changed = &attempts.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}
 		}
 	}
 	return reply, "", nil
