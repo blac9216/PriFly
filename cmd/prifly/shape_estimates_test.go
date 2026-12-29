@@ -134,11 +134,13 @@ func TestCorrectedSizes(t *testing.T) {
 		{"a trial that names no draft is read", size(201, 400, trial+code, ""), held, [4]int{402, 523, 200, 2}, []string{over(402, "READ")}},
 		{"too small to correct, with too few results", size(49, 400, trial+code+draft+"}", ""), held, [4]int{49, 400, 100, 1}, nil},
 		{"no claim is assumed", size(134, 400, code, ""), held, [4]int{402, 402, 200, 2}, []string{over(402, "ASSUMED")}},
+		{"an exception too large to forecast", size(1, 1000001, read+code, `, "exception": "e"`), held, [4]int{0, 0, 100, 1}, []string{"too-large $.artifacts[0].content.predicted_size.net_lines.high: want at most 1000000 to forecast it, got 1000001",
+			`notice: size-exception $.artifacts[0].content.predicted_size.exception: Work Item "` + wiN(-1) + `" names itself an exception to the change size limit: "e"`}},
 		{"a claim of assumed, with code named", size(134, 400, `"rests_on": "ASSUMED", `+code, ""), held, [4]int{402, 402, 200, 2}, []string{over(402, "ASSUMED")}},
 		{"a ratio below one changes nothing", size(500, 500, read+code, ""), []string{limit + other}, [4]int{250, 500, 100, 1}, []string{upTo(500)}},
 		{"over by the author's upper end alone", size(100, 500, read+code, ""), held, [4]int{200, 500, 100, 1}, []string{upTo(500)}},
 		{"nor does a ratio of one", size(500, 500, code, ""), []string{limit + other}, [4]int{500, 500, 200, 2}, []string{upTo(500)}},
-		{"a size too large to correct", size(1000001, 1000001, read+code, ""), held, [4]int{0, 0, 100, 1}, []string{upTo(1000001)}},
+		{"a size too large to correct", size(1000001, 1000001, read+code, ""), held, [4]int{0, 0, 100, 1}, []string{upTo(1000001), "too-large $.artifacts[0].content.predicted_size.net_lines.high: want at most 1000000 to forecast it, got 1000001"}},
 		{"the largest limit", size(500001, 1000000, read+code, ""), []string{at(1000000) + named}, [4]int{1000002, 1300003, 200, 2}, []string{strings.Replace(over(1000002, "READ"), "of 400", "of 1000000", 1)}},
 		{"a limit too large", size(600000, 1000000, read+code, ""), []string{at(1000001) + named}, [4]int{}, []string{"too-large $.artifacts[5].content.change_size_limit.net_lines: want at most 1000000, got 1000001"}},
 		{"the lowest limit, which comes second", size(201, 400, read+code, ""), []string{at(500) + named, limit + named}, [4]int{402, 523, 200, 2}, []string{over(402, "READ")}},
@@ -214,6 +216,9 @@ func TestForecastContent(t *testing.T) {
 	notListed := func(i int, id string) string {
 		return fmt.Sprintf(`wrong-forecast .items[%d].work_item: Work Item "%s" is listed twice or is not in this bundle`, i, id)
 	}
+	tooLarge := func(name string) string {
+		return "too-large $.artifacts[10].content.bounds." + name + ": want at most 1000000 to compare a forecast with"
+	}
 	const nothing = "notice: no-forecast : no earlier result says how many attempts a pull request takes"
 	const ofOther = `"wi_5f1e7c3a92b84d06a1c9e07d3b6f2485", "net_lines": 200, "net_lines_high": 400}`
 	for _, c := range []struct {
@@ -230,6 +235,10 @@ func TestForecastContent(t *testing.T) {
 		{"minutes over", [][3]string{{"ecr", `"attempts": 4, "active_minutes": 90`, `"attempts": 1, "active_minutes": 900`}, {"rpk", totals, `"attempts": 2, "attempts_high": 3, "active_minutes": 1800`}, {"rpk", `"active_minutes_high": 270`, `"active_minutes_high": 2700`}},
 			[]string{fmt.Sprintf(over, 2, 1800)}},
 		{"just what the envelopes hold", [][3]string{{"ecr", `"attempts": 4, "active_minutes": 90`, `"attempts": 3, "active_minutes": 360`}, {"rpk", totals, `"attempts": 6, "attempts_high": 9, "active_minutes": 720`}, {"rpk", `"active_minutes_high": 270`, `"active_minutes_high": 1080`}}, []string{}},
+		{"minutes alone", [][3]string{{"ecr", `, "attempts": 4`, ""}, {"ecr", `"active_minutes": 90`, `"active_minutes": 900`}, {"rpk", totals, `"active_minutes": 1800`}, {"rpk", `"active_minutes_high": 270`, `"active_minutes_high": 2700`}}, []string{fmt.Sprintf(over, "an unknown number of", 1800), nothing}},
+		{"a required figure left out", [][3]string{{"rpk", `"pull_requests_high": 3, `, ""}}, []string{"missing-field .pull_requests_high: required field is absent", fmt.Sprintf(over, 8, 180)}},
+		{"minutes not measured, and an item not read", [][3]string{{"ecr", `, "active_minutes": 90`, ""}, {"wi2", "{", ""}, {"rpk", `"net_lines_high": 500`, `"net_lines_high": 2`}}, []string{"wrong-forecast .active_minutes: no result says how much of this a pull request takes",
+			"wrong-forecast .active_minutes_high: no result says how much of this a pull request takes", "wrong-forecast .items[0].net_lines_high: the correction gives 500, got 2"}},
 		{"minutes not measured", [][3]string{{"ecr", `, "active_minutes": 90`, ""}}, []string{"wrong-forecast .active_minutes: no result says how much of this a pull request takes",
 			"wrong-forecast .active_minutes_high: no result says how much of this a pull request takes", fmt.Sprintf(over, 8, "an unknown number of")}},
 		{"attempts not known", [][3]string{{"ecr", `, "attempts": 4`, ""}}, []string{"wrong-forecast .attempts: no result says how much of this a pull request takes",
@@ -242,9 +251,12 @@ func TestForecastContent(t *testing.T) {
 		{"an ID not read", [][3]string{{"rpk", ofOther[:37], `"x"`}}, []string{`wrong-forecast .items: Work Item "` + other + `" is not listed`, fmt.Sprintf(over, 8, 180)}},
 		{"a forecast not read", [][3]string{{"rpk", `"forecast": `, `"forecast": 1, "no": `}}, []string{fmt.Sprintf(over, 8, 180)}},
 		{"an item not read or listed", [][3]string{{"wi2", "{", ""}, {"rpk", `, {"work_item": ` + ofOther, ""}}, []string{}},
-		{"an envelope of too many attempts to add", [][3]string{{"xen2", `"attempts": 3`, `"attempts": 1000001`}, {"rpk", totals, wrong}}, []string{}},
+		{"an envelope of too many attempts to add", [][3]string{{"xen2", `"attempts": 3`, `"attempts": 1000001`}, {"rpk", totals, wrong}}, []string{tooLarge("attempts")}},
+		{"an envelope of too many minutes to add", [][3]string{{"xen2", `"worker_minutes": 360`, `"worker_minutes": 1000001`}, {"rpk", totals, wrong}}, []string{tooLarge("worker_minutes")}},
 		{"an envelope whose minutes cannot be read", [][3]string{{"xen2", `"worker_minutes": 360`, `"worker_minutes": "x"`}, {"rpk", totals, wrong}}, []string{}},
 		{"an item that states no size", [][3]string{{"wi2", `"predicted_size"`, `"no"`}, {"rpk", totals, wrong}}, []string{}},
+		{"the largest size, beside one not read", [][3]string{{"wi", `"expected": 200, "high": 500`, `"expected": "200", "high": 1000000`}, {"rpk", totals, wrong}}, []string{}},
+		{"an envelope that is not there", [][3]string{{"../bundle", "artifacts/xen2.json", "artifacts/none.json"}, {"rpk", totals, wrong}}, []string{}},
 		{"an envelope not read", [][3]string{{"xen2", "{", ""}, {"rpk", totals, wrong}}, []string{}},
 	} {
 		dir := bundleCopy(t, "all-schemas")
@@ -259,7 +271,7 @@ func TestForecastContent(t *testing.T) {
 		run([]string{"bundle", "inspect", dir}, &stdout, &stderr)
 		got := []string{}
 		for _, line := range strings.Split(stdout.String(), "\n") {
-			if strings.Contains(line, "-forecast ") || strings.Contains(line, "forecast-") {
+			if strings.Contains(line, "-forecast ") || strings.Contains(line, "forecast-") || strings.HasPrefix(line, "too-large ") || strings.HasPrefix(line, "missing-field ") && strings.Contains(line, ".forecast.") {
 				got = append(got, strings.Replace(line, "$.artifacts[2].content.forecast", "", 1))
 			}
 		}

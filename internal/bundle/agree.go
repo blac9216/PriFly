@@ -33,7 +33,7 @@ type declaration struct {
 	kind  string
 	names map[string]bool
 	past  *history
-	holds [2]int64 // an envelope's attempts and Worker minutes, 0 when not known
+	holds [2]int64 // an envelope's attempts and Worker minutes, 0 when not known, -1 when too large
 }
 
 // typed returns v when it is a valid ID of type prefix, else "".

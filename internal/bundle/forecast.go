@@ -10,12 +10,17 @@ import (
 	"github.com/blac9216/PriFly/internal/estimates"
 )
 
-// holds returns the attempts and Worker minutes of the ExecutionEnvelope/v1 content m.
+// held names the bounds of an envelope that a forecast is compared with.
+var held = [2]string{"attempts", "worker_minutes"}
+
+// holds returns what the ExecutionEnvelope/v1 content m gives of held: 0 when it is
+// not a count, -1 when it is over estimates.Max.
 func holds(m map[string]any) (h [2]int64) {
 	bounds, _ := m["bounds"].(map[string]any)
-	for i, name := range []string{"attempts", "worker_minutes"} {
-		if n, ok := bounded(bounds[name]); ok {
-			h[i] = n
+	for i, name := range held {
+		n, ok := bounded(bounds[name])
+		if h[i] = n; !ok && countRE.MatchString(numberText(bounds[name])) {
+			h[i] = -1
 		}
 	}
 	return h
@@ -26,7 +31,8 @@ func holds(m map[string]any) (h [2]int64) {
 // Work Items, corrected and held to limit, do not give, and a mark that states
 // another number of pull requests than its item is expected to take. It adds a notice
 // when the forecast is over the envelopes. While an item, its size or its envelope is
-// not known, no total is compared.
+// not known, no total is compared, and one that is only too large is rejected, so
+// that this is never silent.
 func (c *checker) forecasts(notices *checker, w workItems, past *history, limit int64) {
 	if past == nil || limit < 1 {
 		return
@@ -34,15 +40,25 @@ func (c *checker) forecasts(notices *checker, w workItems, past *history, limit 
 	envelopes, known := w.firsts(w.enveloped), true
 	items, marked, sizes := []estimates.Corrected{}, []estimates.Corrected{}, map[string]*estimates.Corrected{}
 	var asked [2]int64
+	for _, it := range w.enveloped {
+		for i, name := range held {
+			if it.body >= 0 && w.declared[it.body].holds[i] < 0 {
+				c.add(it.path+".content.bounds."+name, "too-large", "want at most %d to compare a forecast with", estimates.Max)
+			}
+		}
+	}
 	for _, it := range w.items {
 		if it.body < 0 || w.bodies[it.body].size == nil || !w.bodies[it.body].size.sized {
 			sizes[it.id], known = nil, false
+			if it.body >= 0 && w.bodies[it.body].size != nil && less(strconv.Itoa(estimates.Max), w.bodies[it.body].size.high[0]) {
+				c.add(it.path+".content.predicted_size.net_lines.high", "too-large", "want at most %d to forecast it, got %s", estimates.Max, w.bodies[it.body].size.high[0])
+			}
 			continue
 		}
 		b := w.bodies[it.body]
-		size, held := past.of[b.size.basis].Apply(b.size.lines, limit), envelopes[b.envelope].holds
-		items, sizes[it.id], known = append(items, size), &size, known && held[0] > 0 && held[1] > 0
-		asked[0], asked[1] = asked[0]+held[0], asked[1]+held[1]
+		size, hold := past.of[b.size.basis].Apply(b.size.lines, limit), envelopes[b.envelope].holds
+		items, sizes[it.id], known = append(items, size), &size, known && hold[0] > 0 && hold[1] > 0
+		asked[0], asked[1] = asked[0]+hold[0], asked[1]+hold[1]
 		if b.size.marked {
 			marked = append(marked, size)
 			if want := estimates.Plan(marked[len(marked)-1:], past.rate).PRs; b.size.expects != "" && b.size.expects != strconv.FormatInt(want, 10) {
