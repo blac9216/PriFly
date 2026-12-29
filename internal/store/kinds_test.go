@@ -72,6 +72,20 @@ func short(s string) string {
 	return s
 }
 
+// kept checks that every record of w is stored as it was handed in, but for its provenance.
+func kept(t *testing.T, d *DB, w Write) {
+	t.Helper()
+	for _, rec := range w.Records {
+		var b []byte
+		if err := d.read.QueryRow("SELECT c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content WHERE r.record_id = ? AND r.revision = ?", rec["id"], rec["revision"]).Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		if got := canonical(t, patch(t, decode(t, b), "/provenance", nil, true)); !bytes.Equal(got, canonical(t, rec)) {
+			t.Errorf("%s is\n%s\nwant\n%s", rec["id"], got, canonical(t, rec))
+		}
+	}
+}
+
 var body = []byte("an evidence body\x00")
 
 func evidence(t *testing.T, id string, b []byte, size int) map[string]any {
@@ -79,7 +93,13 @@ func evidence(t *testing.T, id string, b []byte, size int) map[string]any {
 		"artifact/digest": digest(b), "artifact/size": size, "artifact/location": blobs + digest(b)})
 }
 
-// everyKind is one write of all 11 kinds that a project and a repository do not cover.
+// report is an attempt report of the type that the fixture n has, with message b.
+func report(t *testing.T, n int, id string, attempt int, b []byte) map[string]any {
+	return fixtureRecord(t, "attempt_report", n, id, 1, map[string]any{"worker_attempt": named("worker_attempt", tid("att", attempt)),
+		"message": map[string]any{"digest": digest(b), "size": len(b)}})
+}
+
+// everyKind is one write of all 13 kinds that a project and a repository do not cover.
 func everyKind(t *testing.T) Write {
 	prj, repo := named("project", tid("prj", 1)), named("repository", tid("repo", 1))
 	item := func(n int) map[string]any { return exact("work_item", tid("wi", n), 1) }
@@ -103,10 +123,12 @@ func everyKind(t *testing.T) Write {
 		fixtureRecord(t, "review_result", 0, tid("rvr", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2), "round": 3,
 			"findings": []any{named("finding", tid("fnd", 1)), named("finding", tid("fnd", 3))}}),
 		fixtureRecord(t, "validation_target", 0, tid("vt", 1), 1, nil), fixtureRecord(t, "package_annotation", 0, tid("ann", 1), 1, nil),
+		fixtureRecord(t, "attention_item", 0, tid("atn", 1), 1, nil), fixtureRecord(t, "attention_item", 1, tid("atn", 2), 1, nil),
+		report(t, 0, tid("rpt", 1), 1, body), report(t, 1, tid("rpt", 2), 2, []byte("a blocker")),
 		fixtureRecord(t, "verification_evidence", 0, tid("evd", 1), 1, map[string]any{"subject/work_item": item(1), "producer/worker_attempt": attempt(2)}),
 		evidence(t, tid("evd", 2), body, len(body)), fixtureRecord(t, "verification_evidence", 2, tid("evd", 3), 1, nil))
 	w.Events = w.Events[:len(w.Events)-3] // evidence needs no event of its own
-	w.Bodies = [][]byte{body}
+	w.Bodies = [][]byte{body, []byte("a blocker")}
 	return w
 }
 
@@ -118,7 +140,8 @@ func workItem(t *testing.T, requirement int64) map[string]any {
 
 func TestEveryKindReadsBack(t *testing.T) {
 	d, _ := opened(t)
-	must(t, d, everyKind(t))
+	w := everyKind(t)
+	must(t, d, w)
 	rows := func(want map[[2]string]string) {
 		t.Helper()
 		for from, rows := range want {
@@ -148,7 +171,11 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"package_annotation", "id, revision, project_id"}:                                 "ann1 1 prj1",
 		{"verification_evidence", "id, revision, project_id, " + n("work_item_id") + ", " + n("worker_attempt_id") + ", artifact_digest, artifact_size, " + n("inline_digest")}: "evd1 1 prj1 wi1 att2 " + remote +
 			" -\nevd2 1 prj1 wi2 - " + held + "\nevd3 1 prj1 - - " + remote + " -",
-		{"artifact_blob", "digest, size, hex(bytes)"}: fmt.Sprintf("%s %d %X", digest(body), len(body), body),
+		{"attention_item", "id, revision, source, urgency, condition, first_raised_at, state, " + n("owner_action_id") + ", " + n("owner_action_digest")}: "atn1 1 WORKER_RESULT BLOCKING blocker of wi 1 2026-12-29T03:04:05Z OPEN oac1 " +
+			strings.Repeat("d", 64) + "\natn2 1 OBSERVATION INFORMATIONAL the night job is slow 2026-12-29T03:04:05Z CLOSED - -",
+		{"attempt_report", "id, revision, report_type, worker_attempt_id, " + n("work_item_id") + ", message_digest, message_size"}: fmt.Sprintf("rpt1 1 SIZE_STATEMENT att1 wi1 %s %d\nrpt2 1 BLOCKER att2 - %s 9",
+			digest(body), len(body), digest([]byte("a blocker"))),
+		{"artifact_blob", "size, digest, hex(bytes)"}: fmt.Sprintf("17 %s %X\n9 %s %X", digest(body), body, digest([]byte("a blocker")), "a blocker"),
 	})
 	old := each(t, d, "content", "record_revision WHERE record_id = '"+tid("wi", 1)+"'")
 	second := change(2,
@@ -158,7 +185,8 @@ func TestEveryKindReadsBack(t *testing.T) {
 		fixtureRecord(t, "work_item_blocker", 1, tid("blk", 1), 2, map[string]any{"work_item": named("work_item", tid("wi", 2))}),
 		fixtureRecord(t, "worker_attempt", 2, tid("att", 2), 2, map[string]any{"job": named("worker_job", tid("job", 8)), "work_item": named("work_item", tid("wi", 1))}),
 		fixtureRecord(t, "finding", 1, tid("fnd", 1), 2, map[string]any{"subject": exact("work_item", tid("wi", 1), 2), "producer/worker_attempt": named("worker_attempt", tid("att", 2))}),
-		fixtureRecord(t, "validation_target", 3, tid("vt", 1), 2, nil), fixtureRecord(t, "package_annotation", 0, tid("ann", 1), 2, nil))
+		fixtureRecord(t, "validation_target", 3, tid("vt", 1), 2, nil), fixtureRecord(t, "package_annotation", 0, tid("ann", 1), 2, nil),
+		fixtureRecord(t, "attention_item", 1, tid("atn", 1), 2, nil))
 	c := &second.Command
 	c.Attempt, c.Route, c.Cause, c.Target = tid("att", 1), tid("rte", 1), &Ref{Kind: "ledger_event", ID: tid("evt", 100)}, &Ref{"work_item", tid("wi", 1), 1}
 	r := decode(t, must(t, d, second).Result)
@@ -176,7 +204,10 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"finding WHERE id LIKE '%1'", "id, revision, subject_revision, proposal, treatment, " + n("work_item_id")}: "fnd1 2 2 FOLLOW_UP HELD -",
 		{"validation_target", "id, revision, state"}:                                                                "vt1 2 VALIDATED",
 		{"package_annotation", "id, revision"}:                                                                      "ann1 2",
+		{"attention_item", "id, revision, state, " + n("owner_action_id")}:                                          "atn1 2 CLOSED -\natn2 1 CLOSED -",
 	})
+	kept(t, d, w)
+	kept(t, d, second)
 	if was := each(t, d, "r.content, instr(c.bytes, '"+tid("req", 2)+"') > 0", "record_revision r JOIN record_content c ON c.digest = r.content WHERE r.revision = 1 AND record_id = '"+tid("wi", 1)+"'"); was != old+" 1" {
 		t.Errorf("the earlier Work Item is now %s", was)
 	}
@@ -204,6 +235,10 @@ func TestEveryKindRefuses(t *testing.T) {
 	nameless["artifact"].(map[string]any)["location"] = blobs
 	third := []byte("a third body")
 	good := evidence(t, tid("evd", 4), other, len(other))
+	second, longer, elsewhere := report(t, 0, tid("rpt", 1), 1, body), report(t, 1, tid("rpt", 3), 1, other), report(t, 0, tid("rpt", 3), 1, body)
+	second["revision"], elsewhere["work_item"] = int64(2), named("work_item", tid("wi", 2))
+	longer["message"].(map[string]any)["size"] = len(other) + 1
+	moved := fixtureRecord(t, "worker_attempt", 1, tid("att", 1), 2, map[string]any{"work_item": named("work_item", tid("wi", 2))})
 	rejected := change(2, evidence(t, tid("evd", 4), body, len(body)))
 	rejected.Rejected = &Rejection{"STALE_REVISION", "d", "n"}
 	for name, c := range map[string]struct {
@@ -211,6 +246,11 @@ func TestEveryKindRefuses(t *testing.T) {
 		want error // nil: the schema refuses it
 	}{
 		"a second Delivery Baseline":    {change(2, fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 1), 2, nil)), nil},
+		"a second revision of a report": {with(change(2, second), body), nil},
+		"a report without its message":  {change(2, report(t, 1, tid("rpt", 3), 1, other)), ErrBody},
+		"a message of another size":     {with(change(2, longer), other), ErrBody},
+		"a statement of another item":   {change(2, elsewhere), ErrStatement},
+		"an attempt moved elsewhere":    {change(2, moved), ErrStatement},
 		"a second Review Result":        {change(2, fixtureRecord(t, "review_result", 0, tid("rvr", 1), 2, nil)), nil},
 		"a second revision of evidence": {change(2, fixtureRecord(t, "verification_evidence", 0, tid("evd", 1), 2, nil)), nil},
 		"a command result":              {change(2, sample(t, "command_result", tid("cmd", 9), 1)), ErrKind},
@@ -231,6 +271,10 @@ func TestEveryKindRefuses(t *testing.T) {
 		if after := dump(t, d.read) + each(t, d, "digest", "artifact_blob") + each(t, d, "id", "verification_evidence"); after != before {
 			t.Fatalf("%s left a trace", name)
 		}
+	}
+	left := 1
+	if err := (row{Ref: Ref{Kind: "worker_attempt"}}).stated(ctx, failsAt{d.write, &left}); err == nil || !strings.Contains(err.Error(), "incomplete input") {
+		t.Errorf("a failed query for the statements gives %v", err)
 	}
 	// The save stops at a row that cannot be written, and at a link that cannot be removed.
 	for _, stop := range []string{"INSERT ON main.artifact_blob", "INSERT ON main.finding", "INSERT ON main.work_item_requirement", "DELETE ON main.work_item_requirement"} {

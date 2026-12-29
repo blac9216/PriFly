@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,7 +18,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "984b5702bde8ce1ac15ff411a51f607911a2335a77068a2c34f0c4ba54e4c275"
+const wantFingerprint = "0ed0c63a1839f6ebdd574c878b9b82c6b69e75b05d8ac16eb88279983d7a5cbd"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -141,6 +142,61 @@ func TestFreshCreation(t *testing.T) {
 	again, err := ApplyDisposable(ctx, db, l, "v-test", fixedNow)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second apply: %v %v", again, err)
+	}
+}
+
+// TestMigrationsKeepTheRows stops before each migration that finds records, fills every table there
+// is, and compares the old columns and indexes once the rest is applied. The links must still hold.
+func TestMigrationsKeepTheRows(t *testing.T) {
+	l := lineage(t)
+	for n := 2; n < len(l); n++ {
+		db := openDB(t)
+		text := func(q string) (s string) {
+			t.Helper()
+			if err := db.QueryRow(q).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		if _, err := ApplyDisposable(ctx, db, l[:n], "v-test", fixedNow); err != nil {
+			t.Fatal(err)
+		}
+		all, _ := columns(t, db)
+		old := map[string][]string{}
+		for _, c := range all {
+			old[c.table] = append(old[c.table], c.name)
+		}
+		stmts := strings.Split(baseData(), ";\n")
+		for p, k := range kinds {
+			if old[k] == nil {
+				stmts = slices.DeleteFunc(stmts, func(s string) bool { return strings.Contains(s, "('"+p+"_") || strings.Contains(s, "INTO "+k) })
+			}
+		}
+		if _, err := db.Exec("BEGIN; " + strings.Join(stmts, ";\n") + "; COMMIT;"); err != nil {
+			t.Fatalf("before %s: %v", l[n].ID, err)
+		}
+		state := func() []string {
+			s := strings.Split(text("SELECT group_concat(sql, ';') FROM (SELECT sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name)"), ";")
+			for table, names := range old {
+				if table != "schema_migration" {
+					s = append(s, text("SELECT group_concat(r, char(10)) FROM (SELECT concat_ws(' ', '"+table+"', quote("+strings.Join(names, "), quote(")+")) AS r FROM "+table+" ORDER BY 1)"))
+				}
+			}
+			return s
+		}
+		before := state()
+		if _, err := ApplyDisposable(ctx, db, l, "v-test", fixedNow); err != nil {
+			t.Fatal(err)
+		}
+		after := state()
+		for _, s := range before {
+			if !slices.Contains(after, s) {
+				t.Errorf("%s changed or lost %s", l[n].ID, s)
+			}
+		}
+		if s := text("SELECT count(*) FROM pragma_foreign_key_check"); s != "0" {
+			t.Errorf("after %s, %s links are broken", l[n].ID, s)
+		}
 	}
 }
 
