@@ -108,7 +108,16 @@ func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err
 // Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
 // whose record is missing is an error.
 func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
-	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM attempt_binding a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
+	return v.of(ctx, "attempt_binding", attempt)
+}
+
+// Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
+func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
+	return v.of(ctx, "attempt_launch", attempt)
+}
+
+func (v *View) of(ctx context.Context, table, attempt string) (b []byte, found bool, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
 		LEFT JOIN record_content c ON c.digest = r.content WHERE a.worker_attempt_id = ?`, attempt).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -116,6 +125,11 @@ func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found boo
 		err = errors.New("its record is missing")
 	}
 	return b, err == nil, err
+}
+
+// UserHeld says whether an attempt's launch holds the Linux user.
+func (v *View) UserHeld(ctx context.Context, user int64) (held bool, err error) {
+	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ?)", user).Scan(&held)
 }
 
 // Body returns the exact bytes that the database holds under digest.
