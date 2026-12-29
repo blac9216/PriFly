@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -96,9 +98,10 @@ func TestOneOfManyClaimsHolds(t *testing.T) {
 func TestWhatIsNotClaimed(t *testing.T) {
 	r := admitted(t)
 	_, b := attempts.Bind(r.who(t, 3), start.Add(time.Hour), attempts.Result)
-	b.Generation = 6
-	if _, err := r.Claim(ctx, command(10), "work_item", b, range5); !errors.Is(err, ErrGeneration) {
-		t.Error(err)
+	for _, b.Generation = range []int64{6, 8} {
+		if _, err := r.Claim(ctx, command(10), "work_item", b, range5); !errors.Is(err, ErrGeneration) {
+			t.Errorf("generation %d: %v", b.Generation, err)
+		}
 	}
 	b.Generation = 7
 	if _, err := r.Bind(ctx, command(11), "work_item", b); err != nil {
@@ -115,12 +118,12 @@ func TestWhatIsNotClaimed(t *testing.T) {
 	if _, found, err := r.Launch(ctx, tid("att", 3)); found || err != nil {
 		t.Error("a refused claim left a launch", err)
 	}
-	for _, users := range []Users{{0, 5}, {6, 5}, {1, lastUser + 1}} {
+	for _, users := range []Users{{0, 5}, {6, 5}, {1, 4294967295}} {
 		if _, err := r.claim(t, 4, users); !errors.Is(err, ErrRange) {
 			t.Errorf("the range %v: %v", users, err)
 		}
 	}
-	if _, err := r.claim(t, 5, Users{lastUser, lastUser}); err != nil {
+	if _, err := r.claim(t, 5, Users{4294967294, 4294967294}); err != nil {
 		t.Errorf("the last user: %v", err)
 	}
 	_, b = attempts.Bind(r.who(t, 4), start.Add(time.Hour), attempts.Result)
@@ -135,6 +138,29 @@ func TestWhatIsNotClaimed(t *testing.T) {
 	_, b = attempts.Bind(r.who(t, 6), start.Add(time.Hour), attempts.Result)
 	if _, err := r.Claim(ctx, command(12), "work_item", b, range5); !errors.Is(err, publication.ErrConflict) {
 		t.Errorf("another attempt under the same command: %v", err)
+	}
+}
+
+// A launch is only read from the record of this attempt's launch.
+func TestADamagedLaunchIsRefused(t *testing.T) {
+	r := admitted(t)
+	if _, err := r.claim(t, 3, range5); err != nil {
+		t.Fatal(err)
+	}
+	for name, sql := range map[string]string{
+		"gone":    "DELETE FROM record_content WHERE kind = 'attempt_launch'",
+		"cut":     "UPDATE record_content SET bytes = x'78' WHERE kind = 'attempt_launch'",
+		"binding": "UPDATE record_content SET bytes = (SELECT bytes FROM record_content WHERE kind = 'attempt_binding' AND instr(bytes, '" + tid("att", 3) + "')) WHERE kind = 'attempt_launch'",
+		"moved":   "UPDATE attempt_launch SET worker_attempt_id = '" + tid("att", 5) + "'",
+	} {
+		n := 3
+		if name == "moved" {
+			n = 5
+		}
+		k := &Keeper{Published: query.New(r.changed(t, name, sql))}
+		if l, found, err := k.Launch(ctx, tid("att", n)); err == nil || !strings.Contains(err.Error(), tid("att", n)) || found || l != (Launch{}) {
+			t.Errorf("%s: %+v %t %v", name, l, found, err)
+		}
 	}
 }
 

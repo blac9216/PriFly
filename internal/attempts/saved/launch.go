@@ -3,6 +3,7 @@ package saved
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -75,10 +76,18 @@ func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b atte
 func (k *Keeper) Launch(ctx context.Context, attempt string) (l Launch, found bool, err error) {
 	err = k.Published.Read(func(v *store.View) error {
 		b, there, err := v.Launch(ctx, attempt)
-		if found = there; err != nil || !there {
-			return err
+		if err == nil && !there {
+			return nil
 		}
-		return whole(b, nil, &l)
+		if err = whole(b, err, &l); err == nil && (l.Kind != "attempt_launch" || l.Attempt.ID != attempt) {
+			err = errors.New("its record is another's")
+		}
+		if err != nil {
+			l = Launch{}
+			return fmt.Errorf("the launch of %s: %w", attempt, err)
+		}
+		found = true
+		return nil
 	})
 	return l, found, err
 }
