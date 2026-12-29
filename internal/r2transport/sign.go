@@ -47,6 +47,11 @@ func mac(key []byte, s string) []byte {
 // differ: Amazon sorts names after encoding them, not before, and also sorts the values of a name that comes twice.
 func canonicalQuery(q url.Values) string { return strings.ReplaceAll(q.Encode(), "+", "%20") }
 
+// canonicalPath is the path p as Amazon's rules write it.
+func canonicalPath(p string) string {
+	return strings.NewReplacer("+", "%20", "%2F", "/").Replace(url.QueryEscape(p))
+}
+
 // signature is that of a request with these signed headers, named in lower case and sorted, at the time in when.
 func signature(method, path, query string, signed []string, value func(string) string, body, when, region string, secret Secret) string {
 	var c strings.Builder
