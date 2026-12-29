@@ -7,7 +7,7 @@
 # PATH "timeout" that keeps the real one's semantics and adds the 100 ms poll of uutils coreutils 0.8.0: the
 # runner bounds its own steps, so that shim must never run and the measured steps must not carry its floor.
 # Group "overlap" runs short schedules on the virtual clock, in which uploads and lane steps take real time beside
-# each other. Group "audits" runs short schedules on the real clock, in which calls wait for one another. fixture.go refuses a scaled procedure (exit 2), so those traces are checked directly. Each case asserts an
+# each other. Group "audits" runs short schedules, most on the real clock, in which calls wait for one another. fixture.go refuses a scaled procedure (exit 2), so those traces are checked directly. Each case asserts an
 # exit code and a whole output line, or a jq condition.
 # EARLY may name a scratch copy of scripts/qualification/early with schemas/ three levels up (mutant pass);
 # ONLY may list the groups to run (envelope needs accept); MAN and PRB override the manifest and probe.
@@ -143,15 +143,18 @@ fi
 if group overlap; then
   tight='.grant.ms = 40000 | .burst.count = 2 | .audit.duePublications = 1'  # commands 1 to 3 at 0 and 4 at 15 s, by when the grant is about to end
   busy="slow@1:1 slow@1:p2 slow@1:p3 slow@1:a1"
-  short overlap "$tight" "$busy"
+  # Group 1 is alone and 2 and 3 share the next, however slow the machine is, so every run makes the same ledger writes. "released" ends the waits of a killed run's calls.
+  paced='p2|calls|^group 1 1 |^released$;p3|done|^p2$|^released$;1|done|^p3$|^released$;a1|calls|^group 1 2 |^released$'
+  short overlap "$tight" "$busy" FAKE_GATE="$paced"
   holds "two uploads run beside a lane step" overlap "$defs"' cmds as $c | lane[0] as $g | $g.members == [1] and all($c[1, 2]; .uploadStart < $g.commitEnd and .uploadEnd > $g.commitStart)'
   holds "a renewal publishes alone before the group of a command that finds its grant about to end" overlap "$defs"' lane | map(.ev) == ["group", "group", "grant", "group"] and .[-1].members == [4]'
   holds "and an audit runs beside them, across charges" overlap "$defs"' audits[0] as $a | any(lane[]; .ticket > $a.t and .ticket < $a.end)'
   export KILL_AT="" runs=0
-  SHIM="$work/killer" RUNNER="$work/overlap.tree/scripts/qualification/early" runner kills '{"bytes":0,"requests":0}' "$busy"
+  SHIM="$work/killer" RUNNER="$work/overlap.tree/scripts/qualification/early" runner kills '{"bytes":0,"requests":0}' "$busy" FAKE_GATE="$paced"
   writes=$(cat "$work/kills/state/mv") short=0
   for ((k = 1; k <= writes; k++)); do for side in before after; do
-    KILL_AT="$k $side" SHIM="$work/killer" RUNNER="$work/overlap.tree/scripts/qualification/early" runner "kill-$k-$side" '{"bytes":0,"requests":0}' "$busy" 2>/dev/null &
+    { KILL_AT="$k $side" SHIM="$work/killer" RUNNER="$work/overlap.tree/scripts/qualification/early" runner "kill-$k-$side" '{"bytes":0,"requests":0}' "$busy" FAKE_GATE="$paced"
+      echo released | tee -a "$work/kill-$k-$side/state/calls" >>"$work/kill-$k-$side/state/done"; } 2>/dev/null &
     ((++runs % 8)) || wait
   done; done; wait
   while pgrep -f -- "--work $work/kill" >/dev/null; do sleep 0.1; done  # the calls that a killed runner started end by themselves
@@ -225,8 +228,10 @@ if group audits; then
   short ending "$beat | .durationMs = 1000 | .grant.ms = 6000 | .thresholds.maxMs = 4000" "slow@1:1" FAKE_SLOW=2.5
   small='.ticket.requests = 50 | .control.requests'  # a renewal takes 51 requests with its plan call, and so does a group
   short roomless "$beat | .durationMs = 1000 | $small = 2170" ""
-  short beside "$beat | .durationMs = 3000 | $small = 2194 | .audit.duePublications = 20 | .audit.dueMs = 2000" "slow@1:2" FAKE_SLOW=2.5
-  short overdue "$beat | .durationMs = 8000 | .audit.overdueMs = 4000" "slow@1:4" FAKE_SLOW=3 FAKE_GATE='a1|done|^publish4$'
+  short beside "$beat | .durationMs = 2000 | $small = 2194 | .audit.duePublications = 20 | .audit.dueMs = 10000" "" FAKE_GATE='p2|done|^publish1$;2|calls|^audit 1 '
+  # On the virtual clock: each group moves it 1.5 s, and 4 past the limit. Uploads 4 and 5 end only once the group before has its ticket.
+  CLOCK="" short overdue "$beat | .cadenceMs = 1100 | .durationMs = 8800 | .audit.overdueMs = 4000" "jump@1:1 jump@1:2 jump@1:3 jump@1:4" FAKE_JUMP=1500 \
+    FAKE_GATE='a1|done|^publish4$;p4|calls|^group 1 3 ;p5|calls|^group 1 4 '
   PRIOR=98500 short poor "$beat | .durationMs = 6000 | .ticket.requests = 50 | .audit.overdueMs = 3000" ""  # P12a holds the renewals, but no audit
   for f in plan-write over-use; do short "audit-$f" "$beat | .durationMs = 1000" "$f@1:a1"; done
   scaled none ".runs = 1 | $beat | $small = 2100" && RUNNER="$work/none.tree/scripts/qualification/early" runner none '{"bytes":0,"requests":0}' ""
