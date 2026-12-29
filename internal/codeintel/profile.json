@@ -1,0 +1,16 @@
+{
+ "description": "The one admitted way to look up Go code in an attempt (RP-16, P16). A Worker gets no answer from other versions. One that ends with a dot stands for all that begin like it. The hashes of the installed files are Q03's.",
+ "versions": {
+  "serena": {"ask": ["serena", "--version"], "says": "Serena 2.1.0"},
+  "gopls": {"ask": ["gopls", "version"], "says": "golang.org/x/tools/gopls v0.25.0"},
+  "go": {"ask": ["go", "env", "GOVERSION"], "says": "go1.27.5"},
+  "git": {"ask": ["git", "version"], "says": "git version 2."}
+ },
+ "read": ["search_for_pattern", "get_symbols_overview", "find_symbol", "find_referencing_symbols", "find_implementations", "find_declaration", "get_diagnostics_for_file"],
+ "write": ["rename_symbol", "replace_symbol_body", "insert_after_symbol", "insert_before_symbol", "replace_content"],
+ "settings": {
+  "language_backend": "LSP", "agent_interface": "tools", "web_dashboard": false, "web_dashboard_open_on_launch": false, "gui_log_window": false,
+  "base_modes": [], "default_modes": [], "projects": [], "tool_timeout": 120, "token_count_estimator": "CHAR_COUNT"
+ },
+ "environment": ["SERENA_USAGE_REPORTING=false", "GOFLAGS=-mod=readonly", "GOPROXY=off", "GOTOOLCHAIN=local"]
+}
