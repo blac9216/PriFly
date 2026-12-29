@@ -31,7 +31,7 @@ const (
 // Types is what the lane must know of them. A result that is rejected is not stored: whether it
 // comes again and is accepted then is decided anew.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{BindType: {}, AcceptType: {ForgetsRejections: true}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, AcceptType: {ForgetsRejections: true}}
 }
 
 // ErrNotResult is returned for an authenticated message of another kind.
@@ -111,26 +111,56 @@ type result struct {
 // is valid once that is released. The same command again gives the first answer for the same
 // binding, and publication.ErrConflict for another: Bind sets c's request digest from b.
 func (k *Keeper) Bind(ctx context.Context, c store.Command, kind string, b attempts.Binding) (publication.Answer, error) {
-	r := record{Kind: "attempt_binding", SchemaVersion: 1, Revision: 1, Attempt: ref{"worker_attempt", b.Attempt}, Run: b.Run,
-		Generation: b.Generation, Role: b.Role, Job: b.Job, Subject: subject{kind, b.Subject}, Manifests: b.Manifests, Expires: b.Expires.UTC(), Allowed: b.Allowed,
-		SecretDigest: hex.EncodeToString(b.SecretDigest[:])}
-	request, _ := json.Marshal(r) // all but the record's ID, which is new each time. write returns the error
-	c.Type, c.TypeVersion, c.RequestDigest, r.ID = BindType, 1, fmt.Sprintf("%x", sha256.Sum256(request)), newID("atb")
-	return k.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) { return r.write("attempt_binding.bound") })
+	r := bound(kind, b)
+	c.Type, c.TypeVersion, c.RequestDigest = BindType, 1, digest(r)
+	return k.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) { return written(nil, change{"attempt_binding.bound", r}) })
 }
 
-// write is the write that saves r, with one event that names it.
-func (r record) write(event string, bodies ...[]byte) (store.Write, error) {
-	b, err := json.Marshal(r)
-	if err != nil {
-		return store.Write{}, err
+func bound(kind string, b attempts.Binding) record {
+	return record{Kind: "attempt_binding", SchemaVersion: 1, Revision: 1, Attempt: ref{"worker_attempt", b.Attempt}, Run: b.Run,
+		Generation: b.Generation, Role: b.Role, Job: b.Job, Subject: subject{kind, b.Subject}, Manifests: b.Manifests, Expires: b.Expires.UTC(), Allowed: b.Allowed,
+		SecretDigest: hex.EncodeToString(b.SecretDigest[:])}
+}
+
+// digest is of a request's content. What can't be encoded is refused when it is written.
+func digest(request ...any) string {
+	b, _ := json.Marshal(request)
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+// change is a new revision of a record, and the event that names it. A record without an ID gets a new one.
+type change struct {
+	event string
+	rec   any
+}
+
+// prefixes are of the records that are made here.
+var prefixes = map[string]string{"attempt_binding": "atb", "attempt_launch": "lch"}
+
+// written is the write that saves the changes, all of them or none.
+func written(bodies [][]byte, changes ...change) (store.Write, error) {
+	w := store.Write{Bodies: bodies}
+	for _, c := range changes {
+		b, err := json.Marshal(c.rec)
+		if err != nil {
+			return store.Write{}, err
+		}
+		var rec map[string]any
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.UseNumber()
+		if err := d.Decode(&rec); err != nil {
+			return store.Write{}, err
+		}
+		subject := store.Ref{Kind: rec["kind"].(string), ID: rec["id"].(string)}
+		if subject.ID == "" {
+			subject.ID = newID(prefixes[subject.Kind])
+			rec["id"] = subject.ID
+		}
+		subject.Revision, _ = rec["revision"].(json.Number).Int64()
+		w.Records = append(w.Records, rec)
+		w.Events = append(w.Events, store.Event{ID: newID("evt"), Type: c.event, TypeVersion: 1, Subject: subject})
 	}
-	var rec map[string]any
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	err = d.Decode(&rec)
-	return store.Write{Records: []map[string]any{rec}, Bodies: bodies, Events: []store.Event{{ID: newID("evt"), Type: event, TypeVersion: 1,
-		Subject: store.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}}}}, err
+	return w, nil
 }
 
 func newID(prefix string) string {
@@ -172,9 +202,9 @@ func load(ctx context.Context, v *store.View, attempt string) (r record, b attem
 	return r, b, err == nil, err
 }
 
-// look returns the Route that a stored attempt names, and whether it still takes a result. One that
-// is draining, ended, cancelled or superseded does not, whenever the result came.
-func look(ctx context.Context, v *store.View, attempt string) (route string, open bool, err error) {
+// look returns the Route that a stored attempt names, its state, and whether it still takes a result.
+// One that is draining, ended, cancelled or superseded does not, whenever the result came.
+func look(ctx context.Context, v *store.View, attempt string) (route, state string, open bool, err error) {
 	var a struct {
 		ID           string
 		Route        ref
@@ -189,7 +219,7 @@ func look(ctx context.Context, v *store.View, attempt string) (route string, ope
 	if err != nil { // also if there is none
 		err = fmt.Errorf("the record of %s: %w", attempt, err)
 	}
-	return a.Route.ID, (a.State == "ADMITTED" || a.State == "RUNNING") && a.Cancellation == nil && a.SupersededBy == nil, err
+	return a.Route.ID, a.State, (a.State == "ADMITTED" || a.State == "RUNNING") && a.Cancellation == nil && a.SupersededBy == nil, err
 }
 
 // decide applies the rules to one message, on the published state.
@@ -198,7 +228,7 @@ func (k *Keeper) decide(ctx context.Context, v *store.View, attempt string, pres
 	if err != nil || !found {
 		return r, attempts.Decision{Receipt: attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Refused}, Why: "binding"}, err
 	}
-	by, open, err := look(ctx, v, attempt)
+	by, _, open, err := look(ctx, v, attempt)
 	r.by = by
 	s := attempts.State{Now: now, Generation: k.Generation, Running: running && open}
 	if r.Result != nil { // the lane answers the same command again, so only another one comes here
@@ -297,7 +327,7 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 			return store.Write{Rejected: &store.Rejection{Reason: string(d.Receipt.Reason)}}, nil
 		}
 		r.Revision, r.Result = 2, &result{ref{"command_result", m.CommandID}, c.RequestDigest, len(raw)}
-		return r.write("attempt_binding.result_accepted", raw)
+		return written([][]byte{raw}, change{"attempt_binding.result_accepted", r})
 	})
 	// A result may have been published since arrive looked. If this can't tell, a later call will.
 	_, _ = k.Ended(context.WithoutCancel(ctx), attempt)
