@@ -140,7 +140,7 @@ func TestWhatIsMissing(t *testing.T) {
 		want   string // all that is missing, one in each line
 	}{
 		{object{}, ""},
-		{object{"evidence/0/observed_at": nil, "limitations": none, "contents/candidate/paths": []any{"a", "b", strings.Repeat("c", 2000)}, "contents/skipped": none, "contents/test_changes": none, "contents/deviations": none, d + "validation": none, d + "documentation": none, d + "related": none}, ""},
+		{object{"evidence/0/observed_at": nil, "limitations": none, "contents/candidate/paths": []any{"a", "b", strings.Repeat("c", 2000)}, c + "control/observed": "Example: ok, 1 fault.", d + "risk": strings.Repeat("long ", 400), "contents/skipped": none, "contents/test_changes": none, "contents/deviations": none, d + "validation": none, d + "documentation": none, d + "related": none}, ""},
 		{object{"contents/candidate/commit": long, c + "commit": long, "contents/checks/1/commit": long}, ""},
 		{object{o + "status": "NOT_MET", o + "how": "Example: half."}, `outcome "O1" is not met: Example: half.`},
 		{object{o + "status": "UNCHECKED"}, ""},
@@ -165,7 +165,8 @@ func TestWhatIsMissing(t *testing.T) {
 		{object{c + "control": nil, o + "checks": []any{"e1", "e2"}}, `no check shows outcome "O1": check "e1" was never seen to fail: check "e2" was never seen to fail`},
 		{object{c + "control/exit_code": 0}, `no check shows outcome "O1": check "e1" did not fail where it had to`},
 		{object{c + "control/observed": " Example:  ok, 1 test.\n"}, `no check shows outcome "O1": check "e1" says the same when it fails`},
-		{object{c + "commit": old}, `check "e1" ran on ` + old + `, which is not the commit that is handed in`},
+		{object{c + "commit": strings.Repeat("a", 39) + "b"}, `check "e1" ran on ` + strings.Repeat("a", 39) + `b, which is not the commit that is handed in`},
+		{object{c + "commit": "b" + strings.Repeat("a", 39)}, `check "e1" ran on b` + strings.Repeat("a", 39) + `, which is not the commit that is handed in`},
 		{object{"contents/checks": none, o + "status": "UNCHECKED", o + "checks": none, d + "risk": "none"}, "nothing was run\nthe draft's risk says nothing: \"none\""},
 		{object{c + "started_at": "2027-01-01T12:00:00.1Z"}, `check "e1" has impossible times: 2027-01-01T12:00:00.1Z to 2027-01-01T12:00:00Z`},
 		{object{c + "started_at": "2027-01-01T12:00:00Z"}, ""},

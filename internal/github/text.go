@@ -12,16 +12,28 @@ import (
 var ErrText = errors.New("this text can't be published")
 
 // closing is how GitHub is told to close an issue when a pull request merges, and that is Factory's to decide: a word, then
-// a number or a link, with nothing between them but signs and the words of a link. mention is how somebody is told: an "@"
-// before a name, but not in an address.
+// a number or an address, with nothing between them but signs and the words of a link. The word can be a link itself.
+// mention is how somebody is told: an "@" before a name, but not in an address.
 var (
 	hidden  = regexp.MustCompile(`<!--`)
 	coded   = regexp.MustCompile(`(?i)&(#|[a-z][a-z0-9]*;)`)
-	closing = regexp.MustCompile("(?i)(^|[^a-z0-9])(close[sd]?|fix(e[sd])?|resolve[sd]?)(#\\d|[\\s\\pZ:*_~`'\"(\\[\\\\]+([^\\[\\]]*\\]\\()?(https?://(www\\.)?github\\.com/|gh-\\d|[\\w./-]*\\\\?#\\d))")
+	signs   = "[\\s\\pZ:*_~`'\"(\\[\\]\\\\<!]"
+	closing = regexp.MustCompile(`(?i)(^|[^a-z0-9])(close[sd]?|fix(e[sd])?|resolve[sd]?)(` + signs + `*\]\([^)]*\))?(#\d|(` + signs + `+|` + signs + `*\[` + words(3) + `*\]\([\s<\\]*)` +
+		`((https?:)?//(www\.)?github\.com/|[^\s()<>]*(issues|pull)[/\\]+\d|gh-\d|[\w./-]*\\?#\d))`)
 	mention = regexp.MustCompile(`(^|[^A-Za-z0-9])@[A-Za-z0-9]`)
 	ticks   = regexp.MustCompile("`+")
 	token   = regexp.MustCompile("(?s)^(`+|\\\\.|[^`\\\\]+|\\\\)")
 )
+
+// words matches one piece of a link's words: a character, code, or brackets with such pieces, and what follows them if they
+// are a link or a picture. Brackets may be in brackets, depth times.
+func words(depth int) string {
+	one := "[^\\[\\]\\\\]|\\\\.|`[^`]*`"
+	if depth > 0 {
+		one += `|\[` + words(depth-1) + `*\](\([^)]*\))?`
+	}
+	return "(" + one + ")"
+}
 
 // plain refuses a text that would do more than be read. In doubt it refuses.
 func plain(text string) error {
@@ -48,17 +60,20 @@ func plain(text string) error {
 // backticks as it began with, and a backslash outside code takes away the meaning of a backtick after it.
 func uncoded(text string) string {
 	var out strings.Builder
-next:
-	for text != "" {
-		one := token.FindString(text)
-		text = text[len(one):]
+	runs := map[int][]int{} // where the runs of so many backticks begin
+	for _, run := range ticks.FindAllStringIndex(text, -1) {
+		runs[run[1]-run[0]] = append(runs[run[1]-run[0]], run[0])
+	}
+	for at := 0; at < len(text); {
+		one := token.FindString(text[at:])
+		at += len(one)
 		if one[0] == '`' {
-			for _, end := range ticks.FindAllStringIndex(text, -1) {
-				if end[1]-end[0] == len(one) {
-					out.WriteByte(' ')
-					text = text[end[1]:]
-					continue next
-				}
+			later := runs[len(one)]
+			for len(later) > 0 && later[0] < at {
+				later = later[1:]
+			}
+			if runs[len(one)] = later; len(later) > 0 {
+				one, at = " ", later[0]+len(one)
 			}
 		}
 		out.WriteString(one)

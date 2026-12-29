@@ -15,10 +15,11 @@ type Draft struct {
 	Outcomes, Tests, Evidence, Limits, Validation, Docs, Linked []string
 }
 
-// starts finds what is no plain text at the start of a line: a heading, a block of code, or the hidden definition of a link.
+// starts finds what is no plain text at the start of a line: a heading, a block of code, the hidden definition of a link, a
+// box to tick, or nothing but signs, which can be a line across the page.
 // tag finds the start of HTML.
 var (
-	starts = regexp.MustCompile("^([\\s>+*\\d.)-]*)(#{1,6}( |$)|```|~~~|\\[([^\\]\\\\]|\\\\.)+\\]:)")
+	starts = regexp.MustCompile("^([\\s>+*\\d.)-]*?)(#{1,6}( |$)|```|~~~|\\[([^\\]\\\\]|\\\\.)+\\]:|\\[[ xX]\\]( |$)|[-+*_>][-+*_>\\s]*$)")
 	tag    = regexp.MustCompile(`<([A-Za-z/!?])`)
 )
 
