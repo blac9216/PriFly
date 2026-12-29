@@ -61,10 +61,10 @@ type Uploads struct {
 	Prefix string // before a digest, in every object's key
 	Grants Grants
 
-	// All three have to be set, and may be called for several artifacts at once. Named says whether published state names
-	// an artifact.
+	// All three have to be set and to end soon, and may be called for several artifacts at once. Named says whether
+	// published state names an artifact. The hold and the owner's message wait for it.
 	Named func(ctx context.Context, digest string) (bool, error)
-	// OnHold tells the owner, once for each hold. It has to end soon.
+	// OnHold tells the owner, once for each hold.
 	OnHold func(Hold)
 	// OnPause is for the status.
 	OnPause func(digest string, why error, until time.Time)

@@ -50,7 +50,12 @@ func newWorld() (*world, *Uploads) {
 
 func (w *world) uploads() *Uploads { // as after a restart
 	return &Uploads{Prefix: "a/", Grants: w,
-		Named:  func(context.Context, string) (bool, error) { return w.named, w.blind },
+		Named: func(ctx context.Context, _ string) (bool, error) {
+			if w.blind == context.DeadlineExceeded { // it hangs
+				<-ctx.Done()
+			}
+			return w.named, w.blind
+		},
 		OnHold: func(h Hold) { w.holds = append(w.holds, h) },
 		OnPause: func(digest string, why error, until time.Time) {
 			w.pauses = append(w.pauses, time.Until(until))
@@ -303,6 +308,27 @@ func TestCommandsThatLeaveDontResetTheTotal(t *testing.T) {
 	})
 }
 
+// The first send gets a final answer, and the owner says yes as soon as they are told. That is worth 16 sends, not more.
+func TestAnotherTotalAfterAnEarlyHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, u := newWorld()
+		w.fails = func(string, time.Duration) int { return []int{403, 503}[min(len(w.holds), 1)] }
+		u.OnHold = func(h Hold) {
+			if w.holds = append(w.holds, h); len(w.holds) == 1 {
+				if err := u.Allow(h.Digest); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Hour)
+		defer cancel()
+		_, err := u.Put(ctx, "x", []byte("body"), yes)
+		if h := w.holds; !errors.Is(err, context.DeadlineExceeded) || len(h) != 2 || h[0].Sends != 1 || h[1].Sends != 17 || !errors.Is(h[1].Why, ErrTotal) || w.sends["a/"+digest([]byte("body"))] != 17 {
+			t.Errorf("%v after %v, holds %+v", err, w.sends, h)
+		}
+	})
+}
+
 func TestARestartForgetsTheTotalAndKeepsAPublishedHold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w, u := newWorld()
@@ -358,6 +384,7 @@ func TestWhatEndsOrHoldsAnUpload(t *testing.T) {
 		"other bytes":                   {0, "evidencf", false, nil, storage.ErrOtherBytes, false},
 		"other bytes, and it is named":  {0, "evidencf", true, nil, storage.ErrOtherBytes, true},
 		"other bytes, and nobody knows": {0, "evidencf", false, blind, storage.ErrOtherBytes, false},
+		"other bytes, and no answer":    {0, "evidencf", false, context.DeadlineExceeded, storage.ErrOtherBytes, false},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			w, u := newWorld()
