@@ -79,6 +79,16 @@ bundle does not say which items those are. Such a change is planned and reviewed
 this limit. The item still needs a size and a basis. When it is over the limit, its author gives that
 reason as the `exception`, and the item is reported and not refused.
 
+## Earlier results
+
+These checks run on every `EstimateCorrection/v1` file, whatever the package proposes.
+
+| Code | Meaning |
+|---|---|
+| `wrong-ratio` | A ratio, or the number of results used, is not what the listed results give. Nothing is compared while a result cannot be read. |
+| `duplicate-result` | An item is listed twice. |
+| `too-large` | A count is over 1,000,000. |
+
 ## Cut text
 
 A key, a path, a detail or a value shown in a detail is cut when it is too long, and marked
