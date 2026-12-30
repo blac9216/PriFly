@@ -17,19 +17,22 @@ import (
 type Settings struct {
 	Factory    string            `json:"factory"` // whose machine this is, "" if that isn't known yet
 	Dir        string            `json:"dir"`     // of the local state
+	Short      string            `json:"short"`   // a folder with a short path, for Litestream's socket
 	Owner      string            `json:"owner_socket"`
 	Work       string            `json:"work_socket"`
 	User       uint32            `json:"owner_user"`
 	OwnerActor string            `json:"owner_actor"`
+	Actor      string            `json:"actor"` // PriFly's own
 	Actors     map[uint32]string `json:"actors"`
 	Storage    string            `json:"storage"` // its address
 	Bucket     string            `json:"bucket"`
 	Region     string            `json:"region"`
 	Key        string            `json:"key_file"`
+	Litestream string            `json:"litestream"` // the program's file
 }
 
 // needed are the names that have no default: without the owner's user, root would be the owner.
-var needed = []string{"dir", "owner_socket", "work_socket", "owner_user", "owner_actor", "storage", "bucket", "region", "key_file"}
+var needed = []string{"dir", "owner_socket", "work_socket", "owner_user", "owner_actor", "storage", "bucket", "region", "key_file", "short", "actor", "litestream"}
 
 // Read reads the settings. A name that it doesn't know is an error, so that a mistyped one isn't left out in silence,
 // and so is a missing one.
@@ -53,7 +56,7 @@ func Read(file string) (s Settings, err error) {
 			return s, fmt.Errorf("the settings: %s is missing", name)
 		}
 	}
-	for name, path := range map[string]string{"dir": s.Dir, "owner_socket": s.Owner, "work_socket": s.Work, "key_file": s.Key} {
+	for name, path := range map[string]string{"dir": s.Dir, "owner_socket": s.Owner, "work_socket": s.Work, "key_file": s.Key, "short": s.Short, "litestream": s.Litestream} {
 		if !filepath.IsAbs(path) { // else it would depend on where the program is started
 			return s, fmt.Errorf("the settings: %s has to begin with /", name)
 		}

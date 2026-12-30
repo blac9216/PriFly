@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/recovery"
+	"github.com/blac9216/PriFly/internal/replica"
 	"github.com/blac9216/PriFly/internal/replica/replicatest"
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -73,8 +75,8 @@ func on(t *testing.T) *machine {
 	key := filepath.Join(short, "key.json")
 	must(t, os.WriteFile(key, []byte(`{"id": "i", "secret": "s", "token": "t"}`), 0o600))
 	me := uint32(os.Getuid())
-	m.Settings = Settings{Dir: filepath.Join(short, "d"), Owner: filepath.Join(short, "o"), Work: filepath.Join(short, "w"), User: me, OwnerActor: id("act", 1), Actors: map[uint32]string{me: id("act", 3)},
-		Storage: storage.URL, Bucket: "b", Region: "auto", Key: key}
+	m.Settings = Settings{Dir: filepath.Join(short, "d"), Short: short, Owner: filepath.Join(short, "o"), Work: filepath.Join(short, "w"), User: me, OwnerActor: id("act", 1), Actor: id("act", 2), Actors: map[uint32]string{me: id("act", 3)},
+		Storage: storage.URL, Bucket: "b", Region: "auto", Key: key, Litestream: os.Getenv("PRIFLY_LITESTREAM")}
 	return m
 }
 
@@ -119,7 +121,7 @@ func (m *machine) becomes(state string) (text string) {
 	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		r := ask[owner.Reply](m.T, m.Owner, owner.Request{Operation: "status"})
 		if text = r.Text; strings.HasPrefix(text, "state: "+state+"\n") {
-			if !strings.Contains(text, "\nwhy: ") || !strings.Contains(text, "\nwhat helps: ") {
+			if state != owner.Active && (!strings.Contains(text, "\nwhy: ") || !strings.Contains(text, "\nwhat helps: ")) {
 				m.Error(text)
 			}
 			return text
@@ -129,10 +131,10 @@ func (m *machine) becomes(state string) (text string) {
 	return ""
 }
 
-// goesOn waits until the program says by itself that this machine's generation is the active one.
+// goesOn waits until the program by itself begins to take up what written made, for which there is no Litestream.
 func (m *machine) goesOn() {
 	m.Helper()
-	const on = owner.Hold + ": this PriFly can't take up yet"
+	const on = owner.Broken + ": the local state can't be opened as the published one: the Litestream program"
 	last := ""
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end) && !strings.HasPrefix(last, on); time.Sleep(20 * time.Millisecond) {
 		m.mu.Lock()
@@ -169,9 +171,77 @@ func (m *machine) local() map[string][]byte {
 	return files
 }
 
+func change(n int, kind, prefix string) store.Event {
+	return store.Event{ID: id("evt", n), Type: "test.changed", TypeVersion: 1, Subject: store.Ref{Kind: kind, ID: id(prefix, 1), Revision: 1}}
+}
+
+func command(n int, of string) store.Write {
+	return store.Write{Command: store.Command{ID: id("cmd", n), Type: of, TypeVersion: 1, Actor: id("act", 1), Correlation: "test", RequestDigest: strings.Repeat("a", 64)}}
+}
+
+// factory makes a Factory here, as its first start will: one published command, a standby grant and the record.
+func (m *machine) factory() {
+	t := m.T
+	t.Helper()
+	if m.Litestream == "" {
+		t.Skip("needs the real Litestream, at PRIFLY_LITESTREAM")
+	}
+	dir := recovery.Local(m.Dir, 1)
+	path, source := m.program().database(1), filepath.Join(t.TempDir(), "source.db")
+	must(t, os.MkdirAll(dir, 0o700))
+	must(t, store.Create(t.Context(), path, id("fac", 1), "v-test", time.Now))
+	db, err := store.Open(t.Context(), path)
+	must(t, err)
+	prefixes := []string{"db/1/", Record, Artifacts, Manifests}
+	first := publication.StandbyGrant(id("stg", 2), 1, prefixes)
+	first["class"], first["adapter"], first["bytes"], first["writes"], first["requests"] = string(r2transport.Ordinary), "adp_first", int64(1<<30), int64(4096), int64(10_000)
+	none, project := []any{}, map[string]any{"kind": "project", "id": id("prj", 1)}
+	_, err = db.Write(t.Context(), store.Write{Command: command(1, "factory.create").Command, Records: []map[string]any{
+		{"kind": "project", "schema_version": 1, "id": id("prj", 1), "revision": 1, "name": "p", "system_boundary": "b", "owner": map[string]any{"kind": "actor", "id": id("act", 1)}, "allowed_routes": none,
+			"baseline_policy": map[string]any{"kind": "policy", "id": id("pol", 1), "revision": 1}, "documentation_locations": none, "validation_environments": none, "standards_profiles": none},
+		{"kind": "policy", "schema_version": 1, "id": id("pol", 1), "revision": 1, "project": project, "statement": "s"},
+		{"kind": "repository", "schema_version": 1, "id": id("repo", 1), "revision": 1, "project": project, "provider": "github", "owner_name": "owner", "repository_name": "name",
+			"observed_provider_id": 1, "default_target_branch": "main", "capabilities": none},
+		first, publication.StandbyGrant(id("stg", 1), 1, prefixes)},
+		Events: []store.Event{change(1, "project", "prj"), change(2, "policy", "pol"), change(3, "repository", "repo"), change(4, "storage_grant", "stg"), {ID: id("evt", 5), Type: "test.changed", TypeVersion: 1, Subject: store.Ref{Kind: "storage_grant", ID: id("stg", 2), Revision: 1}}}})
+	must(t, errors.Join(err, db.Close())) // now nothing is beside it
+	b, err := os.ReadFile(path)
+	must(t, errors.Join(err, os.WriteFile(source, b, 0o600)))
+	db, err = store.Open(t.Context(), path)
+	must(t, err)
+	defer db.Close()
+
+	meter, clients := &r2transport.Meter{}, map[string]r2transport.Client{publication.CoordinationClient: {Prefix: Record}}
+	for _, c := range []string{publication.LitestreamClient, publication.SeedClient, publication.ReaderClient, publication.PlanClient} {
+		clients[c] = r2transport.Client{Secret: r2transport.Hide("door"), Prefix: "db/1/"}
+	}
+	grant, err := (&r2transport.Adapter{Name: "x", Generation: 1}).Open(r2transport.Grant{ID: "g", Generation: 1, Adapter: "x", Class: r2transport.Control, Prefixes: []string{"db/1/", Record}, Room: r2transport.Room{Bytes: 768 << 20, Writes: 3072, Requests: 24576}, Until: time.Now().Add(9 * time.Minute)})
+	must(t, err)
+	for c := range clients {
+		meter.Use(c, grant)
+	}
+	prover := &publication.Prover{Local: db, Factory: id("fac", 1), Meter: meter, Lineage: "db/1/", Image: &replica.Image{Path: filepath.Join(t.TempDir(), "image.db")}}
+	at, _ := url.Parse(m.Storage)
+	tr := r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Key: r2transport.Key{ID: r2transport.Hide("i"), Secret: r2transport.Hide("s"), Token: r2transport.Hide("t")}, Clients: clients, Charge: prover.Charge, Done: func(r2transport.Record) {}}, &http.Transport{})
+	short, err := os.MkdirTemp(m.Short, "ls")
+	must(t, err)
+	l, err := replica.Start(t.Context(), replica.Setup{Program: m.Litestream, SHA256: replica.Pinned, Dir: short, Database: path, Bucket: "b", Prefix: "db/1/", Door: tr, Client: publication.LitestreamClient, Secret: "door", Log: io.Discard})
+	must(t, err)
+	defer func() { must(t, errors.Join(l.Stop(), os.RemoveAll(short))) }()
+	prover.Replica, prover.Reader = l, tr.For(publication.ReaderClient)
+	r, err := prover.Start(t.Context(), grant, path, source)
+	must(t, err)
+	must(t, publication.Begin(t.Context(), tr.For(publication.CoordinationClient), Record, &publication.Coordination{Kind: "coordination_record", Version: 2, Factory: id("fac", 1), Generation: 1, Lifecycle: "ACTIVE", Sequence: 1,
+		TXID: r.TXID, Lineage: "db/1/", Prefix: "db/1/", Update: id("upd", 1), Receipt: r}))
+	for c := range clients {
+		meter.Use(c, nil)
+	}
+}
+
 // written makes a Factory's record and its local state here, with nothing of it in the storage.
 func (m *machine) written() {
 	m.Helper()
+	m.Litestream = ""
 	path := m.program().database(1)
 	must(m.T, errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), store.Create(m.Context(), path, id("fac", 1), "v-test", time.Now)))
 	sum, tx := strings.Repeat("a", 64), fmt.Sprintf("%016x", 1)
@@ -396,10 +466,13 @@ func TestTheLocalState(t *testing.T) {
 		"a pipe for a mark": {func(path string) error {
 			return errors.Join(beside("audits", folder)(path), beside("audits/mismatch", pipe)(path))
 		}, owner.Broken, "isn't a plain file"},
+		"only to be read":   {func(path string) error { return os.Chmod(path, 0o400) }, owner.Broken, "permission denied"},
 		"no audits' folder": {beside("audits", file("")), owner.Broken, "not a directory"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+			if t.Parallel(); name == "only to be read" && os.Getuid() == 0 {
+				t.Skip("root may write it")
+			}
 			m := on(t)
 			m.written()
 			dir := recovery.Local(m.Dir, 1)
@@ -656,6 +729,62 @@ func TestASocketInUseStays(t *testing.T) {
 		err = m.program().Start()
 		if _, gone := os.Lstat(m.Work); gone != nil || err == nil || !strings.Contains(err.Error(), "another program may use "+m.Work) {
 			t.Error(kind, gone, err)
+		}
+	}
+}
+
+// active starts a new process, and waits until it is active.
+func (m *machine) active() (*Program, string) {
+	m.Helper()
+	p := m.start()
+	return p, m.becomes(owner.Active)
+}
+
+// It becomes active by itself once the record says so, and again after each start. What the last run saved and didn't publish comes first.
+func TestItIsActive(t *testing.T) {
+	m := on(t)
+	m.factory()
+	lifecycle := func(old, new string) {
+		m.stored(func(o map[string][]byte) { o[Record] = bytes.Replace(o[Record], []byte(old), []byte(new), 1) })
+	}
+	lifecycle(`"ACTIVE"`, `"INITIALIZING"`)
+	p := m.start()
+	m.becomes(owner.Initializing)
+	lifecycle(`"INITIALIZING"`, `"ACTIVE"`)
+	text := m.becomes(owner.Active)
+	last := ""
+	for n := range 3 {
+		if want := fmt.Sprintf("generation 1, published up to %d\n", 2+2*n); !strings.Contains(text, want) || !strings.Contains(text, "no attempt starts: ") {
+			t.Errorf("no %q in %s", want, text)
+		}
+		must(t, p.Stop(t.Context()))
+		if copier, _ := filepath.Glob(filepath.Join(m.Short, "ls*")); len(copier) != 0 || p.name == last {
+			t.Error("after the stop:", copier, p.name)
+		}
+		last = p.name
+		if _, err := os.Stat(p.database(1) + "-wal"); !os.IsNotExist(err) {
+			t.Error("the database is still open: ", err)
+		}
+		db, err := store.Open(t.Context(), p.database(1))
+		must(t, err)
+		left := command(10+n, "test.leave")
+		left.Events = []store.Event{change(10+n, "project", "prj")}
+		_, err = db.Write(t.Context(), left)
+		must(t, errors.Join(err, db.Close()))
+		p, text = m.active()
+	}
+	for _, op := range []string{"factory.create", "takeover.begin"} {
+		if r := ask[owner.Reply](t, m.Owner, owner.Request{Operation: op}); !strings.Contains(r.Error+r.Refused, "can't do that yet") {
+			t.Errorf("%s: %+v", op, r)
+		}
+	}
+}
+
+// An outage that lasts for hours uses up the tries that the standby grant pays for. No repair brings them back.
+func TestTheTriesOfAStartAreUsedUp(t *testing.T) {
+	for state, why := range map[string]error{owner.Hold: r2transport.ErrNoRoom, owner.Broken: os.ErrPermission} {
+		if s := stopped(owner.Status{}, "it stops", fmt.Errorf("%w: %w", publication.ErrStops, why)); s.State != state {
+			t.Errorf("%v: %+v", why, s)
 		}
 	}
 }

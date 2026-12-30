@@ -7,15 +7,15 @@ import (
 	"testing"
 )
 
-const good = `{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "b", "storage": "https://s", "bucket": "u", "region": "r", "key_file": "/k", "actors": {"8": "a"}}`
+const good = `{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "b", "storage": "https://s", "bucket": "u", "region": "r", "key_file": "/k", "short": "/x", "actor": "c", "litestream": "/l", "actors": {"8": "a"}}`
 
 func TestSettings(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	if _, err := Read(file); err == nil {
 		t.Error("it reads what isn't there")
 	}
-	cases := map[string]string{good: "", strings.Replace(good, "actors", "actor", 1): `unknown field "actor"`, "{": "unexpected EOF", good + " {}": "more follows", good + "]": "more follows"}
-	for name, value := range map[string]string{"dir": `"/d"`, "owner_socket": `"/o"`, "work_socket": `"/w"`, "owner_user": "7", "owner_actor": `"b"`, "storage": `"https://s"`, "bucket": `"u"`, "region": `"r"`, "key_file": `"/k"`} {
+	cases := map[string]string{good: "", strings.Replace(good, "actors", "actorz", 1): `unknown field "actorz"`, "{": "unexpected EOF", good + " {}": "more follows", good + "]": "more follows"}
+	for name, value := range map[string]string{"dir": `"/d"`, "owner_socket": `"/o"`, "work_socket": `"/w"`, "owner_user": "7", "owner_actor": `"b"`, "storage": `"https://s"`, "bucket": `"u"`, "region": `"r"`, "key_file": `"/k"`, "short": `"/x"`, "actor": `"c"`, "litestream": `"/l"`} {
 		cases[strings.Replace(good, `"`+name+`": `+value+", ", "", 1)] = name + " is missing"
 		cases[strings.Replace(good, value, "null", 1)] = name + " is missing"
 		if strings.HasPrefix(value, `"/`) {
