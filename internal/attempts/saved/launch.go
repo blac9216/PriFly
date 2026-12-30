@@ -45,7 +45,7 @@ type Launch struct {
 }
 
 // Claim saves in one write that this generation launches the attempt of b, b itself, and the lowest Linux user of the
-// range that no attempt holds. An attempt holds its user until its cleanup is proved, which nothing here does, and the
+// range that no attempt holds. An attempt holds its user until that is released, and the
 // Work Item that its record names until that says TERMINATED. A claim that is saved and not yet published holds both too.
 // kind and a repeated command are as in Bind.
 func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b attempts.Binding, users Users) (publication.Answer, error) {
@@ -94,7 +94,7 @@ type Held struct {
 	over     bool
 }
 
-// Launches is every published launch.
+// Launches is every published launch whose attempt holds its Linux user.
 func (k *Keeper) Launches(ctx context.Context) (all []Held, err error) {
 	err = k.Published.Read(func(v *store.View) (err error) { all, err = launches(ctx, v); return err })
 	return all, err

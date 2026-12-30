@@ -16,6 +16,7 @@ import (
 // Said is what the steps after the claim say. A step names what it adds, and may repeat what is saved.
 type Said struct {
 	Create    *Create   `json:"create,omitempty"`
+	Keeps     []string  `json:"keeps,omitempty"` // what outlasts the container and belongs to the attempt's user
 	Container string    `json:"container,omitempty"`
 	Unknown   string    `json:"unknown,omitempty"`
 	Started   time.Time `json:"started,omitzero"`
@@ -88,7 +89,8 @@ var becomes = map[string]string{"SEEN_RUNNING": "RUNNING", "ENDED": "DRAINING"}
 // taken once the answer is Released. A later generation than the one that claimed the attempt may save what it saw of
 // the launch, but not arm a create or a start. Nobody arms one for a closed attempt: it is draining or terminated,
 // cancelled, or has a successor. What was seen of it is saved, and its state only ever goes forward. While a received
-// message of the attempt waits for its answer, "ENDED" is refused. A repeated command is as in Bind.
+// message of the attempt waits for its answer, "ENDED" is refused, and so it is once the attempt is closed. A
+// repeated command is as in Bind.
 func (k *Keeper) Step(ctx context.Context, c store.Command, attempt, step string, said Said) (publication.Answer, error) {
 	said.Started = said.Started.UTC()
 	c.Type, c.TypeVersion, c.RequestDigest = StepType, 1, digest(attempt, step, said)
@@ -108,6 +110,8 @@ func (k *Keeper) Step(ctx context.Context, c store.Command, attempt, step string
 			return store.Write{}, ErrGeneration
 		case arms && !a.open():
 			return store.Write{}, ErrClosed
+		case step == "ENDED" && a.State != "ADMITTED" && a.State != "RUNNING":
+			return store.Write{}, ErrClosed // its cleanup may have stopped the container, so the exit says nothing about it
 		case step == "ENDED" && k.waits(attempt):
 			return store.Write{}, ErrWaiting
 		}

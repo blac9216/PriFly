@@ -271,6 +271,12 @@ func TestAClosedAttemptIsNeverArmed(t *testing.T) {
 					}
 					break
 				}
+				if step == "ENDED" && closed["state"] != nil { // its cleanup may have stopped it
+					if !errors.Is(err, ErrClosed) || r.sequence(t) != before {
+						t.Errorf("%s: an exit after %d steps: %v", name, last, err)
+					}
+					break
+				}
 				want := step + " " + map[string]string{"CREATE_OBSERVED": "ADMITTED", "SEEN_RUNNING": "RUNNING", "ENDED": "DRAINING"}[step]
 				if closed["state"] != nil {
 					want = step + " " + name
