@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -144,8 +145,8 @@ type disk struct{}
 
 func (disk) Publish(context.Context, publication.Group, *r2transport.Ticket) error { return nil }
 func (disk) Give(*r2transport.Ticket)                                              {}
-func (disk) Take(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
-	return &r2transport.Ticket{}, nil, nil
+func (disk) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+	return (*attempttest.Port)(nil).Take(ctx, v, writes, had)
 }
 
 type rig struct {
