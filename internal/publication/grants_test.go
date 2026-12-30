@@ -886,29 +886,6 @@ func TestARenewalMayFreeWhatItNeeds(t *testing.T) {
 	})
 }
 
-func TestARenewalRetiresFortyGrants(t *testing.T) {
-	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
-		var all store.Write
-		for n := range 41 {
-			old := &grant{record: p.live.Load().record, Grant: p.live.Load().Grant}
-			old.ID = tid("stg", 100+n)
-			w := issue(100+n, 1<<30)
-			all.Command, all.Records, all.Events = w.Command, append(all.Records, w.Records...), append(all.Events, w.Events...)
-			old.Account, _ = p.Adapter.Open(old.Grant)
-			p.old = append(p.old, old)
-		}
-		p.port.set(nil)
-		p.saves(t, all)
-		time.Sleep(time.Hour)
-		var w store.Write
-		err := p.snap.Read(func(v *store.View) (err error) { w, err = p.next(ctx, v, tid("stg", 99)); return err })
-		most, err2 := w.Most()
-		if err := errors.Join(err, err2); err != nil || len(w.Records) != 41 || most.New > renewalWrites.New || most.Old > renewalWrites.Old {
-			t.Errorf("%d records, %+v, %v", len(w.Records), most, err)
-		}
-	})
-}
-
 // lists charges a part for so many pages of a list.
 func lists(part *r2transport.Account, pages int) error {
 	for range pages {

@@ -33,8 +33,11 @@ type Grants struct {
 	mu      sync.Mutex
 	all     r2transport.Room // of the live grant, and of the one after it
 	renewal *r2transport.Ticket
-	begun   *grant   // the first one, while nothing is planned
-	old     []*grant // replaced, and not known to be retired
+	begun   *grant     // the first one, while nothing is planned
+	old     []*grant   // replaced, and not known to be retired
+	found   *inventory // for the next renewal
+
+	counting sync.Mutex // held during an inventory
 
 	// These need no lock, because a grant that is asked while mu is held may lack room.
 	live   atomic.Pointer[grant]
@@ -332,6 +335,16 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 		return err
 	}
 	freed, old := int64(0), g.old[:0:0]
+	if err := g.fresh(ctx, v); err != nil {
+		return w, err
+	} else if g.found != nil {
+		for _, o := range g.found.gone {
+			if err := add(o, o.ID, 2, "storage_grant.retired", map[string]any{"by": "INVENTORY", "bytes": g.found.sum}); err != nil {
+				return w, err
+			}
+			freed += o.Bytes
+		}
+	}
 	for _, o := range g.old {
 		_, retired, err := saved(ctx, v, o.ID)
 		if err != nil {
@@ -348,7 +361,7 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 		}
 	}
 	g.old = old
-	if err := admit(ctx, v, g.all.Bytes, freed); err != nil {
+	if err := admit(ctx, v, g.all.Bytes, freed, g.found); err != nil {
 		return w, err
 	}
 	return w, add(g.live.Load(), id, 1, "storage_grant.issued", nil)

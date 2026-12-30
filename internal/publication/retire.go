@@ -1,0 +1,141 @@
+package publication
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/blac9216/PriFly/internal/r2transport"
+	"github.com/blac9216/PriFly/internal/store"
+)
+
+// ErrStillOpen says that something sent under an old grant might still arrive, so the grant keeps counting in full.
+var ErrStillOpen = errors.New("an old grant's requests may still arrive")
+
+// Gone is what is known of the adapters before this one.
+type Gone struct {
+	// Ended says when the process that used a grant was proved to have ended. No proof is an error, and
+	// so is no time. A standby grant names no adapter: only its claim says who used it, and one without a claim has no proof.
+	Ended func(grant, adapter string) (time.Time, error)
+	// SignedFor is how long the storage takes a request after the date in it, and Ahead how far the clock that wrote the
+	// date may have been ahead. Zero means that nobody knows, and then no grant is over.
+	SignedFor, Ahead time.Duration
+	// Stored is the size of everything stored under a prefix. It fails unless it saw everything. It sends as InventoryClient.
+	Stored func(ctx context.Context, prefix string) (int64, error)
+}
+
+// InventoryClient is who asks for an inventory, and inventoryRoom is set aside for it: a request for each 1,000 objects.
+const InventoryClient = "inventory"
+
+var inventoryRoom = r2transport.Room{Requests: 2000}
+
+// inventory is what the storage holds, taken once nothing sent under the grants of gone can arrive any more.
+type inventory struct {
+	gone        []*grant
+	sum, stored int64 // stored is what the retired grants counted for when it was begun
+}
+
+// Inventory looks for open grants that this adapter didn't open, and takes an inventory of the storage in place of those
+// that are proved to be over. It waits for its room, and asks for a renewal if need be, so Run must be going. The next
+// renewal retires them by it, or none if another grant was retired meanwhile: call it again then. The others keep
+// counting in full beside it, and kept says why. It lists nothing if no grant can be retired.
+func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []error, err error) {
+	g.counting.Lock()
+	defer g.counting.Unlock()
+	g.mu.Lock()
+	g.found = nil
+	g.mu.Unlock()
+	var found inventory
+	if err := l.snapshot.Read(func(v *store.View) error {
+		open, err := v.OpenGrants(ctx)
+		for _, b := range open {
+			s := &grant{record: b}
+			if err := json.Unmarshal(b, &s.Grant); err != nil {
+				return err
+			}
+			ended, err := gone.Ended(s.ID, s.Adapter)
+			if err == nil && (ended.IsZero() || gone.SignedFor <= 0 || gone.Ahead <= 0 || time.Since(ended)-gone.Ahead <= gone.SignedFor) {
+				err = fmt.Errorf("its process ended at %s, and the storage takes a signed request for %s, by a clock up to %s ahead", ended, gone.SignedFor, gone.Ahead)
+			}
+			switch {
+			case s.Adapter == g.Adapter.Name:
+			case err != nil:
+				kept = append(kept, fmt.Errorf("%w: %s: %w", ErrStillOpen, s.ID, err))
+			case len(found.gone) == mostRetired:
+				kept = append(kept, fmt.Errorf("%s is left for the next inventory", s.ID))
+			default:
+				found.gone = append(found.gone, s)
+			}
+		}
+		return err
+	}); err != nil || len(found.gone) == 0 {
+		return kept, err
+	}
+	part, err := g.room(ctx, inventoryRoom)
+	if err != nil {
+		return kept, err
+	}
+	defer func() { part.Release(); g.Meter.Wake() }()
+	g.Meter.Use(InventoryClient, part)
+	var prefixes []string
+	if err := l.snapshot.Read(func(v *store.View) (err error) {
+		if found.stored, _, err = v.Storage(ctx); err == nil {
+			prefixes, err = v.GrantPrefixes(ctx)
+		}
+		return err
+	}); err != nil {
+		return kept, err
+	}
+	for _, p := range prefixes {
+		n, err := gone.Stored(ctx, p)
+		if err != nil {
+			return kept, err
+		} else if n < 0 || n > math.MaxInt64-found.sum {
+			return kept, fmt.Errorf("%w: %d bytes under %s", r2transport.ErrNoInventory, n, p)
+		}
+		found.sum += n
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.found = &found
+	return kept, nil
+}
+
+// room waits until the live grant has r.
+func (g *Grants) room(ctx context.Context, r r2transport.Room) (*r2transport.Account, error) {
+	for {
+		wait, live := g.Meter.More(), g.live.Load()
+		if live == nil {
+			return nil, r2transport.ErrNoGrant
+		}
+		part, err := live.Reserve(r, 0)
+		if !errors.Is(err, r2transport.ErrNoRoom) || errors.Is(err, r2transport.ErrTooLarge) {
+			return part, err
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// fresh forgets an inventory if a grant was retired since it was begun, which may have stored more.
+func (g *Grants) fresh(ctx context.Context, v *store.View) error {
+	if g.found == nil {
+		return nil
+	}
+	stored, _, err := v.Storage(ctx)
+	stale := stored != g.found.stored
+	for _, o := range g.found.gone {
+		_, retired, err2 := saved(ctx, v, o.ID)
+		stale, err = stale || retired, errors.Join(err, err2)
+	}
+	if err == nil && stale {
+		g.found = nil
+	}
+	return err
+}
