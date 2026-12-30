@@ -23,12 +23,12 @@ const (
 )
 
 // Types is what the lane must know of them. Each decides on the published items, so it needs every earlier one of
-// them published.
+// them published. All go on at the storage limit, where the owner has to decide something.
 func Types() map[string]publication.Type {
 	all := []string{RaiseType, CloseType, NotClearType, RewordType}
 	types := map[string]publication.Type{}
 	for _, name := range all {
-		types[name] = publication.Type{Needs: all}
+		types[name] = publication.Type{Needs: all, Control: true}
 	}
 	return types
 }

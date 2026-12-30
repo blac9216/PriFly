@@ -137,6 +137,15 @@ func TestABook(t *testing.T) {
 	if _, err := b.Prepare(ctx, command(13), operation("a")); err != nil {
 		t.Error("the scope is not free again:", err)
 	}
+	id, err = b.Prepare(ctx, command(16), operation("d"))
+	d.Port.Full.Store(true) // the storage limit: nothing is begun, and what is may end
+	if _, err := b.Prepare(ctx, command(17), operation("e")); !errors.Is(err, publication.ErrStorageFull) {
+		t.Error("begun at the limit:", err)
+	}
+	if err := errors.Join(err, b.Withdraw(ctx, id, "why")); err != nil {
+		t.Error(err)
+	}
+	d.Port.Full.Store(false)
 	gone, leave := context.WithCancel(ctx)
 	d.Port.Fail.Store(&leave) // the storage fails, and then the caller goes
 	if _, err := b.Prepare(gone, command(15), operation("c")); err == nil {

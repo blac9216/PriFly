@@ -389,7 +389,10 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 	if admit(ctx, v, r2transport.Most(class).Bytes, keptBack, freed, g.found) != nil {
 		class = r2transport.Control
 		if err := admit(ctx, v, r2transport.Most(class).Bytes, 0, freed, g.found); err != nil {
-			return w, fmt.Errorf("not even control work goes on, until the owner frees space or raises the limit. Nothing is deleted: %w", err)
+			if _, _, unread := v.Storage(ctx); unread == nil { // else no space that is freed helps
+				err = fmt.Errorf("not even control work goes on, until the owner frees space or raises the limit. Nothing is deleted: %w", err)
+			}
+			return w, err
 		}
 	}
 	room := r2transport.Most(class)

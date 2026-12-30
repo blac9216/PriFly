@@ -44,6 +44,15 @@ func exact(kind, prefix string) map[string]any {
 type Port struct {
 	Fail   atomic.Pointer[context.CancelFunc]
 	Groups atomic.Int32 // that are published
+	Full   atomic.Bool  // the storage limit is reached
+}
+
+// Admit refuses what isn't control work once Full is set.
+func (p *Port) Admit(context.Context, *store.View) error {
+	if p.Full.Load() {
+		return publication.ErrStorageFull
+	}
+	return nil
 }
 
 // ErrDown is how it fails.

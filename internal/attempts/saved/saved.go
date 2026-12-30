@@ -34,7 +34,8 @@ const (
 // comes again and is accepted then is decided anew. Results of several attempts may share a group, but each only counts
 // for what its attempt published before. The others are gates, so each publishes alone.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: {}, CancelType: {}, EndType: {}, AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}}
+	ends := publication.Type{Control: true} // else no attempt could be stopped or cleaned up at the storage limit
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: ends, CancelType: ends, EndType: ends, AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}}
 }
 
 // ErrNotResult is returned for an authenticated message of which nothing is saved.

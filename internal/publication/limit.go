@@ -24,7 +24,7 @@ func Admit(ctx context.Context, published *store.View, more int64) error {
 func admit(ctx context.Context, published *store.View, more, kept, freed int64, found *inventory) error {
 	stored, open, err := published.Storage(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrStorageFull, err)
+		return fmt.Errorf("%w, because what counts against it can't be read: %w", ErrStorageFull, err)
 	}
 	open -= freed
 	if found != nil {

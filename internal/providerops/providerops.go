@@ -27,9 +27,9 @@ const (
 	StepType    = "provider.step"
 )
 
-// Types is what the lane must know of them.
+// Types is what the lane must know of them. A step goes on at the storage limit, so that no change stays unknown for that.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{PrepareType: {}, StepType: {}}
+	return map[string]publication.Type{PrepareType: {}, StepType: {Control: true}}
 }
 
 // The steps of an obligation. The last two prove its outcome, and free its conflict scope.
