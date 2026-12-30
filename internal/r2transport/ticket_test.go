@@ -52,12 +52,13 @@ func TestAGrantTellsWhenANewOneWouldHelp(t *testing.T) {
 		var told []Room
 		g, ad := full("g"), &Adapter{Name: "a1", Generation: 7}
 		g.Room = Room{100, 10, 20} // smaller than a new one may be
-		ad.Short = func(of *Account, r Room) {
+		ad.Short = func(of *Account, r Room) bool {
 			if told = append(told, r); of != a || !of.mu.TryLock() {
 				t.Error("told of another account, or while the grant is locked")
-				return
+				return false
 			}
 			of.mu.Unlock()
+			return r.Requests != 12
 		}
 		a, err := ad.Open(g)
 		if err != nil {
@@ -66,7 +67,8 @@ func TestAGrantTellsWhenANewOneWouldHelp(t *testing.T) {
 		ask := func(of *Account, r Room, each int, want ...Room) {
 			t.Helper()
 			told = nil
-			if _, err := of.Reserve(r, each); !errors.Is(err, ErrNoRoom) || !slices.Equal(told, want) {
+			large := r.Bytes > a.most.Bytes || r.Writes > a.most.Writes || r.Requests > a.most.Requests || r.Requests == 12
+			if _, err := of.Reserve(r, each); !errors.Is(err, ErrNoRoom) || errors.Is(err, ErrTooLarge) != large || !slices.Equal(told, want) {
 				t.Errorf("%+v: %v, told %+v", r, err, told)
 			}
 		}
