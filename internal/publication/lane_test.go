@@ -12,13 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
 // lane opens a lane on what the rig's database holds.
 func (r *rig) lane(t *testing.T) *Lane {
 	t.Helper()
-	l, err := New(context.Background(), r.db, r.port, r.snap, types, 7, r.dir)
+	l, err := New(context.Background(), r.db, r.port, r.snap, types, 7, r.dir, r.purse)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestNewReadsWhatIsCommittedOrFails(t *testing.T) {
 	r := start(t)
 	r.commit(t, 1)
 	for n := range 2 { // the position is read first, and then what is committed after it
-		if l, err := New(context.Background(), &failing{r.db, n + 1}, r.port, r.snap, types, 7, r.dir); !errors.Is(err, os.ErrClosed) || l != nil {
+		if l, err := New(context.Background(), &failing{r.db, n + 1}, r.port, r.snap, types, 7, r.dir, r.purse); !errors.Is(err, os.ErrClosed) || l != nil {
 			t.Fatalf("read %d fails: %v", n+1, err)
 		}
 	}
@@ -128,10 +129,10 @@ func TestNewReadsWhatIsCommittedOrFails(t *testing.T) {
 
 func TestNewRefusesAnotherPosition(t *testing.T) {
 	r, other := start(t), start(t)
-	if err := r.pub.publish(context.Background(), r.commit(t, 1)); err != nil {
+	if err := r.pub.publish(context.Background(), r.commit(t, 1), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(context.Background(), other.db, other.port, r.snap, types, 7, other.dir); !errors.Is(err, ErrBehind) {
+	if _, err := New(context.Background(), other.db, other.port, r.snap, types, 7, other.dir, other.purse); !errors.Is(err, ErrBehind) {
 		t.Fatalf("a database behind the published position: %v", err)
 	}
 }
@@ -308,7 +309,7 @@ func TestTheSameCommandAtOnce(t *testing.T) {
 	go func() { left <- r.submit(t, told{ctx, waits}, command(1, "project.change", "a"), nil) }()
 	<-waits
 	<-waits
-	if err := r.lane.publish(bg, r.commit(t, 1)); err != nil {
+	if err := r.lane.publish(bg, r.commit(t, 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	stop() // out of time while the lane is held, but the result is published
@@ -367,6 +368,7 @@ func TestAnUnclearCommitIsSettled(t *testing.T) {
 		} else {
 			want(t, a, Unresolved, 0, 0)
 		}
+		r.back(t, 1) // the group kept its ticket until this was clear
 		r.lane.db = r.db
 		want(t, r.submit(t, bg, command(1, "project.change", "a"), change(1, 1)), Released, 1, 2)
 	}
@@ -375,6 +377,7 @@ func TestAnUnclearCommitIsSettled(t *testing.T) {
 	aimed := command(1, "project.change", "a")
 	aimed.Target = &store.Ref{Kind: "project", ID: tid("prj", 9), Revision: 1}
 	want(t, r.submit(t, bg, aimed, reject(1, "STALE_REVISION")), Rejected, 1, 0)
+	r.back(t, 1)
 	r = begin(t, start(t)) // the database can't say yet whether the commit took effect
 	r.lane.turn <- struct{}{}
 	r.lane.pending = &pending{done: make(chan struct{})}
@@ -387,4 +390,76 @@ func TestAnUnclearCommitIsSettled(t *testing.T) {
 		t.Fatal("the turn is given back before the group is cleared")
 	}
 	r.lane.mu.Unlock()
+}
+
+// A command that waits for room commits nothing and holds up nobody.
+func TestNothingCommitsWithoutATicket(t *testing.T) {
+	r, room, asked, decided := begin(t, start(t)), make(chan struct{}), make(chan bool, 9), 0
+	set := func(take func() (*r2transport.Ticket, <-chan struct{}, error)) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.take = take
+	}
+	none := func() (*r2transport.Ticket, <-chan struct{}, error) { asked <- true; return nil, room, nil }
+	set(none)
+	ctx, stop := context.WithCancel(bg)
+	left, waiting := make(chan Answer), make(chan Answer)
+	go func() { left <- r.submit(t, ctx, command(1, "project.change", "a"), change(1, 1)) }()
+	go func() {
+		waiting <- r.submit(t, bg, command(2, "project.change", "a"), func(*store.View) (store.Write, error) { decided++; return project(2, 2), nil })
+	}()
+	<-asked
+	<-asked
+	stop()
+	want(t, <-left, Unresolved, 0, 0)
+	want(t, r.submit(t, bg, command(9, "result.accept", "a"), reject(9, "ABSENT_CAPACITY")), Declined, 0, 0) // it needs none
+	if g, err := r.lane.committed(bg); err != nil || g.Last != 0 || len(r.port.groups) != 0 || len(asked) != 0 {
+		t.Fatalf("committed %+v without a ticket: %v", g, err)
+	}
+	set(nil)
+	want(t, r.submit(t, bg, command(1, "project.change", "a"), change(1, 1)), Released, 1, 2)
+	close(room)
+	want(t, <-waiting, Released, 2, 2)
+	if r.back(t, 2); decided != 2 || r.port.paid[0] == r.port.paid[1] {
+		t.Errorf("decided %d times, or two groups have one ticket", decided)
+	}
+	set(func() (*r2transport.Ticket, <-chan struct{}, error) { return nil, nil, os.ErrInvalid })
+	r.submit(t, bg, command(3, "project.change", "a"), change(3, 3), os.ErrInvalid)
+	set(func() (*r2transport.Ticket, <-chan struct{}, error) { return nil, nil, nil })
+	r.submit(t, bg, command(3, "project.change", "a"), change(3, 3), noRoom(nil))
+	r.submit(t, bg, command(3, "project.change", "a"), reject(3, "STALE_REVISION"), noRoom(nil)) // it would be published too
+	set(nil)
+	r.submit(t, bg, command(3, "project.change", "a"), change(3, 9), store.ErrRevision) // the save fails
+	r.back(t, 3)
+	want(t, r.submit(t, bg, command(3, "project.change", "a"), change(3, 3)), Released, 3, 2)
+	r.back(t, 4)
+}
+
+// A group keeps its ticket until it is published. After a restart it needs a new one first.
+func TestAGroupPaysWithItsOwnTicket(t *testing.T) {
+	r, lost := start(t), errors.New("no reply")
+	r.commit(t, 1)
+	l := r.lane(t)
+	r.take = func() (*r2transport.Ticket, <-chan struct{}, error) { return nil, make(chan struct{}), nil }
+	var none noRoom
+	if err := l.Retry(bg); !errors.As(err, &none) || len(r.port.groups) != 0 || len(l.turn) != 1 {
+		t.Fatalf("published without a ticket: %v", err)
+	}
+	r.take = nil
+	r.port.set(func(Group) error { return lost })
+	for range 2 {
+		if err := l.Retry(bg); !errors.Is(err, lost) {
+			t.Fatal(err)
+		}
+	}
+	for _, times := range r.out {
+		if times != 0 {
+			t.Fatal("the ticket of a group that isn't published was given back")
+		}
+	}
+	r.port.set(nil)
+	if err := l.Retry(bg); err != nil || len(r.port.paid) != 3 || r.port.paid[0] == nil || r.port.paid[0] != r.port.paid[1] || r.port.paid[0] != r.port.paid[2] {
+		t.Fatalf("paid with %v: %v", r.port.paid, err)
+	}
+	r.back(t, 1)
 }
