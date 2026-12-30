@@ -246,7 +246,7 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	for ref := range unnamed {
 		return 0, nil, fmt.Errorf("%s revision %d: %w", ref.ID, ref.Revision, ErrUnnamed)
 	}
-	if err := proved(ctx, q, rows[1:], w.Proofs, handed); err != nil {
+	if err := proved(ctx, q, rows[1:], w.Proofs, handed, claimed); err != nil {
 		return 0, nil, err
 	}
 	for d := range handed {
