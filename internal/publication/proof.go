@@ -51,6 +51,10 @@ type Prover struct {
 	at     uint64 // the position that this left. No new image goes on with it, because it may be the reason for the doubt
 }
 
+// Silence refuses every request that is charged through the Meter, as long as this process runs: Litestream's own, a plan's
+// and an upload's too. The lane's OnStop calls it.
+func (p *Prover) Silence() { p.Meter.Silence() }
+
 // Charge is the transport's Charge, in place of the Meter's. A proof's sync sends new files of level 0, and lists.
 func (p *Prover) Charge(client string, r r2transport.Request) (func(r2transport.Record), error) {
 	if client != LitestreamClient {

@@ -25,6 +25,7 @@ type Planner struct {
 	Position func() uint64                                                              // what is published, which never falls
 	Meter    *r2transport.Meter
 
+	plans sync.Mutex // held while a plan is made: all plans share one client
 	mu    sync.Mutex
 	at    uint64 // the position of the last plan
 	files int    // that a restore reads
@@ -33,6 +34,10 @@ type Planner struct {
 
 // Measure plans a restore of the published position, and charges part. It may run beside a publication.
 func (p *Planner) Measure(ctx context.Context, part *r2transport.Account) error {
+	if !p.plans.TryLock() {
+		return errors.New("a restore is being planned already")
+	}
+	defer p.plans.Unlock()
 	ctx, stop := context.WithTimeout(ctx, longestPause) // Plan has no limit of its own
 	defer stop()
 	p.Meter.Use(PlanClient, part)

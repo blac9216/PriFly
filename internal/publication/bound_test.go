@@ -37,7 +37,7 @@ func granted(t *testing.T, room r2transport.Room) *r2transport.Account {
 }
 
 func TestTheBoundCountsWhatIsWritten(t *testing.T) {
-	m, at := &r2transport.Meter{}, uint64(7)
+	m, at, during := &r2transport.Meter{}, uint64(7), func() {}
 	list := func(page string) r2transport.Request {
 		return r2transport.Request{Method: "GET", Query: url.Values{"prefix": {"db/1/"}, "continuation-token": {page}}}
 	}
@@ -52,6 +52,7 @@ func TestTheBoundCountsWhatIsWritten(t *testing.T) {
 			}
 			ended(r2transport.Record{Status: 200})
 		}
+		during()
 		return int(of), nil
 	}}
 	if _, err := p.Bound(nil, store.Size{}); !errors.Is(err, ErrNoPlan) || !p.Due() {
@@ -114,6 +115,16 @@ func TestTheBoundCountsWhatIsWritten(t *testing.T) {
 	}
 	if at++; !p.Due() {
 		t.Error("not due after 500")
+	}
+	during = func() { // groups are published meanwhile, and count as files
+		at += 3
+		if p.Measure(t.Context(), granted(t, r2transport.Room{Requests: 2})) == nil {
+			t.Error("two plans at once")
+		}
+	}
+	err = p.Measure(t.Context(), granted(t, r2transport.Room{Requests: 2}))
+	if got, err2 := bound(store.Size{}); err != nil || err2 != nil || got.Requests != rest.Requests+507+2*(3+32) {
+		t.Errorf("after a plan while the position moved: %+v, %v, %v", got, err, err2)
 	}
 }
 

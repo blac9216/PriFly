@@ -35,7 +35,11 @@ func (u Uploads) Reserve(ctx context.Context, bytes int64, writes, reads int) (a
 			part, err := a.Reserve(Room{bytes, writes, writes + reads}, 0)
 			if err == nil {
 				t := *u.Transport
-				t.Charge = func(_ string, r Request) (func(Record), error) { return part.Charge(r) }
+				t.Charge = func(_ string, r Request) (func(Record), error) {
+					u.Meter.mu.Lock()
+					defer u.Meter.mu.Unlock()
+					return u.Meter.charge(part, r)
+				}
 				return reservation{t.For(u.Client), part, u.Meter}, nil
 			} else if errors.Is(err, ErrTooLarge) {
 				return nil, err

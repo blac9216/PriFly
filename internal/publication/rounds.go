@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/blac9216/PriFly/internal/r2transport"
 )
 
 // The pauses before the later rounds of a step that failed (D4 amendment 1, R4).
@@ -56,6 +58,43 @@ func (l *Lane) Next() time.Time {
 		return p.next
 	}
 	return time.Time{}
+}
+
+// Replan plans a restore again each time that the last plan is due, beside the lane and on a part of the open grant, until
+// ctx ends. The old plan counts until then.
+func (g *Grants) Replan(ctx context.Context, due func() bool) {
+	for {
+		select {
+		case <-time.After(firstPause):
+		case <-ctx.Done():
+			return
+		}
+		if due() {
+			_ = g.Start(ctx, func() error {
+				live := g.live.Load()
+				if live == nil {
+					return r2transport.ErrNoGrant
+				}
+				return g.measure(ctx, live.Account)
+			})
+		}
+	}
+}
+
+// Start opens the first grant, and tries again after each failure until ctx ends. Nothing is admitted before.
+func (g *Grants) Start(ctx context.Context, open func() error) error {
+	for pause := firstPause; ; pause = min(2*pause, longestPause) {
+		err := open()
+		if err == nil {
+			return nil
+		}
+		g.OnHold(err, time.Now().Add(pause))
+		select {
+		case <-time.After(pause):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // Keep tries a pending group again after each failure, until ctx ends.

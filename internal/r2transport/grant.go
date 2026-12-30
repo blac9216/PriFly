@@ -99,7 +99,7 @@ func (a *Adapter) Open(g Grant) (*Account, error) {
 		a.opened = map[string]bool{}
 	}
 	a.opened[g.ID] = true
-	return &Account{Class: g.Class, mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, out: new(int), short: a.Short, most: limit}, nil
+	return &Account{Class: g.Class, mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, unsent: map[string]int64{}, out: new(int), short: a.Short, most: limit}, nil
 }
 
 // Account is what is left of a grant, or of a part that was reserved from it. A part shares its grant's lock.
@@ -116,8 +116,8 @@ type Account struct {
 	ends     map[Asked]End
 	asking   map[Asked]int // how often each is under way
 	closed   bool
-	beyond   bool // a file was larger than what was left
-	out      *int // of the whole grant: its open parts, and the requests that are under way
+	unsent   map[string]int64 // how large each file is that was not stored when it was last sent, or had no room
+	out      *int             // of the whole grant: its open parts, and the requests that are under way
 	short    func(*Account, Room) bool
 	most     Room // of a new grant. In a part neither is set
 }
@@ -143,7 +143,7 @@ func (a *Account) reserve(r Room, each int) (*Account, error) {
 	}
 	a.left = a.left.less(r)
 	*a.out++
-	return &Account{mu: a.mu, from: a, prefixes: a.prefixes, all: r, left: r, each: each, written: map[string]int{}, ends: map[Asked]End{}, asking: map[Asked]int{}, out: a.out}, nil
+	return &Account{mu: a.mu, from: a, prefixes: a.prefixes, all: r, left: r, each: each, written: map[string]int{}, ends: map[Asked]End{}, asking: map[Asked]int{}, unsent: map[string]int64{}, out: a.out}, nil
 }
 
 func (a *Account) open() error {
@@ -184,7 +184,7 @@ func (a *Account) Charge(r Request) (ended func(Record), err error) {
 		return nil, fmt.Errorf("%w: %q is outside its prefixes", ErrNoRoom, key)
 	}
 	if r.Method == "PUT" {
-		use.Writes = 1
+		use.Writes, a.unsent[r.Key] = 1, use.Bytes
 		for p := a; p != nil; p = p.from {
 			if p.each > 0 && p.written[r.Key] >= p.each {
 				return nil, fmt.Errorf("%w: %q was sent %d times", ErrNoRoom, r.Key, p.each)
@@ -192,7 +192,6 @@ func (a *Account) Charge(r Request) (ended func(Record), err error) {
 		}
 	}
 	if a.left.less(use).negative() {
-		a.beyond = a.beyond || use.Bytes > a.left.Bytes
 		return nil, fmt.Errorf("%w: %+v is needed, and %+v is left", ErrNoRoom, use, a.left)
 	}
 	a.left = a.left.less(use)

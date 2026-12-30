@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -70,8 +72,8 @@ func (a *away) asks(t *testing.T, n int, wait time.Duration) Answer {
 func TestTheLaneResumesByItself(t *testing.T) {
 	for _, outage := range []time.Duration{time.Minute, 10 * time.Minute, time.Hour} {
 		kept(t, func(a *away, send func(string, int, int) error, _ int) error {
-			if !a.lane.Next().IsZero() {
-				t.Error("a next round is shown while one runs")
+			if !a.lane.Next().IsZero() || len(a.at) > 1 && !a.port.ends {
+				t.Error("a next round is shown while one runs, or this one goes on after the end of Keep")
 			}
 			if time.Since(a.began) < outage {
 				return send("x", 0, 503)
@@ -118,17 +120,19 @@ func TestTheRoundsEnd(t *testing.T) {
 		"a file that is sent again in a round": {func(send func(string, int, int) error, _ int) error {
 			return errors.Join(send("x", 0, 503), send("x", 0, 503))
 		}, 25, 1, r2transport.ErrNoRoom},
-		"a file of 50 MiB": {func(send func(string, int, int) error, round int) error {
-			if round == 0 {
-				return send("y", 0, 503)
-			}
-			return send("x", 50, 503)
-		}, 3, 0, r2transport.ErrNoRoom},
+		"a file of 64 MiB": {func(send func(string, int, int) error, _ int) error { return send("x", 64, 503) }, 2, 1, r2transport.ErrNoRoom},
+		"a file of 65 MiB": {func(send func(string, int, int) error, _ int) error { return send("x", 65, 503) }, 1, 0, r2transport.ErrNoRoom},
+		"it beside another file": {func(send func(string, int, int) error, _ int) error {
+			return errors.Join(send("y", 0, 503), send("x", 65, 503))
+		}, 1, 1, r2transport.ErrNoRoom},
 		"refused": {func(send func(string, int, int) error, _ int) error {
 			return errors.Join(send("x", 0, 403), send("list", 0, 200))
 		}, 1, 2, ErrStops},
 		"refused later": {func(send func(string, int, int) error, round int) error { return send("x", 0, 503-100*min(round, 1)) }, 2, 1, ErrStops},
-		"missing or changed": {func(send func(string, int, int) error, round int) error {
+		"missing or changed, after a large file": {func(send func(string, int, int) error, round int) error {
+			if round < 2 { // Litestream stores one between two rounds, and the other is stored in a round
+				send(fmt.Sprint(round), 40, 200)
+			}
 			return send("x", 0, []int{404, 412}[round%2])
 		}, 25, 1, r2transport.ErrNoRoom},
 		"what no round helps": {func(send func(string, int, int) error, _ int) error { return odd }, 1, 0, odd},
@@ -137,7 +141,7 @@ func TestTheRoundsEnd(t *testing.T) {
 			t.Parallel()
 			kept(t, func(_ *away, send func(string, int, int) error, round int) error { return c.each(send, round) }, func(t *testing.T, a *away) {
 				var stops []error
-				a.lane.Helpless, a.lane.OnStop = []error{odd}, func(err error) { a.lane.Next(); stops = append(stops, err) } // it may ask the lane
+				a.lane.Helpless, a.lane.OnStop = []error{ErrStopped, odd}, func(err error) { a.lane.Next(); stops = append(stops, err) } // it may ask the lane
 				want(t, a.asks(t, 1, time.Second), Unresolved, 0, 0)
 				if next := a.lane.Next(); next.IsZero() != (c.rounds == 1) || c.rounds > 1 && time.Until(next).Round(time.Second) != 29*time.Second {
 					t.Errorf("the next round is at %v", next)
@@ -177,5 +181,77 @@ func TestALocalFailureUsesNoRound(t *testing.T) {
 		want(t, a.asks(t, 1, time.Second), Released, 1, 2)
 		a.lane.dir = filepath.Join(a.dir, "gone") // Keep waits for the next round when the test ends
 		want(t, a.asks(t, 2, time.Second), Unresolved, 1, 0)
+	})
+}
+
+// After a restart without room for the pending group, it is tried again by time.
+func TestARestartWithoutRoomIsTriedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.commit(t, 1)
+		l, free := r.lane(t), time.Now().Add(10*time.Minute)
+		r.limit = func(store.Size) (<-chan struct{}, error) {
+			return map[bool]chan struct{}{true: make(chan struct{})}[time.Now().Before(free)], nil
+		}
+		ctx, stop := context.WithCancel(bg)
+		go l.Keep(ctx)
+		if l.Retry(bg) == nil {
+			t.Fatal("published without a ticket")
+		}
+		time.Sleep(12*time.Minute + 31*time.Second)
+		if r.shows(t) != "sequence 1, project 1, 1 events" || len(r.port.groups) != 1 {
+			t.Error(r.shows(t))
+		}
+		stop()
+		synctest.Wait()
+		r.snap.Read((*store.View).Discard)
+	})
+}
+
+func TestThePlanStaysFresh(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		calls, tries, due, parts := 0, 0, atomic.Bool{}, []*r2transport.Account{}
+		p.Measure = func(_ context.Context, part *r2transport.Account) error {
+			if calls++; calls == 1 {
+				return errors.New("away")
+			}
+			due.Store(false)
+			p.change(t, 1) // the lane goes on meanwhile
+			parts = append(parts, part)
+			_, err := part.Reserve(planRoom, 0)
+			_, more := part.Reserve(r2transport.Room{Requests: 1}, 0)
+			return errors.Join(err, map[bool]error{true: errors.New("more room than for a plan")}[more == nil])
+		}
+		ctx, stop := context.WithCancel(ctx)
+		done := make(chan bool)
+		go func() { p.Replan(ctx, due.Load); close(done) }()
+		time.Sleep(5 * time.Minute)
+		if synctest.Wait(); calls != 0 {
+			t.Fatal("planned before it was due")
+		}
+		live := p.live.Swap(nil) // before the first grant is open
+		due.Store(true)
+		time.Sleep(31 * time.Second)
+		p.live.Store(live)
+		time.Sleep(90 * time.Second)
+		synctest.Wait()
+		if _, err := parts[0].Reserve(r2transport.Room{}, 0); err == nil || calls != 2 || due.Load() || fmt.Sprint(p.held()) != "[no storage grant is open, again in 30s away, again in 1m0s]" {
+			t.Errorf("%d plans, %v; the room of a plan was kept: %t", calls, p.held(), err == nil)
+		}
+		began, at := time.Now(), []time.Duration{} // from the end of Replan, which is at once
+		stop()
+		<-done
+		open := func() error {
+			at = append(at, time.Since(began))
+			tries++
+			return map[bool]error{true: errors.New("away")}[tries < 8]
+		}
+		if err := p.Start(bg, open); err != nil || fmt.Sprint(at) != "[0s 30s 1m30s 3m30s 7m30s 12m30s 17m30s 22m30s]" || !strings.HasSuffix(p.held()[8].Error(), "away, again in 5m0s") {
+			t.Error(at, err, p.held())
+		}
+		tries, began = 0, time.Now()
+		if err := p.Start(ctx, open); !errors.Is(err, context.Canceled) || tries != 1 || time.Since(began) != 0 {
+			t.Error(tries, err)
+		}
 	})
 }

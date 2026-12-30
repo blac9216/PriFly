@@ -155,7 +155,12 @@ func (g *Grants) plan(ctx context.Context, v *store.View, id string) error {
 	if err != nil {
 		return err
 	}
-	part, err := first.first.Reserve(planRoom, 0)
+	return g.measure(ctx, first.first)
+}
+
+// measure plans a restore on a part of from.
+func (g *Grants) measure(ctx context.Context, from *r2transport.Account) error {
+	part, err := from.Reserve(planRoom, 0)
 	if err != nil {
 		return err
 	}

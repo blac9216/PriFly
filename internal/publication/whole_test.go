@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/artifacts"
 	"github.com/blac9216/PriFly/internal/r2transport"
+	"github.com/blac9216/PriFly/internal/replica"
 	"github.com/blac9216/PriFly/internal/storage"
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -48,6 +51,8 @@ func processes(t *testing.T, p *proving) func() (*Lane, *Frontier) {
 	}
 	return func() (*Lane, *Frontier) {
 		p.synced, p.at = 0, 0 // it doesn't know what was copied
+		p.Meter = &r2transport.Meter{}
+		p.Meter.Use(CompactionClient, p.grant)
 		f, err := OpenFrontier(t.Context(), "coordination.json", 7, p.Prover, on, p.grant)
 		if err != nil {
 			t.Fatal(err)
@@ -140,9 +145,141 @@ func TestTheWholeWayWithLitestream(t *testing.T) {
 	whole(t, p)
 }
 
+// goesOn has later rounds of the real steps: the copy, if Litestream makes it, the proof and the update.
+func goesOn(t *testing.T, p *proving, c *copier) {
+	copies := c == nil
+	process, n, stops := processes(t, p), 2, 0
+	l, f := process()
+	l.Submit(t.Context(), command(2, "project.change", "a"), change(2, 2)) // a new image's restore has no room in a later round
+	answers := func(status int, method, of string) func() int {
+		p.s3.Lock()
+		defer p.s3.Unlock()
+		p.s3.Seen, p.s3.Answer = nil, func(r *http.Request) int {
+			return map[bool]int{true: status}[r.Method == method && strings.Contains(r.URL.Path, of)]
+		}
+		return func() int { p.s3.Lock(); defer p.s3.Unlock(); return len(p.s3.Seen) }
+	}
+	fails := func() (failed error) { // the first round of one more command
+		n++
+		l.Helpless, l.OnStop = []error{ErrStopped, replica.ErrWhole}, func(error) { stops++; p.Silence() }
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		go l.Submit(ctx, command(n, "project.change", "a"), change(n, int64(n)))
+		for ; failed == nil && f.Now().Sequence < int64(n); time.Sleep(10 * time.Millisecond) { // Litestream may find a stored file by itself
+			_, failed, _ = l.Pending()
+		}
+		return failed
+	}
+	published := func() {
+		t.Helper()
+		answers(0, "", "")
+		if err := l.Retry(t.Context()); err != nil || f.Now().Sequence != int64(n) || p.Image.At != 0 && f.Now().Receipt.TXID != fmt.Sprintf("%016x", p.Image.At) { // 0: discarded after an unclear update
+			t.Fatalf("%v, %+v", err, f.Now())
+		}
+	}
+	for _, c := range []struct {
+		status     int // above 1000 the write is stored
+		method, of string
+	}{{503, "GET", ".ltx"}, {1412, "PUT", "coordination.json"}, {503, "PUT", "/0000/"}, {1503, "PUT", "/0000/"}} {
+		if c.of == "/0000/" && !copies {
+			continue
+		}
+		answers(c.status, c.method, c.of)
+		if err := fails(); errors.Is(err, ErrStops) {
+			t.Fatal(c, err)
+		}
+		seen := answers(c.status, c.method, c.of)
+		if err := l.Retry(t.Context()); errors.Is(err, ErrStops) || seen() > 8 || seen() == 0 && f.Now().Sequence < int64(n) {
+			t.Errorf("%v: %d requests in a later round: %v", c, seen(), err)
+		}
+		published()
+	}
+	seen := answers(403, map[bool]string{true: "PUT", false: "GET"}[copies], ".ltx")
+	if err := fails(); !errors.Is(err, ErrStops) || stops != 1 {
+		t.Errorf("refused: %v, told %d times", err, stops)
+	}
+	before := seen()
+	time.Sleep(map[bool]time.Duration{true: 20 * time.Second}[copies]) // Litestream would send more by itself
+	if _, err := p.Charge(CoordinationClient, r2transport.Request{}); l.Retry(t.Context()) == nil || seen() != before || before > 8 || !errors.Is(err, r2transport.ErrNoGrant) {
+		t.Errorf("sent after a refusal: %d requests before, and %d after: %v", before, seen(), err)
+	}
+	l, f = process()
+	published()
+	if c != nil {
+		c.whole = true
+		if err := fails(); !errors.Is(err, ErrStops) || !errors.Is(err, replica.ErrWhole) || stops != 2 {
+			t.Errorf("a file with every page: %v", err)
+		}
+	}
+}
+
+// Whatever stops the lane, nobody sends any more: not an upload that begins, nor one whose room was reserved before.
+func TestNothingIsSentAfterAStop(t *testing.T) {
+	t.Parallel()
+	for what, happens := range map[string]func(*proving, *copier){
+		"a refused key": func(p *proving, _ *copier) { p.s3.Answer = func(*http.Request) int { return 403 } },
+		"a damaged file": func(p *proving, c *copier) {
+			p.Discard()
+			c.stock = func(b []byte) ([]byte, error) { return b[1:], nil }
+		},
+	} {
+		p, c := copied(t)
+		l, _ := processes(t, p)()
+		p.via.Clients["factory"] = r2transport.Client{Prefix: "db/1/a/"}
+		p.Meter.Use("factory", p.grant)
+		var paused error
+		u := &artifacts.Uploads{Prefix: "db/1/a/", Grants: r2transport.Uploads{Transport: p.via, Meter: p.Meter, Client: "factory"}, OnPause: func(_ string, err error, _ time.Time) { paused = err }}
+		put := func(body string) error {
+			ctx, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer stop()
+			_, err := u.Put(ctx, "x/y", []byte(body), func(context.Context) error { return nil })
+			return err
+		}
+		reserved, err := u.Grants.Reserve(t.Context(), 10, 2, 2)
+		if err := errors.Join(err, put("before")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+		l.Helpless, l.OnStop = []error{ErrStopped, replica.ErrMismatch}, func(error) { p.Silence(); stop() }
+		happens(p, c)
+		l.Submit(ctx, command(2, "project.change", "a"), change(2, 2))
+		if _, err, _ := l.Pending(); !errors.Is(err, ErrStops) {
+			t.Fatal(what, err)
+		}
+		p.s3.Answer, p.s3.Seen = nil, nil
+		for _, body := range []string{"x", "y"} { // the first refusal doesn't end it, and a renewal neither
+			_, err := reserved.Send(t.Context(), storage.Request{Create: true, Key: "db/1/a/" + body, MediaType: "x/y", Body: []byte(body)})
+			if put(body); !errors.Is(err, r2transport.ErrNoGrant) || !errors.Is(paused, r2transport.ErrNoGrant) {
+				t.Errorf("%s: an upload reserved before: %v, and a new one: %v", what, err, paused)
+			}
+			for _, client := range []string{"factory", CoordinationClient, PlanClient, CompactionClient, LitestreamClient} {
+				p.Meter.Use(client, p.grant)
+				if _, err := p.Charge(client, r2transport.Request{Key: "db/1/x"}); !errors.Is(err, r2transport.ErrNoGrant) {
+					t.Errorf("%s: %s may send: %v", what, client, err)
+				}
+			}
+		}
+		if len(p.s3.Seen) != 0 {
+			t.Errorf("%s: sent after the stop: %q", what, p.s3.Seen)
+		}
+	}
+}
+
+func TestTheRealStepsGoOn(t *testing.T) {
+	t.Parallel()
+	p, c := copied(t)
+	goesOn(t, p, c)
+}
+
+func TestTheRealStepsGoOnWithLitestream(t *testing.T) {
+	settings, _ := replica.Settings()
+	p, _ := withLitestream(t, settings+"levels:\n  - interval: 24h\n") // its compaction would be counted among a round's requests
+	goesOn(t, p, nil)
+}
+
 // A file needs its size of the reserve in each round, and Litestream's message doesn't say when that is not left.
 func TestLargeFilesHaveFewerRounds(t *testing.T) {
-	for mibs, rounds := range map[int]int{21: 3, 70: 0} {
+	for mibs, rounds := range map[int]int{21: 2, 70: 0} {
 		p, _ := withLitestream(t, "")
 		l, _ := processes(t, p)()
 		p.s3.Answer = func(r *http.Request) int { return map[bool]int{true: 503}[r.Method == "PUT"] }

@@ -51,11 +51,13 @@ func (a *Account) Ticket(bound Room) (*Ticket, error) {
 func (t *Ticket) Round() (round *Ticket, end func() error, err error) {
 	t.Retry.mu.Lock()
 	bytes := t.Retry.left.Bytes
+	clear(t.First.unsent) // what an earlier round left may be stored by now
 	t.Retry.mu.Unlock()
 	part, err := t.Retry.Reserve(Room{bytes, requests, requests}, 1)
 	if err != nil {
 		return nil, nil, err
 	}
+	part.unsent = t.First.unsent // a round pays with either
 	return &Ticket{First: t.First, Retry: part}, func() error {
 		part.Release()
 		part.mu.Lock()
@@ -63,9 +65,12 @@ func (t *Ticket) Round() (round *Ticket, end func() error, err error) {
 		if part.left != part.all { // what fails here, and not at the storage, uses up no round
 			t.later++
 		}
-		if part.beyond {
-			return fmt.Errorf("%w: a file is larger than what the later rounds have left", ErrNoRoom)
-		} else if t.later >= rounds {
+		for _, size := range part.unsent {
+			if size > t.Retry.left.Bytes {
+				return fmt.Errorf("%w: a file is larger than what the later rounds have left", ErrNoRoom)
+			}
+		}
+		if t.later >= rounds {
 			return fmt.Errorf("%w: all %d later rounds were used", ErrNoRoom, rounds)
 		}
 		return nil
