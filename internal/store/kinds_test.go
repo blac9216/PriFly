@@ -166,9 +166,11 @@ func TestWhatNeedsNoEvent(t *testing.T) {
 }
 
 func TestEveryKindReadsBack(t *testing.T) {
-	d, _ := opened(t)
+	d, path := opened(t)
+	empty := still(t, path)
 	w := everyKind(t)
 	must(t, d, w)
+	one := still(t, path)
 	rows := func(want map[[2]string]string) {
 		t.Helper()
 		for from, rows := range want {
@@ -223,6 +225,15 @@ func TestEveryKindReadsBack(t *testing.T) {
 	c := &second.Command
 	c.Attempt, c.Route, c.Cause, c.Target = tid("att", 1), tid("rte", 1), &Ref{Kind: "ledger_event", ID: tid("evt", 100)}, &Ref{"work_item", tid("wi", 1), 1}
 	r := decode(t, must(t, d, second).Result)
+	two := still(t, path)
+	for _, c := range []struct {
+		old, path string
+		err       error
+	}{{empty, one, nil}, {one, two, nil}, {empty, two, nil}, {two, one, ErrDiffers}} {
+		if err := Grew(ctx, c.old, c.path); !errors.Is(err, c.err) {
+			t.Errorf("what two commands wrote: %v", err)
+		}
+	}
 	got := []any{get(r, "/provenance/worker_attempt/id"), get(r, "/provenance/route/id"), get(r, "/causation"), get(r, "/target")}
 	if want := []any{c.Attempt, c.Route, named("ledger_event", tid("evt", 100)), exact("work_item", tid("wi", 1), 1)}; !bytes.Equal(canonical(t, got), canonical(t, want)) {
 		t.Errorf("the second result has %v", got)
