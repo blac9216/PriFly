@@ -3,8 +3,8 @@ package publication
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +27,7 @@ type bucket struct {
 	mu      sync.Mutex
 	objects map[string]string
 	writes  int
+	types   string      // of what was sent
 	fails   func() bool // asked at each write
 	up      *artifacts.Uploads
 	meter   *r2transport.Meter
@@ -40,6 +41,7 @@ func (b *bucket) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer b.mu.Unlock()
 	got, there := b.objects[r.URL.Path]
 	if r.Method == "PUT" {
+		b.types += r.Header.Get("Content-Type") + " "
 		if b.writes++; b.fails() {
 			w.WriteHeader(503)
 		} else {
@@ -77,8 +79,7 @@ func (b *bucket) renew(t *testing.T, id string) {
 }
 
 func digest(body string) string {
-	sum := sha256.Sum256([]byte(body))
-	return hex.EncodeToString(sum[:])
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
 }
 
 // baseline decides on a delivery baseline that needs these artifacts.
@@ -88,11 +89,8 @@ func baseline(n int, bodies ...string) (Decide, map[string]Body) {
 		held[digest(b)] = Body{"text/plain", []byte(b)}
 		parts = append(parts, map[string]any{"digest": digest(b), "size": len(b), "media_type": "text/plain", "location": "r2:a/" + digest(b), "access": "factory", "requirement": "REQUIRED", "retention": "recovery root"})
 	}
-	ref := func(kind, id string, revision int) map[string]any {
-		return map[string]any{"kind": kind, "id": tid(id, 1), "revision": revision}
-	}
 	w.Records = append(w.Records, map[string]any{"kind": "delivery_baseline", "schema_version": 1, "id": tid("dbl", n), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)},
-		"members": []any{ref("project", "prj", n)}, "artifacts": parts, "source_package": ref("review_package", "pkg", 1), "phase_release": ref("phase_release", "phr", 1), "scope": "s",
+		"members": []any{store.Ref{Kind: "project", ID: tid("prj", 1), Revision: int64(n)}}, "artifacts": parts, "source_package": store.Ref{Kind: "review_package", ID: tid("pkg", 1), Revision: 1}, "phase_release": store.Ref{Kind: "phase_release", ID: tid("phr", 1), Revision: 1}, "scope": "s",
 		"policies": []any{}, "profiles": []any{}, "thresholds": []any{}, "constraints": []any{}, "evidence": []any{}, "change_requests": []any{}})
 	w.Events = append(w.Events, store.Event{ID: tid("evt", 100+n), Type: "changed", TypeVersion: 1, Subject: store.Ref{Kind: "delivery_baseline", ID: tid("dbl", n), Revision: 1}})
 	return func(*store.View) (store.Write, error) { return w, nil }, held
@@ -103,10 +101,11 @@ const nothing = "sequence 0, project 0, 0 events" // is published
 func TestACommandsArtifactsGoFirst(t *testing.T) {
 	storing(t, func(t *testing.T, r *line, b *bucket) {
 		first, held := baseline(1, "one", "two")
+		held[digest("two")] = Body{"image/png", []byte("two")}
 		b.fails = func() bool { return len(r.lane.turn) != 0 } // the lane is free while it uploads
 		for range 2 {                                          // the second time it only answers, and decides nothing
-			if a, err := r.lane.SubmitStored(t.Context(), command(1, "project.change", "a"), held, b.up, first); err != nil || a.Disposition != Released || b.writes != 2 || len(b.objects) != 2 {
-				t.Fatalf("%+v, %v, %d writes", a, err, b.writes)
+			if a, err := r.lane.SubmitStored(t.Context(), command(1, "project.change", "a"), held, b.up, first); err != nil || a.Disposition != Released || b.types != "image/png text/plain " || len(b.objects) != 2 {
+				t.Fatalf("%+v, %v, sent %s", a, err, b.types)
 			}
 			held, first = nil, func(*store.View) (store.Write, error) { return store.Write{}, errors.New("asked again") }
 		}
@@ -235,6 +234,35 @@ func TestARefusedCommandStoresNothing(t *testing.T) {
 				t.Errorf("%s: %+v, %v, %d writes, shows %s", name, a, err, b.writes, r.shows(t))
 			}
 		})
+	}
+}
+
+// The same command is saved, published or not, while a second caller uploads for it. Whatever stops that one then, it
+// gets the command's answer, or a conflict if it asks for something else.
+func TestTheSameCommandTwiceAtOnce(t *testing.T) {
+	yes, held := baseline(1, "one")
+	other, _ := baseline(1, "two")
+	denied := func(*store.View) (store.Write, error) { return store.Write{}, os.ErrPermission }
+	for name, then := range map[string]Decide{"stale": reject(1, "STALE_REVISION"), "denied": denied, "denied before it sends again": denied, "without content": other, "at another place": yes} {
+		for i, want := range []Disposition{Released, Unresolved, "", ""} {
+			storing(t, func(t *testing.T, r *line, b *bucket) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				r.port.set(func(Group) error { return []error{nil, io.EOF, nil, io.EOF}[i] })
+				b.up.Prefix = map[bool]string{false: "a/", true: "a/z/"}[name == "at another place"]
+				decide, request := yes, "aabb"[i:i+1]
+				b.fails = func() bool {
+					go r.lane.Submit(ctx, command(1, "project.change", "a"), change(1, 1))
+					synctest.Wait()
+					decide = then
+					return name == "denied before it sends again"
+				}
+				a, err := r.lane.SubmitStored(ctx, command(1, "project.change", request), held, b.up, func(v *store.View) (store.Write, error) { return decide(v) })
+				if a.Disposition != want || errors.Is(err, ErrConflict) != (want == "") || err != nil && want != "" || b.writes != 1 {
+					t.Errorf("%s, request %s: %+v, %v, not %q", name, request, a, err, want)
+				}
+			})
+		}
 	}
 }
 
