@@ -69,8 +69,15 @@ type Decide func(published *store.View) (store.Write, error)
 // A command commits only with a ticket for its publication. While there is no room for one, it
 // waits outside the lane, and is decided again when it comes back.
 func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answer, error) {
+	return l.submit(ctx, c, decide, l.tickets.Take)
+}
+
+// take is the Take of Tickets, or a renewal's way to its own ticket.
+type take func(context.Context, *store.View) (*r2transport.Ticket, <-chan struct{}, error)
+
+func (l *Lane) submit(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
 	for {
-		a, err := l.enter(ctx, c, decide)
+		a, err := l.enter(ctx, c, decide, take)
 		var wait noRoom
 		if !errors.As(err, &wait) || wait == nil {
 			return a, err
@@ -84,7 +91,7 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 }
 
 // enter tries once to run a command. After a noRoom nothing has changed.
-func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide) (Answer, error) {
+func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
 	t, known := l.types[c.Type]
 	if !known {
 		return Answer{}, fmt.Errorf("unknown command type %q", c.Type)
@@ -119,7 +126,7 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide) (Answe
 		if w, err = decide(v); err != nil || w.Rejected != nil && t.ForgetsRejections {
 			return err
 		}
-		ticket, err = l.take(ctx, v)
+		ticket, err = take.ticket(ctx, v)
 		return err
 	})
 	if err != nil {
@@ -147,9 +154,9 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide) (Answe
 	return l.wait(ctx, c, p)
 }
 
-// take returns a ticket, or an error. That is a noRoom if it is worth asking again later.
-func (l *Lane) take(ctx context.Context, v *store.View) (*r2transport.Ticket, error) {
-	t, wait, err := l.tickets.Take(ctx, v)
+// ticket returns a ticket, or an error. That is a noRoom if it is worth asking again later.
+func (take take) ticket(ctx context.Context, v *store.View) (*r2transport.Ticket, error) {
+	t, wait, err := take(ctx, v)
 	if err == nil && t == nil {
 		return nil, noRoom(wait)
 	}
@@ -277,7 +284,7 @@ func (l *Lane) Retry(ctx context.Context) (err error) {
 		l.mu.Unlock()
 	}
 	if p.ticket == nil {
-		if err := l.snapshot.Read(func(v *store.View) (err error) { p.ticket, err = l.take(ctx, v); return err }); err != nil {
+		if err := l.snapshot.Read(func(v *store.View) (err error) { p.ticket, err = take(l.tickets.Take).ticket(ctx, v); return err }); err != nil {
 			return err
 		}
 	}
