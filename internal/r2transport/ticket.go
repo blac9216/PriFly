@@ -42,6 +42,30 @@ func (a *Account) Ticket(bound Room) (*Ticket, error) {
 	return &Ticket{first, later, whole}, errors.Join(err, err2)
 }
 
+// Grow makes the ticket large enough for bound. Nothing may be charged to it yet. After an error it is as it was.
+func (t *Ticket) Grow(bound Room) error {
+	if bound.negative() || !ticketMost.Holds(retry, bound) {
+		return fmt.Errorf("%w: %+v", ErrTooLarge, bound)
+	}
+	t.whole.mu.Lock()
+	defer t.whole.mu.Unlock()
+	from, had := t.whole.from, t.First.all
+	more := Room{max(0, bound.Bytes-had.Bytes), max(0, bound.Writes-had.Writes), max(0, bound.Requests-had.Requests)}
+	if err := from.open(); err != nil {
+		return err
+	}
+	left := from.left.less(more)
+	if left.negative() {
+		return fmt.Errorf("%w: %+v more is asked for, and %+v is left", ErrNoRoom, more, from.left)
+	}
+	from.left = left
+	for _, a := range []*Account{t.First, t.whole} {
+		a.all = Room{a.all.Bytes + more.Bytes, a.all.Writes + more.Writes, a.all.Requests + more.Requests}
+	}
+	t.First.left = Room{t.First.left.Bytes + more.Bytes, t.First.left.Writes + more.Writes, t.First.left.Requests + more.Requests}
+	return nil
+}
+
 // Holds reports whether what is left is enough for a publication that needs bound, with the whole reserve beside it.
 func (t *Ticket) Holds(bound Room) bool {
 	t.First.mu.Lock()

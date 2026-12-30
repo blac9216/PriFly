@@ -319,7 +319,7 @@ func (p *funds) change(t *testing.T, n int, refused ...error) Answer {
 }
 
 func (p *funds) try(ctx context.Context) (k *r2transport.Ticket, wait <-chan struct{}, err error) {
-	err = p.snap.Read(func(v *store.View) (err error) { k, wait, err = p.Grants.Take(ctx, v, store.Size{}); return err })
+	err = p.snap.Read(func(v *store.View) (err error) { k, wait, err = p.Grants.Take(ctx, v, store.Size{}, nil); return err })
 	return k, wait, err
 }
 
@@ -382,6 +382,36 @@ func TestTheHeldTicketIsEnough(t *testing.T) {
 		}
 		part.Release()
 		p.take(t, true)
+	})
+}
+
+// A group's ticket grows with it, and so does the one that is held for the renewal after it. If either can't, both stay,
+// the group is published as it is, and a new grant is asked for, so that the next group may be larger.
+func TestTheGroupsTicketGrows(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		take := func(now, later int64, had *r2transport.Ticket) (k *r2transport.Ticket, wait <-chan struct{}, err error) {
+			p.needs(func(n int) (r2transport.Room, error) {
+				return r2transport.Room{Bytes: []int64{now, later}[n] * mib}, nil
+			})
+			err = p.snap.Read(func(v *store.View) (err error) { k, wait, err = p.Grants.Take(ctx, v, store.Size{}, had); return err })
+			return k, wait, err
+		}
+		k, _, err := take(100, 100, nil)
+		if more, _, err2 := take(150, 150, k); err != nil || err2 != nil || more != k || !k.Holds(r2transport.Room{Bytes: 150 * mib}) || !p.renewal.Holds(r2transport.Room{Bytes: 150 * mib}) {
+			t.Fatal(err, err2)
+		}
+		p.has(t, 1024-2*(150+64))
+		live, held := p.live.Load(), p.renewal
+		part, _ := live.Reserve(r2transport.Room{Bytes: 590 * mib}, 0)
+		for _, to := range [][2]int64{{155, 155}, {170, 150}} { // the renewal's has no room, and then the group's
+			live.lacks.Store(false)
+			if more, wait, err := take(to[0], to[1], k); more != nil || wait == nil || err != nil || k.Holds(r2transport.Room{Bytes: 151 * mib}) || p.renewal != held || !live.lacks.Load() {
+				t.Errorf("it grew without room to %v, or nobody asks for a new grant: %v", to, err)
+			}
+		}
+		part.Release()
+		p.Give(k)
+		p.has(t, 1024-150-64)
 	})
 }
 
@@ -485,7 +515,7 @@ func TestRoomThatComesBackIsNotMissed(t *testing.T) {
 			t.Error(err)
 		}
 		renews := func() error {
-			return p.snap.Read(func(v *store.View) error { _, _, err := p.Grants.held(ctx, v, store.Size{}); return err })
+			return p.snap.Read(func(v *store.View) error { _, _, err := p.Grants.held(ctx, v, store.Size{}, nil); return err })
 		}
 		if err := renews(); !errors.Is(err, r2transport.ErrNoRoom) {
 			t.Error("a renewal without a ticket: ", err)

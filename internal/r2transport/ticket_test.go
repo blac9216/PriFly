@@ -96,3 +96,30 @@ func TestAGrantTellsWhenANewOneWouldHelp(t *testing.T) {
 		ask(a, Room{0, 0, 1}, 0, Room{0, 0, 1})
 	})
 }
+
+func TestATicketGrows(t *testing.T) {
+	a := opened(t, func(*Grant) {})
+	k, err := a.Ticket(Room{100, 1, 10})
+	a.Reserve(Room{Requests: a.left.Requests - 1000}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		to, first Room
+		want      error
+	}{
+		{Room{150, 1, 20}, Room{150, 1, 20}, nil}, {Room{90, 3, 5}, Room{150, 3, 20}, nil}, {Room{160, 2, 5}, Room{160, 3, 20}, nil}, {Room{Bytes: -1}, Room{160, 3, 20}, ErrTooLarge},
+		{Room{Bytes: 256 << 20}, Room{160, 3, 20}, ErrTooLarge}, {Room{Requests: 8000}, Room{160, 3, 20}, ErrNoRoom},
+	} {
+		if err := k.Grow(c.to); !errors.Is(err, c.want) || k.First.left != c.first || k.First.all != c.first || k.whole.all != Whole(c.first) || k.whole.left != (Room{}) {
+			t.Fatalf("to %+v: %v, first %+v of %+v", c.to, err, k.First.left, k.whole.all)
+		}
+	}
+	if k.Release(); a.left != a.all.less(Room{Requests: a.all.Requests - 1000 - 202}) {
+		t.Errorf("%+v is left of %+v", a.left, a.all)
+	}
+	k, _ = a.Ticket(Room{})
+	if a.until = time.Now(); !errors.Is(k.Grow(Room{Bytes: 1}), ErrNoRoom) {
+		t.Error("a ticket grows after its grant's time")
+	}
+}
