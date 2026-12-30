@@ -14,7 +14,7 @@ var img = "sha256:" + strings.Repeat("a", 64)
 
 // limited is a door that nobody serves.
 func limited() *Door {
-	return &Door{Access{Attempt: att(1), User: 20001, Images: []string{img}}}
+	return &Door{Access{Attempt: att(1), User: 20001, Tree: "/home/work/i1/tree", Cache: "/home/work/i1/cache", Images: []string{img}}}
 }
 
 // What PriFly allows is all that the engine is asked for, whatever else the request says.
@@ -23,16 +23,23 @@ func TestWhatIsMadeIsLimited(t *testing.T) {
 	body, _ := json.Marshal(object{"Image": img, "Cmd": []string{"x"}, "Entrypoint": []string{"y"}, "Env": []string{"A=b"}, "WorkingDir": "/w", "Hostname": "h", "User": "20001", "Labels": object{"a": "b"},
 		"StopSignal": "INT", "StopTimeout": grace, "Tty": true, "OpenStdin": true, "StdinOnce": true, "AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Healthcheck": object{"Test": []string{"CMD", "z"}, "Retries": 2, "Interval": 7}, "ExposedPorts": object{"80/tcp": object{}},
 		"NetworkingConfig": object{"EndpointsConfig": object{"n": object{"Aliases": []string{"w"}}, "m": nil}},
-		"HostConfig":       object{"NetworkMode": "n", "Memory": 1 << 20, "MemorySwap": 1 << 20, "PidsLimit": pids, "Init": true, "ReadonlyRootfs": true, "AutoRemove": true, "RestartPolicy": object{"Name": "no"}, "SecurityOpt": []string{"no-new-privileges:true"}, "CapDrop": []string{"KILL"}, "MemorySwappiness": -1}})
+		"HostConfig":       object{"NetworkMode": "n", "Binds": []string{"/work/tree:/src:ro", "v:/data"}, "Memory": 1 << 20, "MemorySwap": 1 << 20, "PidsLimit": pids, "Init": true, "ReadonlyRootfs": true, "AutoRemove": true, "RestartPolicy": object{"Name": "no"}, "SecurityOpt": []string{"no-new-privileges:true"}, "CapDrop": []string{"KILL"}, "MemorySwappiness": -1}})
 	b, err := d.create("web", body)
 	must(t, err)
-	want := fmt.Sprintf(`{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["x"],"Entrypoint":["y"],"Env":["A=b"],"Healthcheck":{"Interval":7,"Retries":2,"Test":["CMD","z"]},"HostConfig":{"AutoRemove":true,"CapDrop":["ALL"],"CgroupnsMode":"private","Init":true,"IpcMode":"private","LogConfig":{"Config":{"max-file":"2","max-size":"5m"},"Type":"json-file"},"Memory":1048576,"MemorySwap":1048576,"NanoCpus":2000000000,"NetworkMode":"%[1]s.n","PidsLimit":256,"ReadonlyRootfs":true,"RestartPolicy":{"Name":"no"},"SecurityOpt":["no-new-privileges"],"ShmSize":67108864},"Hostname":"h","Image":%[2]q,"Labels":{"a":"b","prifly.attempt":%[1]q},"NetworkingConfig":{"EndpointsConfig":{"%[1]s.m":{"Aliases":null},"%[1]s.n":{"Aliases":["w"]}}},"OpenStdin":true,"StdinOnce":true,"StopSignal":"INT","StopTimeout":10,"Tty":true,"User":"20001:20001","WorkingDir":"/w"}`, d.Attempt, img)
+	want := fmt.Sprintf(`{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["x"],"Entrypoint":["y"],"Env":["A=b"],"Healthcheck":{"Interval":7,"Retries":2,"Test":["CMD","z"]},"HostConfig":{"AutoRemove":true,"CapDrop":["ALL"],"CgroupnsMode":"private","Init":true,"IpcMode":"private","LogConfig":{"Config":{"max-file":"2","max-size":"5m"},"Type":"json-file"},"Memory":1048576,"MemorySwap":1048576,"Mounts":[{"BindOptions":{"Propagation":"rprivate"},"ReadOnly":true,"Source":"/home/work/i1/tree","Target":"/src","Type":"bind"},{"ReadOnly":false,"Source":"%[1]s.v","Target":"/data","Type":"volume","VolumeOptions":{"DriverConfig":{"Name":"local","Options":{"device":"tmpfs","o":"size=268435456,mode=0700,uid=20001,gid=20001","type":"tmpfs"}},"Labels":{"prifly.attempt":%[1]q}}}],"NanoCpus":2000000000,"NetworkMode":"%[1]s.n","PidsLimit":256,"ReadonlyRootfs":true,"RestartPolicy":{"Name":"no"},"SecurityOpt":["no-new-privileges"],"ShmSize":67108864},"Hostname":"h","Image":%[2]q,"Labels":{"a":"b","prifly.attempt":%[1]q},"NetworkingConfig":{"EndpointsConfig":{"%[1]s.m":{"Aliases":null},"%[1]s.n":{"Aliases":["w"]}}},"OpenStdin":true,"StdinOnce":true,"StopSignal":"INT","StopTimeout":10,"Tty":true,"User":"20001:20001","WorkingDir":"/w"}`, d.Attempt, img)
 	if string(b) != want {
 		t.Errorf("asked for\n%s\nwant\n%s", b, want)
 	}
-	b, err = d.create("web", []byte(`{"Image": "`+img+`", "HostConfig": {"NetworkMode": "default", "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0}, "LogConfig": {"Type": "json-file", "Config": null}}, "NetworkingConfig": {"EndpointsConfig": {"default": {"Aliases": null}}}}`))
-	if text := string(b); err != nil || !strings.Contains(text, `"Memory":2147483648,"MemorySwap":2147483648,`) || !strings.Contains(text, `"NetworkMode":"none"`) || strings.Contains(text, "default") || strings.Contains(text, "Healthcheck") {
+	b, err = d.create("web", []byte(`{"Image": "`+img+`", "HostConfig": {"NetworkMode": "default", "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0}, "LogConfig": {"Type": "json-file", "Config": null}, "Mounts": [{"Type": "bind", "Source": "/work/cache/", "Target": "/c", "ReadOnly": true}, {"Type": "bind", "Source": "/work/tree", "Target": "/w"}], "Tmpfs": {"/t": ""}}, "NetworkingConfig": {"EndpointsConfig": {"default": {"Aliases": null}}}}`))
+	if text := string(b); err != nil || !strings.Contains(text, `"Memory":2147483648,"MemorySwap":2147483648,`) || !strings.Contains(text, `"NetworkMode":"none"`) || strings.Contains(text, "default") || strings.Contains(text, "Healthcheck") ||
+		!strings.Contains(text, `"ReadOnly":true,"Source":"/home/work/i1/cache","Target":"/c"`) || !strings.Contains(text, `"ReadOnly":false,"Source":"/home/work/i1/tree","Target":"/w"`) || !strings.Contains(text, `"Target":"/t","TmpfsOptions":{"SizeBytes":268435456}`) {
 		t.Error(text, err)
+	}
+	for volume, want := range map[bool]string{true: `{"Driver":"local","DriverOpts":{"device":"tmpfs","o":"size=268435456,mode=0700,uid=20001,gid=20001","type":"tmpfs"},"Labels":{"a":"b","prifly.attempt":"%s"},"Name":"%[1]s.n"}`,
+		false: `{"Driver":"bridge","Internal":true,"Labels":{"a":"b","prifly.attempt":"%s"},"Name":"%[1]s.n","Options":{"com.docker.network.bridge.gateway_mode_ipv4":"isolated","com.docker.network.bridge.gateway_mode_ipv6":"isolated"}}`} {
+		if name, b, err := d.place(volume, []byte(`{"Name": "n", "Labels": {"a": "b"}}`)); err != nil || name != "n" || string(b) != fmt.Sprintf(want, d.Attempt) {
+			t.Errorf("%s %s %v", name, b, err)
+		}
 	}
 }
 
@@ -46,8 +53,15 @@ func TestWhatTheRealClientsAsk(t *testing.T) {
 	}
 	must(t, json.Unmarshal(b, &all))
 	for _, c := range all {
-		got, err := limited().create("web", c.Asked)
-		want, err2 := limited().create("web", c.Says)
+		make := func(body []byte) ([]byte, error) { return limited().create("web", body) }
+		if volume := strings.HasSuffix(c.By, "volume"); volume || strings.HasSuffix(c.By, "network") {
+			make = func(body []byte) (made []byte, err error) {
+				_, made, err = limited().place(volume, body)
+				return made, err
+			}
+		}
+		got, err := make(c.Asked)
+		want, err2 := make(c.Says)
 		if err != nil || err2 != nil || string(got) != string(want) {
 			t.Errorf("%s: %v %v\n%s\nwant\n%s", c.By, err, err2, got, want)
 		}
@@ -57,6 +71,10 @@ func TestWhatTheRealClientsAsk(t *testing.T) {
 func TestWhatIsRefused(t *testing.T) {
 	d := limited()
 	host := func(key string, v any) object { return object{"Image": img, "HostConfig": object{key: v}} }
+	bind := func(s string) object { return host("Binds", []string{s}) }
+	mount := func(kind, source, key string, v any) object {
+		return host("Mounts", []object{{"Type": kind, "Source": source, "Target": "/a", key: v}})
+	}
 	net := func(mode, name string, v any) object {
 		return object{"Image": img, "HostConfig": object{"NetworkMode": mode}, "NetworkingConfig": object{"EndpointsConfig": object{name: v}}}
 	}
@@ -69,7 +87,10 @@ func TestWhatIsRefused(t *testing.T) {
 		"HostConfig.NetworkMode": {host("NetworkMode", "host"), host("NetworkMode", "bridge"), host("NetworkMode", "container:web")}, "HostConfig.PidMode": {host("PidMode", "host"), host("PidMode", "container:web")},
 		"HostConfig.IpcMode": {host("IpcMode", "host"), host("IpcMode", "shareable")}, "HostConfig.UsernsMode": {host("UsernsMode", "host")}, "HostConfig.UTSMode": {host("UTSMode", "host")}, "HostConfig.CgroupnsMode": {host("CgroupnsMode", "host")},
 		"HostConfig.CgroupParent": {host("CgroupParent", "/")}, "HostConfig.Runtime": {host("Runtime", "x")}, "HostConfig.VolumesFrom": {host("VolumesFrom", []string{"web"})}, "HostConfig.Sysctls": {host("Sysctls", object{"a": "b"})},
-		"HostConfig.Binds": {host("Binds", []string{"/:/host"})}, "HostConfig.Mounts": {host("Mounts", []object{{"Type": "bind", "Source": "/", "Target": "/a"}})}, "HostConfig.Isolation": {host("Isolation", "x")},
+		"HostConfig.Binds":              {bind("/var/run/docker.sock:/s"), bind("/:/host"), bind("/work/tree/a:/a"), bind("/work/tree/../../etc:/a"), bind("/work/tree:/a:shared"), bind("/data"), bind(":/a"), bind("../x:/a"), bind("v:/a/../b"), bind("v:/"), bind("v:a")},
+		"HostConfig.Mounts.Source":      {mount("bind", "/etc", "", nil), mount("volume", "../x", "", nil), mount("volume", "", "", nil), mount("volume", "/work/tree", "", nil), mount("npipe", "v", "", nil), mount("image", "v", "", nil), mount("tmpfs", "/work/tree", "", nil)},
+		"HostConfig.Mounts.BindOptions": {mount("bind", "/work/tree", "BindOptions", object{"Propagation": "shared"})}, "HostConfig.Mounts.VolumeOptions": {mount("volume", "v", "VolumeOptions", object{"DriverConfig": object{"Options": object{"device": "/etc"}}})},
+		"HostConfig.Mounts.TmpfsOptions": {mount("tmpfs", "", "TmpfsOptions", object{"SizeBytes": 1 << 40})}, "HostConfig.Tmpfs": {host("Tmpfs", object{"/t": "size=9g"}), host("Tmpfs", object{"/": ""})}, "HostConfig.Isolation": {host("Isolation", "x")},
 		"HostConfig.Memory": {host("Memory", memory+1), host("Memory", -1), host("Memory", "1")}, "HostConfig.PidsLimit": {host("PidsLimit", pids+1), host("PidsLimit", -1)}, "HostConfig.NanoCpus": {host("NanoCpus", cpus+1)}, "HostConfig.ShmSize": {host("ShmSize", shared+1)},
 		"HostConfig.MemorySwap": {host("MemorySwap", -1)}, "HostConfig.MemorySwappiness": {host("MemorySwappiness", 60)}, "HostConfig.OomKillDisable": {host("OomKillDisable", true)}, "HostConfig.Ulimits": {host("Ulimits", []object{{"Name": "core"}})},
 		"HostConfig.RestartPolicy.Name": {host("RestartPolicy", object{"Name": "always"}), host("RestartPolicy", object{"Name": "on-failure"}), host("RestartPolicy", object{"Name": "unless-stopped"})},
@@ -103,5 +124,22 @@ func TestWhatIsRefused(t *testing.T) {
 				t.Errorf("%s: %s %v, want %s", body, got, err, setting)
 			}
 		}
+	}
+	for setting, bodies := range map[string][]object{
+		"Name": {{"Name": "../x"}, {}, {"Name": "host"}}, "Driver": {{"Name": "n", "Driver": "macvlan"}}, "Options": {{"Name": "n", "Options": object{"parent": "eth0"}}}, "Labels": {{"Name": "n", "Labels": object{"prifly.x": ""}}},
+		"IPAM.Config": {{"Name": "n", "IPAM": object{"Config": []object{{"Subnet": "10.0.0.0/8"}}}}}, "IPAM.Driver": {{"Name": "n", "IPAM": object{"Driver": "x"}}}, "EnableIPv6": {{"Name": "n", "EnableIPv6": true}}, "Scope": {{"Name": "n", "Scope": "swarm"}},
+		"volume Driver": {{"Name": "v", "Driver": "nfs"}}, "volume DriverOpts": {{"Name": "v", "DriverOpts": object{"type": "none", "o": "bind", "device": "/"}}}, "volume Name": {{"Name": "a/b"}},
+	} {
+		for _, body := range bodies {
+			b, _ := json.Marshal(body)
+			setting, volume := strings.CutPrefix(setting, "volume ")
+			if _, got, err := d.place(volume, b); err == nil || !strings.Contains(err.Error(), "Docker: "+setting+": ") {
+				t.Errorf("%s: %s %v, want %s refused", b, got, err, setting)
+			}
+		}
+	}
+	d.Cache = "" // a Worker without one
+	if got, err := d.create("web", []byte(`{"Image": "`+img+`", "HostConfig": {"Binds": ["/work/cache:/c"]}}`)); err == nil {
+		t.Errorf("%s", got)
 	}
 }

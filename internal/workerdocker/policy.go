@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,16 +20,24 @@ const (
 	cpus   = 2_000_000_000
 	pids   = 256
 	shared = 64 << 20
-	grace  = 10 // seconds until the engine kills it. The engine waits as long before it ends itself, and has 10 if nobody chooses
+	grace  = 10        // seconds until the engine kills it. The engine waits as long before it ends itself, and has 10 if nobody chooses
+	tmpfs  = 256 << 20 // for one volume, or one temporary memory
+)
+
+// What a Worker calls its folders. Its own container has them there too.
+const (
+	treeAt  = "/work/tree"
+	cacheAt = "/work/cache"
 )
 
 var short = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
 // Access is what an attempt gets of the Workers' engine.
 type Access struct {
-	Attempt string
-	User    uint32
-	Images  []string // the digests of those that PriFly loaded for it
+	Attempt     string
+	User        uint32
+	Tree, Cache string   // its folders, as the engine sees them, or "" for none
+	Images      []string // the digests of those that PriFly loaded for it
 }
 
 // Door is one attempt's way to the engine. Its names are its own: the engine has them with the attempt's ID in front.
@@ -175,6 +184,93 @@ func (d *Door) network(a *ask, key, name string) string {
 	return d.prefix() + name
 }
 
+// mounts are whole folders of the attempt, volumes of its own, and temporary memory. A folder below one could be swapped
+// for a link before the engine opens it.
+func (d *Door) mounts(host *ask) []object {
+	out := []object{}
+	add := func(a *ask, key, kind, source, target string, readOnly bool) {
+		if !path.IsAbs(target) || path.Clean(target) != target || target == "/" {
+			a.refuse(key, fmt.Sprintf("%.80q is not a place in the container", target))
+		}
+		m := object{"Type": kind, "Target": target, "ReadOnly": readOnly}
+		switch at := map[string]string{treeAt: d.Tree, cacheAt: d.Cache}[path.Clean(source)]; {
+		case kind == "tmpfs" && source == "":
+			m["TmpfsOptions"] = object{"SizeBytes": tmpfs}
+		case kind == "volume" && short.MatchString(source):
+			m["Source"], m["VolumeOptions"] = d.prefix()+source, object{"Labels": object{label: d.Attempt}, "DriverConfig": object{"Name": "local", "Options": d.space()}}
+		case kind == "bind" && at != "":
+			m["Source"], m["BindOptions"] = at, object{"Propagation": "rprivate"}
+		default:
+			a.refuse(key, fmt.Sprintf("%.80q: only the whole of %s or %s, or a volume with a name", source, treeAt, cacheAt))
+		}
+		out = append(out, m)
+	}
+	for _, b := range take[[]string](host, "Binds") {
+		source, rest, _ := strings.Cut(b, ":")
+		target, options, _ := strings.Cut(rest, ":")
+		if options != "" && options != "ro" && options != "rw" {
+			host.refuse("Binds", fmt.Sprintf("the option %.40q", options))
+		}
+		kind := "volume"
+		if path.IsAbs(source) {
+			kind = "bind"
+		}
+		add(host, "Binds", kind, source, target, options == "ro")
+	}
+	for _, m := range take[[]object](host, "Mounts") {
+		in := &ask{at: host.at + "Mounts.", from: m}
+		add(in, "Source", take[string](in, "Type"), take[string](in, "Source"), take[string](in, "Target"), take[bool](in, "ReadOnly"))
+		host.err = errors.Join(host.err, in.rest())
+	}
+	memories := take[map[string]string](host, "Tmpfs")
+	for _, target := range slices.Sorted(maps.Keys(memories)) {
+		if memories[target] != "" {
+			host.refuse("Tmpfs", fmt.Sprintf("the options %.80q", memories[target]))
+		}
+		add(host, "Tmpfs", "tmpfs", "", target, false)
+	}
+	return out
+}
+
+// space is what a volume is: memory with a limit, that the attempt's user may write to. An ordinary volume belongs to
+// root. What is in it is gone once no running container has it.
+func (d *Door) space() object {
+	return object{"type": "tmpfs", "device": "tmpfs", "o": fmt.Sprintf("size=%d,mode=0700,uid=%d,gid=%[2]d", tmpfs, d.User)}
+}
+
+// place makes the request for a network or a volume. A network joins the attempt's own containers, and nothing else: it
+// has no way out, and the engine's machine has no address in it.
+func (d *Door) place(volume bool, body []byte) (name string, made []byte, err error) {
+	a, err := asked(body)
+	if err != nil {
+		return "", nil, err
+	}
+	name = take[string](a, "Name")
+	if !short.MatchString(name) || !volume && slices.Contains([]string{"none", "host", "bridge", "default"}, name) {
+		a.refuse("Name", "it needs one of letters, digits, '_', '.' and '-', with at most 63 characters, that the engine doesn't use itself")
+	}
+	out := object{"Name": d.prefix() + name, "Labels": d.labels(a)}
+	if volume {
+		a.only("Driver", "local")
+		out["Driver"], out["DriverOpts"] = "local", d.space()
+	} else {
+		a.only("Driver", "bridge")
+		a.only("Scope", "local")
+		a.only("EnableIPv4", true)
+		a.any("CheckDuplicate", "Internal", "Attachable")
+		ipam := a.in("IPAM")
+		ipam.only("Driver", "default")
+		a.err = errors.Join(a.err, ipam.rest())
+		const mode = "com.docker.network.bridge.gateway_mode_"
+		out["Driver"], out["Internal"], out["Options"] = "bridge", true, object{mode + "ipv4": "isolated", mode + "ipv6": "isolated"}
+	}
+	if err := a.rest(); err != nil {
+		return "", nil, err
+	}
+	made, err = json.Marshal(out)
+	return name, made, err
+}
+
 // create makes what is sent to the engine from what a Worker asked for. All that it doesn't name has the engine's own value.
 func (d *Door) create(name string, body []byte) ([]byte, error) {
 	a, err := asked(body)
@@ -238,12 +334,12 @@ func (d *Door) create(name string, body []byte) ([]byte, error) {
 	host.only("IpcMode", "private")
 	host.only("CgroupnsMode", "private")
 	host.only("Isolation", "default")
-	most := host.atMost("Memory", memory)
+	mounts, most := d.mounts(host), host.atMost("Memory", memory)
 	made := object{
 		"CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges"}, "RestartPolicy": object{"Name": "no"},
 		"Memory": most, "MemorySwap": most, "NanoCpus": host.atMost("NanoCpus", cpus), "PidsLimit": host.atMost("PidsLimit", pids), "ShmSize": host.atMost("ShmSize", shared),
 		"LogConfig": object{"Type": "json-file", "Config": object{"max-size": "5m", "max-file": "2"}}, "IpcMode": "private", "CgroupnsMode": "private",
-		"NetworkMode": network}
+		"Mounts": mounts, "NetworkMode": network}
 	pass[bool](host, made, "ReadonlyRootfs", "Init", "AutoRemove")
 	out["HostConfig"] = made
 	if network != "none" {
