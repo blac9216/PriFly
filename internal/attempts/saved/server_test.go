@@ -40,11 +40,11 @@ func (k *shaky) Arrived(ctx context.Context, a string, p, raw []byte) error {
 	return k.or("Arrived", k.Keeper.Arrived(ctx, a, p, raw))
 }
 
-func (k *shaky) Accept(_ context.Context, a string, p, raw []byte, running bool) (attempts.Reply, attempts.Reason, error) {
+func (k *shaky) Accept(_ context.Context, a string, p, raw []byte, running bool, progress int64) (attempts.Reply, attempts.Reason, error) {
 	ctx, leave := k.caller() // out of time while the storage fails
 	defer leave()
 	k.during()
-	r, why, err := k.Keeper.Accept(ctx, a, p, raw, running)
+	r, why, err := k.Keeper.Accept(ctx, a, p, raw, running, progress)
 	k.during()
 	return r, why, k.or("Accept", err)
 }

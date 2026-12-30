@@ -311,7 +311,7 @@ func TestAReceivedResultIsJudgedBeforeTheEnd(t *testing.T) {
 		}
 		send := func(command int) attempts.Reply {
 			raw := bytes.ReplaceAll(r.message(t, command, `1`), []byte(tid("att", 1)), []byte(tid("att", n)))
-			reply, _, err := r.Accept(ctx, tid("att", n), secret, raw, true)
+			reply, _, err := r.Accept(ctx, tid("att", n), secret, raw, true, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
