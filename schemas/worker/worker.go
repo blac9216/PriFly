@@ -5,5 +5,5 @@ import "embed"
 
 // Files holds every schema in this folder, by file name.
 //
-//go:embed *.json
+//go:embed *.json examples/*.json
 var Files embed.FS
