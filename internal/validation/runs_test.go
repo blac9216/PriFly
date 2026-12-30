@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
@@ -92,7 +93,7 @@ func (r *rig) testing(target store.Ref) string {
 func TestARunAndItsSteps(t *testing.T) {
 	r := begin(t)
 	target := r.target(1, "a", nil)
-	of, first, start := r.now(target.ID), r.cmd(), r.cmd()
+	of, first, start, sum := r.now(target.ID), r.cmd(), r.cmd(), digest(contract)
 	for range 2 { // the second time it changes nothing
 		r.ends("queued", r.b.Queue(ctx, first, []store.Ref{target}, contract), nil)
 	}
@@ -103,7 +104,6 @@ func TestARunAndItsSteps(t *testing.T) {
 	r.ends("started", r.b.Start(ctx, start, run, tid("att", 1)), nil)
 	r.ends("one is running already", r.b.Queue(ctx, r.cmd(), []store.Ref{target}, contract), ErrTarget)
 	r.ends("started twice", r.b.Start(ctx, r.cmd(), run, tid("att", 2)), store.ErrStep)
-	sum := digest(contract)
 	want := map[string]any{"kind": "validation_run", "schema_version": json.Number("1"), "id": run, "revision": json.Number("2"), "step": Running, "attempt": attempttest.At("worker_attempt", "att", 1),
 		"project": of["project"], "version_set": of["version_set"], "configuration": of["configuration"], "targets": []any{map[string]any{"kind": "validation_target", "id": target.ID, "revision": json.Number("1")}},
 		"contract": map[string]any{"digest": sum, "size": json.Number(fmt.Sprint(len(contract))), "media_type": "application/json", "location": "sqlite:artifact_blob/" + sum, "access": "Factory", "requirement": "REQUIRED", "retention": "for as long as the run's record"}}
@@ -143,18 +143,46 @@ func TestARunAndItsSteps(t *testing.T) {
 func TestEachTargetRevisionHasItsOwnRun(t *testing.T) {
 	r := begin(t)
 	one, other := r.target(1, "a", nil), r.target(2, "a", nil)
-	older := r.queue(one)
+	older, old := r.queue(one), r.target(3, "a", nil)
+	r.put(r.now(old.ID))
 	r.queue(other) // with the same number of its revision
 	merged := r.now(one.ID)
 	merged["version_set"] = code("b")
 	next := r.put(merged)
-	r.ends("the revision before", r.b.Queue(ctx, r.cmd(), []store.Ref{one}, contract), ErrTarget)
+	r.ends("the revision before", r.b.Queue(ctx, r.cmd(), []store.Ref{old}, contract), ErrTarget)
 	if newer := r.queue(next); newer == "" || r.testing(one) != older {
 		t.Error("the two don't go on beside each other")
 	}
 	again := begin(t)
 	if again.target(1, "a", nil); again.queue(again.target(2, "a", nil)) == older { // by the same command
 		t.Error("its ID isn't random")
+	}
+}
+
+// failsOnce is a context that is over only when it is asked the nth time.
+type failsOnce struct {
+	context.Context // is over
+	n               atomic.Int32
+}
+
+func (c *failsOnce) Done() <-chan struct{} {
+	return map[bool]<-chan struct{}{true: c.Context.Done()}[c.n.Add(-1) == 0]
+}
+
+// Whichever read fails, that is never taken for "no run goes on".
+func TestAReadThatFails(t *testing.T) {
+	r := begin(t)
+	target := r.target(1, "a", nil)
+	r.queue(target)
+	over, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := r.b.Testing(over, target)
+	r.ends("no answer", err, context.Canceled)
+	for c, n := (&failsOnce{Context: over}), int32(1); c.n.Load() <= 0; n++ { // until it isn't asked that often
+		c.n.Store(n)
+		if r.b.Queue(c, r.cmd(), []store.Ref{target}, contract) == nil {
+			t.Fatal("a second run, after failure", n)
+		}
 	}
 }
 
@@ -169,27 +197,32 @@ func TestWhatOneRunCovers(t *testing.T) {
 	evidence["subject"].(map[string]any)["validation_targets"] = []any{exact("validation_target", "vt")}
 	evidence["scope"].(map[string]any)["requirements"] = []any{exact("requirement", "req")}
 	r.put(evidence)
+	r.put(attempttest.Fixture(t, "finding", 0, tid("fnd", 1), map[string]any{"revision": zero, "validation_targets": []any{exact("validation_target", "vt")}, "blocks": []any{exact("work_item", "wi")}}))
 	configuration := r.now(one.ID)["configuration"].(map[string]any)
 	configuration["location"] = "r2://another"
+	busy, free := r.target(8, "a", nil), r.target(9, "a", nil)
+	r.queue(busy)
 	for what, targets := range map[string][]store.Ref{
-		"no target": nil, "nothing integrated": {none}, "one of them not": {one, none}, "a later revision": {{ID: one.ID, Revision: 2}},
-		"validated already":     {r.target(4, "a", map[string]any{"state": "VALIDATED", "evidence": []any{exact("verification_evidence", "evd")}})},
+		"no target": nil, "nothing integrated": {none}, "one of them not": {one, none}, "a later revision": {two, {ID: one.ID, Revision: 2}},
+		"validated already":     {one, r.target(4, "a", map[string]any{"state": "VALIDATED", "evidence": []any{exact("verification_evidence", "evd")}})},
 		"other code":            {one, r.target(5, "b", nil)},
 		"another configuration": {one, r.target(6, "a", map[string]any{"configuration": configuration})},
 		"another project":       {one, r.target(7, "a", map[string]any{"project": attempttest.At("project", "prj", 2)})},
+		"one that has a run":    {one, busy}, "the middle one has it": {one, busy, two},
+		"failed":       {one, r.target(10, "a", map[string]any{"state": "VALIDATION_FAILED", "blockers": []any{attempttest.At("finding", "fnd", 1)}})},
+		"not required": {one, r.target(11, "a", map[string]any{"state": "NOT_REQUIRED", "basis": "x", "policy": exact("policy", "pol")})},
 	} {
 		r.ends(what, r.b.Queue(ctx, r.cmd(), targets, contract), ErrTarget)
+		slices.Reverse(targets)
+		r.ends(what+", in the other order", r.b.Queue(ctx, r.cmd(), targets, contract), ErrTarget)
 	}
-	r.ends("no such target", r.b.Queue(ctx, r.cmd(), []store.Ref{{ID: tid("vt", 9), Revision: 1}}, contract), ErrNone)
+	r.ends("no such target", r.b.Queue(ctx, r.cmd(), []store.Ref{{ID: tid("vt", 99), Revision: 1}}, contract), ErrNone)
+	r.ends("no such run", r.b.Start(ctx, r.cmd(), tid("vrn", 9), tid("att", 1)), ErrNone)
 	r.ends("a contract that is no JSON", r.b.Queue(ctx, r.cmd(), []store.Ref{one}, []byte("x")), ErrTarget)
-	if run := r.testing(one); run != "" {
-		t.Error("something is saved:", run)
-	}
-	if run := r.queue(one, two); r.testing(two) != run {
+	if run := r.queue(one, two); r.testing(two) != run { // it is refused if anything was saved above
 		t.Error("the second target has no run")
 	}
-	r.ends("the second one has a run", r.b.Queue(ctx, r.cmd(), []store.Ref{r.target(8, "a", nil), two}, contract), ErrTarget)
-	if err := r.b.Queue(ctx, r.cmd(), []store.Ref{{ID: tid("vt", 8), Revision: 1}, {ID: tid("vt", 8), Revision: 1}}, contract); err == nil || r.testing(store.Ref{ID: tid("vt", 8), Revision: 1}) != "" {
+	if err := r.b.Queue(ctx, r.cmd(), []store.Ref{free, free}, contract); err == nil || r.testing(free) != "" {
 		t.Error("one target twice in a run:", err)
 	}
 	if !slices.Contains(Types()[RunType].Needs, RunType) {
