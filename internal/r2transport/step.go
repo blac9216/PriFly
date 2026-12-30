@@ -37,6 +37,9 @@ func (a *Account) end(asked Asked, rec Record) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	*a.out--
+	if endOf(rec) == Succeeded {
+		delete(a.unsent, asked.Key)
+	}
 	if a.from != nil {
 		a.asking[asked]--
 		a.ends[asked] = endOf(rec)
@@ -62,9 +65,10 @@ var ErrNoGrant = errors.New("no storage grant is open")
 
 // Meter charges each client to the account that is open for it.
 type Meter struct {
-	mu   sync.Mutex
-	now  map[string]*Account
-	more chan struct{} // closed when there may be more room
+	mu     sync.Mutex
+	now    map[string]*Account
+	more   chan struct{} // closed when there may be more room
+	silent bool
 }
 
 // More returns a channel that is closed when there may be more room. Get it before you ask for room.
@@ -108,8 +112,19 @@ func (m *Meter) of(client string) *Account {
 func (m *Meter) Charge(client string, r Request) (func(Record), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if a := m.now[client]; a != nil {
-		return a.Charge(r)
+	return m.charge(m.now[client], r)
+}
+
+func (m *Meter) charge(a *Account, r Request) (func(Record), error) {
+	if a == nil || m.silent {
+		return nil, ErrNoGrant
 	}
-	return nil, ErrNoGrant
+	return a.Charge(r)
+}
+
+// Silence refuses every request from now on, whatever Use opens later, and also what an upload has reserved.
+func (m *Meter) Silence() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.silent = true
 }

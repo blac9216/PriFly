@@ -24,7 +24,7 @@ type Lane struct {
 	Replaced func() (*store.Receipt, error)
 	// Helpless are errors of the port that no later round can help.
 	Helpless []error
-	// OnStop is told once why the pending group stops, and has to return soon. It may be nil.
+	// OnStop is told once why the pending group stops, and has to return soon. A Prover has to be silent then.
 	OnStop func(error)
 
 	turn    chan struct{} // held from the check of a group's first command until the group is published

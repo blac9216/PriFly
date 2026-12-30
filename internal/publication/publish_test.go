@@ -26,6 +26,7 @@ type remote struct {
 	groups []Group
 	answer func(Group) error
 	paid   []*r2transport.Ticket
+	ends   bool // the last caller may end it
 }
 
 func (r *remote) Publish(ctx context.Context, g Group, k *r2transport.Ticket) error {
@@ -33,7 +34,7 @@ func (r *remote) Publish(ctx context.Context, g Group, k *r2transport.Ticket) er
 		return err
 	}
 	r.mu.Lock()
-	r.groups, r.paid = append(r.groups, g), append(r.paid, k)
+	r.groups, r.paid, r.ends = append(r.groups, g), append(r.paid, k), ctx.Done() != nil
 	answer := r.answer
 	r.mu.Unlock()
 	if answer == nil {
