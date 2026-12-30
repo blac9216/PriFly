@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -107,7 +109,7 @@ func begin(t *testing.T) *rig {
 		set["requirements"], set["enables"], set["constraints"] = []any{exact("requirement", tid("req", 1), 1)}, []any{ref("work_item", tid("wi", 1))}, none
 		return fixture(t, "work_item", 0, tid("wi", n), set)
 	}
-	r := &rig{&Reader{New(copied(t, db, filepath.Join(dir, "copy"))), 4}, db, dir, 0}
+	r := &rig{&Reader{New(copied(t, db, filepath.Join(dir, "copy"))), 4, func() time.Time { return time.Date(2026, 12, 29, 4, 4, 5, 0, time.UTC) }}, db, dir, 0}
 	r.write(t, fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": prj, "capabilities": none, "protection_evidence": nil}),
 		fixture(t, "planning_record", 0, tid("plr", 1), nil),
 		fixture(t, "requirement", 0, tid("req", 1), map[string]any{"project": prj, "edges": none}),
@@ -124,6 +126,10 @@ func TestAnswersComeFromPublishedStateAlone(t *testing.T) {
 	if a, err := r.Ask(ctx, work); err != nil || !reflect.DeepEqual(a, Answer{Sequence: 1, Generation: 4, Rows: []Row{}}) {
 		t.Errorf("before the publication: %+v %v", a, err)
 	}
+	one := Ask{Kind: "work_item", ID: tid("wi", 1)}
+	if a, err := r.Ask(ctx, one); !errors.Is(err, ErrNone) || !reflect.DeepEqual(a, Answer{Sequence: 1, Generation: 4}) {
+		t.Errorf("before the publication: %+v %v", a, err)
+	}
 	r.publish(t)
 	first := Row{Kind: "work_item", ID: tid("wi", 1), Revision: 1, State: "READY", What: "first"}
 	second := Row{Kind: "work_item", ID: tid("wi", 2), Revision: 1, State: "PROPOSED", What: "second"}
@@ -133,15 +139,37 @@ func TestAnswersComeFromPublishedStateAlone(t *testing.T) {
 	if a, err := r.Ask(ctx, Ask{Kind: "work_item", State: "PROPOSED"}); err != nil || !reflect.DeepEqual(a.Rows, []Row{second}) {
 		t.Errorf("%+v %v", a, err)
 	}
+	if a, err := r.Ask(ctx, one); err != nil || !reflect.DeepEqual(a.Rows, []Row{first}) || a.Sequence != 2 || !strings.Contains(string(a.Record), `"goal":"first"`) {
+		t.Errorf("%+v %v", a, err)
+	}
+	place := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 	for _, c := range []struct {
 		ask  Ask
+		want error
 		says string
-	}{{Ask{Kind: "work_item", State: "OPEN"}, `kind "work_item", state "OPEN"`}, {Ask{Kind: "project"}, `kind "project"`}, {Ask{}, `kind ""`}} {
-		if a, err := r.Ask(ctx, c.ask); !errors.Is(err, ErrUnknown) || !strings.Contains(err.Error(), c.says) || !reflect.DeepEqual(a, Answer{Sequence: 2, Generation: 4}) {
+	}{
+		{Ask{Kind: "work_item", State: "OPEN"}, ErrUnknown, `kind "work_item", ID "", state "OPEN"`},
+		{Ask{Kind: "project"}, ErrUnknown, `kind "project"`},
+		{Ask{Kind: "project", ID: tid("prj", 1)}, ErrUnknown, `kind "project"`},
+		{Ask{}, ErrUnknown, `kind ""`},
+		{Ask{Kind: "work_item", ID: tid("wi", 1), State: "READY"}, ErrUnknown, `state "READY"`},
+		{Ask{Kind: "work_item", ID: tid("wi", 1), After: "x"}, ErrUnknown, tid("wi", 1)},
+		{Ask{Kind: "work_item", ID: tid("wi", 9)}, ErrNone, `work_item "` + tid("wi", 9)},
+		{Ask{Kind: "work_item", ID: tid("prj", 1)}, ErrNone, tid("prj", 1)},
+		{Ask{Kind: "work_item", ID: tid("repo", 1)}, ErrNone, tid("repo", 1)},
+		{Ask{Kind: "work_item", ID: tid("evt", 1000)}, ErrNone, tid("evt", 1000)},
+		{Ask{Kind: "attention_item", ID: tid("wi", 1)}, ErrNone, "attention_item"},
+		{Ask{Kind: "work_item", After: "?"}, ErrRestart, "no place in a list"},
+		{Ask{Kind: "work_item", After: place(`{"Kind":`)}, ErrRestart, "no place in a list"},
+		{Ask{Kind: "work_item", After: place(`{"Sequence":2,"Generation":4,"Kind":"work_item","After":"wi_9"}`)}, ErrRestart, "sequence 2"},
+	} {
+		if a, err := r.Ask(ctx, c.ask); !errors.Is(err, c.want) || !strings.Contains(fmt.Sprint(err), c.says) || !reflect.DeepEqual(a, Answer{Sequence: 2, Generation: 4}) {
 			t.Errorf("%+v: %+v %v", c.ask, a, err)
 		}
 	}
-	if a, err := r.Ask(ctx, Ask{Kind: "attention_item", State: "OPEN"}); err != nil || !reflect.DeepEqual(a.Rows, []Row{{Kind: "attention_item", ID: tid("atn", 1), Revision: 1, State: "OPEN", What: "it is odd"}}) {
+	at, hour := time.Date(2026, 12, 29, 3, 4, 5, 0, time.UTC), int64(3600)
+	if a, err := r.Ask(ctx, Ask{Kind: "attention_item", State: "OPEN"}); err != nil || !reflect.DeepEqual(a.Rows, []Row{{Kind: "attention_item", ID: tid("atn", 1), Revision: 1, State: "OPEN", What: "it is odd",
+		Reason: []string{"The owner is travelling"}, Source: "WORKER_RESULT", Urgency: "BLOCKING", Scope: []Ref{{Kind: "project", ID: tid("prj", 1)}}, Raised: &at, Age: &hour, Evidence: []Ref{{Kind: "project", ID: tid("prj", 1), Revision: 1}}}}) {
 		t.Errorf("%+v %v", a, err)
 	}
 	if a, err := r.Ask(ctx, Ask{Kind: "worker_attempt", State: "TERMINATED"}); err != nil || len(a.Rows) != 1 || a.Rows[0].What == "" {
@@ -161,14 +189,66 @@ func TestAFullListSaysIfThereIsMore(t *testing.T) {
 	r.write(t, records...)
 	for i, more := range []bool{false, true} {
 		r.publish(t)
-		if a, err := r.Ask(ctx, Ask{Kind: "attention_item"}); err != nil || len(a.Rows) != 50 || a.More != more {
-			t.Errorf("%d %v %v", len(a.Rows), a.More, err)
+		if a, err := r.Ask(ctx, Ask{Kind: "attention_item"}); err != nil || len(a.Rows) != 50 || (a.Next != "") != more {
+			t.Errorf("%d %q %v", len(a.Rows), a.Next, err)
 		}
 		r.write(t, attention(t, tid("atn", 501+i), fmt.Sprint("more", i)))
 	}
 }
 
-// A read that fails is an error, and never an empty or a shorter list.
+func TestAListGoesOnOnlyWhereItBegan(t *testing.T) {
+	r := begin(t)
+	ids, records := []string{tid("atn", 1)}, []map[string]any{}
+	for i := range 2*most - 1 {
+		ids = append(ids, tid("atn", 500-i))
+		records = append(records, attention(t, ids[i+1], fmt.Sprint("c", i)))
+	}
+	for i := range records { // one write each, so that they are in this order
+		r.write(t, records[i])
+	}
+	r.publish(t)
+	ask, got, pages := Ask{Kind: "attention_item", State: "OPEN"}, []string{}, []int{}
+	for len(pages) == 0 || ask.After != "" && len(pages) < 4 {
+		a, err := r.Ask(ctx, ask)
+		must(t, err)
+		for _, one := range a.Rows {
+			got = append(got, one.ID)
+		}
+		pages, ask.After = append(pages, len(a.Rows)), a.Next
+	}
+	slices.Reverse(ids) // the newest first
+	if !slices.Equal(got, ids) || !slices.Equal(pages, []int{50, 50}) {
+		t.Errorf("%v %v", pages, got)
+	}
+	begun, err := r.Ask(ctx, Ask{Kind: "attention_item"})
+	must(t, err)
+	next := Ask{Kind: "attention_item", After: begun.Next}
+	if _, err := r.Ask(ctx, next); err != nil {
+		t.Error(err)
+	}
+	if _, err := r.Ask(ctx, Ask{Kind: "attention_item", State: "OPEN", After: begun.Next}); !errors.Is(err, ErrRestart) {
+		t.Errorf("another state: %v", err)
+	}
+	if _, err := r.Ask(ctx, Ask{Kind: "work_item", After: begun.Next}); !errors.Is(err, ErrRestart) {
+		t.Errorf("another kind: %v", err)
+	}
+	r.Generation++
+	if _, err := r.Ask(ctx, next); !errors.Is(err, ErrRestart) {
+		t.Errorf("another generation: %v", err)
+	}
+	r.Generation--
+	save(t, r.db, 2)
+	if _, err := r.Ask(ctx, next); err != nil {
+		t.Errorf("nothing new is published: %v", err)
+	}
+	r.n++
+	r.publish(t)
+	if a, err := r.Ask(ctx, next); !errors.Is(err, ErrRestart) || a.Sequence != begun.Sequence+1 || a.Rows != nil {
+		t.Errorf("a later sequence: %+v %v", a, err)
+	}
+}
+
+// A read that fails is an error, and never an empty or a shorter list, or a record that isn't there.
 func TestAFailedReadIsNoList(t *testing.T) {
 	r := begin(t)
 	path := filepath.Join(r.dir, "damaged")
@@ -180,14 +260,21 @@ func TestAFailedReadIsNoList(t *testing.T) {
 	r.publish(t)
 	v, err := store.OpenView(ctx, path)
 	must(t, err)
-	damaged := &Reader{New(v), 4}
+	damaged := &Reader{New(v), 4, r.Now}
 	cancelled, stop := context.WithCancel(ctx)
 	stop()
+	place, err := json.Marshal(cursor{2, 4, "work_item", "", tid("wi", 2)})
+	must(t, err)
+	next := base64.RawURLEncoding.EncodeToString(place)
 	for name, ask := range map[string]func() (Answer, error){
-		"the list fails":           func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item"}) },
-		"one record can't be read": func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item"}) },
+		"the list fails":              func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item"}) },
+		"going on fails":              func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item", After: next}) },
+		"the one record fails":        func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item", ID: tid("wi", 1)}) },
+		"one of a list can't be read": func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item"}) },
+		"the one can't be read":       func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item", ID: tid("wi", 1)}) },
 	} {
-		if a, err := ask(); err == nil || errors.Is(err, ErrUnknown) || !reflect.DeepEqual(a, Answer{Sequence: 2, Generation: 4}) {
+		a, err := ask()
+		if err == nil || errors.Is(err, ErrUnknown) || errors.Is(err, ErrNone) || errors.Is(err, ErrRestart) || !reflect.DeepEqual(a, Answer{Sequence: 2, Generation: 4}) {
 			t.Errorf("%s: %+v %v", name, a, err)
 		}
 	}
@@ -196,8 +283,10 @@ func TestAFailedReadIsNoList(t *testing.T) {
 	}
 }
 
-// The states of a kind are those of its schemas, and every sample of its records has a state and says what it is about.
+// The states of a kind are those of its schemas, and every sample of its records has a state and all that a row shows of it.
 func TestEveryKindMeetsItsSchemas(t *testing.T) {
+	r := &Reader{Now: time.Now}
+	reasons := map[string]string{} // by kind and place among its samples, with the pieces of evidence
 	for kind, states := range kinds {
 		schemas, _ := filepath.Glob("../store/schemas/" + kind + ".*json") // every version
 		samples, _ := filepath.Glob("../store/testdata/records/" + kind + ".*json")
@@ -216,13 +305,24 @@ func TestEveryKindMeetsItsSchemas(t *testing.T) {
 				t.Errorf("%s has the states %v, and %d samples", path, f.Properties.State.Enum, len(f.Valid))
 			}
 			for n, raw := range f.Valid {
-				if one, err := row(raw); err != nil || one.Kind != kind || one.ID == "" || one.Revision == 0 || one.What == "" || !slices.Contains(states, one.State) {
+				one, err := r.row(raw)
+				if err != nil || one.Kind != kind || one.ID == "" || one.Revision == 0 || one.What == "" || !slices.Contains(states, one.State) {
 					t.Errorf("%s %d: %+v %v", path, n, one, err)
+				}
+				if len(one.Reason)+len(one.Evidence) > 0 {
+					reasons[fmt.Sprint(kind, n)] = fmt.Sprint(one.Reason, len(one.Evidence))
 				}
 			}
 		}
 	}
-	if _, err := row([]byte(`{"revision":"1"}`)); err == nil {
-		t.Error("a record that can't be read is read")
+	if want := map[string]string{"worker_attempt0": "[The owner paused the Work Item] 1", "worker_attempt1": "[COMPLETED] 1", "worker_attempt2": "[FAILED] 1", "worker_attempt3": "[CANCELLED] 1",
+		"worker_attempt4": "[INTERRUPTED] 1", "worker_attempt5": "[The owner paused the Work Item] 1", "attention_item0": "[The owner is travelling] 1", "attention_item1": "[It ran in time again] 0",
+		"validation_target1": "[Project policy: documentation-only targets need no run] 0", "validation_target2": "[Release policy requires a restore run] 1", "validation_target3": "[] 1"}; !maps.Equal(reasons, want) {
+		t.Errorf("%q", reasons)
+	}
+	for _, raw := range []string{`{"revision":"1"}`, `{"kind":"attention_item","scope":1}`, `{"kind":"attention_item","revision":"1","scope":[]}`} {
+		if _, err := r.row([]byte(raw)); err == nil {
+			t.Error("this can't be read:", raw)
+		}
 	}
 }
