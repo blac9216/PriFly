@@ -47,7 +47,7 @@ type Port struct {
 // ErrDown is how it fails.
 var ErrDown = errors.New("the storage fails")
 
-func (*Port) Take(context.Context, *store.View, store.Size) (*r2transport.Ticket, <-chan struct{}, error) {
+func (*Port) Take(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
 	return &r2transport.Ticket{}, nil, nil
 }
 func (*Port) Give(*r2transport.Ticket) {}

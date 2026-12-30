@@ -85,6 +85,16 @@ func (p profile) openView(ctx context.Context, path string) (*View, error) {
 	return v, nil
 }
 
+// Now runs f on the database itself, with what was committed and isn't published. Nothing may be written, and f may not
+// discard or keep what it gets, until it returns.
+func (d *DB) Now(ctx context.Context, f func(*View) error) error {
+	v := &View{db: d.read}
+	if err := d.read.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence); err != nil {
+		return err
+	}
+	return f(v)
+}
+
 // Discard closes the copy and deletes its file.
 func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.path)) }
 
@@ -209,4 +219,13 @@ func (v *View) Storage(ctx context.Context) (stored, open int64, err error) {
 func (v *View) OpenGrants(ctx context.Context) (out [][]byte, err error) {
 	return v.records(ctx, `SELECT c.bytes FROM storage_grant s JOIN record_revision r ON r.record_id = s.id AND r.revision = s.revision
 		JOIN record_content c ON c.digest = r.content WHERE s.retired_by IS NULL ORDER BY s.id`)
+}
+
+// List returns the bytes of a kind's current records, the last one first saved at the front: in one state unless state is "", after the
+// record after unless that is "", and at most limit. The kind is a table's name with a state, and never a caller's own text.
+func (v *View) List(ctx context.Context, kind, state, after string, limit int) (out [][]byte, err error) {
+	return v.records(ctx, `WITH l AS (SELECT id, revision, state, (SELECT min(application_sequence) FROM record_revision WHERE record_id = id) AS at FROM `+kind+`)
+		SELECT c.bytes FROM l JOIN record_revision r ON r.record_id = l.id AND r.revision = l.revision JOIN record_content c ON c.digest = r.content
+		WHERE ?1 IN ('', l.state) AND (?2 = '' OR (l.at, l.id) < (SELECT min(application_sequence), ?2 FROM record_revision WHERE record_id = ?2))
+		ORDER BY l.at DESC, l.id DESC LIMIT ?3`, state, after, max(limit, 0))
 }
