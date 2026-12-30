@@ -9,6 +9,7 @@ package bundle
 
 import (
 	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
@@ -62,6 +63,7 @@ var shapes = map[string][]field{
 var (
 	elsewhere = rule{is: "elsewhere"} // checked by the code that reads its meaning
 	text      = rule{is: "text"}
+	inside    = rule{is: "path"} // of a file or folder in the repository
 	count     = rule{is: "count"}
 	positive  = rule{is: "positive"}
 	digest    = rule{is: "digest"}
@@ -149,6 +151,8 @@ func (c *checker) value(v any, path, schema string, r rule) []identity {
 		c.idValue(v, path, r.prefix)
 	case !isString:
 		c.add(path, "invalid-type", "want string")
+	case r.is == "path" && (strings.Contains(s, `\`) || !fs.ValidPath(strings.TrimSuffix(s, "/")) || strings.TrimSuffix(s, "/") == "."):
+		c.add(path, "invalid-path", "want a file or folder in the repository, relative to its top, got %s", Quote(s))
 	case r.is == "text" && s == "":
 		c.add(path, "empty-text", "want a non-empty string")
 	case r.is == "commit" && !commitRE.MatchString(s):

@@ -27,7 +27,7 @@ func TestTheStorageLimitHolds(t *testing.T) {
 				Subject: store.Ref{Kind: "storage_grant", ID: tid("stg", n), Revision: rec["revision"].(int64)}}}}
 			_, err := r.db.Write(bg, w)
 			g, err2 := r.pub.committed(bg)
-			if err := errors.Join(err, err2, r.pub.publish(bg, g)); err != nil {
+			if err := errors.Join(err, err2, r.pub.publish(bg, g, nil)); err != nil {
 				t.Fatal(err)
 			}
 		}
