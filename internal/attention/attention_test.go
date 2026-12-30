@@ -72,7 +72,7 @@ func (r *rig) open(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Desk = &Desk{Lane: lane, Now: func() time.Time { return r.now }}
+	r.Desk = &Desk{Lane: lane, Now: func() time.Time { return r.now.In(time.FixedZone("", 3600)) }}
 }
 
 // next is a new command.
@@ -154,19 +154,51 @@ func TestAConditionHasOneOpenItem(t *testing.T) {
 	r.refused(t, ErrSource.Error())(r.Raise(ctx, r.next(), "worker_result", map[string]string{"words": "w"}, nil, problem("c")))
 	r.refused(t, ErrNoItem.Error())(r.Close(ctx, r.next(), "another", "it ended"))
 	r.refused(t, ErrBlank.Error())(r.Close(ctx, r.next(), "c", " "))
-	end := r.next()
+	last, end := raise(6), r.next()
+	r.now = r.now.Add(time.Hour)
 	a, err := r.Close(ctx, end, "c", "it ended")
-	i := r.item(t, a, err)
-	equal(t, []any{r.event, i.ID, i.State, i.Closed, i.Parts["what_happened"].Facts}, []any{"attention.close1 attention_item.closed", first.ID, "CLOSED", &Closed{r.now, "it ended"}, "PriFly's own checks found this: 5"})
+	last.Revision, last.State, last.Closed = 7, "CLOSED", &Closed{r.now, "it ended"}
+	equal(t, r.item(t, a, err), last)
+	equal(t, r.event, "attention.close1 attention_item.closed")
 	r.refused(t, ErrNoItem.Error())(r.Close(ctx, r.next(), "c", "it ended"))
 	for _, c := range [][2]string{{"another", "it ended"}, {"c", "another"}} {
 		r.refused(t, publication.ErrConflict.Error())(r.Close(ctx, end, c[0], c[1]))
 	}
-	again := raise(6)
+	again := raise(7)
 	if again.ID == first.ID || again.Revision != 1 || !again.FirstRaisedAt.Equal(r.now) || again.Closed != nil {
 		t.Errorf("raised after it closed: %+v", again)
 	}
-	equal(t, raise(7).ID, again.ID)
+	equal(t, raise(8).ID, again.ID)
+}
+
+func TestConditionsThatLookAlikeAreDifferent(t *testing.T) {
+	r, ids := begin(t), map[string]string{}
+	for n, condition := range []string{"check a", "Check a", "check b", "check a ", "check", "%", "check _", "c%"} {
+		a, err := r.Raise(ctx, r.next(), "factory_check", map[string]string{"found": "f"}, nil, problem(condition))
+		i := r.item(t, a, err)
+		if ids[i.ID] = condition; i.Revision != 1 || i.Condition != condition || len(ids) != n+1 {
+			t.Errorf("%q got the item of another: %+v", condition, i)
+		}
+	}
+	for id, condition := range ids {
+		a, err := r.Close(ctx, r.next(), condition, "it ended")
+		equal(t, r.item(t, a, err).ID, id)
+	}
+}
+
+// A command that is sent again after an update of PriFly gets its answer, in whatever words its template is by then.
+func TestTheSameCommandGetsItsAnswerAfterItsTemplateChanged(t *testing.T) {
+	r, c, was := begin(t), store.Command{ID: tid("cmd", 99), Actor: tid("act", 1), Correlation: "test"}, templates["factory_check"]
+	defer func() { templates["factory_check"] = was }()
+	send := func() (publication.Answer, error) {
+		return r.Raise(ctx, c, "factory_check", map[string]string{"found": "f"}, seen, problem("c"))
+	}
+	first, err := send()
+	i := r.item(t, first, err)
+	templates["factory_check"] = fixed{2, was.source, map[string]string{"what_happened": "{{.found}} {{.more}}"}}
+	a, err := send()
+	equal(t, []any{a, err}, []any{first, nil})
+	equal(t, r.item(t, a, err), i)
 }
 
 func TestNothingIsReportedBeforeItIsPublished(t *testing.T) {
@@ -193,12 +225,18 @@ func TestNothingIsReportedBeforeItIsPublished(t *testing.T) {
 	if i := r.item(t, a, err); i.ID != first.ID || i.Revision != 2 {
 		t.Errorf("two items after a restart: %+v", i)
 	}
-	for _, change := range []func(*Problem){func(*Problem) { facts = map[string]string{"decision": "e"} }, func(p *Problem) { p.NextAction = "e" }, func(*Problem) { c.Actor = tid("act", 9) },
-		func(*Problem) { c.Target = &store.Ref{Kind: "attention_item", ID: first.ID, Revision: 1} }} {
-		was, by, p := facts, c, problem("c")
-		change(&p)
-		r.refused(t, publication.ErrConflict.Error())(r.Raise(ctx, c, "owner_gate", facts, nil, p))
-		facts, c = was, by
+	type sent struct {
+		c        store.Command
+		name     string
+		facts    map[string]string
+		evidence []Ref
+		p        Problem
+	}
+	for _, change := range []func(*sent){func(s *sent) { s.name = "worker_result" }, func(s *sent) { s.facts = map[string]string{"decision": "e"} }, func(s *sent) { s.evidence = seen },
+		func(s *sent) { s.p.NextAction = "e" }, func(s *sent) { s.c.Actor = tid("act", 9) }, func(s *sent) { s.c.Target = &store.Ref{Kind: "attention_item", ID: first.ID, Revision: 1} }} {
+		s := sent{c, "owner_gate", facts, nil, problem("c")}
+		change(&s)
+		r.refused(t, publication.ErrConflict.Error())(r.Raise(ctx, s.c, s.name, s.facts, s.evidence, s.p))
 	}
 }
 

@@ -50,11 +50,13 @@ type Desk struct {
 // of a decision that is the owner's and has no package. Its caller raises a decision as soon as it is known. It opens
 // the condition's item, or updates the open one, which keeps its first-raised time.
 func (d *Desk) Raise(ctx context.Context, c store.Command, name string, facts map[string]string, evidence []Ref, p Problem) (publication.Answer, error) {
-	t, by, parts, err := write(name, facts, evidence)
-	if err != nil {
-		return publication.Answer{}, err
-	}
-	return d.submit(ctx, c, RaiseType, []any{by, p, parts}, func(v *store.View) (Item, string, error) {
+	// The request is what the caller sent and not the finished words, so that the same command gets its answer even
+	// after its template has changed.
+	return d.submit(ctx, c, RaiseType, []any{name, facts, append([]Ref{}, evidence...), p}, func(v *store.View) (Item, string, error) {
+		t, by, parts, err := write(name, facts, evidence)
+		if err != nil {
+			return Item{}, "", err
+		}
 		event := "attention_item.updated"
 		i, err := read(v.Attention(ctx, p.Condition))
 		switch {
