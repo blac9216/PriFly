@@ -7,14 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/gittransport"
+	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/r2transport"
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 const key = "made-up-key"
@@ -162,3 +168,193 @@ func TestATargetBranchIsOneOfGits(t *testing.T) {
 		}
 	}
 }
+
+// registry is a published database with two projects, for another one of the repository acme/shop.
+func registry(t *testing.T) (*rig, *Registrar) {
+	t.Helper()
+	db, v := begin(t)
+	r, reg := importer(t, db, v), reader()
+	reg.Lane, reg.Published = r.Lane, r.Published
+	return r, reg
+}
+
+func show(t *testing.T, r *Registrar, file []byte) Shown {
+	t.Helper()
+	out, err := r.Show(ctx, command(1).Actor, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// denied fails the test unless a command was refused for this reason and saved nothing else.
+func denied(t *testing.T, a publication.Answer, err error, want string) {
+	t.Helper()
+	if err != nil || a.Disposition != publication.Rejected || len(kinds(Answer{Answer: a})) != 0 || !strings.Contains(a.Rejection.Reason+": "+a.Rejection.Detail, want) {
+		t.Errorf("%+v %v\nwant %s", a, err, want)
+	}
+}
+
+func TestAProjectIsSavedAsShown(t *testing.T) {
+	r, reg := registry(t)
+	long := strings.Repeat("Keep it small. ", 40)
+	f := file(object{"policy": long + "\nAsk \u202efirst."})
+	s := show(t, reg, f)
+	if want := `Name:          "Shop"
+Boundary:      "the shop"
+               "and its door"
+Owner:         ` + command(1).Actor + `
+Repository:    acme/shop at GitHub, with no right there
+Target branch: main
+Documentation: "docs"
+               "."
+Routes:        ` + bundletest.ID("rte", 1) + `
+Policy:        "` + long + `"
+               "Ask \u202efirst."
+The file:      SHA-256 ` + sum(f) + `
+This registers a new project. It releases nothing and starts nothing.
+`; s.Text != want || s.Phrase != "Shop" || s.Digest != sum([]byte(want)) {
+		t.Fatalf("%s\nwant\n%s", s.Text, want)
+	}
+	for n, c := range []struct {
+		file          []byte
+		digest, typed string
+	}{{file(object{"policy": "Another."}), s.Digest, "Shop"}, {f, s.Digest, "shop"}, {f, sum(f), "Shop"}, {f, "", ""}} {
+		a, err := reg.Register(ctx, command(10+n), c.file, c.digest, c.typed)
+		denied(t, a, err, "STALE_REVISION: this isn't confirmed as it is shown now")
+	}
+	stopped := func() { // the program stops while the command waits, with no answer
+		t.Helper()
+		hasty, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer stop()
+		if a, err := reg.Register(hasty, command(1), f, s.Digest, "Shop"); err != nil || a.Disposition != publication.Unresolved || len(r.repositories(t)) != 2 {
+			t.Fatal(a, err)
+		}
+		r = restarted(t, r, reg)
+	}
+	var err error
+	reg.Lane, err = publication.New(ctx, r.db, disk{}, r.seen, Types(), 7, t.TempDir(), full{})
+	if stopped(); err != nil || len(r.repositories(t)) != 2 {
+		t.Fatal("it stopped before the save, and there is a project", err)
+	}
+	r.down.Store(true)
+	if stopped(); len(r.repositories(t)) != 3 {
+		t.Fatal("it stopped after the save, and there is no project")
+	}
+	a, err := reg.Register(ctx, command(1), f, "", "")
+	if err != nil || !slices.Equal(kinds(Answer{Answer: a}), []string{"project 1", "repository 1", "policy 1"}) {
+		t.Fatal(a, err)
+	}
+	prj, repo, pol := a.Changed[0].ID, a.Changed[1].ID, a.Changed[2].ID
+	for id, want := range map[string]object{
+		prj: {"kind": "project", "name": "Shop", "system_boundary": "the shop\nand its door", "owner": named("actor", command(1).Actor), "allowed_routes": []any{named("route", bundletest.ID("rte", 1))},
+			"baseline_policy": exact(store.Ref{Kind: "policy", ID: pol, Revision: 1}), "documentation_locations": []any{object{"repository": named("repository", repo), "path": "docs"}, object{"repository": named("repository", repo), "path": "."}},
+			"validation_environments": []any{}, "standards_profiles": []any{}},
+		repo: {"kind": "repository", "project": named("project", prj), "provider": "github", "owner_name": "acme", "repository_name": "shop", "default_target_branch": "main", "capabilities": []any{}},
+		pol:  {"kind": "policy", "project": named("project", prj), "statement": long + "\nAsk \u202efirst."},
+	} {
+		want["id"], want["revision"], want["schema_version"] = id, 1, 1
+		got := r.published(t, id)
+		if delete(got, "provenance"); !same(got, want) {
+			t.Errorf("%v\nwant\n%v", got, want)
+		}
+	}
+	if again, err := reg.Register(ctx, command(1), f, s.Digest, "Shop"); err != nil || !slices.Equal(again.Changed, a.Changed) {
+		t.Error("the same command again:", again, err)
+	}
+	if _, err := reg.Register(ctx, command(1), file(object{"name": "x"}), s.Digest, "Shop"); !errors.Is(err, publication.ErrConflict) {
+		t.Error("the same command with another file:", err)
+	}
+	other, err := reg.Register(ctx, command(2), f, s.Digest, "Shop")
+	denied(t, other, err, "INVALID_CONTENT: 1 faults: the repository acme/shop belongs to "+prj+" already")
+	// A plan can be imported for it, and one that names another project can't.
+	for n, project := range []string{bundletest.ID("prj", 9), prj} {
+		ours := func(b []byte) []byte {
+			b = bytes.ReplaceAll(b, []byte(bundletest.ID("prj", 1)), []byte(project))
+			return bytes.ReplaceAll(b, []byte("owner/name"), []byte("acme/shop"))
+		}
+		var d bundletest.Draft
+		b, _ := json.Marshal(bundletest.Plan(t))
+		_ = json.Unmarshal(ours(b), &d)
+		dir, _ := d.Put(t)
+		raw, _ := os.ReadFile(filepath.Join(dir, "bundle.json"))
+		_ = os.WriteFile(filepath.Join(dir, "bundle.json"), ours(raw), 0o600)
+		a, err := r.Import(ctx, command(3+n), dir)
+		if err != nil || project != prj && !strings.Contains(fmt.Sprint(a.Findings), "unknown-project") || project == prj && (a.Disposition != publication.Released || !same(r.published(t, bundletest.ID("wi", 1))["repository"], named("repository", repo))) {
+			t.Errorf("%s: %+v %v", project, a, err)
+		}
+	}
+	for _, kind := range []string{RegisterType, ImportType} {
+		if is := Types()[kind]; is.Shares(RegisterType) || is.Shares(ImportType) || !is.Shares("another") {
+			t.Error(kind, "waits for earlier projects and imports, and for nothing else")
+		}
+	}
+}
+
+func TestAProjectThatCantBeSaved(t *testing.T) {
+	r, reg := registry(t)
+	wrong := file(object{"name": nil, "standards": []any{"x"}})
+	_, shown := reg.Show(ctx, command(1).Actor, wrong)
+	a, err := reg.Register(ctx, command(1), wrong, "", "")
+	if denied(t, a, err, "INVALID_CONTENT: 2 faults: "); shown == nil || shown.Error() != a.Rejection.Detail || a.Rejection.NextAction != "correct the settings file, and give it again" {
+		t.Error(shown, a)
+	}
+	for _, policy := range []string{key, "unread"} {
+		f := file(object{"policy": policy})
+		_, shown := reg.Show(ctx, command(1).Actor, f)
+		if a, err := reg.Register(ctx, command(2), f, "", ""); err == nil || shown == nil || err.Error() != shown.Error() || a.Disposition != "" || strings.Contains(err.Error(), key) {
+			t.Error(policy, shown, a, err)
+		}
+	}
+	reg.Repository = "OWNER/Name" // which two projects have, in other letters
+	if _, err := reg.Show(ctx, command(1).Actor, file(object{"repositories": []any{repo("Owner/NAME", "main")}})); err == nil || !strings.HasPrefix(err.Error(), "2 faults: the repository owner/name belongs to "+bundletest.ID("prj", 1)) {
+		t.Error(err)
+	}
+	reg.Repository = "acme/shop"
+	f := file(object{"routes": []any{}, "documentation": []any{}})
+	s := show(t, reg, f)
+	if !strings.Contains(s.Text, "\nDocumentation: none\nRoutes:        none, so no worker can start\n") {
+		t.Error(s.Text)
+	}
+	if all := r.repositories(t); len(all) != 2 {
+		t.Error("a file that was only shown or refused saved something:", all)
+	}
+	first, err := reg.Register(ctx, command(3), f, s.Digest, "Shop")
+	if err != nil || first.Disposition != publication.Released || len(r.repositories(t)) != 3 {
+		t.Fatal(first, err)
+	}
+	reg.Repository = "acme/till" // another project of the same name has IDs of its own
+	f = file(object{"repositories": []any{repo("acme/till", "main")}})
+	if a, err := reg.Register(ctx, command(4), f, show(t, reg, f).Digest, "Shop"); err != nil || a.Disposition != publication.Released || a.Changed[0].ID == first.Changed[0].ID {
+		t.Error(a, err)
+	}
+}
+
+// repositories are the published ones.
+func (r *rig) repositories(t *testing.T) (all [][]byte) {
+	t.Helper()
+	r.read(t, func(p *plan) { all, p.err = p.v.Repositories(ctx) })
+	return all
+}
+
+// restarted is what goes on after r's program stopped, with storage that works.
+func restarted(t *testing.T, r *rig, reg *Registrar) *rig {
+	t.Helper()
+	var v *store.View
+	r.read(t, func(p *plan) { v = p.v })
+	r = importer(t, r.db, v)
+	reg.Lane, reg.Published = r.Lane, r.Published
+	if err := r.Lane.Retry(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// full has no room for a publication, so nothing is saved.
+type full struct{ disk }
+
+func (full) Take(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+	return nil, make(chan struct{}), nil
+}
+
+func sum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
