@@ -182,18 +182,20 @@ func (p *plan) body(b []byte, media string) object {
 }
 
 // words saves one statement that the plan makes in words, and names its record. The same words are the same record: a policy
-// in the project, others in the Planning Record. Words that are the key of a node or an obligation stand for its statement.
+// in the project, found by its statement because another plan's keys are others, and the rest in the Planning Record. Words
+// that are the key of a node or an obligation stand for its statement.
 func (p *plan) words(kind, prefix string, v any) any {
-	about, of, scope := p.about[text(v)], p.refs[p.graph.ID], p.b.Project
+	about, of := p.about[text(v)], p.refs[p.graph.ID]
 	rec, says := object{"statement": cmp.Or(text(about["statement"]), text(v))}, []string{"statement"}
+	scope, key := p.b.Project, text(rec["statement"])
 	if kind != "policy" {
-		scope, rec["planning_record"] = of.ID, exact(of)
+		scope, key, rec["planning_record"] = of.ID, text(v), exact(of)
 	}
 	if kind == "requirement" {
 		rec["phase"], rec["scope"], rec["edges"] = p.graph.Content["phase"], p.graph.Content["scope"], []any{}
 		rec["applicability"], says = cmp.Or(text(about["applicability"]), "APPLICABLE"), append(says, "applicability")
 	}
-	n, _ := p.newest(name(prefix, scope, text(v)), 1)
+	n, _ := p.newest(name(prefix, scope, key), 1)
 	if _, done := p.refs[n.Name]; !done {
 		if n.ID == "" {
 			n.ID = newID(prefix)

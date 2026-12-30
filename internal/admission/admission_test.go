@@ -49,6 +49,10 @@ func small(t *testing.T) bundletest.Draft {
 	d := bundletest.Plan(t)
 	bundletest.Without("wi1", "wi2", "est1", "xen1", "xen2", "vt1", "qev1")(d)
 	bundletest.Set("rpk2", "inputs", []any{"@bsl1", "@bsl2"})(d)
+	bundletest.Set("rpk1", "change_size_limit", object{"net_lines": 300, "files": 10})(d) // not the imported package's
+	bundletest.Set("pgr1", "phase", "ARCHITECTURE")(d)                                    // not the release's
+	bundletest.Set("bsl2", "evidence", []any{"@ecr1"})(d)
+	bundletest.Set("bsl2", "predecessor", object{"id": bundletest.ID("bsl", 9), "revision": 1, "sha256": strings.Repeat("9", 64)})(d)
 	return d
 }
 
@@ -204,7 +208,7 @@ func changed(t *testing.T, words ...string) (d bundletest.Draft) {
 func TestAPlanIsSaved(t *testing.T) {
 	db, v := begin(t)
 	r := importer(t, db, v)
-	dir, _ := small(t).Put(t)
+	dir, digests := small(t).Put(t)
 	a, err := r.Import(ctx, command(1), dir)
 	if err != nil || a.Disposition != publication.Released || len(a.Findings)+len(a.Notices) != 0 {
 		t.Fatalf("%+v %v", a, err)
@@ -242,6 +246,14 @@ func TestAPlanIsSaved(t *testing.T) {
 		p.pack(p.of("ReviewPackage/v1")[0], slices.Concat(p.of("Estimate/v1"), p.of("Baseline/v1 PRODUCT"), p.of("Baseline/v1 PRODUCT")), []any{"l", "l"})
 		if without := fmt.Sprint(p.records[0]["unsaved"]); without != "[l an estimate a product baseline]" {
 			t.Errorf("the package says that it lacks a record of %s", without)
+		}
+		for _, other := range []object{{"revision": json.Number("2")}, {"sha256": strings.Repeat("9", 64)}} {
+			ref := object{"id": bundletest.Name("ecr1"), "revision": json.Number("1"), "sha256": digests["ecr1"]}
+			_, raw := p.find(ref)
+			maps.Copy(ref, other)
+			if r, wrong := p.find(ref); raw == nil || wrong != nil || r.ID != "" {
+				t.Errorf("found with another %v: %v %s", other, r, wrong)
+			}
 		}
 	})
 	if a := r.run(t, 2, small(t)); a.Disposition != publication.Released || len(a.Changed) != 1 {
@@ -451,6 +463,24 @@ func TestALaterPlan(t *testing.T) {
 			t.Errorf("found as another kind, by other bytes, or a Planning Record that can change: %v", p.found)
 		}
 	})
+}
+
+// A key is one plan's, and a policy the project's: the same statement is the same policy, whatever another plan's key says.
+func TestAPolicyIsTheProjects(t *testing.T) {
+	for says, made := range map[string]int{"Three hosts": 1, "One host": 0} {
+		db, v := begin(t)
+		r, with := importer(t, db, v), []string{`"policies":["no paid API"]`, `"policies":["C1","no paid API"]`}
+		a := r.run(t, 1, changed(t, with...))
+		b := r.run(t, 2, changed(t, append(with, "One host", says, "rpk1", "rpk6", "rel1", "rel3", "pgr1", "pgr2", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", "rpk2", "rpk3", bundletest.ID("plr", 1), bundletest.ID("plr", 2))...))
+		r.read(t, func(p *plan) {
+			first, _ := p.newest(name("pol", bundletest.ID("prj", 1), "One host"), 1)
+			second, _ := p.newest(name("pol", bundletest.ID("prj", 1), says), 1)
+			one, revision := p.stored(first.ID)
+			if a.Disposition != publication.Released || strings.Count(fmt.Sprint(kinds(b)), "policy ") != made || revision != 1 || one["statement"] != "One host" || second.ID == "" {
+				t.Errorf("%s: %v beside %v, after %+v", says, second, one, b)
+			}
+		})
+	}
 }
 
 func TestEachPackageIsCompared(t *testing.T) {
