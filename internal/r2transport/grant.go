@@ -19,6 +19,14 @@ func (r Room) less(o Room) Room {
 	return Room{r.Bytes - o.Bytes, r.Writes - o.Writes, r.Requests - o.Requests}
 }
 
+// Holds reports whether parts fit into r together.
+func (r Room) Holds(parts ...Room) bool {
+	for _, p := range parts {
+		r = r.less(p)
+	}
+	return !r.negative()
+}
+
 func (r Room) negative() bool { return r.Bytes < 0 || r.Writes < 0 || r.Requests < 0 }
 
 // Class is what a grant is for.
@@ -60,9 +68,10 @@ type Adapter struct {
 	Name       string
 	Generation int64
 
-	// Short, if set, is told when a grant has no room for a reservation, or no time, and a new one of the largest size
-	// would have both. Set it before the first grant is opened.
-	Short func(grant *Account, asked Room)
+	// Short, if set, is told when a grant has no room for a reservation, or no time. It says if a new one would help: if
+	// not, the reservation is refused as too large too. Set it before the first grant is opened. Reserve calls it, so it
+	// must not wait for a lock that is held while a grant is asked.
+	Short func(grant *Account, asked Room) bool
 
 	mu     sync.Mutex
 	opened map[string]bool
@@ -107,15 +116,16 @@ type Account struct {
 	asking   map[Asked]int // how often each is under way
 	closed   bool
 	out      *int // of the whole grant: its open parts, and the requests that are under way
-	short    func(*Account, Room)
+	short    func(*Account, Room) bool
 	most     Room // of a new grant. In a part neither is set
 }
 
 // Reserve takes room out, which nothing else can then use. each is how often one file may be written there, if not 0.
+// If ErrNoRoom is ErrTooLarge too, waiting for a new grant is no use.
 func (a *Account) Reserve(r Room, each int) (*Account, error) {
 	part, err := a.reserve(r, each)
-	if err != nil && a.short != nil && each >= 0 && !r.negative() && !a.most.less(r).negative() {
-		a.short(a, r)
+	if err != nil && a.short != nil && each >= 0 && !r.negative() && (!a.most.Holds(r) || !a.short(a, r)) {
+		err = fmt.Errorf("%w: %w", ErrTooLarge, err)
 	}
 	return part, err
 }
