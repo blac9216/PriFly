@@ -112,6 +112,8 @@ An attempt binding ([`attempt_binding.1.json`](../../internal/store/schemas/atte
 
 A provider obligation ([`provider_obligation.1.json`](../../internal/store/schemas/provider_obligation.1.json)) saves one change at a provider before it may be sent. Its revisions are the steps of the [possible-send boundary](provider-operation-profiles.md#possible-send-boundary), and each keeps everything that the ones before it said. Its `conflict` scope is held by one obligation at a time, from `PREPARED` until `SUCCEEDED` or `FAILED`. From `PREPARED` it can go to `FAILED` only as one that was never armed. The payload is saved as it is sent, so it holds no secret.
 
+A Validation Run ([`validation_run.1.json`](../../internal/store/schemas/validation_run.1.json)) names the exact target revisions, their integrated code, one configuration and its contract, and its revisions are its steps. `QUEUED` is the first. `RUNNING` adds the Worker Attempt, `COMPLETED` one result for each target, and `INTERRUPTED`, which may also follow `QUEUED`, why. Nothing follows the last two, and a step changes nothing that an earlier one said. A result is `PASSED`, `FAILED` or `BLOCKED`. `BLOCKED` and `INTERRUPTED` say nothing about the product.
+
 An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attempt_launch.1.json)) saves how one Worker Attempt is launched. Its revisions are the steps, and each keeps everything that the ones before it said. The claim is revision 1, saved with the binding, and names the attempt's Linux user, which no other attempt gets until it is released.
 
 | Step | May follow | Adds |
