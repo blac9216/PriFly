@@ -26,6 +26,9 @@ func save(t *testing.T, db *store.DB, n int) store.Stored {
 		"allowed_routes": []any{}, "documentation_locations": []any{}, "validation_environments": []any{}, "standards_profiles": []any{}}
 	w := store.Write{Command: store.Command{ID: tid("cmd", n), Type: "project.change", TypeVersion: 1, Actor: tid("act", 1),
 		Correlation: "test", RequestDigest: strings.Repeat("a", 64)}, Records: []map[string]any{rec}}
+	if n == 1 { // the project names a policy
+		w.Records = append(w.Records, map[string]any{"kind": "policy", "schema_version": 1, "id": tid("pol", 1), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "statement": "no paid API"})
+	}
 	for i := range 2 {
 		w.Events = append(w.Events, store.Event{ID: tid("evt", 100+10*n-i), Type: "project.changed", TypeVersion: 1,
 			Subject: store.Ref{Kind: "project", ID: tid("prj", 1), Revision: int64(n)}})

@@ -20,7 +20,7 @@ var workItemFields = []field{
 	req("repository", text),
 	req("base", commit),
 	req("target", text),
-	req("implementation_envelope", list(1, text)),
+	req("implementation_envelope", list(1, inside)),
 	req("predicted_footprint", list(1, text)),
 	opt("predicted_size", object(predictedSize...)),
 	// The item is too big and is cut once the planned Work Items it waits for have

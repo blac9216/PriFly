@@ -138,7 +138,7 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 
 ### What a Reviewer hands in
 
-[`reviewer.1.json`](../../schemas/worker/reviewer.1.json) defines the `contents` of a Reviewer's result, and [an example](../../schemas/worker/examples/reviewer.1.json) shows it. Quality, conformance and workflow are judged apart from each other. A PASS or a FAIL rests on what the Reviewer ran or read itself, or on stored evidence that it accepted. All of it is the Reviewer's own word. `internal/review` reads it, and doesn't check yet whether it is a complete review.
+[`reviewer.1.json`](../../schemas/worker/reviewer.1.json) defines the `contents` of a Reviewer's result, and [an example](../../schemas/worker/examples/reviewer.1.json) shows it. Quality, conformance and workflow are judged apart from each other. A PASS or a FAIL rests on what the Reviewer ran or read itself, or on stored evidence that it accepted. `internal/review` compares the result with what was given to review, and names everything that keeps it from being a complete review, each thing once, so that one correction can cover it. All of it is the Reviewer's own word.
 
 ### A Worker that can't go on
 
@@ -151,6 +151,17 @@ Each of the three reports has its own body, and `internal/results` reads each on
 | [`contract_error`](../../schemas/worker/contract_error.1.json) | The part of the job context that is missing or invalid and, if it is invalid, what was found. It needs nothing else from that context. |
 
 A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker was given none. [Examples](../../schemas/worker/examples/) show each.
+
+## Attention items
+
+`internal/attention` records what the owner has to know or decide, as [`attention_item.1.json`](../../internal/store/schemas/attention_item.1.json). A problem counts as reported only once its command is answered `RELEASED`. A refused command saves nothing. Each type needs the earlier ones of both published.
+
+| Command | What it does | Who may send it |
+|---|---|---|
+| `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template |
+| `attention.close` | Closes it, with a reason. The same condition later is a new item. | Factory |
+
+Every part names its author, here the template with its version. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing.
 
 ## Initial execution profile bindings
 

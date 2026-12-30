@@ -9,9 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -206,6 +208,10 @@ func (c *checker) revision(m map[string]any, path, key string) string {
 		c.add(path+"."+key, "invalid-revision", "want integer >= 1, got %s", Quote(m[key]))
 		return ""
 	}
+	if _, err := strconv.ParseInt(n.String(), 10, 64); ok && err != nil {
+		c.add(path+"."+key, "invalid-revision", "want at most %d, got %s", math.MaxInt64, Quote(n))
+		return ""
+	}
 	return n.String()
 }
 
@@ -298,6 +304,8 @@ func (c *checker) artifact(root *os.Root, p string, a any, w *workItems) (self i
 	if shapes[schema] != nil || isItem || schema == "ExecutionEnvelope/v1" || schema == "QualityEvaluation/v1" {
 		b = w.read(c, p, schema, got, content)
 	}
+	n, _ := strconv.ParseInt(self.revision, 10, 64)
+	w.files = append(w.files, File{ID: self.id, Type: schema, Digest: got, Revision: n, Raw: content, Content: w.contents[got]})
 	return self, refs
 }
 
@@ -409,6 +417,27 @@ func (c *checker) closure(artifacts, refs []identity) {
 // which reject nothing, listed the same way but ended by incompleteNotices when
 // cut, and the manifest's SHA-256.
 func Inspect(dir string, trusted Profile) (diags, notices []Diagnostic, manifestSHA256 string) {
+	b, diags, notices := Read(dir, trusted)
+	return diags, notices, b.Digest
+}
+
+// File is one artifact file of a bundle: what the manifest says of it, its exact bytes, and what they decode to.
+type File struct {
+	ID, Type, Digest string // Type is the schema that the manifest names
+	Revision         int64
+	Raw              []byte
+	Content          map[string]any // one map for all files with the same bytes, so a caller must not change it
+}
+
+// Bundle is what Read found. Only a bundle without a diagnostic may be relied on.
+type Bundle struct {
+	ID, Digest, Project string
+	Revision            int64
+	Files               []File
+}
+
+// Read is Inspect that also returns the bundle.
+func Read(dir string, trusted Profile) (b Bundle, diags, notices []Diagnostic) {
 	var c, noted checker
 	complete := true
 	defer func() {
@@ -427,8 +456,8 @@ func Inspect(dir string, trusted Profile) (diags, notices []Diagnostic, manifest
 		c.add("$", "unreadable-bundle", "bundle.json %s", reason)
 		return
 	}
-	manifestSHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
-	w := workItems{digest: map[string]int{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
+	b.Digest = fmt.Sprintf("%x", sha256.Sum256(raw))
+	w := workItems{digest: map[string]int{}, contents: map[string]map[string]any{}, schemaIDs: map[string]bool{}, left: MaxArtifactBytes, trusted: trusted}
 	if w.values = countValues(raw); w.values > MaxValues {
 		c.add("$", "too-many-values", "bundle.json holds more than %d JSON values", MaxValues)
 		return
@@ -445,8 +474,8 @@ func Inspect(dir string, trusted Profile) (diags, notices []Diagnostic, manifest
 		return
 	}
 	top := c.object(doc, "$", Schema, "schema", "bundle_id", "revision", "scope", "package_kind", "parents", "jobs", "profiles", "artifacts")
-	c.id(top, "$", "bundle_id", "bnd")
-	c.revision(top, "$", "revision")
+	b.ID = c.id(top, "$", "bundle_id", "bnd")
+	b.Revision, _ = strconv.ParseInt(c.revision(top, "$", "revision"), 10, 64)
 	parents, declared := c.declared(top)
 	w.top = declared
 	artifacts, refs := c.entries(root, c.set(top, "artifacts"), &w)
@@ -455,5 +484,9 @@ func Inspect(dir string, trusted Profile) (diags, notices []Diagnostic, manifest
 	c.parents(parents, w)
 	noted = c.sizes(w)
 	complete = w.left >= 0 && w.values <= MaxValues
+	b.Project = declared.project
+	if len(c) == 0 {
+		b.Files = w.files
+	}
 	return
 }

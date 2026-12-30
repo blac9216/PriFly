@@ -99,7 +99,7 @@ func report(t *testing.T, n int, id string, attempt int, b []byte) map[string]an
 		"message": map[string]any{"digest": digest(b), "size": len(b)}})
 }
 
-// everyKind is one write of every kind but a project, a repository, and an attempt's binding and launch.
+// everyKind is one write of the kinds that this file tests.
 func everyKind(t *testing.T) Write {
 	prj, repo := named("project", tid("prj", 1)), named("repository", tid("repo", 1))
 	item := func(n int) map[string]any { return exact("work_item", tid("wi", n), 1) }
@@ -272,7 +272,7 @@ func TestSizesAndSubjectsReadBack(t *testing.T) {
 func TestEveryKindRefuses(t *testing.T) {
 	d, _ := opened(t)
 	for i, rec := range everyKind(t).Records {
-		if rec["kind"] == "verification_evidence" {
+		if recordKinds[rec["kind"].(string)].exempt {
 			continue
 		}
 		w := everyKind(t)
