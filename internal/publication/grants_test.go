@@ -629,10 +629,14 @@ func TestARenewalOutlastsAnOutage(t *testing.T) {
 // refusing is a database that refuses writes until why is io.EOF.
 type refusing struct {
 	Local
-	why *atomic.Value
+	why      *atomic.Value
+	renewals *[]string // the IDs of each try
 }
 
 func (f refusing) Write(ctx context.Context, w store.Write) (store.Stored, error) {
+	if w.Command.Type == RenewType {
+		*f.renewals = append(*f.renewals, fmt.Sprint(w.Command.ID, w.Records[0]["id"]))
+	}
 	if why := f.why.Load(); why != io.EOF {
 		return store.Stored{}, why.(error)
 	}
@@ -644,7 +648,8 @@ func TestARenewalThatFailsIsTriedAgain(t *testing.T) {
 		go p.Run(ctx, p.lane)
 		refuse := new(atomic.Value)
 		refuse.Store(errors.New("no write"))
-		p.lane.db = refusing{p.lane.db, refuse}
+		var renewals []string
+		p.lane.db = refusing{p.lane.db, refuse, &renewals}
 		if _, err := p.lane.Submit(ctx, command(1, "project.change", "a"), change(1, 1)); err == nil {
 			t.Fatal("written")
 		}
@@ -685,7 +690,10 @@ func TestARenewalThatFailsIsTriedAgain(t *testing.T) {
 		if synctest.Wait(); len(p.port.groups) != 2 || p.live.Load() == live || len(p.held()) != 5 {
 			t.Fatalf("%d groups, holds %v", len(p.port.groups), p.held())
 		}
-		w := issue(2, 30<<30) // the next 1 GiB doesn't fit beside it
+		if len(renewals) != 3 || len(slices.Compact(renewals)) != 1 {
+			t.Errorf("a renewal could be saved twice, under other IDs: %v", renewals)
+		}
+		w := issue(2, 30<<30-1) // one byte is left, and not the next 1 GiB
 		p.submit(t, ctx, w.Command, func(*store.View) (store.Write, error) { return store.Write{Records: w.Records, Events: w.Events}, nil })
 		time.Sleep(time.Hour)
 		if p.live.Load().Reserve(r2transport.Room{Bytes: 1}, 0); len(p.port.groups) != 3 {
