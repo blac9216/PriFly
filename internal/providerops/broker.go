@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -16,7 +18,8 @@ var (
 	ErrSending = errors.New("it is being sent")
 )
 
-// Outcome is what a profile knows of an obligation. Without Evidence, nothing is proved, and Why says what is missing.
+// Outcome is what a profile knows of an obligation. Without an Evidence that somebody can read,
+// nothing is proved, and Why says what is missing.
 type Outcome struct {
 	Done     bool
 	Evidence string
@@ -60,6 +63,7 @@ func (b *Broker) Send(ctx context.Context, id string) error {
 	}); err != nil {
 		return err // it is not known to be published, so nothing is sent
 	}
+	armed.Revision++ // as it is published now
 	got := b.Profiles[armed.Profile].Send(ctx, armed)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute) // what is known is saved, even if the caller has gone
 	defer cancel()
@@ -73,6 +77,9 @@ var settled = errors.New("nothing new is known")
 // provider said may be no valid text. That must not keep its proof from being saved.
 func (b *Broker) settle(ctx context.Context, id string, got Outcome) error {
 	got.Evidence, got.Why = strings.ToValidUTF8(got.Evidence, "\ufffd"), strings.ToValidUTF8(got.Why, "\ufffd")
+	if !strings.ContainsFunc(got.Evidence, readable) {
+		got.Evidence = ""
+	}
 	err := b.step(ctx, id, func(_ *store.View, o *Obligation) error {
 		switch {
 		case o.Step == Succeeded || o.Step == Failed || got.Evidence == "" && o.Step == Unknown:
@@ -91,3 +98,6 @@ func (b *Broker) settle(ctx context.Context, id string, got Outcome) error {
 	}
 	return err
 }
+
+// readable says whether r alone can say something: it is no space, nothing hidden, and not in place of a broken one.
+func readable(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) && r != utf8.RuneError }

@@ -2,6 +2,7 @@ package providerops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,21 +24,31 @@ type provider struct {
 	mu     sync.Mutex
 	sent   int
 	lose   bool
-	stale  error // why it may not be sent any more
+	says   *Outcome // instead of what is true
+	stale  error    // why it may not be sent any more
 	during func()
 }
 
-func (p *provider) Allowed(context.Context, *store.View, Obligation) error { return p.stale }
+func (p *provider) Allowed(ctx context.Context, v *store.View, o Obligation) error {
+	var now Obligation
+	if raw, _, err := v.Record(ctx, o.ID); errors.Join(err, json.Unmarshal(raw, &now)) != nil || now != o {
+		p.t.Errorf("asked about %+v, and %+v is published", o, now)
+	}
+	return p.stale
+}
 
 func (p *provider) Send(ctx context.Context, o Obligation) Outcome {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if now := p.at(o.ID); now != Armed || o.Step != Armed || o.Payload != "make it" || o.PayloadDigest != digest("make it") || o.ArmedBy != p.b.Generation {
-		p.t.Errorf("sent while %s is published: %+v", now, o)
+	if now := saved(p.t, p.b.Book, o.ID); now != o || o.Step != Armed || o.Payload != "make it" || o.PayloadDigest != digest("make it") || o.ArmedBy != p.b.Generation {
+		p.t.Errorf("sent while %+v is published: %+v", now, o)
 	}
 	p.sent++
 	if p.during != nil {
 		p.during()
+	}
+	if p.says != nil {
+		return *p.says
 	}
 	if p.lose {
 		return Outcome{Done: true, Why: "no reply\xff"} // done, it says, and doesn't prove it
@@ -153,6 +164,40 @@ func TestSentOrWithdrawn(t *testing.T) {
 		if out, now := <-both, p.at(id); (in == nil) == (out == nil) || (in == nil) != (now == Succeeded) || (in == nil) != (p.sent == sent+1) {
 			t.Fatal(in, out, now, p.sent-sent)
 		}
+	}
+}
+
+// What a profile proves is saved as it said it, and a proved outcome is final. A text that nobody can read proves nothing.
+func TestWhatIsProved(t *testing.T) {
+	p := on(t, attempttest.Begin(t, Types()))
+	for i, c := range []struct {
+		says                    Outcome
+		step, evidence, unknown string
+	}{
+		{Outcome{Evidence: "refused\xff"}, Failed, "refused\ufffd", ""}, {Outcome{Done: true, Evidence: " made\xff"}, Succeeded, " made\ufffd", ""},
+		{Outcome{Done: true, Evidence: " \n\u00a0", Why: "blank\xff"}, Unknown, "", "nothing proves its outcome: blank\ufffd"},
+		{Outcome{Evidence: "\x00\u200b"}, Unknown, "", "nothing proves its outcome: "}, {Outcome{Done: true, Evidence: "\xff"}, Unknown, "", "nothing proves its outcome: "},
+	} {
+		id := p.prepared(10+i, fmt.Sprint(i))
+		p.says = &c.says
+		if err := p.b.Send(ctx, id); err != nil {
+			t.Error(err)
+		}
+		o := saved(t, p.b.Book, id)
+		if o.Step != c.step || o.Evidence != c.evidence || o.Unknown != c.unknown {
+			t.Errorf("%+v is saved as %+v", c.says, o)
+		}
+		if _, err := p.b.Prepare(ctx, command(20+i), operation(fmt.Sprint(i))); errors.Is(err, ErrConflict) != (c.step == Unknown) {
+			t.Errorf("%+v: its scope: %v", c.says, err)
+		}
+		if err := p.b.settle(ctx, id, Outcome{Done: !c.says.Done, Evidence: "later"}); err != nil || (saved(t, p.b.Book, id) != o) != (c.step == Unknown) {
+			t.Errorf("%+v, and a later answer: %+v, %v", c.says, saved(t, p.b.Book, id), err)
+		}
+	}
+	id := p.prepared(30, "x")
+	p.during = func() { p.b.Generation-- } // so that nothing more can be saved
+	if err := p.b.Send(ctx, id); !errors.Is(err, ErrGeneration) || p.at(id) != Armed {
+		t.Error("nobody hears that the outcome isn't saved:", err)
 	}
 }
 
