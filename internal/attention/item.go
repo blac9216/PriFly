@@ -34,7 +34,8 @@ type Item struct {
 	NextAction    string          `json:"next_action"`
 	Deferral      json.RawMessage `json:"deferral,omitempty"`
 	State         string          `json:"state"`
-	Closed        *Closed         `json:"closed,omitempty"` // when, and why
+	Closed        *Closed         `json:"closed,omitempty"`  // when, and why
+	Unclear       *Unclear        `json:"unclear,omitempty"` // until a rewording
 	Answer        string          `json:"answer"`
 	OwnerAction   *Action         `json:"owner_action,omitempty"`
 	Parts         Parts           `json:"parts"`
@@ -43,6 +44,13 @@ type Item struct {
 type Closed struct {
 	At     time.Time `json:"at"`
 	Reason string    `json:"reason"`
+}
+
+// Unclear is the last reply that the question isn't clear, and who sent it: the owner, or Pilot for them.
+type Unclear struct {
+	By    Ref       `json:"by"`
+	At    time.Time `json:"at"`
+	Reply string    `json:"reply"`
 }
 
 // Ref names a record, and its exact revision unless that is 0.

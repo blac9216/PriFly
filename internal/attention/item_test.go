@@ -62,7 +62,7 @@ func TestTheStoresExamplesReadBack(t *testing.T) {
 	who, fixed := Author{Sender: Ref{Kind: "actor", ID: tid("act", 2)}}, Author{Template: "worker-blocker", Version: 1}
 	equal(t, i, Item{Kind: "attention_item", SchemaVersion: 1, ID: tid("atn", 1), Revision: 2, Source: "WORKER_RESULT", Author: fixed, Scope: []Ref{{Kind: "work_item", ID: tid("wi", 1)}, {"validation_target", tid("vt", 1), 2}},
 		Urgency: "BLOCKING", Condition: "blocker of wi 1", FirstRaisedAt: at, NextAction: "Choose an option", Deferral: i.Deferral, State: "OPEN", Answer: "NEEDED",
-		OwnerAction: &Action{Ref{Kind: "owner_action", ID: tid("oac", 1)}, strings.Repeat("d", 64), "Give access"}, Parts: Parts{
+		Unclear: &Unclear{Ref{Kind: "actor", ID: tid("act", 3)}, at.Add(25*time.Minute + 55*time.Second), "Which archive?"}, OwnerAction: &Action{Ref{Kind: "owner_action", ID: tid("oac", 1)}, strings.Repeat("d", 64), "Give access"}, Parts: Parts{
 			"needed":         {Author: who, Text: "Decide whether the worker may read the archive"},
 			"background":     {Author: Author{Producer: "planner session 7"}, Text: "The archive holds last year's orders"},
 			"what_happened":  {Author: fixed, Facts: "The worker reported that it has no access", Evidence: []Ref{{"attempt_report", tid("rpt", 2), 1}}},

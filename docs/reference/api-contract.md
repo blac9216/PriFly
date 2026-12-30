@@ -167,14 +167,16 @@ A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker
 
 ## Attention items
 
-`internal/attention` records what the owner has to know or decide, as [`attention_item.1.json`](../../internal/store/schemas/attention_item.1.json). A problem counts as reported only once its command is answered `RELEASED`. A refused command saves nothing. Each type needs the earlier ones of both published.
+`internal/attention` records what the owner has to know or decide, as [`attention_item.1.json`](../../internal/store/schemas/attention_item.1.json). A problem counts as reported only once its command is answered `RELEASED`. A refused command saves nothing. Each type needs the earlier ones of all four published.
 
 | Command | What it does | Who may send it |
 |---|---|---|
 | `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. A question has at most one option that can be confirmed. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template; Factory's step that raises a package's own question, in the producer's; the owner or Pilot, for an observation, in their own. An observation offers nothing to confirm, and only its first sender may send it again. Its condition starts with `observed: `, and no other may |
-| `attention.close` | Closes it, with a reason. The same condition later is a new item. | Factory |
+| `attention.close` | Closes it, with a reason. The same condition later is a new item. | Factory; for an observation, the owner or Pilot |
+| `attention.not_clear` | Keeps the reply, its time and who sent it in the open item, until a rewording. | The owner or Pilot |
+| `attention.reword` | Replaces or adds parts of the item's current revision. It changes no option, recommendation or Owner Action. Whether new words about a cost or a limit still mean the same can't be checked. | The owner or Pilot |
 
-Every part names its author: the template with its version, the package's producer or the authenticated sender. A part that names nobody, or somebody else than the command's words come from, is refused. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing.
+Every part names its author: the template with its version, the package's producer or the authenticated sender. A part that names nobody, or somebody else than the command's words come from, is refused. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing. When an item is raised again, parts that the owner or Pilot wrote stay, but what happened is always the latest from Factory's template, and their options and costs go if they no longer fit what is raised.
 
 ## Initial execution profile bindings
 
