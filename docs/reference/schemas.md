@@ -104,6 +104,16 @@ A Review Package names the `correction` its predictions are held to. One with no
 
 A Review Package can carry the `question` its author puts to the owner, in the [question layout](product-requirements.md#87-how-problems-and-questions-reach-the-owner): `needed`; `background`; `what_happened`, as `facts` with references to `evidence`; `why_it_matters`; `options`, each with its `consequence`, its `cost` and how to `undo` it; and one `recommendation` of an `option`, with its `reason`. The cost covers money, capacity and time, and an unknown one is written as unknown. `confirms` names the one option that confirming the package chooses. Without it, the question does not say which option that is, or that there is none. The format leaves the question optional, and `bundle inspect` requires it when the package proposes a phase release. It also refuses a repeated option, and a recommended or confirming option that is not offered. What waits on the answer and the timing are Factory's to fill in, so a package that states them is refused. Whether the words are clear, the evidence supports them and `confirms` names the right option is for the review to judge.
 
+An import saves such a bundle's records in one command, with every file's exact bytes in the database, at most 8 MiB for one bundle. Each Work Item is saved as `PROPOSED`. An import starts nothing, and a saved release grants nothing by itself. What was checked and has no record yet, such as an estimate, is named in the answer and kept as bytes. These rules hold for every later plan of the project:
+
+- A file with the same ID and revision has the same bytes. Of a Planning Record, Delivery Baseline, Work Item, Execution Envelope or Validation Target, an older revision than the saved one is refused.
+- What says the same keeps its revision and its state. A Work Item that is no longer `PROPOSED` can't be changed by an import. It stays under the Delivery Baseline that it was released under, and one that is still `PROPOSED` goes to the plan's.
+- A dependency can't be taken back yet, and one whose condition can never be met is refused. The conditions are `PR integrated` and, for a Work Item with a Validation Target, `target validated`; `; ` joins several.
+- A record of another project is never touched. A Delivery Baseline's file, a Work Item, an Execution Envelope and a Validation Target stay with the Planning Record of the plan that brought them, and another one's plan is refused.
+- One key stands for one statement. A Phase Release is of exactly the Planning Record revision that the bundle's graph is of.
+
+A refused plan saves only the refusal, with the reason `INVALID_CONTENT`. It is final for its command, so a corrected plan needs a new one.
+
 A valid schema is necessary but insufficient. Factory also validates that a correction addresses the named reviewed candidate, findings belong to the appropriate scope, a verdict has complete mandatory evaluations/probes, and the owner's release still matches its package. Conversation sequence comes from the canonical Ledger, not provider timestamps or comment order. Actual provider IDs are populated only from admitted observations; a Worker cannot invent them in its output.
 
 ## Initial execution-profile representations

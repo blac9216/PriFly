@@ -28,7 +28,7 @@ import (
 
 var ctx = context.Background()
 
-// begin is a database with a project, its policy and its repository.
+// begin is a database with two projects, each with its policy and its repository.
 func begin(t *testing.T) (*store.DB, *store.View) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "factory.db")
@@ -38,13 +38,19 @@ func begin(t *testing.T) (*store.DB, *store.View) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	none, prj := []any{}, bundletest.ID("prj", 1)
-	return db, keep(t, db, &plan{records: []map[string]any{
-		{"kind": "project", "schema_version": 1, "id": prj, "revision": 1, "name": "p", "system_boundary": "b", "owner": named("actor", bundletest.ID("act", 1)), "allowed_routes": none,
-			"baseline_policy": object{"kind": "policy", "id": bundletest.ID("pol", 1), "revision": 1}, "documentation_locations": none, "validation_environments": none, "standards_profiles": none},
-		{"kind": "policy", "schema_version": 1, "id": bundletest.ID("pol", 1), "revision": 1, "project": named("project", prj), "statement": "s"},
-		{"kind": "repository", "schema_version": 1, "id": bundletest.ID("repo", 1), "revision": 1, "project": named("project", prj), "provider": "github", "owner_name": "owner", "repository_name": "name",
-			"observed_provider_id": 1, "default_target_branch": "main", "capabilities": none}}}, store.Ref{Kind: "project", ID: prj, Revision: 1}, store.Ref{Kind: "repository", ID: bundletest.ID("repo", 1), Revision: 1})
+	p, none := &plan{}, []any{}
+	var about []store.Ref
+	for n := 1; n <= 2; n++ { // the second one is for plans that touch another project's records
+		prj, repo := bundletest.ID("prj", n), bundletest.ID("repo", n)
+		p.records = append(p.records,
+			object{"kind": "project", "schema_version": 1, "id": prj, "revision": 1, "name": "p", "system_boundary": "b", "owner": named("actor", bundletest.ID("act", 1)), "allowed_routes": none,
+				"baseline_policy": object{"kind": "policy", "id": bundletest.ID("pol", n), "revision": 1}, "documentation_locations": none, "validation_environments": none, "standards_profiles": none},
+			object{"kind": "policy", "schema_version": 1, "id": bundletest.ID("pol", n), "revision": 1, "project": named("project", prj), "statement": "s"},
+			object{"kind": "repository", "schema_version": 1, "id": repo, "revision": 1, "project": named("project", prj), "provider": "github", "owner_name": "owner", "repository_name": "name",
+				"observed_provider_id": n, "default_target_branch": "main", "capabilities": none})
+		about = append(about, store.Ref{Kind: "project", ID: prj, Revision: 1}, store.Ref{Kind: "repository", ID: repo, Revision: 1})
+	}
+	return db, keep(t, db, p, about...)
 }
 
 // small is a plan without Work Items and evaluations.
@@ -380,7 +386,7 @@ func TestARefusedPlanSavesNothing(t *testing.T) {
 	})
 	dir, _ = small(t).Put(t)
 	raw, _ := os.ReadFile(filepath.Join(dir, "bundle.json"))
-	_ = os.WriteFile(filepath.Join(dir, "bundle.json"), []byte(strings.ReplaceAll(string(raw), bundletest.ID("prj", 1), bundletest.ID("prj", 2))), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "bundle.json"), []byte(strings.ReplaceAll(string(raw), bundletest.ID("prj", 1), bundletest.ID("prj", 3))), 0o600)
 	if a, err := r.Import(ctx, command(52), dir); err != nil || len(a.Findings) != 1 || !strings.Contains(a.Rejection.Detail, "unknown-project") {
 		t.Errorf("another project: %+v %v", a, err)
 	}
@@ -418,6 +424,22 @@ func TestABundleHasALimit(t *testing.T) {
 		if a.Disposition != want || n == 0 && (!strings.Contains(a.Rejection.Detail, "too-large") || r.published(t, bundletest.ID("plr", 1)) != nil) {
 			t.Errorf("%d: %+v", n, a)
 		}
+	}
+}
+
+// advance saves the next revision of a record, with these members changed.
+func (r *rig) advance(t *testing.T, n int, id string, members object) {
+	t.Helper()
+	rec := r.published(t, id)
+	was, _ := rec["revision"].(json.Number).Int64()
+	maps.Copy(rec, members)
+	rec["revision"] = json.Number(fmt.Sprint(was + 1))
+	c := command(n)
+	c.Type, c.TypeVersion, c.RequestDigest = "test", 1, strings.Repeat("b", 64)
+	if a, err := r.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) {
+		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: newID("evt"), Type: "t", TypeVersion: 1, Subject: store.Ref{Kind: text(rec["kind"]), ID: id, Revision: was + 1}}}}, nil
+	}); err != nil || a.Disposition != publication.Released {
+		t.Fatalf("%+v %v", a, err)
 	}
 }
 
@@ -470,15 +492,7 @@ func TestALaterPlan(t *testing.T) {
 	run(publication.Rejected, "changed-file", second, set("bsl2", "scope", "earlier"))
 	unsaved(run(saved, "", second, set("rpk3", "change_size_limit", object{"net_lines": 300, "files": 15})), "a change size limit that isn't the saved delivery baseline's ")
 	// The target goes on, and stays where it is until the plan changes it.
-	rec := r.published(t, vt)
-	rec["revision"], rec["state"], rec["basis"], rec["policy"] = json.Number("2"), "NOT_REQUIRED", "b", object{"kind": "policy", "id": bundletest.ID("pol", 1), "revision": 1}
-	c := command(90)
-	c.Type, c.TypeVersion, c.RequestDigest = "test", 1, strings.Repeat("b", 64)
-	if a, err := r.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) {
-		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: newID("evt"), Type: "t", TypeVersion: 1, Subject: store.Ref{Kind: "validation_target", ID: vt, Revision: 2}}}}, nil
-	}); err != nil || a.Disposition != saved {
-		t.Fatalf("%+v %v", a, err)
-	}
+	r.advance(t, 90, vt, object{"state": "NOT_REQUIRED", "basis": "b", "policy": object{"kind": "policy", "id": bundletest.ID("pol", 1), "revision": 1}})
 	unsaved(run(saved, "", second), "")
 	target, at := []func(bundletest.Draft){second, set("vt1", "version_set", []any{object{"repository": "owner/name", "commit": strings.Repeat("5", 40)}})}, 0
 	for name, value := range map[string]any{"capability": "c", "intended_behavior": "c", "configuration": "c", "scenarios": []any{"c"}, "requirements": []any{"R1"}} {
@@ -743,9 +757,6 @@ func TestAWorkItemKeepsItsParts(t *testing.T) {
 				t.Errorf("%s: %s is %v, not %v", name, member, one[member], want)
 			}
 		}
-		if a := r.run(t, 2, next(d)); a.Disposition != publication.Rejected || !strings.Contains(fmt.Sprint(a.Findings), "can't revise one yet") {
-			t.Errorf("a saved Work Item in another plan: %+v", a)
-		}
 	}
 	db, v := begin(t)
 	r := importer(t, db, v)
@@ -759,7 +770,7 @@ func TestAWorkItemKeepsItsParts(t *testing.T) {
 				t.Errorf("another try: %v", p.found)
 			}
 		}
-		for _, other := range [][3]string{{bundletest.ID("prj", 2), "owner", "name"}, {bundletest.ID("prj", 1), "another", "name"}} {
+		for _, other := range [][3]string{{bundletest.ID("prj", 3), "owner", "name"}, {bundletest.ID("prj", 1), "another", "name"}} {
 			if id, err := p.v.Repository(ctx, other[0], other[1], other[2]); id != "" || err != nil {
 				t.Errorf("the repository of %v: %s %v", other, id, err)
 			}
@@ -811,6 +822,183 @@ func TestWorkItemsKeepTheirKeysAndDependencies(t *testing.T) {
 			t.Errorf("saved are the dependencies %v, not %v", waits, want)
 		}
 	})
+}
+
+func TestARevisedPlan(t *testing.T) {
+	db, v := begin(t)
+	r, n, one, two := importer(t, db, v), 0, bundletest.ID("wi", 1), bundletest.ID("wi", 2)
+	first, now := map[string]int{"wi1": 1, "wi2": 1}, map[string]func(bundletest.Draft){}
+	with := func(changes ...func(bundletest.Draft)) bundletest.Draft {
+		d := next(bundletest.Plan(t))
+		for _, name := range []string{"wi1", "wi2"} {
+			bundletest.Set(name, bundletest.Revision, first[name])(d)
+			if now[name] != nil {
+				now[name](d)
+			}
+		}
+		n++
+		for _, change := range append(changes, bundletest.Set("rpk4", bundletest.Revision, n), bundletest.Set("est1", bundletest.Revision, n)) {
+			change(d)
+		}
+		return d
+	}
+	saved := func(want string, changes ...func(bundletest.Draft)) Answer {
+		t.Helper()
+		a := r.run(t, n+1, with(changes...))
+		if got := strings.Join(kinds(a), " "); a.Disposition != publication.Released || !strings.HasSuffix(got, want+"review_package 1") || want == "" && len(kinds(a)) != 1 {
+			t.Fatalf("plan %d changed %s, not %s: %+v", n, got, want, a)
+		}
+		return a
+	}
+	refused := func(want string, changes ...func(bundletest.Draft)) {
+		t.Helper()
+		if a := r.run(t, n+1, with(changes...)); a.Disposition != publication.Rejected || !strings.Contains(fmt.Sprint(a.Findings), want) || len(a.Changed) != 0 {
+			t.Errorf("plan %d: want %s, got %+v", n, want, a)
+		}
+	}
+	revise := func(name, member string, value any) func(bundletest.Draft) {
+		return func(d bundletest.Draft) {
+			bundletest.Set(name, bundletest.Revision, first[name]+1)(d)
+			bundletest.Set(name, member, value)(d)
+		}
+	}
+	saved("delivery_baseline 1 review_package 1 ")
+	saved("")
+	// While the first item is PROPOSED, each of its members can change, and then change back.
+	size := bundletest.Plan(t)["wi1"]["predicted_size"].(object)
+	size["exception"] = "one table"
+	parts := []struct {
+		member string
+		value  any
+		saves  string
+	}{
+		{"goal", "another", ""}, {"justification", "j", ""}, {"requirements", []any{"R1"}, ""}, {"constraints", []any{"C1"}, ""}, {"predicted_footprint", []any{"b"}, ""},
+		{"collision_keys", []any{"b"}, ""}, {"predicted_size", size, ""}, {"divided_from", bundletest.ID("wi", 9), ""}, {"consumers", []any{"#wi2"}, ""}, {"validation_targets", []any{}, ""},
+		{"design", []any{"C4"}, "implementation_envelope "},
+	}
+	was, items := bundletest.Plan(t)["wi1"], 1
+	for i, part := range parts {
+		for _, value := range []any{part.value, was[part.member]} {
+			items++
+			want := fmt.Sprintf("work_item %d ", items)
+			a := r.run(t, n+1, with(revise("wi1", part.member, value)))
+			if got := strings.Join(kinds(a), " "); a.Disposition != publication.Released || !strings.HasSuffix(got, want+"review_package 1") || !strings.Contains(got, part.saves) {
+				t.Fatalf("part %d, %s: changed %s, not %s: %+v", i, part.member, got, want, a)
+			}
+			first["wi1"]++
+		}
+	}
+	parts = append(parts, parts[0])
+	parts[len(parts)-1].member, parts[len(parts)-1].value = "probes", []any{"another"}
+	saved("verification_plan 2 ", revise("wi1", "probes", []any{"another"})) // which the item doesn't name
+	first["wi1"]++
+	saved("verification_plan 3 ", revise("wi1", "probes", was["probes"]))
+	first["wi1"]++
+	refused("dropped-dependency "+one+".dependencies: Factory holds a dependency on "+two, revise("wi1", "dependencies", []any{}))
+	refused("older-file "+one, bundletest.Set("wi1", bundletest.Revision, 1))
+	refused("changed-file "+one, bundletest.Set("wi1", "goal", "another"))
+	saved("work_item 2 work_item_dependency 2 ", revise("wi2", "goal", "revised"))
+	first["wi2"], now["wi2"] = 2, bundletest.Set("wi2", "goal", "revised")
+	for _, name := range []string{"wi1", "wi2", "xen1"} {
+		refused("other-record "+bundletest.Name(name), func(d bundletest.Draft) {
+			b, _ := json.Marshal(d)
+			clear(d)
+			_ = json.Unmarshal([]byte(strings.NewReplacer("rpk1", "rpk6", "rel1", "rel3", "pgr1", "pgr2", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", bundletest.ID("plr", 1), bundletest.ID("plr", 2)).Replace(string(b))), &d)
+			bundletest.Set("wi1", bundletest.Revision, first["wi1"]+1)(d)
+			bundletest.Set("wi2", bundletest.Revision, first["wi2"]+1)(d)
+		})
+	}
+	// The first item starts. What it waits for can still change.
+	r.advance(t, 1000, one, object{"state": "READY"})
+	begun := r.published(t, one)
+	saved("")
+	saved("work_item 3 ", revise("wi2", "goal", "again"))
+	first["wi2"], now["wi2"] = 3, bundletest.Set("wi2", "goal", "again")
+	if held := r.published(t, one); !same(held, begun) || text(held["state"]) != "READY" {
+		t.Errorf("the started item became %v", held)
+	}
+	for _, part := range parts {
+		refused("not-proposed "+one+": it is READY", revise("wi1", part.member, part.value))
+	}
+	on := func(condition string) []any { return []any{object{"work_item": "#wi2", "condition": condition}} }
+	refused("not-proposed "+one, revise("wi1", "dependencies", on("target validated")))
+	refused("dropped-dependency", revise("wi1", "dependencies", []any{}))
+	refused("not-proposed "+one, bundletest.Set("xen1", "storage", "2 GiB"), bundletest.Set("xen1", bundletest.Revision, 2))
+	refused("not-proposed "+two, func(d bundletest.Draft) {
+		r.advance(t, 1001, two, object{"state": "IMPLEMENTING"})
+	}, revise("wi2", "goal", "later"))
+	refused("not-proposed "+two, revise("wi2", "dependencies", []any{object{"work_item": bundletest.Name("wi3"), "condition": "PR integrated"}}), more("wi3"))
+	// A new baseline adds an item that waits for the started one, which stays under its own.
+	wider := func(d bundletest.Draft) {
+		b, _ := json.Marshal(d)
+		clear(d)
+		_ = json.Unmarshal([]byte(strings.NewReplacer("rpk1", "rpk6", "rel1", "rel3", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6").Replace(string(b))), &d)
+		more("wi3")(d)
+		for _, name := range []string{"wi1", "wi2"} {
+			bundletest.Set(name, bundletest.Revision, first[name]+1)(d)
+		}
+		bundletest.Set("wi3", "dependencies", []any{object{"work_item": "#wi1", "condition": "PR integrated"}})(d)
+		bundletest.Set("bsl4", "scope", "wider")(d)
+	}
+	saved("work_item 1 work_item_dependency 1 delivery_baseline 1 review_package 1 ", wider)
+	three := r.published(t, bundletest.ID("wi", 3))
+	if held := r.published(t, one); !same(held, begun) || same(three["delivery_baseline"], begun["delivery_baseline"]) || three["state"] != "PROPOSED" {
+		t.Errorf("the started item is %v, and the new one %v", held, three)
+	}
+	refused("not-proposed "+one, wider, bundletest.Set("xen1", "storage", "2 GiB"), bundletest.Set("xen1", bundletest.Revision, 2))
+	dir, _ := with().Put(t)
+	b, _, _ := bundle.Read(dir, r.Trusted)
+	b.Project = bundletest.ID("prj", 2)
+	r.read(t, func(p *plan) {
+		p.b = b
+		if p.run(); !strings.Contains(fmt.Sprint(p.found), "other-project "+one) {
+			t.Errorf("another project's Work Item: %v", p.found)
+		}
+	})
+}
+
+// more adds a Work Item like the first one, that waits for nothing.
+func more(name string) func(bundletest.Draft) {
+	return func(d bundletest.Draft) {
+		d[name] = maps.Clone(d["wi1"])
+		delete(d[name], bundletest.Revision)
+		bundletest.Set(name, "dependencies", []any{})(d)
+		bundletest.Set(name, "execution_envelope", "#xen3")(d)
+		d["xen3"] = d["xen2"]
+		d["est1"]["work_items"] = append(d["est1"]["work_items"].([]any), "@"+name)
+		d["rpk4"]["inputs"] = append(d["rpk4"]["inputs"].([]any), "@"+name)
+	}
+}
+
+// An item that is still PROPOSED comes under a later plan's baseline, and each of its dependencies stays.
+func TestAProposedItemMoves(t *testing.T) {
+	db, v := begin(t)
+	r, d, on := importer(t, db, v), next(bundletest.Plan(t)), []any{}
+	more("wi3")(d)
+	for _, name := range []string{"#wi1", "#wi2"} {
+		on = append(on, object{"work_item": name, "condition": "PR integrated"})
+	}
+	bundletest.Set("wi3", "dependencies", on)(d)
+	first := r.run(t, 1, d)
+	was := r.published(t, bundletest.ID("wi", 3))
+	raw, _ := json.Marshal(d)
+	var later bundletest.Draft
+	_ = json.Unmarshal([]byte(strings.NewReplacer("rpk1", "rpk6", "rel1", "rel3", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", "rpk4", "rpk5").Replace(string(raw))), &later)
+	for _, name := range []string{"wi1", "wi2", "wi3", "est1"} { // their files name the baseline
+		bundletest.Set(name, bundletest.Revision, 2)(later)
+	}
+	a := r.run(t, 2, later)
+	now := r.published(t, bundletest.ID("wi", 3))
+	if first.Disposition != publication.Released || a.Disposition != publication.Released || same(now["delivery_baseline"], was["delivery_baseline"]) || now["state"] != "PROPOSED" || !same(now["revision"], 2) {
+		t.Errorf("%+v, then %+v: %v became %v", first, a, was, now)
+	}
+	bundletest.Set("rpk5", bundletest.Revision, 2)(later)
+	bundletest.Set("wi3", bundletest.Revision, 3)(later)
+	bundletest.Set("est1", bundletest.Revision, 3)(later)
+	bundletest.Set("wi3", "dependencies", on[1:])(later)
+	if a := r.run(t, 3, later); !strings.Contains(fmt.Sprint(a.Findings), "dropped-dependency") || !strings.Contains(fmt.Sprint(a.Findings), bundletest.ID("wi", 1)+", and can't") {
+		t.Errorf("without its first dependency: %+v", a)
+	}
 }
 
 func TestALaterPlanAddsAWorkItem(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -147,6 +148,13 @@ func (v *View) Repository(ctx context.Context, project, owner, name string) (id 
 		JOIN record_content c ON c.digest = r.content WHERE p.project_id = ? AND CAST(c.bytes AS TEXT) ->> '$.owner_name' = ? AND CAST(c.bytes AS TEXT) ->> '$.repository_name' = ?`,
 		project, owner, name).Scan(&id)
 	return id, err
+}
+
+// Prerequisites returns the IDs of the Work Items that one depends on.
+func (v *View) Prerequisites(ctx context.Context, item string) (ids []string, err error) {
+	var joined string
+	err = v.db.QueryRowContext(ctx, "SELECT coalesce(group_concat(prerequisite_id, ' '), '') FROM work_item_dependency WHERE work_item_id = ?", item).Scan(&joined)
+	return strings.Fields(joined), err
 }
 
 // Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
