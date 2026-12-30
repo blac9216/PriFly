@@ -63,7 +63,9 @@ var recordKinds = map[string]recordKind{
 		{"message_digest", "message/digest"}, {"message_size", "message/size"}}},
 	"attempt_launch": {steps: launchSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"user", "user"}, {"container", "container"}}},
 	"storage_grant":  {adds: "retired", columns: []field{{"bytes", "bytes"}, {"retired_by", "retired/by"}, {"retired_bytes", "retired/bytes"}}},
-	// The parts of an imported plan need no event of their own.
+	// The parts of an imported plan are announced by the event of their package.
+	"review_package": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
+	"design_baseline": {exempt: true, columns: []field{inProject}},
 	"planning_record": {exempt: true, columns: []field{inProject}},
 	"policy":          {exempt: true, columns: []field{inProject}},
 	"command_result":  {own: true, columns: []field{{"command_type", "command_type"}, {"command_type_version", "command_type_version"}, {"disposition", "disposition"}}},
@@ -86,6 +88,9 @@ var launchSteps = map[string]step{
 	"RETIRED":         {[]string{"CLAIMED", "CREATE_OBSERVED", "START_ARMED", "LAUNCH_UNKNOWN", "SEEN_RUNNING", "PANE_KNOWN", "PANE_LOST", "ENDED"}, nil},
 	"RELEASED":        {[]string{"RETIRED"}, nil},
 }
+
+// NeedsEvent is whether a changed record of this kind needs an event that names it.
+func NeedsEvent(kind string) bool { return !recordKinds[kind].exempt }
 
 // at is the value at a path of a decoded record, or nil.
 func at(v any, path string) any {

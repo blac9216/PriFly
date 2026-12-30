@@ -117,8 +117,12 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 | Receipt | Meaning |
 |---|---|
 | `released` | The right attempt delivered the message. It is never evidence that the content is right. |
-| `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended` and `old_progress`. |
+| `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended`, `old_progress` and `too_many`. |
 | `unresolved` | A result was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
+
+A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. The other kinds are `provisional`, as their receipts say, and carry none of these.
+
+`prifly-worker` sends the messages over the attempt's own socket. The answer `not_known` is no receipt: PriFly can't say what became of the message, or remembers none with that ID. A result gets it as long as it is not saved, for example while the storage fails. It is still judged by the moment it first arrived, which only a controller restart forgets. `prifly-worker` takes the same kind, content, number and status for the same message. It waits 45 seconds, unless told otherwise. After that the outcome is unknown to it, so whoever serves the socket (#75) has to answer `unresolved` sooner.
 
 Factory remembers accepted messages, not rejected ones. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.
 
@@ -158,10 +162,10 @@ A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker
 
 | Command | What it does | Who may send it |
 |---|---|---|
-| `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template |
+| `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. A question has at most one option that can be confirmed. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template; Factory's step that raises a package's own question, in the producer's; the owner or Pilot, for an observation, in their own. An observation offers nothing to confirm, and only its first sender may send it again. Its condition starts with `observed: `, and no other may |
 | `attention.close` | Closes it, with a reason. The same condition later is a new item. | Factory |
 
-Every part names its author, here the template with its version. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing.
+Every part names its author: the template with its version, the package's producer or the authenticated sender. A part that names nobody, or somebody else than the command's words come from, is refused. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing.
 
 ## Initial execution profile bindings
 

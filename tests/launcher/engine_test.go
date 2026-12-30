@@ -245,22 +245,22 @@ func TestRealDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { docker(t, "rm", "--force", made.ID) })
-	check := func(state launcher.State) {
+	check := func(state launcher.State, code int64) {
 		t.Helper()
 		all, err := c.List(ctx)
 		i := slices.IndexFunc(all, func(got launcher.Container) bool { return got.ID == made.ID })
-		if err != nil || i < 0 || all[i].State != state || all[i].Digest() != s.Made().Digest() {
+		if err != nil || i < 0 || all[i].State != state || all[i].Code != code || all[i].Digest() != s.Made().Digest() {
 			t.Errorf("%s: %v, differs in %q, %+v", state, err, all[max(i, 0)].Differs(s), all)
 		}
 	}
-	check(launcher.NeverStarted)
+	check(launcher.NeverStarted, 0)
 	if err := c.Start(ctx, made.ID); err != nil {
 		t.Fatal(err)
 	}
-	check(launcher.Running)
+	check(launcher.Running, 0)
 	docker(t, "kill", made.ID)
 	docker(t, "wait", made.ID)
-	check(launcher.Ended)
+	check(launcher.Ended, 137)
 	s.User = "65533:65533"
 	if made.Digest() == s.Made().Digest() {
 		t.Error("another user has the same digest")

@@ -43,7 +43,7 @@ func made() object {
 	return object{"Id": id, "Name": "/one", "Image": good.Image, "Config": config, "HostConfig": host,
 		"Mounts":          []any{mount("/srv/secret", "/run/secret", false), mount("/srv/work", "/work", true)},
 		"NetworkSettings": object{"Networks": object{"bridge": object{}}},
-		"State":           object{"Running": false, "StartedAt": never, "FinishedAt": never}}
+		"State":           object{"Running": false, "StartedAt": never, "FinishedAt": never, "ExitCode": 0}}
 }
 
 // creating answers a create with created, and an inspect with read.

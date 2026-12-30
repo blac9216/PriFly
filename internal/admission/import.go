@@ -1,10 +1,69 @@
 package admission
 
 import (
-	"slices"
+	"context"
+	"fmt"
+	"strings"
 
 	"github.com/blac9216/PriFly/internal/bundle"
+	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/store"
 )
+
+// ImportType is the import's command type. It relies on what earlier imports saved, so it finds them published.
+const ImportType = "plan.import"
+
+// Types are the command types of this package.
+func Types() map[string]publication.Type {
+	return map[string]publication.Type{ImportType: {Needs: []string{ImportType}}}
+}
+
+// Importer saves plans.
+type Importer struct {
+	Lane    *publication.Lane
+	Trusted bundle.Profile // who may have produced and reviewed what an evaluation is of
+}
+
+// Answer is the answer to an import.
+type Answer struct {
+	publication.Answer
+	Findings []bundle.Diagnostic // why the plan is refused. A repeated command has the first of them in Rejection
+	Notices  []bundle.Diagnostic // what is odd, and refuses nothing
+}
+
+// Import saves the plan in dir as command c. The same command with the same bundle gives the first
+// answer. A bundle that is refused saves nothing but the refusal, which is final for this command. After an
+// error, such as a database that can't be read, nothing is saved, and the same command can be sent again.
+func (i *Importer) Import(ctx context.Context, c store.Command, dir string) (out Answer, err error) {
+	b, findings, notices := bundle.Read(dir, i.Trusted)
+	out.Findings, out.Notices = findings, notices
+	if b.Digest == "" { // there is no manifest whose bytes the command could stand for
+		return out, nil
+	}
+	c.Type, c.TypeVersion, c.RequestDigest = ImportType, 1, b.Digest
+	out.Answer, err = i.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+		p := &plan{ctx: ctx, v: v, b: b, found: findings}
+		imported := p.run()
+		if p.err != nil { // before the reasons: a refusal is final
+			return store.Write{}, p.err
+		}
+		if out.Findings = p.found; len(p.found) > 0 {
+			return store.Write{Rejected: &store.Rejection{Reason: "INVALID_CONTENT", Detail: said(p.found), NextAction: "correct the plan, and import it with a new command"},
+				Events: []store.Event{{ID: newID("evt"), Type: "plan.refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
+		}
+		return p.write(imported), nil
+	})
+	return out, err
+}
+
+// said is the first findings in words, for the stored refusal.
+func said(found []bundle.Diagnostic) string {
+	var lines []string
+	for _, d := range found[:min(len(found), 20)] {
+		lines = append(lines, d.String())
+	}
+	return fmt.Sprintf("%d findings: %s", len(found), strings.Join(lines, "; "))
+}
 
 // brought lists the packages that b brings: those that none of its baselines came from.
 func brought(b bundle.Bundle) (out []bundle.File) {
@@ -22,25 +81,32 @@ func brought(b bundle.Bundle) (out []bundle.File) {
 	return out
 }
 
-// run makes the bundle's records.
-func (p *plan) run() {
+// run makes the bundle's records, and names the package that it brings.
+func (p *plan) run() (imported store.Ref) {
+	if len(p.found) > 0 {
+		return imported
+	}
 	if rec, _ := p.stored(p.b.Project); rec == nil && p.err == nil {
 		p.add("$.scope.project", "unknown-project", "Factory has no project %s", bundle.Quote(p.b.Project))
 	}
-	if packages := brought(p.b); len(packages) != 1 {
+	packages := brought(p.b)
+	if len(packages) != 1 {
 		p.add("$.artifacts", "want-one-package", "an import brings exactly one package that no baseline came from, got %d", len(packages))
 	}
 	if len(p.found) > 0 || p.err != nil {
-		return
+		return imported
 	}
 	for _, f := range p.b.Files {
-		if slices.Contains(later, f.Type) {
-			p.add(f.ID, "unsaved-record", "Factory can't save a file of the type %s yet", f.Type)
+		if f.Type != "PlanningGraph/v1" && f.Type != "ReviewPackage/v1" && unsaved[typeOf(f)] == "" {
+			p.add(f.ID, "unsaved-record", "Factory can't save a file of the type %s yet", typeOf(f))
 		}
 	}
-	if graphs := p.of("PlanningGraph/v1"); len(graphs) != 1 {
+	graphs := p.of("PlanningGraph/v1")
+	if len(graphs) != 1 {
 		p.add("$.artifacts", "want-one-graph", "a plan is saved with exactly one planning graph, got %d", len(graphs))
-	} else {
-		p.record(graphs[0])
+		return imported
 	}
+	p.refs = map[string]store.Ref{graphs[0].ID: p.record(graphs[0])}
+	p.packages(packages[0])
+	return p.refs[packages[0].ID]
 }

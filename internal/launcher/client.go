@@ -160,6 +160,7 @@ type Container struct {
 	Networks           []string // their names, sorted
 	State              State
 	Started, Finished  time.Time // zero if it did not happen
+	Code               int64     // what it exited with, if it has ended
 }
 
 // Label returns the value of one label, or "".
@@ -203,6 +204,7 @@ func parse(data []byte) (Container, error) {
 		State struct { // hides Container's
 			Running               *bool
 			StartedAt, FinishedAt *time.Time
+			ExitCode              *int64
 		}
 		NetworkSettings struct{ Networks map[string]any }
 	}
@@ -210,12 +212,12 @@ func parse(data []byte) (Container, error) {
 		return Container{}, err
 	}
 	c, state := got.Container, got.State
-	if state.Running == nil || state.StartedAt == nil || state.FinishedAt == nil || c.Config == nil || c.HostConfig == nil || c.Mounts == nil {
+	if state.Running == nil || state.StartedAt == nil || state.FinishedAt == nil || state.ExitCode == nil || c.Config == nil || c.HostConfig == nil || c.Mounts == nil {
 		return Container{}, errors.New("a part is missing")
 	}
 	c.Name = strings.TrimPrefix(c.Name, "/")
 	c.Networks = slices.Sorted(maps.Keys(got.NetworkSettings.Networks))
-	c.Started, c.Finished = *state.StartedAt, *state.FinishedAt
+	c.Started, c.Finished, c.Code = *state.StartedAt, *state.FinishedAt, *state.ExitCode
 	switch {
 	case *state.Running:
 		c.State = Running
