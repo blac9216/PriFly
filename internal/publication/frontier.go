@@ -51,6 +51,7 @@ type Frontier struct {
 	refused error // another record is in place, and was not read yet
 	stopped bool
 	claim   *storage.Update // whose outcome isn't known
+	claims  Claim           // what that one says
 	sure    bool            // an update of this process was answered, so nothing of an earlier one is under way
 	wrote   time.Time
 }
@@ -72,31 +73,34 @@ func OpenFrontier(ctx context.Context, key string, generation int64, proof Proof
 var ErrClaimed = errors.New("the standby grant is claimed already")
 
 // Claim takes the standby grant for one adapter, by an update that changes nothing else of the record. So whoever read the
-// record before can't write it any more. After ErrLost the record has to be opened again. After any other error but
-// ErrClaimed the same claim may be tried again.
+// record before can't write it any more. After storage.ErrLost or storage.ErrOvertaken the record has to be opened again.
+// After any other error but ErrClaimed the same claim may be tried again, and no other one before its outcome is known.
 func (f *Frontier) Claim(ctx context.Context, grant, adapter string, a *r2transport.Account) error {
 	next := *f.now
 	if next.Claim != nil && next.Claim.Grant == grant {
 		return fmt.Errorf("%w: %s, by %s", ErrClaimed, grant, next.Claim.Adapter)
 	}
 	next.Claim = &Claim{grant, adapter}
-	if f.claim == nil {
+	if f.claim != nil && f.claims != *next.Claim {
+		return fmt.Errorf("the claim of %s by %s is still open", f.claims.Grant, f.claims.Adapter)
+	} else if f.claim == nil {
 		b, err := next.encode()
 		if err != nil {
 			return err
 		}
-		f.claim = &storage.Update{Key: f.key, MediaType: recordType, Body: b, On: f.tag}
+		f.claim, f.claims = &storage.Update{Key: f.key, MediaType: recordType, Body: b, On: f.tag}, *next.Claim
 	}
 	if err := f.pace(ctx); err != nil {
 		return err
 	}
 	tag, err := f.claim.Round(ctx, f.storage(a))
+	f.wrote = time.Now() // also of what failed
 	if err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.now, f.tag, f.claim, f.sure, f.wrote = &next, tag, nil, true, time.Now()
+	f.now, f.tag, f.claim, f.sure = &next, tag, nil, true
 	return nil
 }
 

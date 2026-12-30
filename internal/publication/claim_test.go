@@ -152,7 +152,8 @@ func TestTheOldAdapterIsOver(t *testing.T) {
 	})
 }
 
-// A claim whose answer was lost is settled by reading, also in a later round. It isn't sent again.
+// A claim whose answer was lost is settled by reading, also in a later round. It isn't sent again, and none with another
+// name takes its place meanwhile.
 func TestALostClaimIsSentOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := &one{}
@@ -160,8 +161,32 @@ func TestALostClaimIsSentOnce(t *testing.T) {
 		o.sent, o.do = nil, append([]string{"lost"}, strings.Fields(strings.Repeat("503 ", 9))...)
 		err := f.Claim(t.Context(), tid("stg", 1), "new", nil)
 		o.do = nil
-		if again := f.Claim(t.Context(), tid("stg", 1), "new", nil); !errors.Is(err, storage.ErrRanOut) || again != nil || o.record(t).Claim.Adapter != "new" || strings.Count(fmt.Sprint(o.sent), "write") != 1 {
+		for _, other := range []Claim{{tid("stg", 1), "b"}, {tid("stg", 2), "new"}} {
+			if err := f.Claim(t.Context(), other.Grant, other.Adapter, nil); err == nil || f.Now().Claim != nil {
+				t.Errorf("%v beside an open claim: %v, now %v", other, err, f.Now().Claim)
+			}
+		}
+		if again := f.Claim(t.Context(), tid("stg", 1), "new", nil); !errors.Is(err, storage.ErrRanOut) || again != nil || *o.record(t).Claim != (Claim{tid("stg", 1), "new"}) || *f.Now().Claim != *o.record(t).Claim || strings.Count(fmt.Sprint(o.sent), "write") != 1 {
 			t.Errorf("%v, then %v; sent %s", err, again, o.sent)
+		}
+	})
+}
+
+// Two writes of the record are never closer than samePace, also if the first is a claim that failed.
+func TestAFailedClaimKeepsThePace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for n, next := range []func(*Frontier, *one) error{
+			func(f *Frontier, _ *one) error { return f.Claim(t.Context(), tid("stg", 1), "new", nil) },
+			func(f *Frontier, o *one) error { return f.Publish(t.Context(), members(5, 5), o.t) },
+		} {
+			o := &one{}
+			f := frontier(t, o)
+			o.at, o.do = nil, strings.Fields(strings.Repeat("503 ok ", storage.Sends))
+			err, writes := f.Claim(t.Context(), tid("stg", 1), "new", nil), len(o.at)
+			o.do = nil
+			if again := next(f, o); !errors.Is(err, storage.ErrRanOut) || again != nil || len(o.at) != writes+1 || o.at[writes].Sub(o.at[writes-1]) < samePace {
+				t.Errorf("%d: %v, then %v; writes at %v", n, err, again, o.at)
+			}
 		}
 	})
 }
