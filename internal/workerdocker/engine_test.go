@@ -38,6 +38,7 @@ type box struct {
 // engine stands in for the Workers' engine. A test sets how it behaves with change.
 type engine struct {
 	sync.Mutex
+	id      string            // or engine-1
 	images  map[string]string // by digest, the ID that it gives for one
 	wants   object            // the places where an image wants a volume
 	boxes   []*box
@@ -57,13 +58,18 @@ func (e *engine) change(f func()) {
 	f()
 }
 
+// quiet calls aren't noted: each create asks for the engine and the image.
+func (*engine) quiet(call string) bool {
+	return call == "GET /info" || strings.HasPrefix(call, "GET /images/")
+}
+
 func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	path := strings.TrimPrefix(r.URL.Path, api)
 	call := r.Method + " " + path
 	var before func(string)
 	var does http.HandlerFunc
-	if e.change(func() { before, does = e.before, e.does }); before != nil && !strings.HasPrefix(call, "GET /images/") {
+	if e.change(func() { before, does = e.before, e.does }); before != nil && !e.quiet(call) {
 		before(call + "?" + r.URL.RawQuery)
 	}
 	if does != nil {
@@ -72,7 +78,7 @@ func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	e.Lock()
 	defer e.Unlock()
-	if !strings.HasPrefix(call, "GET /images/") { // each create asks for it
+	if !e.quiet(call) {
 		e.calls = append(e.calls, call+"?"+r.URL.RawQuery)
 	}
 	for begin, status := range e.refuse {
@@ -94,9 +100,18 @@ func (e *engine) do(call string, part []string, query url.Values, body []byte) (
 	all := map[string]*[]*box{"containers": &e.boxes, "networks": &e.nets, "volumes": &e.volumes}[part[0]]
 	switch {
 	case call == "GET /info":
-		return 200, object{"ID": "engine-1"}
+		return 200, object{"ID": cmp.Or(e.id, "engine-1")}
 	case call == "POST /images/load":
 		e.images[string(body)] = string(body)
+		return 200, nil
+	case call == "GET /images/json":
+		out := []object{}
+		for id := range e.images {
+			out = append(out, object{"Id": id})
+		}
+		return 200, out
+	case strings.HasPrefix(call, "DELETE /images/"):
+		delete(e.images, name)
 		return 200, nil
 	case part[0] == "images" && e.images[name] != "":
 		return 200, object{"Id": e.images[name], "Config": object{"Volumes": e.wants}}
@@ -119,7 +134,7 @@ func (e *engine) do(call string, part []string, query url.Values, body []byte) (
 		for _, b := range *all {
 			is := []string{label, label + "=" + b.Labels[label]}
 			if b.Labels[label] != "" && !slices.ContainsFunc(f.Label, func(l string) bool { return !slices.Contains(is, l) }) {
-				out = append(out, map[string]object{"containers": {"Id": b.ID, "Names": []string{"/" + b.Name}, "Labels": b.Labels}, "networks": {"Id": b.ID, "Name": b.Name}, "volumes": {"Name": b.Name}}[part[0]])
+				out = append(out, map[string]object{"containers": {"Id": b.ID, "Names": []string{"/" + b.Name}, "Labels": b.Labels}, "networks": {"Id": b.ID, "Name": b.Name, "Labels": b.Labels}, "volumes": {"Name": b.Name, "Labels": b.Labels}}[part[0]])
 			}
 		}
 		if part[0] == "volumes" {

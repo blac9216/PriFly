@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/launcher"
+
+	"golang.org/x/sys/unix"
 )
 
 func must[T any](v T, err error) T {
@@ -97,7 +99,7 @@ func TestAfterBackNothingIsGiven(t *testing.T) {
 	if err := h.Back("i1", "", "a1", me); err == nil {
 		t.Error("PriFly's folders can't be seen, and nothing is held")
 	}
-	must(0, os.MkdirAll(h.Root+"/work/i2/tree", 0o700))
+	must(0, errors.Join(os.MkdirAll(h.Root+"/work/i2/tree", 0o700), os.WriteFile(h.Root+"/work/i2/tree/f", []byte("x"), 0o600))) // root's empty folder alone would be taken over
 	if err := h.Back("i1", "", "a1", me); err != nil {
 		t.Error("a place that was never made:", err)
 	}
@@ -151,6 +153,32 @@ func TestGiveStopsAtTheFirstTrouble(t *testing.T) {
 	}
 	if _, err := left(deepest+1, 0).For("", "a1", "a1", me); err == nil || !strings.HasPrefix(err.Error(), at+" has folders nested deeper") {
 		t.Error("nested too deep:", err)
+	}
+}
+
+// What a Worker's Docker leaves of root's goes on with the place. Nothing else of root's, or of another attempt's, does.
+func TestOnlyWhatAnEngineLeavesIsTakenOver(t *testing.T) {
+	is := func(uid, mode uint32, size int64, names uint64) (s unix.Stat_t) {
+		s.Uid, s.Mode, s.Size, s.Nlink = uid, mode, size, names
+		return s
+	}
+	was := chown
+	defer func() { chown = was }()
+	file := must(os.Create(t.TempDir() + "/f"))
+	defer file.Close()
+	for _, c := range []struct {
+		unix.Stat_t
+		given bool
+	}{
+		{is(0, unix.S_IFDIR|0o755, 4096, 3), true}, {is(0, unix.S_IFREG|0o755, 0, 1), true}, {is(20001, unix.S_IFREG, 9, 2), true},
+		{is(0, unix.S_IFREG, 1, 1), false}, {is(0, unix.S_IFREG, 0, 2), false}, {is(0, unix.S_IFLNK, 0, 1), false}, {is(0, unix.S_IFIFO, 0, 1), false},
+		{is(0, unix.S_IFSOCK, 0, 1), false}, {is(0, unix.S_IFCHR, 0, 1), false}, {is(20003, unix.S_IFDIR, 0, 2), false}, {is(20003, unix.S_IFREG, 0, 1), false},
+	} {
+		given := 0
+		chown = func(_ int, _ string, uid, gid, _ int) error { given = min(uid, gid); return nil }
+		if err := give(int(file.Fd()), "f", c.Stat_t, 20001, 20002); (err == nil) != c.given || (given == 20002) != c.given {
+			t.Errorf("%o of %d, %d bytes, %d names: %v, given to %d", c.Mode, c.Uid, c.Size, c.Nlink, err, given)
+		}
 	}
 }
 
