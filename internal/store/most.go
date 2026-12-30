@@ -89,6 +89,9 @@ func (w Write) Most() (all Size, err error) {
 	if w.Receipt != nil {
 		all.add(receipts(1, int64(len(w.Receipt.Body))))
 	}
+	if w.Audit != nil {
+		all.add(receipts(1, 0))
+	}
 	return all, nil
 }
 
@@ -129,7 +132,8 @@ func (d *DB) Wrote(ctx context.Context, sequence int64) (all Size, err error) {
 		all.add(s)
 	}
 	var n, bytes int64
-	err = d.read.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(octet_length(body)), 0) FROM publication_receipt WHERE application_sequence > ?`, sequence).Scan(&n, &bytes)
+	err = d.read.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(octet_length(body)), 0) FROM (SELECT body, application_sequence FROM publication_receipt
+		UNION ALL SELECT '', application_sequence FROM publication_audit) WHERE application_sequence > ?`, sequence).Scan(&n, &bytes)
 	all.add(receipts(n, bytes))
 	return all, errors.Join(err, rows.Err(), names.Err())
 }

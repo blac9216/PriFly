@@ -74,6 +74,7 @@ INSERT INTO attention_item VALUES ('%[23]s', 1, 'OWNER_GATE', 'BLOCKING', 'c', '
 INSERT INTO attempt_report VALUES ('%[25]s', 1, 'SIZE_STATEMENT', '%[10]s', '%[6]s', '%[17]s', %[18]d);
 INSERT INTO storage_grant VALUES ('%[26]s', 1, 10, NULL, NULL);
 INSERT INTO publication_receipt VALUES ('%[27]s', 1, 1, '{}', 1);
+INSERT INTO publication_audit VALUES ('2026-01-02T03:04:05Z', 1, '%[17]s', '2026-01-02T03:04:04Z', 1);
 INSERT INTO artifact VALUES ('r2:a', '%[17]s', 1, 1);
 INSERT INTO artifact_pin VALUES ('%[20]s', 1, 'r2:a');
 INSERT INTO record_name VALUES ('a file', 1, '%[17]s', '%[2]s', 1);
@@ -372,6 +373,12 @@ func TestLayoutRefuses(t *testing.T) {
 		"receipt of no sequence":          "UPDATE publication_receipt SET published_sequence = 0",
 		"receipt that is no object":       "UPDATE publication_receipt SET body = '[]'",
 		"receipt of no transaction":       "UPDATE publication_receipt SET application_sequence = 9",
+		"audit at no time":                "UPDATE publication_audit SET finished_at = 'now'",
+		"audit of no position":            "UPDATE publication_audit SET position = 0",
+		"audit digest upper case":         "UPDATE publication_audit SET image_digest = upper(image_digest)",
+		"audit digest short":              fmt.Sprintf("UPDATE publication_audit SET image_digest = '%s'", okSum[:63]),
+		"audit held since no time":        "UPDATE publication_audit SET held_since = '0'",
+		"audit of no transaction":         "UPDATE publication_audit SET application_sequence = 9",
 		"grant bytes negative":            "UPDATE storage_grant SET bytes = -1",
 		"grant retired by nothing":        revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_bytes = 1",
 		"grant retired with no number":    revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_by = 'INVENTORY'",
@@ -506,7 +513,7 @@ var nullable = map[string]bool{
 	"verification_evidence.inline_digest": true, "attention_item.owner_action_id": true,
 	"attention_item.owner_action_digest": true, "attempt_report.work_item_id": true,
 	"attempt_binding.result_command_id": true, "attempt_binding.result_digest": true, "attempt_binding.result_size": true,
-	"attempt_launch.container": true, "worker_container.container": true, "storage_grant.retired_by": true, "storage_grant.retired_bytes": true,
+	"attempt_launch.container": true, "worker_container.container": true, "storage_grant.retired_by": true, "storage_grant.retired_bytes": true, "publication_audit.held_since": true,
 }
 
 // TestLayoutRefusesNull checks that exactly the columns outside nullable are NOT NULL, and
@@ -558,8 +565,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 52 {
-		t.Errorf("%d primary key columns, want 52", len(keys))
+	if len(keys) != 53 {
+		t.Errorf("%d primary key columns, want 53", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

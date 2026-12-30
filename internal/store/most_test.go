@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // measured compares each write with what was said of it. What a commit adds to the write-ahead log is what it writes to
@@ -60,7 +61,7 @@ func measured(t *testing.T) (d *DB, write func(name string, w Write, members int
 }
 
 func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
-	_, write, total := measured(t)
+	d, write, total := measured(t)
 	n, ids := 10, rand.New(rand.NewPCG(1, 1))
 	many := func(records int) Write { // each has its place anywhere in the file
 		var recs []map[string]any
@@ -98,6 +99,16 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 	proved := many(1)
 	proved.Receipt = &Receipt{tid("upd", 1), 7, 1, []byte(`{"a":"` + strings.Repeat("\u20ac", 1<<20) + `"}`)}
 	write("a receipt", proved, 0)
+	audited := change(1006)
+	audited.Audit = &Audit{1, strings.Repeat("a", 64), time.Now(), time.Now().Add(-time.Hour)}
+	all := func() Size { s, _ := d.Wrote(t.Context(), 0); return s }
+	before := all()
+	write("an audit", audited, 0)
+	with := all()
+	write("no audit", change(1007), 0)
+	if none := all(); with.New-before.New != none.New-with.New+2*1024 || with.Old-before.Old != none.Old-with.Old+partPages {
+		t.Errorf("%+v, %+v with an audit, %+v without", before, with, none)
+	}
 	members := []any{}
 	for _, r := range listed.Records {
 		members = append(members, exact("requirement", r["id"].(string), 1))
@@ -195,5 +206,9 @@ func TestWhatEachPartOfARecordCounts(t *testing.T) {
 	w.Receipt = &Receipt{Body: make([]byte, 100)}
 	if most, err := w.Most(); err != nil || most != (Size{want.New + 2*1124, want.Old + 6*4096}) {
 		t.Errorf("with names and a receipt: %+v, not beside %+v, %v", most, want, err)
+	}
+	w.Receipt, w.Audit = nil, &Audit{}
+	if most, err := w.Most(); err != nil || most != (Size{want.New + 2*1024, want.Old + 6*4096}) {
+		t.Errorf("with names and an audit: %+v, not beside %+v, %v", most, want, err)
 	}
 }

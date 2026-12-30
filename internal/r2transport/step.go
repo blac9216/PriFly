@@ -1,6 +1,7 @@
 package r2transport
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -106,6 +107,24 @@ func (m *Meter) of(client string) *Account {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.now[client]
+}
+
+// Reserve takes room out of the account that is open for a client. It waits until a live grant has it, or fails if none
+// can: somebody gives some back, or a renewal comes.
+func (m *Meter) Reserve(ctx context.Context, client string, r Room) (*Account, error) {
+	for {
+		more := m.More()
+		if a := m.of(client); a != nil {
+			if part, err := a.Reserve(r, 0); err == nil || errors.Is(err, ErrTooLarge) {
+				return part, err
+			}
+		}
+		select {
+		case <-more:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // Charge is a Transport's. Once Use has returned, nothing more is charged to the account before.

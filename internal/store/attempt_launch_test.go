@@ -21,6 +21,8 @@ func TestTheEndsMigrationKeepsEveryLaunch(t *testing.T) {
 		}
 		_, err := ApplyDisposable(ctx, db, l[:last], "v-test", fixedNow)
 		data := baseData()
+		i := strings.Index(data, "INSERT INTO publication_audit") // a later table
+		data = data[:i] + data[i+strings.Index(data[i:], "\n"):]
 		if step != "CLAIMED" {
 			data += revision(id("lch", 1), 2, 1) + "UPDATE attempt_launch SET revision = 2, step = '" + step + "', container = " + map[bool]string{true: "NULL", false: "'c'"}[step == "CREATE_ARMED"] + ";"
 		}

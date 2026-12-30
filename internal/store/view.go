@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
 
 // Pending is one committed command.
@@ -274,4 +275,21 @@ func (v *View) GrantPrefixes(ctx context.Context) (out []string, err error) {
 		out = append(out, string(p))
 	}
 	return out, err
+}
+
+// LastAudit is the audit that was stored last, or nil. A clock that was put back doesn't matter.
+func (v *View) LastAudit(ctx context.Context) (*Audit, error) {
+	var a Audit
+	var at string
+	var held sql.NullString
+	err := v.db.QueryRowContext(ctx, "SELECT position, image_digest, finished_at, held_since FROM publication_audit ORDER BY rowid DESC LIMIT 1").Scan(&a.Position, &a.Image, &at, &held)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err == nil {
+		a.At, err = time.Parse(auditTime, at)
+	}
+	if err == nil && held.Valid {
+		a.Held, err = time.Parse(auditTime, held.String)
+	}
+	return &a, err
 }
