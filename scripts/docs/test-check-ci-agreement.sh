@@ -264,7 +264,7 @@ also_expect 'unmodified copies account for every key of both scopes' '6 job scop
 also_expect 'unmodified copies use the live job environment declaration' '10 job environment variables are declared and in use'
 also_expect 'unmodified copies use every exemption' 'exemptions are all in use'
 also_expect 'unmodified copies hold every declared exempt position' '16 exempt step positions are declared and hold'
-also_expect 'unmodified copies match the manifest CI list' "CI list of fourteen matches"
+also_expect 'unmodified copies match the manifest CI list' "CI list of fifteen matches"
 
 check_case 'empty root is a usage error' 2 '--root must name a directory' --root ''
 check_case 'nonexistent root is a usage error' 2 '--root must name a directory' --root "$fixture_dir/absent"
@@ -300,8 +300,8 @@ check_case 'a changed flag in a run line fails' 1 "documents 'go test -count=1 -
 reset_fixture
 sed -i '/^      - name: CI agreement checker regression tests$/,+1d' "$wf_docs"
 check_case 'a deleted docs-checks step orphans its row' 1 "row 'Agreement checker regression tests'"
-also_expect 'the same deletion moves the manifest count' "runs 13"
-also_expect 'the same deletion moves the manifest list length' "lists 14 steps"
+also_expect 'the same deletion moves the manifest count' "runs 14"
+also_expect 'the same deletion moves the manifest list length' "lists 15 steps"
 
 # The exemption list is not a wildcard.
 reset_fixture
@@ -387,7 +387,7 @@ check_case 'a changed flag beside a placeholder fails' 1 'Design-doc mechanical 
 
 # The manifest list, its numbering and its spelled-out count.
 reset_fixture
-sed -i 's@runs these fourteen steps@runs these thirteen steps@' "$manifest"
+sed -i 's@runs these fifteen steps@runs these thirteen steps@' "$manifest"
 check_case 'a wrong manifest count word fails' 1 "says the job runs 'thirteen' steps"
 reset_fixture
 sed -i 's@^2. `check-pointers.sh`@3. `check-pointers.sh`@' "$manifest"
@@ -775,7 +775,7 @@ reset_fixture
 printf '%s\n' '' '      - name: Undocumented new step' '        run: true' >>"$wf_docs"
 check_case 'a step appended after a blank line in the docs job is read' 1 "step 'Undocumented new step'"
 also_expect 'the appended docs step names its file and job' '.github/workflows/docs-checks.yml job design-docs step'
-also_expect 'the appended docs step moves the manifest count' "runs 15 after checkout"
+also_expect 'the appended docs step moves the manifest count' "runs 16 after checkout"
 
 # Two spaces, not six. The width is the case: steps_of drops a six-space line that matches
 # no step, key or sub-key pattern further down, for a reason that has nothing to do with the
@@ -1350,7 +1350,7 @@ reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
 move_step_to_end "$wf_docs" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the docs checkout changes no line of the file' "$fixture_dir/docs-before.yml" "$wf_docs"
-check_case 'moving the docs checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/docs-checks.yml job design-docs declares position 1, but the step runs at position 15"
+check_case 'moving the docs checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/docs-checks.yml job design-docs declares position 1, but the step runs at position 16"
 
 # Two exempt steps swapped with each other: the paired steps do not move at all, so this
 # is red only because the list pins the order of the exempt steps among themselves too.

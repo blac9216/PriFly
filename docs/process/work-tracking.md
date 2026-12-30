@@ -177,8 +177,9 @@ instead of `Closes #<N>`. The form is fixed by the
 [planning ruling on #157](https://github.com/blac9216/PriFly/issues/157#issuecomment-5705920335):
 the body carries a `Refs #<N>` line,
 directly after it a `Remainder: <text>` line and then a `Closing issue: #<M>` line,
-where `<text>` is non-empty and names what this PR does not deliver, and `#<M>` (M ≠ N)
-names the issue whose PR will close `#<N>`. For example (illustrative numbers):
+where `<text>` is non-empty and names what this PR does not deliver, and `#<M>`
+names the issue whose PR will close `#<N>`. An issue that is delivered in several PRs names itself (M = N) in
+each PR but the last, which carries `Closes #<N>`. For example (illustrative numbers):
 
 ```text
 Refs #12
@@ -223,19 +224,26 @@ is a usage error, and so is `--repo` without `--mode pr`) it checks a **PR body*
 each `Refs #<N>` no closing keyword for `#<N>` in the raw body, and the `Remainder:` and
 `Closing issue:` lines of the form above, each part reported by name. A part that
 depends on a failed line is skipped, and the failed line's message says so: the
-Remainder text and the Closing issue line after a missing `Remainder:` line, and
-M ≠ N after a missing `Closing issue:` line. It tests the lines' form only — labels,
-adjacency, non-empty text, M ≠ N and no keyword — not whether the Remainder text
+Remainder text and the Closing issue line after a missing `Remainder:` line. It tests the lines' form only — labels,
+adjacency, non-empty text and no keyword — not whether the Remainder text
 really names what the PR does not deliver, or whether `#<M>`'s PR really closes `#<N>`.
 The keywords, their colon and uppercase forms, and the `#<N>` and
 `<owner>/<repository>#<N>` references are the ones GitHub's
 [Linking a pull request to an issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
 lists. That page does not say whether code or HTML comments are parsed, or whether a
-colon with no following space (`fixes:#57`) links; keywords in all of those are flagged
-too, as unverified limits. The self-test `test-check-readiness.sh` runs `check-readiness.sh`,
+colon with no following space (`fixes:#57`), a number in bold or as a link's text, or an issue's
+address links; keywords in all of those are flagged too, as unverified limits. The self-test `test-check-readiness.sh` runs `check-readiness.sh`,
 and it runs in CI as the "Readiness-shape checker regression tests" step of the required
-`design-docs` job in [`docs-checks.yml`](../../.github/workflows/docs-checks.yml). This
+`design-docs` job in [`docs-checks.yml`](../../.github/workflows/docs-checks.yml). The step
+"Pull request body has the readiness shape" of the same job runs the checker on the body of the PR itself, through
+[`check-pr-body.sh`](../../scripts/process/check-pr-body.sh), also after the body alone was edited. This
 paragraph names a checker, not a new rule.
+
+An edited body starts another run on the same head, and the older runs stay in the list. **For this step the run that
+the last edit or push started counts,** and an older red one of the same head no longer does,
+also where a rule asks that every check that ran has passed. Wait for its end before a merge. A run
+that is repeated on GitHub reads the body as it was when that run was first started, so correct a body by editing it,
+not by repeating the run. Whoever merges reads the newest body too, and not only the colour of the check.
 
 ## Optional configuration
 

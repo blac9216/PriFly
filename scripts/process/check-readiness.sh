@@ -8,7 +8,7 @@
 # --mode pr --repo OWNER/NAME: a PR body against every "## " heading of
 # .github/PULL_REQUEST_TEMPLATE.md, a "Closes #<N>" or "Refs #<N>" line, no closing
 # keyword for any Refs'd #<N>, and directly after each Refs line a "Remainder: <text>"
-# line and a "Closing issue: #<M>" line (M != N) with no closing keyword directly before
+# line and a "Closing issue: #<M>" line (M = N when a later PR of #<N> itself closes it) with no closing keyword directly before
 # an issue reference in those two lines (#157). Each label is matched as written, colon
 # and space included (#168); a check that depends on a missing line is skipped, and the
 # missing line's message says so (#168). --labels is a usage error in PR mode, and --repo
@@ -461,10 +461,11 @@ if mode == 'pr':
     # spans, fenced code or HTML comments, so the RAW body is searched: a keyword quoted
     # in code is flagged even if GitHub would ignore it (unverified; fails loud, never
     # silent). Its only colon example is "Closes: #10"; whether "Closes:#10" (no space)
-    # links is not stated, so it is flagged too (unverified, #161). An OWNER/REPOSITORY
+    # links is not stated, so it is flagged too (unverified, #161). So are a number in
+    # bold or as a link's text, and an issue's address (unverified, #827). An OWNER/REPOSITORY
     # other than --repo names another repository's issue.
     kw = r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)'
-    keyword_re = re.compile(kw + r'(?:([\w.-]+)/([\w.-]+))?#(\d+)\b', re.IGNORECASE)
+    keyword_re = re.compile(kw + r'[\[*_]*(?:(?:https://github\.com/)?([\w.-]+)/([\w.-]+))?(?:#|/issues/)(\d+)\b', re.IGNORECASE)
     hits = [m for m in keyword_re.finditer(body) if m.group(1) is None
             or f"{m.group(1)}/{m.group(2)}".lower() == repo.lower()]
     for i, n in refs:
@@ -472,7 +473,7 @@ if mode == 'pr':
         check(not found, f"no closing keyword for Refs #{n} anywhere in the body",
               f"found: {found}" if found else "")
         # The #157 form: the next raw line is "Remainder: <text>", the one after it is
-        # "Closing issue: #<M>" with M != N, and neither puts a keyword before a reference.
+        # "Closing issue: #<M>", and neither puts a keyword before a reference.
         rem = raw[i + 1] if i + 1 < len(raw) else ''
         clo = raw[i + 2] if i + 2 < len(raw) else ''
         # Labels match case-sensitively, colon and space included (#168). "Remainder:" alone
@@ -488,11 +489,7 @@ if mode == 'pr':
             check(text_ok, f"Refs #{n}: the Remainder text is non-empty",
                   "" if text_ok else "no Remainder text")
             check(cm is not None, f"Refs #{n}: a 'Closing issue: #<M>' line directly after the Remainder line",
-                  "" if cm else f"line after that is {clo!r}; the M != N check is skipped")
-        differs = cm is not None and cm.group(1) != n
-        if rm and cm:
-            check(differs, f"Refs #{n}: the Closing issue is not #{n} itself",
-                  "" if differs else f"Closing issue is #{n}")
+                  "" if cm else f"line after that is {clo!r}")
         form = [l for l, p in ((rem, 'Remainder:'), (clo, 'Closing issue:')) if l.startswith(p)]
         kw_found = [m.group(0) for l in form for m in keyword_re.finditer(l)]
         check(not kw_found, f"Refs #{n}: no closing keyword before an issue reference in its Remainder and Closing issue lines",

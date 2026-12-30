@@ -220,7 +220,7 @@ run_case 'PR: --mode=pr and --repo=OWNER/NAME forms are accepted' 0 'check-readi
   --root "$root" --body "$fixture_root/pr-closes.md" --mode=pr --repo=blac9216/PriFly
 pr_refs=$'Refs #57\nRemainder: the retry path and its tests\nClosing issue: #133\n'
 pr_body refs "$pr_refs"
-run_case 'PR: Refs form passes' 0 'check-readiness: 8/8 as expected' \
+run_case 'PR: Refs form passes' 0 'check-readiness: 7/7 as expected' \
   --root "$root" --body "$fixture_root/pr-refs.md" "${pr[@]}"
 # #157 form: each part dropped or misplaced fails at its own named check.
 f=0
@@ -232,8 +232,13 @@ form_case 'missing Remainder line' $'Refs #57\nClosing issue: #133\n' "a 'Remain
 form_case 'empty Remainder text' $'Refs #57\nRemainder:  \nClosing issue: #133\n' 'the Remainder text is non-empty'
 form_case 'missing Closing issue line' $'Refs #57\nRemainder: the retry path\n' \
   "a 'Closing issue: #<M>' line directly after the Remainder line"
-form_case 'Closing issue equal to the Refs issue' $'Refs #57\nRemainder: the retry path\nClosing issue: #57\n' \
-  'the Closing issue is not #57 itself'
+# An issue delivered in several PRs is closed by its last one.
+pr_body refs-itself $'Refs #57\nRemainder: the retry path\nClosing issue: #57\n'
+run_case 'PR: an issue that a later PR of its own closes passes' 0 'check-readiness: 7/7 as expected' \
+  --root "$root" --body "$fixture_root/pr-refs-itself.md" "${pr[@]}"
+pr_body refs-prose $'Refs #57\nRemainder: the retry path\nClosing issue: #57\n\nPart 2, which closes #57\n'
+run_case 'PR: an issue closed in prose beside its own form fails' 1 "MISSING: no closing keyword for Refs #57 anywhere in the body (found: ['closes #57'])" \
+  --root "$root" --body "$fixture_root/pr-refs-prose.md" "${pr[@]}"
 form_case 'Remainder not directly after Refs' $'Refs #57\n\nRemainder: the retry path\nClosing issue: #133\n' \
   "a 'Remainder: <text>' line directly after it"
 form_case 'Closing issue not directly after Remainder' $'Refs #57\nRemainder: the retry path\n\nClosing issue: #133\n' \
@@ -253,9 +258,9 @@ form_case 'Closing issue label with no space' $'Refs #57\nRemainder: the retry p
 # #168: a check that depends on a failed line is skipped, not reported as a second MISSING line.
 CASE_ABSENT='the Remainder text is non-empty' form_case 'missing Remainder line without a cascade' \
   $'Refs #57\nClosing issue: #133\n' "a 'Remainder: <text>' line directly after it (next line is 'Closing issue: #133'; its text"
-CASE_ABSENT='the Closing issue is not #57 itself' form_case 'malformed Closing issue line without a cascade' \
+form_case 'malformed Closing issue line' \
   $'Refs #57\nRemainder: the retry path\nClosing issue: other-org/other-repo#12\n' \
-  "a 'Closing issue: #<M>' line directly after the Remainder line (line after that is 'Closing issue: other-org/other-repo#12'; the M != N check is skipped)"
+  "a 'Closing issue: #<M>' line directly after the Remainder line (line after that is 'Closing issue: other-org/other-repo#12')"
 # #168: every Refs line's form is checked, not only the first one's.
 pr_body second-refs "$pr_refs"$'Refs #58\nClosing issue: #133\n'
 run_case 'PR form: second Refs line with an incomplete form fails' 1 \
@@ -278,7 +283,7 @@ k=0
 fence=$'quoted below\n```\nfixes #57\n```'
 for kw in 'close #57' 'closes #57' 'closed #57' 'fix #57' 'fixes #57' 'fixed #57' 'resolve #57' \
   'resolves #57' 'resolved #57' 'CLOSES #57' 'Closes: #57' 'resolves blac9216/PriFly#57' \
-  'Fixes BLAC9216/prifly#57' 'fixes:#57' "$fence"; do
+  'Fixes BLAC9216/prifly#57' 'fixes:#57' 'closes [#57' 'closes **#57' 'closes https://github.com/blac9216/PriFly/issues/57' "$fence"; do
   k=$((k + 1)); found="${kw#*$'```\n'}"; found="${found%$'\n```'}"
   pr_body "kw-$k" "$pr_refs"$'\nNote: '"$kw"$'\n'
   run_case "PR: '${kw//$'\n'/ }' for a Refs'd issue fails" 1 \
@@ -288,9 +293,9 @@ done
 # Not a closing reference to #57: another repository (owner, name or both differ), another
 # number, a longer word.
 for kw in 'resolves other-org/other-repo#57' 'fixes other-org/PriFly#57' 'fixes blac9216/other-repo#57' \
-  'fixes #570' 'hotfixes #57'; do
+  'fixes #570' 'hotfixes #57' 'fixes https://github.com/other-org/PriFly/issues/57'; do
   k=$((k + 1)); pr_body "kw-$k" "$pr_refs"$'\nNote: '"$kw"$'\n'
-  run_case "PR: '$kw' is not a closing keyword for #57" 0 'check-readiness: 8/8 as expected' \
+  run_case "PR: '$kw' is not a closing keyword for #57" 0 'check-readiness: 7/7 as expected' \
     --root "$root" --body "$fixture_root/pr-kw-$k.md" "${pr[@]}"
 done
 
@@ -688,4 +693,24 @@ checkbox_case item-setext-lazy-underline "$ac_h" $'- [ ] Q1\n ===\n' \
   'checkbox item followed by a lazy === text line passes' 0
 checkbox_case item-setext-blank "$ac_h" $'- [ ] Q1\n\n  ===\n' \
   'checkbox item followed by a blank line and === passes' 0
+# check-pr-body.sh reads the body from GitHub's event file.
+event_case() {  # event_case NAME WANT_STATUS WANT_TEXT EVENT_JSON
+  local out rc=0
+  printf '%s' "$4" > "$fixture_root/event.json"
+  out="$(bash "$SCRIPT_DIR/check-pr-body.sh" "$fixture_root/event.json" 2>&1)" || rc=$?
+  [[ $rc == "$2" && "$out" == *"$3"* ]] || { echo "FAIL: event: $1: exit $rc: $out" >&2; exit 1; }
+  passed=$((passed + 1))
+}
+event() {  # event BODY_FILE: a pull request's event with that body
+  python3 -c 'import json,sys; print(json.dumps({"repository": {"full_name": "blac9216/PriFly"}, "pull_request": {"body": open(sys.argv[1]).read()}}))' "$1"
+}
+event_case 'a good body passes' 0 '7/7 as expected' "$(event "$fixture_root/pr-refs-itself.md")"
+pr_body event-prose $'Part of #57\n\nThe second part, which closes #57.\n'
+event_case 'a first part with no form fails' 1 'MISSING: a Closes #<N> line or a Refs #<N> line' "$(event "$fixture_root/pr-event-prose.md")"
+event_case 'no body fails' 1 'MISSING' '{"repository": {"full_name": "blac9216/PriFly"}, "pull_request": {"body": null}}'
+event_case 'a push has nothing to check' 0 'no pull request' '{"repository": {"full_name": "blac9216/PriFly"}}'
+event_case 'an event that is not JSON fails' 2 'no event was read' '{'
+# An edit of the body alone pushes nothing, so the workflow has to ask for that event.
+grep -Eq '^    types: \[opened, synchronize, reopened, edited\]' "$SCRIPT_DIR/../../.github/workflows/docs-checks.yml" \
+  || { echo "FAIL: docs-checks.yml doesn't run when a body is edited" >&2; exit 1; }
 echo "test-check-readiness: $passed cases passed"
