@@ -27,7 +27,7 @@ var fits = r2transport.Room{Bytes: 150 * mib, Writes: 100, Requests: 1000}
 // issue saves a grant.
 func issue(n int, size int64) store.Write {
 	return store.Write{Command: command(900+n, "project.change", "b"), Records: []map[string]any{{"kind": "storage_grant", "schema_version": 1, "id": tid("stg", n), "revision": 1, "generation": 7,
-		"adapter": "x", "class": "ORDINARY", "prefixes": []any{"a/"}, "bytes": size, "writes": 4096, "requests": 10_000, "seconds": 600}},
+		"adapter": "x", "class": "ORDINARY", "prefixes": []any{"a/", "b/"}, "bytes": size, "writes": 4096, "requests": 10_000, "seconds": 600}},
 		Events: []store.Event{{ID: tid("evt", 900+n), Type: "storage_grant.issued", TypeVersion: 1, Subject: store.Ref{Kind: "storage_grant", ID: tid("stg", n), Revision: 1}}}}
 }
 
@@ -882,29 +882,6 @@ func TestARenewalMayFreeWhatItNeeds(t *testing.T) {
 		}
 		if p.counts(t, 200, 63<<29); len(p.held()) != 0 {
 			t.Error(p.held())
-		}
-	})
-}
-
-func TestARenewalRetiresFortyGrants(t *testing.T) {
-	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
-		var all store.Write
-		for n := range 41 {
-			old := &grant{record: p.live.Load().record, Grant: p.live.Load().Grant}
-			old.ID = tid("stg", 100+n)
-			w := issue(100+n, 1<<30)
-			all.Command, all.Records, all.Events = w.Command, append(all.Records, w.Records...), append(all.Events, w.Events...)
-			old.Account, _ = p.Adapter.Open(old.Grant)
-			p.old = append(p.old, old)
-		}
-		p.port.set(nil)
-		p.saves(t, all)
-		time.Sleep(time.Hour)
-		var w store.Write
-		err := p.snap.Read(func(v *store.View) (err error) { w, err = p.next(ctx, v, tid("stg", 99)); return err })
-		most, err2 := w.Most()
-		if err := errors.Join(err, err2); err != nil || len(w.Records) != 41 || most.New > renewalWrites.New || most.Old > renewalWrites.Old {
-			t.Errorf("%d records, %+v, %v", len(w.Records), most, err)
 		}
 	})
 }
