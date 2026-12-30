@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:prifly:schema:finding:1",
- "description": "Finding (schemas.md Finding/triage; findings-and-triage.md intake records and closeout accounting; PF-FND-04): its owning scopes; exact subject; producer, a Worker Attempt with its role or, for a deterministic producer, a source Ledger event; the producer's proposal; the backlog treatment, a separate domain (state-machines.md); claim; violated obligations; reproducible failing scenario and evidence; severity and reason; observed impact; affected repositories and areas; discovery time; relationships to existing work and Validation Targets; blocker scope; duplicate survivor; a hold reason and reconsideration condition, batch and planning or work links; and closure authority, rationale and, except for a duplicate, supporting evidence.",
+ "description": "Finding (schemas.md Finding/triage; findings-and-triage.md intake records and closeout accounting; PF-FND-04): its owning scopes; exact subject; producer, a Worker Attempt with its role or, for a deterministic producer, a source Ledger event; the producer's proposal; the backlog treatment, a separate domain (state-machines.md); claim; violated obligations; reproducible failing scenario and evidence; severity and reason; observed impact; affected repositories and areas; discovery time; relationships to existing work and Validation Targets; blocker scope; duplicate survivor; a hold reason and reconsideration condition, why it last came back to triage, batch and planning or work links; and closure authority, rationale and, except for a duplicate, supporting evidence.",
  "type": "object", "additionalProperties": false,
  "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "scopes", "subject", "producer", "proposal", "treatment", "claim", "violated", "scenario", "evidence", "severity", "impact", "affected", "discovered_at"],
  "allOf": [
@@ -36,6 +36,7 @@
   "validation_targets": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "validation_target"}}}},
   "blocks": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"enum": ["work_item", "validation_target"]}}}},
   "duplicate_of": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "finding"}}},
+  "reconsidered": {"$comment": "Why it last came back to triage.", "$ref": "urn:prifly:schema:common:1#/$defs/text"},
   "hold_reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
   "reconsideration": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
   "batch": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "finding"}}}},
