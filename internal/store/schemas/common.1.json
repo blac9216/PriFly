@@ -56,6 +56,7 @@
   },
   "id_ref": {"description": "A record identity, where no decision depends on its exact content.", "$ref": "#/$defs/typed", "unevaluatedProperties": false},
   "ref": {"description": "An exact record revision.", "$ref": "#/$defs/typed", "required": ["revision"], "properties": {"revision": {"$ref": "#/$defs/revision"}}, "unevaluatedProperties": false},
+  "source": {"description": "One exact file of an imported bundle, by the ID, revision and SHA-256 that the bundle gives it.", "type": "object", "additionalProperties": false, "required": ["id", "revision", "digest"], "properties": {"id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}, "revision": {"$ref": "#/$defs/revision"}, "digest": {"$ref": "#/$defs/digest"}}},
   "artifact_ref": {
    "description": "An external artifact (schemas.md common rules): content identity, size, media type, location, access conditions, required or optional, retention or root treatment.",
    "type": "object", "additionalProperties": false,
