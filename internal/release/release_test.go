@@ -178,6 +178,13 @@ func TestInstallAgain(t *testing.T) {
 	if _, err := Install(t.Context(), to, r.digest, filepath.Join(dir, "none")); !errors.Is(err, ErrFolder) {
 		t.Error("no folder:", err)
 	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	must(t, os.Mkdir(gone, 0o700))
+	s.Answer = func(*http.Request) int { must(t, os.RemoveAll(gone)); return 0 }
+	if _, err := Install(t.Context(), to, r.digest, gone); !errors.Is(err, ErrFolder) {
+		t.Error("the folder goes while the manifest is fetched:", err)
+	}
+	s.Answer = nil
 	if _, err := Install(t.Context(), to, "../"+filepath.Base(dir), dir); !errors.Is(err, ErrNotIt) || len(list(t, dir)) != 1 {
 		t.Error("a name that is no digest:", err)
 	}
