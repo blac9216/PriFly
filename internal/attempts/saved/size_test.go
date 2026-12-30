@@ -132,6 +132,8 @@ func TestOnlyAnImplementerStatesASize(t *testing.T) {
 	}
 	raw := bytes.Replace(r.sizing(t, 10, 1, 200), []byte(`"implementer"`), []byte(`"reviewer"`), 1)
 	is(t, r.send(t, secret.Bytes(), raw), rejected("not_allowed", 10, 2))
+	raw = bytes.Replace(raw, []byte(`"work_item":"`+tid("wi", 1)), []byte(`"work_item":"`+tid("wi", 2)), 1)
+	is(t, r.send(t, secret.Bytes(), raw), rejected("not_allowed", 10, 2)) // whatever item it names
 	is(t, r.sizes(t, 1), "")
 }
 

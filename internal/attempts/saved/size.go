@@ -37,10 +37,10 @@ func stated(r record, s *results.SizeStatement, digest string, length int) (one 
 
 // fits says why a statement that the rules accept can't be saved, or "".
 func fits(r record, s *results.SizeStatement) attempts.Reason {
-	if s.WorkItem != r.item {
-		return attempts.Malformed
-	} else if r.Role != implementer {
+	if r.Role != implementer {
 		return attempts.NotAllowed
+	} else if s.WorkItem != r.item {
+		return attempts.Malformed
 	}
 	return ""
 }

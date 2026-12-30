@@ -570,7 +570,7 @@ func TestABindingSurvivesARestart(t *testing.T) {
 	if _, err := r.Bind(ctx, command(3), "work_item", b); err == nil {
 		t.Fatal("an attempt has two bindings")
 	}
-	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) || accept.Shares(CancelType) || accept.Shares(EndType) {
+	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || Types()[SizeType].Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) || accept.Shares(CancelType) || accept.Shares(EndType) {
 		t.Error("a binding may be published with others, or before a result that needs it, or a binding's rejection forgotten")
 	}
 	if err := errors.Join(r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, "later")), r.db.Store.Close()); err != nil {
