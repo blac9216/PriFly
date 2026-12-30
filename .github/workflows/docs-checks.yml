@@ -14,6 +14,7 @@
 name: docs-checks
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited] # edited: the body is checked too
   push:
     branches: [main]
 permissions:
@@ -50,6 +51,8 @@ jobs:
         run: bash scripts/docs/test-check-register-pins.sh
       - name: Readiness-shape checker regression tests
         run: bash scripts/process/test-check-readiness.sh
+      - name: Pull request body has the readiness shape
+        run: bash scripts/process/check-pr-body.sh "$GITHUB_EVENT_PATH"
       - name: Early-probe preflight self-test
         run: bash scripts/qualification/early/test-preflight.sh
       - name: Workflow steps and their documentation rows agree

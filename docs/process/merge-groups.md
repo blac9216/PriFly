@@ -4,8 +4,6 @@ Up to three finished pull requests may be checked at the same time and merged in
 [stacked pull requests](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests) (a public preview).
 The owner allowed this on 2026-12-30. One at a time stays the normal way, and is always allowed.
 
-**The first try is still open. Until it is recorded as passed on [#821](https://github.com/blac9216/PriFly/issues/821), only that try may be a group.**
-
 ## What a group must meet
 
 1. It has two or three pull requests. Each is accepted by its own Reviewer, who wrote nothing in it, with the full
@@ -22,20 +20,28 @@ The owner allowed this on 2026-12-30. One at a time stays the normal way, and is
    bottom up, and its merging Reviewer. What others build on goes lowest. The merging Reviewer records this in a comment
    on [#821](https://github.com/blac9216/PriFly/issues/821) that begins with "Group open". **From then on nothing else merges into `main`,** until their comment
    "Group closed" says what merged and what left. Every Reviewer reads the last "Group" comment there before any merge.
-   Only the first try has an exception: one ordinary merge, which its "Group open" comment names.
    If the merging Reviewer's session ends while the group is open, the coordinator may name another Reviewer to close
    it, in a comment there: one who is the author of none of its pull requests. That one first reads what has merged.
    They merge what is left only if they meet condition 4 too, and otherwise give the group up.
 2. **Place.** From the bottom up, each author rebases their own branch, the lowest on `main` and each other one on the
    head below it, without merge commits. They push with `--force-with-lease=<branch>:<old head>`, and point the pull
-   request at the branch below. A bound hash is renewed on top of the one below. Any other conflict takes the pull
-   request out of the group ("Leaving a group"). Then the merging Reviewer creates the stack, if there is none yet
+   request at the branch below. A bound hash is renewed on top of the one below. Another conflict, or a correction that
+   the new base needs, may be settled now, as long as no head of the group has been accepted again, if it is small and
+   was to be expected from what is below, such as the number of a migration. The author commits it on its own, and in
+   step 3 the pull request's own Reviewer reviews those lines as a change. Anything else takes the pull request out of
+   the group, with everything above it ("Leaving a group").
+   Before the stack is created, the merging Reviewer reads on GitHub that each pull request lists only its own commits
+   and files. If one lists more, its author points it at `main` and back at the branch below, because GitHub refuses
+   that inside a stack. Then the merging Reviewer creates the stack, if there is none yet
    (`POST /repos/{owner}/{repo}/stacks`).
 3. **Accept again.** Each Reviewer compares the change before and after (`git range-diff`), and posts the acceptance of
-   the new head. An approval that GitHub kept is not one.
+   the new head. If lines were settled in step 2, it has the rubric evaluation for them. An approval that GitHub kept is
+   not one.
 4. **Merge.** The merging Reviewer reads for themselves that `main` is still the lowest one's base, that every head is
-   the accepted one, and that "What a group must meet" holds. If `main` has moved, they go back to step 2. This account
-   could bypass the rules, so GitHub's yes proves nothing. Then: `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async`
+   the accepted one, and that "What a group must meet" holds. They also merge the heads into
+   today's `main` locally, one after the other, and read the result before they send anything: a conflict stops the
+   merge. If `main` has moved, they go back to step 2. If not, the pull request that conflicts leaves the group. This
+   account could bypass the rules, so GitHub's yes proves nothing. Then: `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async`
    with the top head as `sha`, `squash`, and `bypass_rules` false, and its result is read until it is final. If the
    result stays unknown, they read the pull requests and `main`, and send no second request before that settles it.
 5. **Look back.** Each new commit on `main` has the same tree as its head, and each issue that should be closed is
@@ -43,7 +49,8 @@ The owner allowed this on 2026-12-30. One at a time stays the normal way, and is
 
 ## Leaving a group
 
-If one fails or needs a correction, it leaves with everything above it. If the group is given up, all of them leave.
+If one fails, or needs what step 2 doesn't allow, it leaves with everything above it. If the group is given up, all of
+them leave.
 
 1. The merging Reviewer dissolves the stack (`POST /repos/{owner}/{repo}/stacks/{number}/unstack`). This always takes
    out every unmerged pull request, not one alone.
