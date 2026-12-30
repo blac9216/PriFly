@@ -366,6 +366,36 @@ func TestARestartFinishesItsPendingGroup(t *testing.T) {
 	}
 }
 
+// The command is saved with its group, so the ticket has to cover it, although the decision leaves it out.
+func TestTheTicketCoversTheCommand(t *testing.T) {
+	r, w := begin(t, start(t)), project(1, 1)
+	w.Command.Correlation = strings.Repeat("c", 1<<20)
+	c := w.Command
+	most, err := w.Most()
+	w.Command = store.Command{}
+	want(t, r.submit(t, bg, c, func(*store.View) (store.Write, error) { return w, nil }), Released, 1, 2)
+	if err != nil || r.size != most {
+		t.Errorf("the ticket was asked for %+v, and the group with its command writes %+v: %v", r.size, most, err)
+	}
+}
+
+// What was published before a restart needs no ticket again.
+func TestARestartCountsOnlyThePendingGroup(t *testing.T) {
+	r := begin(t, start(t))
+	for n := 1; n <= 2; n++ {
+		want(t, r.submit(t, bg, command(n, "project.change", "a"), change(n, int64(n))), Released, int64(n), 2)
+	}
+	r.commit(t, 3)
+	if err := r.rig.lane(t).Retry(bg); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := r.db.Wrote(bg, 2)
+	more, err2 := r.db.Wrote(bg, 1)
+	if err := errors.Join(err, err2); err != nil || r.size != pending || pending == more {
+		t.Errorf("the ticket was asked for %+v, the pending group wrote %+v, and with the one before it %+v: %v", r.size, pending, more, err)
+	}
+}
+
 func TestAnUnclearCommitIsSettled(t *testing.T) {
 	for _, took := range []bool{true, false} {
 		r := begin(t, start(t))
