@@ -26,6 +26,7 @@ type Candidate struct {
 	store.Ref
 	Verdict            string
 	Item               store.Ref `json:"work_item"`
+	Attempt            store.Ref
 	Commit, Tree, Base string
 	Evidence           store.Ref
 	Missing            []string

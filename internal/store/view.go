@@ -268,6 +268,11 @@ func (v *View) Unsettled(ctx context.Context, item string) ([][]byte, error) {
 		AND EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.links') l WHERE json_extract(l.value, '$.id') = ?1)) ORDER BY f.id`, item)
 }
 
+// Attempts returns the IDs of a Work Item's Worker Attempts, in the order in which they were admitted.
+func (v *View) Attempts(ctx context.Context, item string) ([][]byte, error) {
+	return v.records(ctx, "SELECT a.id FROM worker_attempt a JOIN record_revision r ON r.record_id = a.id AND r.revision = 1 WHERE a.work_item_id = ? ORDER BY r.application_sequence, a.id", item)
+}
+
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
