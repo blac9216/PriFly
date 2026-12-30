@@ -34,6 +34,7 @@ func (r *rig) does(n int, what, about string) error {
 var running = append(started[:3:3], "SEEN_RUNNING")
 
 func TestHowAnAttemptEnds(t *testing.T) {
+	defer func(was int64) { exit.Code = was }(exit.Code)
 	for name, c := range map[string]struct {
 		steps  []string
 		accept bool
