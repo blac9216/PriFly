@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/launcher"
+	"github.com/blac9216/PriFly/internal/replica"
 )
 
 var (
@@ -142,6 +143,27 @@ func TestRealSettingsHold(t *testing.T) {
 	got := strings.Replace(run(t, client(t, socket), "look", "look"), ",inode64", "", 1) // some kernels show it
 	if got != want {
 		t.Errorf("got %q", got)
+	}
+}
+
+// TestRealNoWayToTheDoor asks the door that Litestream uses from a worker's container. One on every address does answer.
+func TestRealNoWayToTheDoor(t *testing.T) {
+	door, err := replica.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer door.Close()
+	open, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	host := docker(t, "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
+	_, port, _ := net.SplitHostPort(door.Addr().String())
+	_, other, _ := net.SplitHostPort(open.Addr().String())
+	want := "first line\n127.0.0.1:" + port + " false\n" + host + ":" + port + " false\n" + host + ":" + other + " true\n"
+	if got := run(t, client(t, socket), "dial", "dial", "127.0.0.1:"+port, host+":"+port, host+":"+other); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
