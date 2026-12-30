@@ -22,6 +22,7 @@ import (
 const (
 	WrongSubject Reason = "not_the_assigned_subject" // one that the packet doesn't name
 	TestSchema   Reason = "test_schema"
+	NotBuilt     Reason = "not_as_built" // a manifest that was put together or changed outside Build
 )
 
 // Pin names one exact revision of something that a manifest covers and doesn't hold.
@@ -60,12 +61,18 @@ type Manifest struct {
 
 	promise results.Promise
 	gap     error
+	checked string // the digest that gap was found for
 }
 
-// ForDispatch returns nil if the manifest may start a real Worker, or the first gap.
+// ForDispatch returns nil if the manifest may start a real Worker, or the first gap. Only the one that
+// Build or BuildForPilot returned may, or a copy of it. One that was put together again from its fields
+// is refused, even if it has no gap, because nobody checked it.
 func (m Manifest) ForDispatch() error {
 	if m.Digest == "" {
 		return refuse("manifest", Missing)
+	}
+	if m.checked != m.Digest || digestOf(string(m.JSON)) != m.Digest {
+		return refuse("manifest", NotBuilt)
 	}
 	return m.gap
 }
@@ -239,6 +246,7 @@ func pin(job string, texts []prompts.Text, heading string, p Packet, a Assignmen
 		return Manifest{}, err
 	}
 	m.JSON, m.Digest = b, digestOf(string(b))
+	m.checked = m.Digest
 	switch {
 	case a.Harness == nil:
 		m.gap = refuse("harness", Missing)

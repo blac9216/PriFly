@@ -366,8 +366,8 @@ func TestAContentsSchemaWithAFormatsName(t *testing.T) {
 }
 
 func TestForDispatch(t *testing.T) {
-	if (Manifest{}).ForDispatch() == nil {
-		t.Error("no manifest at all is dispatched")
+	if err := (Manifest{}).ForDispatch(); err == nil || err.Error() != "packets: manifest: missing" {
+		t.Error("no manifest at all:", err)
 	}
 	for _, who := range everyone() {
 		for name, c := range map[string]struct {
@@ -395,6 +395,14 @@ func TestForDispatch(t *testing.T) {
 			}
 			if got != c.want {
 				t.Errorf("%s: %s: %q, want %q", who, name, got, c.want)
+			}
+			m := built(t, who, a, c.r)
+			for how, other := range map[string]Manifest{"put together again": {JSON: m.JSON, Digest: m.Digest, Sections: m.Sections, Instructions: m.Instructions},
+				"with other bytes": {JSON: []byte("{}"), Digest: m.Digest, checked: m.checked}, "with another digest": {JSON: m.JSON, Digest: digestOf("x"), checked: m.checked},
+				"with both": {JSON: []byte("{}"), Digest: digestOf("{}"), checked: m.checked}} {
+				if err := other.ForDispatch(); err == nil || err.Error() != "packets: manifest: not_as_built" {
+					t.Errorf("%s: %s, %s: %v", who, name, how, err)
+				}
 			}
 		}
 	}
