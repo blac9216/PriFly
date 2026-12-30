@@ -321,25 +321,25 @@ func TestAPlansBasisReadsBack(t *testing.T) {
 func TestASubjectNeedsATable(t *testing.T) {
 	d, _ := opened(t)
 	must(t, d, everyKind(t))
-	about := exact("review_package", tid("pkg", 1), 1)
+	about := exact("change_request", tid("chr", 1), 1)
 	attempt := func(subject any) map[string]any {
 		return fixtureRecord(t, "worker_attempt", 5, tid("att", 3), 1, map[string]any{"subject": subject, "inputs": []any{about}})
 	}
 	event := change(2)
-	event.Events[0].Subject = Ref{"review_package", tid("pkg", 1), 1}
+	event.Events[0].Subject = Ref{"change_request", tid("chr", 1), 1}
 	before := dump(t, d.read)
 	for name, w := range map[string]Write{"attempt": change(2, attempt(about)), "event": event,
 		"finding": change(2, fixtureRecord(t, "finding", 1, tid("fnd", 4), 1, map[string]any{"subject": about, "producer/worker_attempt": named("worker_attempt", tid("att", 1))}))} {
 		for range 2 {
-			if _, err := d.Write(ctx, w); !errors.Is(err, ErrReference) || errors.Is(err, ErrUnclear) || !strings.Contains(err.Error(), "a review_package, a kind that has no table") {
-				t.Errorf("an %s about a Review Package: %v", name, err)
+			if _, err := d.Write(ctx, w); !errors.Is(err, ErrReference) || errors.Is(err, ErrUnclear) || !strings.Contains(err.Error(), "a change_request, a kind that has no table") {
+				t.Errorf("an %s about a Change Request: %v", name, err)
 			}
 		}
 	}
 	if dump(t, d.read) != before {
 		t.Error("a refused subject left a trace")
 	}
-	bound := binding(t, d, 1, map[string]any{"subject": map[string]any{"kind": "review_package", "id": tid("pkg", 1), "revision": 1, "digest": digest(body)}})
+	bound := binding(t, d, 1, map[string]any{"subject": map[string]any{"kind": "change_request", "id": tid("chr", 1), "revision": 1, "digest": digest(body)}})
 	must(t, d, change(2, attempt(exact("validation_target", tid("vt", 1), 1)), bound))
 }
 
@@ -604,7 +604,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Discard Events Launch Named OpenGrants Record Result Sequence Size Storage UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory Launch Launches List Named OpenGrants Proved Record Result Sequence Size Storage UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "

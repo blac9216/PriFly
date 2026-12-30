@@ -6,7 +6,7 @@
  ],
  "optional": ["/target", "/causation"],
  "zero": [],
- "accepted": {"/command_type": ["planning.annotation.submit", "finding_record"], "/rejected/reason": ["IDEMPOTENCY_CONFLICT", "STALE_REVISION", "INSUFFICIENT_AUTHORITY", "UNSUPPORTED_SCHEMA", "ABSENT_CAPACITY"]},
+ "accepted": {"/command_type": ["planning.annotation.submit", "finding_record"], "/rejected/reason": ["IDEMPOTENCY_CONFLICT", "STALE_REVISION", "INSUFFICIENT_AUTHORITY", "UNSUPPORTED_SCHEMA", "ABSENT_CAPACITY", "INVALID_CONTENT"]},
  "adverse": [
   {"name": "id of another kind", "set": "/id", "value": "evt_00000000000000000000000000000001", "at": "/id"},
   {"name": "command type with a capital", "set": "/command_type", "value": "Finding.record", "at": "/command_type"},

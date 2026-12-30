@@ -57,6 +57,7 @@ type View struct {
 	db       *sql.DB
 	path     string
 	sequence int64
+	factory  string
 }
 
 // OpenView opens the copy at path, after the checks that Open makes.
@@ -74,7 +75,7 @@ func (p profile) openView(ctx context.Context, path string) (*View, error) {
 		return nil, err
 	}
 	v := &View{db: db, path: path}
-	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, new(string))); err == nil {
+	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, &v.factory)); err == nil {
 		err = db.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence)
 	}
 	if err != nil {
@@ -84,11 +85,24 @@ func (p profile) openView(ctx context.Context, path string) (*View, error) {
 	return v, nil
 }
 
+// Now runs f on the database itself, with what was committed and isn't published. Nothing may be written until f
+// returns, and f may not discard, close or keep what it gets. Only the lane calls it.
+func (d *DB) Now(ctx context.Context, f func(*View) error) error {
+	v := &View{db: d.read}
+	if err := d.read.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence); err != nil {
+		return err
+	}
+	return f(v)
+}
+
 // Discard closes the copy and deletes its file.
 func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.path)) }
 
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }
+
+// Factory is the ID of the Factory that the copy belongs to.
+func (v *View) Factory() string { return v.factory }
 
 // Size is the size of the published database, in bytes.
 func (v *View) Size() (n int64, err error) {
@@ -121,6 +135,11 @@ func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
 }
 
+// Launches returns the IDs of the Worker Attempts that were claimed.
+func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
+}
+
 // Attention returns the bytes of the open attention item of a condition, and whether there is one.
 func (v *View) Attention(ctx context.Context, condition string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)
@@ -140,6 +159,12 @@ func (v *View) of(ctx context.Context, table, where, key string) (b []byte, foun
 // UserHeld says whether an attempt's launch holds the Linux user.
 func (v *View) UserHeld(ctx context.Context, user int64) (held bool, err error) {
 	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ?)", user).Scan(&held)
+}
+
+// Proved says whether a record needs the external artifact at location already. A place holds one artifact for ever.
+func (v *View) Proved(ctx context.Context, location string) (proved bool, err error) {
+	err = v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM artifact WHERE location = ?)", location).Scan(&proved)
+	return proved, err
 }
 
 // Body returns the exact bytes that the database holds under digest.
@@ -194,4 +219,13 @@ func (v *View) Storage(ctx context.Context) (stored, open int64, err error) {
 func (v *View) OpenGrants(ctx context.Context) (out [][]byte, err error) {
 	return v.records(ctx, `SELECT c.bytes FROM storage_grant s JOIN record_revision r ON r.record_id = s.id AND r.revision = s.revision
 		JOIN record_content c ON c.digest = r.content WHERE s.retired_by IS NULL ORDER BY s.id`)
+}
+
+// List returns the bytes of a kind's current records, the last one first saved at the front: in one state unless state is "", after the
+// record after unless that is "", and at most limit. The kind is a table's name with a state, and never a caller's own text.
+func (v *View) List(ctx context.Context, kind, state, after string, limit int) (out [][]byte, err error) {
+	return v.records(ctx, `WITH l AS (SELECT id, revision, state, (SELECT min(application_sequence) FROM record_revision WHERE record_id = id) AS at FROM `+kind+`)
+		SELECT c.bytes FROM l JOIN record_revision r ON r.record_id = l.id AND r.revision = l.revision JOIN record_content c ON c.digest = r.content
+		WHERE ?1 IN ('', l.state) AND (?2 = '' OR (l.at, l.id) < (SELECT min(application_sequence), ?2 FROM record_revision WHERE record_id = ?2))
+		ORDER BY l.at DESC, l.id DESC LIMIT ?3`, state, after, max(limit, 0))
 }

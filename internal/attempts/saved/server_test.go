@@ -71,10 +71,10 @@ type line struct {
 func serve(t *testing.T) *line {
 	t.Helper()
 	r := begin(t)
-	secret, b := attempts.Bind(r.who(t, 1), start.Add(time.Hour), attempts.Progress, attempts.Result, attempts.ContextRequest, attempts.ContractError)
+	secret, b := attempts.Bind(r.db.Who(t, 1), start.Add(time.Hour), attempts.Progress, attempts.Result, attempts.ContextRequest, attempts.ContractError)
 	l := &line{rig: r, keeper: &shaky{rig: r, during: func() {}}, base: filepath.Join(t.TempDir(), "base"), secret: secret.Bytes(), stop: func() {}, turn: make(chan bool, 1)}
 	_, err := r.Bind(ctx, command(2), "work_item", b)
-	if err = errors.Join(err, os.Mkdir(l.base, 0o700)); err != nil {
+	if err = errors.Join(err, os.Mkdir(l.base, 0o700), channel.WriteCredentials(l.base, tid("att", 1), secret, r.db.Who(t, 1))); err != nil {
 		t.Fatal(err)
 	}
 	l.restart(t)
@@ -161,7 +161,7 @@ func TestEachKindHasItsAnswer(t *testing.T) {
 	is(t, strings.Join(l.why, " "), "old_progress not_allowed not_running not_running")
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 26, 0)), accepted) // the refused result closed nothing
 	// The storage fails for longer than every limit, and the server restarts meanwhile.
-	l.port.fail.Store(new(context.CancelFunc))
+	l.db.Port.Fail.Store(new(context.CancelFunc))
 	is(t, l.ask(t, result), unresolved(10, 2))
 	l.restart(t)
 	is(t, l.ask(t, l.of(t, attempts.Progress, 24, 3)), reject("already_ended"))
@@ -184,7 +184,7 @@ func TestEachKindHasItsAnswer(t *testing.T) {
 // While nobody knows whether a result is saved, no other message is accepted.
 func TestNothingPassesAResultThatWaits(t *testing.T) {
 	l := serve(t)
-	l.port.fail.Store(new(context.CancelFunc))
+	l.db.Port.Fail.Store(new(context.CancelFunc))
 	l.keeper.during = func() {
 		for _, raw := range [][]byte{l.of(t, attempts.ContextRequest, 10, 0), l.of(t, attempts.Progress, 11, 1)} {
 			r, _ := l.server.Answer(ctx, channel.Request{Secret: l.secret, Message: raw})
@@ -227,11 +227,29 @@ func TestADamagedRecordTellsNobodyMore(t *testing.T) {
 	}
 }
 
+func TestAnAttemptCanSendSoMany(t *testing.T) {
+	l := serve(t)
+	for n := range 1000 {
+		is(t, l.ask(t, l.of(t, attempts.Progress, 100+n, n+1)), accepted)
+	}
+	is(t, l.ask(t, l.of(t, attempts.Progress, 99, 1001)), reject("too_many"))
+	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 97, 0)), reject("too_many"))
+	is(t, l.ask(t, l.of(t, attempts.Progress, 100, 1)), accepted) // a resend
+	for n := range 100 {
+		is(t, l.ask(t, l.of(t, attempts.ContractError, 2000+n, 0)), accepted)
+	}
+	is(t, l.ask(t, l.of(t, attempts.ContractError, 98, 0)), reject("too_many"))
+	is(t, l.ask(t, l.message(t, 10, `1`)), released(10, 3))
+	if len(l.delivered) != 1100 || len(l.why) != 3 {
+		t.Errorf("%d delivered, and why the others weren't: %v", len(l.delivered), l.why)
+	}
+}
+
 // The socket proves nothing: only the attempt's own secret and values do.
 func TestTheSocketTrustsOnlyTheSecret(t *testing.T) {
 	l := serve(t)
 	raw := l.message(t, 10, `1`)
-	other, _ := attempts.Bind(l.who(t, 2), start.Add(time.Hour), attempts.Result)
+	other, _ := attempts.Bind(l.db.Who(t, 2), start.Add(time.Hour), attempts.Result)
 	is(t, l.as(t, other.Bytes(), raw), refused)
 	is(t, l.as(t, nil, raw), refused)
 	is(t, l.ask(t, bytes.Replace(raw, []byte(tid("att", 1)), []byte(tid("att", 2)), 1)), refused)

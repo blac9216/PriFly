@@ -22,15 +22,19 @@ type Grants struct {
 	Meter   *r2transport.Meter
 	Clients []string // who is charged to the grant itself
 	Actor   string   // who renews
-	// Bound is the most that publishing one group uses, once later more groups are published.
-	Bound func(v *store.View, later int) (r2transport.Room, error)
+	// Bound is the most that publishing the last of some groups uses, one after the other. writes has the most that each
+	// writes to the database.
+	Bound func(v *store.View, writes ...store.Size) (r2transport.Room, error)
+	// Measure plans a restore on a part of the first grant, if Bound says ErrNoPlan.
+	Measure func(ctx context.Context, part *r2transport.Account) error
 	// OnHold is told why a renewal did not go through, and when it is tried again.
 	OnHold func(error, time.Time)
 
 	mu      sync.Mutex
 	all     r2transport.Room // of the live grant, and of the one after it
-	record  []byte           // the live grant's
 	renewal *r2transport.Ticket
+	begun   *grant   // the first one, while nothing is planned
+	old     []*grant // replaced, and not known to be retired
 
 	// These need no lock, because a grant that is asked while mu is held may lack room.
 	live   atomic.Pointer[grant]
@@ -41,51 +45,119 @@ type Grants struct {
 // grant is an open grant.
 type grant struct {
 	*r2transport.Account
-	lacks atomic.Bool // room that a new grant would have
+	r2transport.Grant
+	record []byte
+	first  *r2transport.Account // of the first one: for the first plan, and the first renewal
+	lacks  atomic.Bool          // room that a new grant would have
 }
 
-// Open opens a published grant for everyone, in place of the one before, and sets aside a ticket for its renewal.
+// renewalWrites is the most that a renewal writes to the database, if it retires mostRetired grants. At 1 GiB each, no more
+// can count against the storage.
+var renewalWrites = store.Size{New: 1 << 20, Old: 8 << 20}
+
+const mostRetired = 40
+
+// planRoom is for planning a restore once: up to 64 pages of lists of the replica's files. firstRoom is for up to 16
+// tries, and the largest ticket.
+var planRoom, firstRoom = r2transport.Room{Requests: 64}, r2transport.Room{Bytes: 256 << 20, Writes: 1024, Requests: 8192 + 16*64}
+
+// Open opens a published grant for everyone, in place of the one before, and sets aside a ticket for its renewal. If no
+// restore is planned yet, the grant pays for that first, and nobody else can use it. If that fails, call Open again: it
+// goes on with the same grant, also after its time, because what the plan and the first renewal need was set aside.
 func (g *Grants) Open(ctx context.Context, v *store.View, id string) error {
-	b, found, err := v.Record(ctx, id)
-	if err != nil || !found {
-		return errors.Join(err, fmt.Errorf("storage grant %s is not published", id))
+	bound, err := g.Bound(v, renewalWrites, renewalWrites)
+	if errors.Is(err, ErrNoPlan) && g.Measure != nil {
+		if err = g.plan(ctx, v, id); err == nil {
+			bound, err = g.Bound(v, renewalWrites, renewalWrites)
+		}
 	}
-	var s struct {
-		r2transport.Grant
-		Seconds int64
-		Retired any
-	}
-	if err := json.Unmarshal(b, &s); err != nil {
-		return err
-	} else if s.Retired != nil {
-		return fmt.Errorf("storage grant %s is retired", id)
-	}
-	bound, err := g.Bound(v, 1)
 	if err != nil {
 		return err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.asked == nil {
-		g.asked, g.Adapter.Short = make(chan struct{}, 1), g.short
-	}
-	s.Until = time.Now().Add(time.Duration(s.Seconds) * time.Second) // by Go's own clock, which nobody can set back
-	live, err := g.Adapter.Open(s.Grant)
+	live, err := g.begin(ctx, v, id)
 	if err != nil {
 		return err
 	}
 	if g.renewal != nil {
 		g.renewal.Release()
 	}
-	g.all, g.record = s.Room, b
+	g.all = live.Room
 	g.keeps(bound)
-	g.renewal, _ = live.Ticket(bound) // before anybody else can ask
-	g.live.Store(&grant{Account: live})
-	for _, c := range g.Clients {
-		g.Meter.Use(c, live)
+	from := live.Account
+	if live.first != nil {
+		from = live.first
+		defer from.Release()
 	}
+	g.renewal, _ = from.Ticket(bound) // before anybody else can ask
+	if before := g.live.Swap(live); before != nil {
+		g.old = append(g.old, before)
+	}
+	for _, c := range g.Clients {
+		g.Meter.Use(c, live.Account)
+	}
+	g.begun = nil
 	g.Meter.Wake()
 	return nil
+}
+
+// begin starts a published grant's time, or goes on with the one that has begun.
+func (g *Grants) begin(ctx context.Context, v *store.View, id string) (*grant, error) {
+	if g.begun != nil && g.begun.ID == id {
+		return g.begun, nil
+	}
+	record, retired, err := saved(ctx, v, id)
+	if err != nil {
+		return nil, err
+	} else if retired {
+		return nil, fmt.Errorf("storage grant %s is retired", id)
+	}
+	var s struct {
+		r2transport.Grant
+		Seconds int64
+	}
+	if err := json.Unmarshal(record, &s); err != nil {
+		return nil, err
+	}
+	if g.asked == nil {
+		g.asked, g.Adapter.Short = make(chan struct{}, 1), g.short
+	}
+	s.Until = time.Now().Add(time.Duration(s.Seconds) * time.Second) // by Go's own clock, which nobody can set back
+	a, err := g.Adapter.Open(s.Grant)
+	return &grant{Account: a, Grant: s.Grant, record: record}, err
+}
+
+// saved is a grant as it is published, and whether it is retired.
+func saved(ctx context.Context, v *store.View, id string) (record []byte, retired bool, err error) {
+	b, found, err := v.Record(ctx, id)
+	if err != nil || !found {
+		return nil, false, errors.Join(err, fmt.Errorf("storage grant %s is not published", id))
+	}
+	var s struct{ Retired any }
+	err = json.Unmarshal(b, &s)
+	return b, s.Retired != nil, err
+}
+
+// plan has a restore planned, on room that is set aside from the first grant and outlasts its time.
+func (g *Grants) plan(ctx context.Context, v *store.View, id string) error {
+	g.mu.Lock()
+	first, err := g.begin(ctx, v, id)
+	if err == nil && first.first == nil {
+		g.beside.CompareAndSwap(nil, &r2transport.Room{}) // nobody knows yet, and it can be asked for already
+		first.first, err = first.Reserve(firstRoom, 0)
+		g.begun = first
+	}
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	part, err := first.first.Reserve(planRoom, 0)
+	if err != nil {
+		return err
+	}
+	defer part.Release()
+	return g.Measure(ctx, part)
 }
 
 // keeps notes what a renewal needs that comes after the next group.
@@ -119,15 +191,15 @@ func (g *Grants) ask(live *grant) {
 }
 
 // Take implements Tickets. It also makes sure that the ticket which is held for the renewal is enough after this group.
-func (g *Grants) Take(ctx context.Context, v *store.View) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
 	if err := Admit(ctx, v, 0); err != nil {
 		return nil, nil, err
 	}
-	now, err := g.Bound(v, 0)
+	now, err := g.Bound(v, writes)
 	if err != nil {
 		return nil, nil, err
 	}
-	next, err := g.Bound(v, 1)
+	next, err := g.Bound(v, writes, renewalWrites)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -147,12 +219,19 @@ func (g *Grants) Take(ctx context.Context, v *store.View) (t *r2transport.Ticket
 		held, err = live.Ticket(next)
 	}
 	if err == nil {
-		if t, err = live.Ticket(now); err != nil && held != g.renewal {
+		if t = had; had != nil {
+			err = had.Grow(now)
+		} else {
+			t, err = live.Ticket(now)
+		}
+		if err != nil && held != g.renewal {
 			held.Release()
 		}
 	}
 	if errors.Is(err, r2transport.ErrNoRoom) { // both fit a new grant
-		g.ask(live)
+		if t == nil || t.From(live.Account) { // else live may have room
+			g.ask(live)
+		}
 		return nil, wait, nil
 	} else if err != nil {
 		return nil, nil, err
@@ -220,8 +299,8 @@ func (g *Grants) renew(ctx context.Context, l *Lane, id, command string) error {
 }
 
 // held hands out the renewal's ticket, if it is still enough.
-func (g *Grants) held(_ context.Context, v *store.View) (*r2transport.Ticket, <-chan struct{}, error) {
-	bound, err := g.Bound(v, 0)
+func (g *Grants) held(_ context.Context, v *store.View, writes store.Size, _ *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+	bound, err := g.Bound(v, writes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -233,21 +312,46 @@ func (g *Grants) held(_ context.Context, v *store.View) (*r2transport.Ticket, <-
 	return g.renewal, nil, nil
 }
 
-// next issues a grant like the live one, if the storage has room for it. Every earlier one counts in full.
+// next issues a grant like the live one, if the storage has room for it. In the same command it retires each old grant
+// whose charges can't change any more, and that makes room at once.
 func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Write, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err := Admit(ctx, v, g.all.Bytes); err != nil {
+	add := func(o *grant, id string, revision int64, event string, retired any) error {
+		var rec map[string]any
+		d := json.NewDecoder(bytes.NewReader(o.record))
+		d.UseNumber()
+		err := d.Decode(&rec)
+		delete(rec, "provenance")
+		rec["id"], rec["revision"] = id, revision
+		if retired != nil {
+			rec["retired"] = retired
+		}
+		w.Records = append(w.Records, rec)
+		w.Events = append(w.Events, store.Event{ID: name("evt"), Type: event, TypeVersion: 1, Subject: store.Ref{Kind: "storage_grant", ID: id, Revision: revision}})
+		return err
+	}
+	freed, old := int64(0), g.old[:0:0]
+	for _, o := range g.old {
+		_, retired, err := saved(ctx, v, o.ID)
+		if err != nil {
+			return w, err
+		} else if retired {
+			continue // only now is that known, whatever came of the renewal that did it
+		}
+		old = append(old, o)
+		if used, final := o.Spent(); final && len(w.Records) < mostRetired {
+			if err := add(o, o.ID, 2, "storage_grant.retired", map[string]any{"by": "FINAL_SUM", "bytes": used.Bytes}); err != nil {
+				return w, err
+			}
+			freed += o.Bytes - used.Bytes
+		}
+	}
+	g.old = old
+	if err := admit(ctx, v, g.all.Bytes, freed); err != nil {
 		return w, err
 	}
-	var rec map[string]any
-	d := json.NewDecoder(bytes.NewReader(g.record))
-	d.UseNumber()
-	err = d.Decode(&rec)
-	delete(rec, "provenance")
-	rec["id"], rec["revision"] = id, 1
-	return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: name("evt"), Type: "storage_grant.issued", TypeVersion: 1,
-		Subject: store.Ref{Kind: "storage_grant", ID: id, Revision: 1}}}}, err
+	return w, add(g.live.Load(), id, 1, "storage_grant.issued", nil)
 }
 
 // name is a new ID.

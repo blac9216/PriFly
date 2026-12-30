@@ -24,7 +24,7 @@
   "request_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
   "disposition": {"enum": ["OUTCOME_UNRESOLVED", "RELEASED", "REJECTED"]},
   "released": {"type": "object", "additionalProperties": false, "required": ["changed"], "properties": {"changed": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"}}}},
-  "rejected": {"type": "object", "additionalProperties": false, "required": ["reason", "detail", "next_action"], "properties": {"reason": {"enum": ["IDEMPOTENCY_CONFLICT", "STALE_REVISION", "INSUFFICIENT_AUTHORITY", "UNSUPPORTED_SCHEMA", "ABSENT_CAPACITY"]}, "detail": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "next_action": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+  "rejected": {"type": "object", "additionalProperties": false, "required": ["reason", "detail", "next_action"], "properties": {"reason": {"enum": ["IDEMPOTENCY_CONFLICT", "STALE_REVISION", "INSUFFICIENT_AUTHORITY", "UNSUPPORTED_SCHEMA", "ABSENT_CAPACITY", "INVALID_CONTENT"]}, "detail": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "next_action": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
   "unresolved": {"type": "object", "additionalProperties": false, "required": ["reason"], "properties": {"reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}
  }
 }

@@ -14,175 +14,45 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts"
+	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
-	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-var ctx = context.Background()
-
-func tid(prefix string, n int) string { return fmt.Sprintf("%s_%032x", prefix, n) }
-
-var at = func(kind, prefix string) map[string]any { return map[string]any{"kind": kind, "id": tid(prefix, 1)} }
-
-// port publishes, unless fail is set.
-type port struct {
-	fail atomic.Pointer[context.CancelFunc]
-}
-
-var errDown = errors.New("the storage fails")
-
-func (*port) Take(context.Context, *store.View) (*r2transport.Ticket, <-chan struct{}, error) {
-	return &r2transport.Ticket{}, nil, nil
-}
-func (*port) Give(*r2transport.Ticket) {}
-
-func (p *port) Publish(context.Context, publication.Group, *r2transport.Ticket) error {
-	if f := p.fail.Load(); f != nil {
-		(*f)()
-		return errDown
-	}
-	return nil
-}
+var (
+	ctx     = context.Background()
+	tid     = attempttest.ID
+	command = attempttest.Command
+	start   = attempttest.Start
+)
 
 type rig struct {
 	*Keeper
-	db   *store.DB
-	port *port
-	dir  string
+	db   *attempttest.DB
 	now  time.Time
 	gone bool // the attempt doesn't run
 }
 
-// open opens a keeper on dir, whose published position is the copy named from.
-func open(t *testing.T, dir, from string) *rig {
-	t.Helper()
-	db, err := store.Open(ctx, filepath.Join(dir, "factory.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	v, err := store.OpenView(ctx, filepath.Join(dir, from))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &rig{db: db, port: &port{}, dir: dir, now: start}
-	r.Keeper = &Keeper{Published: query.New(v), Generation: 7, Actor: tid("act", 1), Now: func() time.Time { return r.now }}
-	if r.Lane, err = publication.New(ctx, db, r.port, r.Published, Types(), 7, dir, r.port); err != nil {
-		t.Fatal(err)
-	}
+func open(t *testing.T, dir, from string) *rig { return on(attempttest.Open(t, dir, from, Types())) }
+func begin(t *testing.T) *rig                  { return on(attempttest.Begin(t, Types())) }
+func admitted(t *testing.T) *rig               { return on(attempttest.Admitted(t, Types())) }
+
+func on(db *attempttest.DB) *rig {
+	r := &rig{db: db, now: start}
+	r.Keeper = &Keeper{Lane: db.Lane, Published: db.Published, Generation: 7, Actor: tid("act", 1), Now: func() time.Time { return r.now }}
 	return r
-}
-
-var start = time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
-
-// fixture is the store's fixture n of a kind, with set. A nil leaves the member out.
-func fixture(t *testing.T, kind string, n int, id string, set map[string]any) map[string]any {
-	t.Helper()
-	b, err := os.ReadFile("../../store/testdata/records/" + kind + ".json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var f struct{ Valid []map[string]any }
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	if err := d.Decode(&f); err != nil {
-		t.Fatal(err)
-	}
-	rec := f.Valid[n]
-	delete(rec, "provenance")
-	rec["id"], rec["revision"] = id, 1
-	maps.Copy(rec, set)
-	maps.DeleteFunc(rec, func(_ string, v any) bool { return v == nil })
-	return rec
-}
-
-// begin is a published database with two attempts.
-func begin(t *testing.T) *rig {
-	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "factory.db")
-	if err := store.Create(ctx, path, tid("fac", 1), "v-test", time.Now); err != nil {
-		t.Fatal(err)
-	}
-	db, err := store.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	exact := func(kind, prefix string) map[string]any { m := at(kind, prefix); m["revision"] = 1; return m }
-	none := []any{} // the writer refuses names of records that aren't saved
-	attempt := map[string]any{"state": "RUNNING", "terminal_result": nil, "route": map[string]any{"kind": "route", "id": tid("rte", 9)}, "work_item": at("work_item", "wi"), "inputs": none, "outputs": none, "evidence": none}
-	w := store.Write{Command: command(1), Records: []map[string]any{
-		fixture(t, "project", 0, tid("prj", 1), map[string]any{"documentation_locations": none}),
-		fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": at("project", "prj"), "capabilities": none, "protection_evidence": nil}),
-		fixture(t, "requirement", 0, tid("req", 1), map[string]any{"project": at("project", "prj"), "edges": none}),
-		fixture(t, "delivery_baseline", 0, tid("dbl", 1), map[string]any{"project": at("project", "prj"), "members": []any{exact("requirement", "req")}, "predecessor": nil, "evidence": none}),
-		fixture(t, "work_item", 0, tid("wi", 1), map[string]any{"project": at("project", "prj"), "repository": at("repository", "repo"),
-			"delivery_baseline": exact("delivery_baseline", "dbl"), "requirements": []any{exact("requirement", "req")}, "enables": []any{at("work_item", "wi")}}),
-		fixture(t, "worker_attempt", 1, tid("att", 1), attempt), fixture(t, "worker_attempt", 1, tid("att", 2), attempt)}}
-	plan := map[string]string{"policy": "pol", "planning_record": "plr"}
-	for kind, prefix := range plan {
-		w.Records = append(w.Records, fixture(t, kind, 0, tid(prefix, 1), nil))
-	}
-	var first func(any)
-	first = func(v any) { // names each plan record's revision 1, and the project
-		switch v := v.(type) {
-		case []any:
-			for _, one := range v {
-				first(one)
-			}
-		case map[string]any:
-			kind, _ := v["kind"].(string)
-			if prefix := plan[kind]; prefix != "" {
-				v["id"], v["revision"] = tid(prefix, 1), 1
-			}
-			for _, one := range v {
-				first(one)
-			}
-		}
-	}
-	for _, r := range w.Records {
-		first(r)
-	}
-	w.Command.Type, w.Command.TypeVersion = "test.import", 1
-	w.Proofs = w.Needs()
-	for i, r := range w.Records {
-		w.Events = append(w.Events, store.Event{ID: tid("evt", i), Type: "test.imported", TypeVersion: 1, Subject: store.Ref{Kind: r["kind"].(string), ID: r["id"].(string), Revision: 1}})
-	}
-	_, err = db.Write(ctx, w)
-	if err := errors.Join(err, db.Copy(ctx, filepath.Join(dir, "seed")), db.Close()); err != nil {
-		t.Fatal(err)
-	}
-	return open(t, dir, "seed")
-}
-
-func command(n int) store.Command {
-	return store.Command{ID: tid("cmd", n), Type: "set by Bind", Actor: tid("act", 1), Correlation: "test", RequestDigest: strings.Repeat("a", 64)}
-}
-
-// who is what a binding of the attempt repeats. Its subject is the stored Work Item.
-func (r *rig) who(t *testing.T, attempt int) attempts.Identity {
-	t.Helper()
-	var item []byte
-	if err := r.Published.Read(func(v *store.View) (err error) { item, _, err = v.Record(ctx, tid("wi", 1)); return err }); err != nil {
-		t.Fatal(err)
-	}
-	d := func(c string) string { return strings.Repeat(c, 64) }
-	return attempts.Identity{Attempt: tid("att", attempt), Run: tid("run", 1), Generation: 7, Role: "implementer", Job: "implement.change/v1",
-		Subject: attempts.Subject{ID: tid("wi", 1), Revision: 1, Digest: fmt.Sprintf("%x", sha256.Sum256(item))}, Manifests: attempts.Manifests{Prompt: d("2"), Tool: d("3"), Output: d("4")}}
 }
 
 // bound binds attempt 1 for an hour and a bit, and returns its secret.
 func (r *rig) bound(t *testing.T) []byte {
 	t.Helper()
-	secret, b := attempts.Bind(r.who(t, 1), start.Add(time.Hour+time.Nanosecond), attempts.Progress, attempts.Result)
+	secret, b := attempts.Bind(r.db.Who(t, 1), start.Add(time.Hour+time.Nanosecond), attempts.Progress, attempts.Result)
 	if a, err := r.Bind(ctx, command(2), "work_item", b); err != nil || a.Disposition != publication.Released {
 		t.Fatalf("bind: %+v %v", a, err)
 	}
@@ -192,7 +62,7 @@ func (r *rig) bound(t *testing.T) []byte {
 // message is a final result sent as command n. Its white space must survive.
 func (r *rig) message(t *testing.T, n int, body string) []byte {
 	t.Helper()
-	b, err := json.Marshal(attempts.Message{SchemaVersion: 1, Kind: attempts.Result, CommandID: tid("cmd", n), Identity: r.who(t, 1), Status: "completed", Body: json.RawMessage(body)})
+	b, err := json.Marshal(attempts.Message{SchemaVersion: 1, Kind: attempts.Result, CommandID: tid("cmd", n), Identity: r.db.Who(t, 1), Status: "completed", Body: json.RawMessage(body)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,10 +79,10 @@ func progress(raw []byte) []byte {
 func (r *rig) caller() (context.Context, func()) {
 	c, leave := context.WithCancel(ctx)
 	_, _, holds := r.Lane.Pending()
-	if fails := r.port.fail.Load() != nil; fails && holds {
+	if fails := r.db.Port.Fail.Load() != nil; fails && holds {
 		leave()
 	} else if fails {
-		r.port.fail.Store(&leave)
+		r.db.Port.Fail.Store(&leave)
 	}
 	return c, leave
 }
@@ -220,10 +90,10 @@ func (r *rig) caller() (context.Context, func()) {
 // works ends a failure of the storage, and publishes what waited for it.
 func (r *rig) works(t *testing.T) {
 	t.Helper()
-	for failed := error(nil); !errors.Is(failed, errDown); _, failed, _ = r.Lane.Pending() {
+	for failed := error(nil); !errors.Is(failed, attempttest.ErrDown); _, failed, _ = r.Lane.Pending() {
 		time.Sleep(time.Millisecond) // the lane's own attempt may still run
 	}
-	r.port.fail.Store(nil)
+	r.db.Port.Fail.Store(nil)
 	if err := r.Lane.Retry(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +223,7 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 	}
 	is(t, r.send(t, secret, other), rejected("already_ended", 11, 3))
 	// The original answer, at a higher sequence, also after the secret expired.
-	_, b := attempts.Bind(r.who(t, 2), start.Add(time.Hour), attempts.Result)
+	_, b := attempts.Bind(r.db.Who(t, 2), start.Add(time.Hour), attempts.Result)
 	if a, err := r.Bind(ctx, command(3), "work_item", b); err != nil || a.Sequence != 4 {
 		t.Fatal(a, err)
 	}
@@ -369,7 +239,7 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 
 func TestAResultThatIsNotAllowedIsRejected(t *testing.T) {
 	r := begin(t)
-	secret, b := attempts.Bind(r.who(t, 1), start.Add(time.Hour), attempts.Progress)
+	secret, b := attempts.Bind(r.db.Who(t, 1), start.Add(time.Hour), attempts.Progress)
 	_, _ = r.Bind(ctx, command(2), "work_item", b)
 	is(t, r.send(t, secret.Bytes(), r.message(t, 10, `1`)), rejected("not_allowed", 10, 2))
 }
@@ -395,6 +265,47 @@ func TestOneOfManyResultsIsAccepted(t *testing.T) {
 	}
 }
 
+// Results of two attempts that wait together are published together, and a step that comes with them is not.
+func TestResultsShareAGroup(t *testing.T) {
+	r := begin(t)
+	secret, second := r.bound(t), r.db.Who(t, 2)
+	other, b := attempts.Bind(second, start.Add(time.Hour), attempts.Result)
+	if a, err := r.Bind(ctx, command(3), "work_item", b); err != nil || a.Disposition != publication.Released {
+		t.Fatal(a, err)
+	}
+	r.db.Port.Fail.Store(new(context.CancelFunc))
+	alone := func(ctx context.Context, n int) (publication.Answer, error) {
+		c := command(n)
+		c.Type, c.TypeVersion = StepType, 1
+		return r.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) {
+			return store.Write{Rejected: &store.Rejection{Reason: "ABSENT_CAPACITY", Detail: "d", NextAction: "n"},
+				Events: []store.Event{{ID: tid("evt", 50+n), Type: "test.refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
+		})
+	}
+	c, _ := r.caller()
+	if a, err := alone(c, 4); err != nil || a.Disposition != publication.Unresolved { // it holds the lane
+		t.Fatal(a, err)
+	}
+	raw, done := r.message(t, 10, `1`), make(chan error)
+	theirs := bytes.Replace(bytes.Replace(raw, []byte(tid("att", 1)), []byte(tid("att", 2)), 1), []byte(tid("cmd", 10)), []byte(tid("cmd", 11)), 1)
+	for _, send := range []func() error{
+		func() error { _, _, err := r.Accept(ctx, tid("att", 1), secret, raw, true); return err },
+		func() error { _, _, err := r.Accept(ctx, tid("att", 2), other.Bytes(), theirs, true); return err },
+		func() error { _, err := alone(ctx, 5); return err },
+	} {
+		go func() { done <- send() }()
+		time.Sleep(200 * time.Millisecond) // it waits in the lane's queue by then
+	}
+	before := r.db.Port.Groups.Load()
+	r.works(t)
+	if err := errors.Join(<-done, <-done, <-done); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.db.Port.Groups.Load() - before; n != 3 || r.sequence(t) != 7 {
+		t.Errorf("%d publications for the one that held the lane, two results and a step; sequence %d", n, r.sequence(t))
+	}
+}
+
 func (r *rig) sequence(t *testing.T) (s int64) {
 	_ = r.Published.Read(func(v *store.View) error { s = v.Sequence(); return nil })
 	return s
@@ -404,7 +315,7 @@ func (r *rig) sequence(t *testing.T) (s int64) {
 func TestAFailingStorageRejectsNoResult(t *testing.T) {
 	r := begin(t)
 	secret, raw := r.bound(t), r.message(t, 10, `1`)
-	r.port.fail.Store(new(context.CancelFunc))
+	r.db.Port.Fail.Store(new(context.CancelFunc))
 	for _, late := range []time.Duration{0, 2 * time.Hour, 1000 * time.Hour} {
 		r.now = start.Add(late)
 		is(t, r.send(t, secret, raw), unresolved(10, 2))
@@ -424,7 +335,7 @@ func TestAFailingStorageRejectsNoResult(t *testing.T) {
 	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true); err != ErrNotSaved {
 		t.Error(err)
 	}
-	r.db.Close()
+	r.db.Store.Close()
 	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true); err == nil || err == ErrNotSaved {
 		t.Error(err)
 	}
@@ -433,8 +344,8 @@ func TestAFailingStorageRejectsNoResult(t *testing.T) {
 // hold makes the storage fail while another attempt's command holds the lane.
 func (r *rig) hold(t *testing.T) {
 	t.Helper()
-	r.port.fail.Store(new(context.CancelFunc))
-	_, b := attempts.Bind(r.who(t, 2), start.Add(time.Hour), attempts.Result)
+	r.db.Port.Fail.Store(new(context.CancelFunc))
+	_, b := attempts.Bind(r.db.Who(t, 2), start.Add(time.Hour), attempts.Result)
 	c, _ := r.caller()
 	if a, err := r.Bind(c, command(3), "work_item", b); err != nil || a.Disposition != publication.Unresolved {
 		t.Fatal(a, err)
@@ -489,7 +400,7 @@ func TestNotesAreDroppedOnceTheResultIsPublished(t *testing.T) {
 	begins := func() (*rig, []byte) {
 		r := begin(t)
 		secret := r.bound(t)
-		r.port.fail.Store(new(context.CancelFunc))
+		r.db.Port.Fail.Store(new(context.CancelFunc))
 		is(t, r.send(t, secret, r.message(t, 10, `1`)), unresolved(10, 2)) // its sender leaves, and does not come again
 		r.arrived[tid("att", 2)] = make([]note, 1)
 		return r, secret
@@ -540,14 +451,14 @@ func TestNotesAreDroppedOnceTheResultIsPublished(t *testing.T) {
 
 // An attempt that is closed gets no result accepted, however early it came.
 func TestAClosedAttemptTakesNoResult(t *testing.T) {
-	for _, set := range []map[string]any{{"state": "ADMITTED"}, {"state": "DRAINING"}, {"state": "TERMINATED", "terminal_result": "COMPLETED"}, {"cancellation": map[string]any{"command": at("command_result", "cmd"), "reason": "test"}},
-		{"superseded_by": map[string]any{"kind": "worker_attempt", "id": tid("att", 2)}}} {
+	for _, set := range []map[string]any{{"state": "ADMITTED"}, {"state": "DRAINING"}, {"state": "TERMINATED", "terminal_result": "COMPLETED"}, {"cancellation": map[string]any{"command": attempttest.At("command_result", "cmd", 1), "reason": "test"}},
+		{"superseded_by": attempttest.At("worker_attempt", "att", 2)}} {
 		r := begin(t)
 		secret, raw := r.bound(t), r.message(t, 10, `1`)
 		r.hold(t)
 		is(t, r.send(t, secret, raw), notSaved)
 		r.works(t)
-		r.port.fail.Store(new(context.CancelFunc))
+		r.db.Port.Fail.Store(new(context.CancelFunc))
 		c, _ := r.caller()
 		closing := command(4)
 		closing.Type, closing.TypeVersion = BindType, 1 // a type that the lane knows
@@ -609,7 +520,7 @@ func TestAKilledAcceptance(t *testing.T) {
 			}
 			return start
 		}
-		r.port.fail.Store(&kill)
+		r.db.Port.Fail.Store(&kill)
 		secret, _ := os.ReadFile(filepath.Join(dir, "secret"))
 		r.sendIn(t, ctx, secret, r.message(t, 10, `1`))
 		os.Exit(0) // it was not killed
@@ -617,15 +528,15 @@ func TestAKilledAcceptance(t *testing.T) {
 	for _, after := range []string{"", "yes"} {
 		r := begin(t)
 		secret := r.bound(t)
-		if err := errors.Join(r.db.Copy(ctx, filepath.Join(r.dir, "bound")), r.db.Close(), os.WriteFile(filepath.Join(r.dir, "secret"), secret, 0o600)); err != nil {
+		if err := errors.Join(r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, "bound")), r.db.Store.Close(), os.WriteFile(filepath.Join(r.db.Dir, "secret"), secret, 0o600)); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledAcceptance$")
-		cmd.Env = append(os.Environ(), "SAVED_KILLED="+r.dir, "SAVED_AFTER="+after)
+		cmd.Env = append(os.Environ(), "SAVED_KILLED="+r.db.Dir, "SAVED_AFTER="+after)
 		if out, err := cmd.CombinedOutput(); err == nil || err.Error() != "signal: killed" {
 			t.Fatalf("the child ended with %v: %s", err, out)
 		}
-		r = open(t, r.dir, "bound")
+		r = open(t, r.db.Dir, "bound")
 		if _, _, pending := r.Lane.Pending(); pending != (after != "") {
 			t.Fatalf("after %q: pending %t", after, pending)
 		}
@@ -639,8 +550,8 @@ func TestAKilledAcceptance(t *testing.T) {
 
 func TestABindingSurvivesARestart(t *testing.T) {
 	r := begin(t)
-	secret, b := attempts.Bind(r.who(t, 1), start.Add(time.Hour+time.Nanosecond), attempts.Progress, attempts.Result)
-	r.port.fail.Store(new(context.CancelFunc))
+	secret, b := attempts.Bind(r.db.Who(t, 1), start.Add(time.Hour+time.Nanosecond), attempts.Progress, attempts.Result)
+	r.db.Port.Fail.Store(new(context.CancelFunc))
 	leaves, _ := r.caller() // the binding is saved but not published when its caller leaves
 	if a, err := r.Bind(leaves, command(2), "work_item", b); err != nil || a.Disposition != publication.Unresolved {
 		t.Fatalf("bind: %+v %v", a, err)
@@ -652,13 +563,13 @@ func TestABindingSurvivesARestart(t *testing.T) {
 	if _, err := r.Bind(ctx, command(3), "work_item", b); err == nil {
 		t.Fatal("an attempt has two bindings")
 	}
-	if alone := Types()[BindType]; alone.Shares() || alone.ForgetsRejections || Types()[AcceptType].Shares() {
-		t.Error("a binding or a result may be published with others, or a binding's rejection forgotten")
+	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) {
+		t.Error("a binding may be published with others, or before a result that needs it, or a binding's rejection forgotten")
 	}
-	if err := errors.Join(r.db.Copy(ctx, filepath.Join(r.dir, "later")), r.db.Close()); err != nil {
+	if err := errors.Join(r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, "later")), r.db.Store.Close()); err != nil {
 		t.Fatal(err)
 	}
-	r = open(t, r.dir, "later")
+	r = open(t, r.db.Dir, "later")
 	got, found, err := r.Load(ctx, tid("att", 1))
 	if err != nil || !found || !reflect.DeepEqual(got, b) {
 		t.Fatalf("loaded %+v %t %v, want %+v", got, found, err, b)
@@ -666,7 +577,7 @@ func TestABindingSurvivesARestart(t *testing.T) {
 	if _, found, err := r.Load(ctx, tid("att", 2)); found || err != nil {
 		t.Fatalf("another attempt's binding: %t %v", found, err)
 	}
-	raw, _ := json.Marshal(attempts.Message{SchemaVersion: 1, Kind: attempts.Result, CommandID: tid("cmd", 10), Identity: r.who(t, 1), Status: "completed", Body: json.RawMessage("1")})
+	raw, _ := json.Marshal(attempts.Message{SchemaVersion: 1, Kind: attempts.Result, CommandID: tid("cmd", 10), Identity: r.db.Who(t, 1), Status: "completed", Body: json.RawMessage("1")})
 	for _, s := range []attempts.State{{Now: start, Generation: 7, Running: true}, {Now: b.Expires, Generation: 7, Running: true}, {Now: start, Generation: 8, Running: true}} {
 		for _, p := range [][]byte{secret.Bytes(), []byte("wrong")} {
 			if before, after := attempts.Decide(b, p, raw, s), attempts.Decide(got, p, raw, s); !reflect.DeepEqual(before, after) {
@@ -674,7 +585,7 @@ func TestABindingSurvivesARestart(t *testing.T) {
 			}
 		}
 	}
-	files, _ := filepath.Glob(filepath.Join(r.dir, "*"))
+	files, _ := filepath.Glob(filepath.Join(r.db.Dir, "*"))
 	for _, f := range files {
 		if b, err := os.ReadFile(f); err != nil || bytes.Contains(b, secret.Bytes()) {
 			t.Errorf("%s holds the secret (%v)", f, err)
@@ -685,8 +596,8 @@ func TestABindingSurvivesARestart(t *testing.T) {
 // A caller that lost the answer, and perhaps the secret too, learns whether this binding is saved.
 func TestARepeatedBindIsTheSameOrRefused(t *testing.T) {
 	r := begin(t)
-	_, b := attempts.Bind(r.who(t, 1), start, attempts.Result)
-	_, secret := attempts.Bind(r.who(t, 1), start, attempts.Result)
+	_, b := attempts.Bind(r.db.Who(t, 1), start, attempts.Result)
+	_, secret := attempts.Bind(r.db.Who(t, 1), start, attempts.Result)
 	attempt := b
 	attempt.Attempt = tid("att", 2)
 	for n, sent := range []attempts.Binding{b, b, secret, attempt, b} {
@@ -700,8 +611,8 @@ func TestARepeatedBindIsTheSameOrRefused(t *testing.T) {
 // changed is a copy of the database after one more statement.
 func (r *rig) changed(t *testing.T, name, statement string) *store.View {
 	t.Helper()
-	path := filepath.Join(r.dir, name)
-	copied := r.db.Copy(ctx, path)
+	path := filepath.Join(r.db.Dir, name)
+	copied := r.db.Store.Copy(ctx, path)
 	file, opened := sql.Open("sqlite", path)
 	_, ran := file.Exec(statement)
 	v, err := store.OpenView(ctx, path)
@@ -716,7 +627,7 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 	r := begin(t)
 	var secrets [2]attempts.Secret
 	for n := range secrets {
-		secret, b := attempts.Bind(r.who(t, n+1), start.In(time.FixedZone("x", 3600)), attempts.Result)
+		secret, b := attempts.Bind(r.db.Who(t, n+1), start.In(time.FixedZone("x", 3600)), attempts.Result)
 		if _, err := r.Bind(ctx, command(n+10), "requirement", b); err == nil {
 			t.Fatal("a Work Item is bound as another kind")
 		}
@@ -725,8 +636,8 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 			t.Fatalf("bind: %+v %v", a, err)
 		}
 	}
-	review, _ := store.Canonical(fixture(t, "review_result", 0, tid("rvr", 1), map[string]any{"attempt": at("worker_attempt", "att"),
-		"provenance": map[string]any{"actor": at("actor", "act"), "causation": at("command_result", "cmd"), "application_sequence": 1}}))
+	review, _ := store.Canonical(attempttest.Fixture(t, "review_result", 0, tid("rvr", 1), map[string]any{"attempt": attempttest.At("worker_attempt", "att", 1),
+		"provenance": map[string]any{"actor": attempttest.At("actor", "act", 1), "causation": attempttest.At("command_result", "cmd", 1), "application_sequence": 1}}))
 	const set, end = "UPDATE record_content SET bytes = CAST(", " AS BLOB) WHERE kind = 'attempt_binding'"
 	const ofAttempt = " AS BLOB) WHERE kind = 'worker_attempt'"
 	for i, change := range []string{set + "substr(bytes, 1, 40)" + end, set + "json_remove(bytes, '$.expires')" + end, set + "json_set(bytes, '$.secret_digest', 'aa')" + end,

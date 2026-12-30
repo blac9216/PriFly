@@ -50,18 +50,28 @@ func (r *remote) set(answer func(Group) error) {
 
 // purse has a new ticket for everyone, or answers with take.
 type purse struct {
-	mu   sync.Mutex
-	take func() (*r2transport.Ticket, <-chan struct{}, error)
-	out  map[*r2transport.Ticket]int // how often each was given back
+	mu    sync.Mutex
+	take  func() (*r2transport.Ticket, <-chan struct{}, error)
+	out   map[*r2transport.Ticket]int // how often each was given back
+	size  store.Size                  // of the last group that asked
+	limit func(store.Size) (<-chan struct{}, error)
 }
 
-func (p *purse) Take(context.Context, *store.View) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+func (p *purse) Take(_ context.Context, _ *store.View, writes store.Size, had *r2transport.Ticket) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.size = writes
+	if p.limit != nil {
+		if wait, err := p.limit(writes); wait != nil || err != nil {
+			return nil, wait, err
+		}
+	}
 	if t = (&r2transport.Ticket{}); p.take != nil {
 		t, wait, err = p.take()
 	}
-	if t != nil {
+	if had != nil && t != nil {
+		t = had
+	} else if t != nil {
 		p.out[t] = 0
 	}
 	return t, wait, err

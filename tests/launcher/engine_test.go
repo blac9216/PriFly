@@ -13,11 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/launcher"
+	"github.com/blac9216/PriFly/internal/replica"
 )
 
 var (
@@ -144,6 +146,27 @@ func TestRealSettingsHold(t *testing.T) {
 	}
 }
 
+// TestRealNoWayToTheDoor asks the door that Litestream uses from a worker's container. One on every address does answer.
+func TestRealNoWayToTheDoor(t *testing.T) {
+	door, err := replica.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer door.Close()
+	open, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	host := docker(t, "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
+	_, port, _ := net.SplitHostPort(door.Addr().String())
+	_, other, _ := net.SplitHostPort(open.Addr().String())
+	want := "first line\n127.0.0.1:" + port + " false\n" + host + ":" + port + " false\n" + host + ":" + other + " true\n"
+	if got := run(t, client(t, socket), "dial", "dial", "127.0.0.1:"+port, host+":"+port, host+":"+other); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // TestRealInputStaysOut types on the connection under the client. The second time, the request is changed on its way
 // to ask for input, which shows that what is typed does arrive then.
 func TestRealInputStaysOut(t *testing.T) {
@@ -211,5 +234,35 @@ func TestRealStart(t *testing.T) {
 	docker(t, "wait", none.ID)
 	if got, err := c.Inspect(ctx, none.ID); err != nil || got.State != launcher.Ended {
 		t.Errorf("a program that does not exist: %+v, %v", got, err)
+	}
+}
+
+// A launch saves the digest of what it asks for, and finds its container by it whatever that has done since.
+func TestRealDigest(t *testing.T) {
+	c, s := client(t, socket), spec(t, "digest", "stay")
+	made, err := c.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { docker(t, "rm", "--force", made.ID) })
+	check := func(state launcher.State, code int64) {
+		t.Helper()
+		all, err := c.List(ctx)
+		i := slices.IndexFunc(all, func(got launcher.Container) bool { return got.ID == made.ID })
+		if err != nil || i < 0 || all[i].State != state || all[i].Code != code || all[i].Digest() != s.Made().Digest() {
+			t.Errorf("%s: %v, differs in %q, %+v", state, err, all[max(i, 0)].Differs(s), all)
+		}
+	}
+	check(launcher.NeverStarted, 0)
+	if err := c.Start(ctx, made.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(launcher.Running, 0)
+	docker(t, "kill", made.ID)
+	docker(t, "wait", made.ID)
+	check(launcher.Ended, 137)
+	s.User = "65533:65533"
+	if made.Digest() == s.Made().Digest() {
+		t.Error("another user has the same digest")
 	}
 }

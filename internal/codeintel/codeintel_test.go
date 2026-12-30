@@ -35,7 +35,7 @@ func made(t *testing.T) *world {
 // says puts a script for a tool in front of all others, which names this version.
 func (w *world) says(tool, version string) {
 	w.Helper()
-	text := fmt.Sprintf("#!/bin/sh\necho '%s'\n", version)
+	text := fmt.Sprintf("#!/bin/sh\n[ \"$1\" = start-mcp-server ] && STANDIN=1 exec '%s' \"$@\"\necho '%s'\n", os.Args[0], version)
 	if err := os.WriteFile(filepath.Join(w.bin, tool), []byte(text), 0o700); err != nil {
 		w.Fatal(err)
 	}

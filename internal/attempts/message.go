@@ -47,6 +47,7 @@ const (
 	// Refused is all that a sender learns when the message fails authentication.
 	Refused     Reason = "refused"
 	TooLarge    Reason = "too_large"
+	TooMany     Reason = "too_many"
 	Malformed   Reason = "malformed"
 	Conflict    Reason = "command_conflict"
 	NotRunning  Reason = "not_running"

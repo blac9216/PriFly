@@ -22,16 +22,17 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// The two command types, for the lane. Neither declares what it needs, so each publishes alone.
+// The command types, for the lane.
 const (
 	BindType   = "attempt.bind"
 	AcceptType = "attempt.accept_result"
 )
 
 // Types is what the lane must know of them. A result that is rejected is not stored: whether it
-// comes again and is accepted then is decided anew.
+// comes again and is accepted then is decided anew. Results of several attempts may share a group, but each only counts
+// for what its attempt published before. The others are gates, so each publishes alone.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: {}, AcceptType: {ForgetsRejections: true}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: {}, AcceptType: {Needs: []string{BindType, ClaimType, StepType}, ForgetsRejections: true}}
 }
 
 // ErrNotResult is returned for an authenticated message of another kind.
@@ -209,16 +210,23 @@ func load(ctx context.Context, v *store.View, attempt string) (r record, b attem
 	return r, b, err == nil, err
 }
 
-// look returns the Route that a stored attempt names, its state, and whether it still takes a result.
-// One that is draining, ended, cancelled or superseded does not, whenever the result came.
-func look(ctx context.Context, v *store.View, attempt string) (route, state string, open bool, err error) {
-	var a struct {
-		ID           string
-		Route        ref
-		State        string
-		Cancellation json.RawMessage
-		SupersededBy json.RawMessage `json:"superseded_by"`
-	}
+// looked is what counts here of an attempt's record.
+type looked struct {
+	ID           string
+	Route        ref
+	WorkItem     ref `json:"work_item"` // empty if the attempt is for something else
+	State        string
+	Cancellation json.RawMessage
+	SupersededBy json.RawMessage `json:"superseded_by"`
+}
+
+// open says whether the attempt still takes a result. One that is draining, ended, cancelled or superseded does not,
+// whenever the result came.
+func (a looked) open() bool {
+	return (a.State == "ADMITTED" || a.State == "RUNNING") && a.Cancellation == nil && a.SupersededBy == nil
+}
+
+func look(ctx context.Context, v *store.View, attempt string) (a looked, err error) {
 	raw, _, err := v.Record(ctx, attempt)
 	if err = whole(raw, err, &a); err == nil && a.ID != attempt { // an ID also says the kind
 		err = errors.New("it is another's")
@@ -226,7 +234,7 @@ func look(ctx context.Context, v *store.View, attempt string) (route, state stri
 	if err != nil { // also if there is none
 		err = fmt.Errorf("the record of %s: %w", attempt, err)
 	}
-	return a.Route.ID, a.State, (a.State == "ADMITTED" || a.State == "RUNNING") && a.Cancellation == nil && a.SupersededBy == nil, err
+	return a, err
 }
 
 // decide applies the rules to one message, on the published state.
@@ -235,9 +243,9 @@ func (k *Keeper) decide(ctx context.Context, v *store.View, attempt string, pres
 	if err != nil || !found {
 		return r, attempts.Decision{Receipt: attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Refused}, Why: "binding"}, err
 	}
-	by, _, open, err := look(ctx, v, attempt)
-	r.by = by
-	s := attempts.State{Now: now, Generation: k.Generation, Running: running && open}
+	a, err := look(ctx, v, attempt)
+	r.by = a.Route.ID
+	s := attempts.State{Now: now, Generation: k.Generation, Running: running && a.open()}
 	if r.Result != nil { // the lane answers the same command again, so only another one comes here
 		s.Earlier = []attempts.Answer{{CommandID: r.Result.Command.ID, Kind: attempts.Result, Receipt: attempts.Receipt{Outcome: attempts.Released}}}
 	}

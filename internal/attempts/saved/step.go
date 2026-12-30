@@ -94,7 +94,7 @@ func (k *Keeper) Step(ctx context.Context, c store.Command, attempt, step string
 	c.Type, c.TypeVersion, c.RequestDigest = StepType, 1, digest(attempt, step, said)
 	return k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
 		l, found, err := launched(ctx, v, attempt)
-		_, state, open, err2 := look(ctx, v, attempt)
+		a, err2 := look(ctx, v, attempt)
 		b, err3 := json.Marshal(said)
 		if err := errors.Join(err, err2, err3); err != nil {
 			return store.Write{}, err
@@ -106,7 +106,7 @@ func (k *Keeper) Step(ctx context.Context, c store.Command, attempt, step string
 		switch {
 		case k.Generation < l.Generation || k.Generation > l.Generation && arms:
 			return store.Write{}, ErrGeneration
-		case arms && !open:
+		case arms && !a.open():
 			return store.Write{}, ErrClosed
 		case step == "ENDED" && k.waits(attempt):
 			return store.Write{}, ErrWaiting
@@ -116,13 +116,13 @@ func (k *Keeper) Step(ctx context.Context, c store.Command, attempt, step string
 		}
 		l.Step, l.Revision = step, l.Revision+1
 		changes := []change{{"attempt_launch." + strings.ToLower(step), l}}
-		if to := becomes[step]; to != "" && (state == "ADMITTED" || state == "RUNNING") {
-			a, err := next(ctx, v, attempt)
+		if to := becomes[step]; to != "" && (a.State == "ADMITTED" || a.State == "RUNNING") {
+			rec, err := next(ctx, v, attempt)
 			if err != nil {
 				return store.Write{}, err
 			}
-			a["state"] = to
-			changes = append(changes, change{"worker_attempt." + strings.ToLower(to), a})
+			rec["state"] = to
+			changes = append(changes, change{"worker_attempt." + strings.ToLower(to), rec})
 		}
 		return written(nil, changes...)
 	})
