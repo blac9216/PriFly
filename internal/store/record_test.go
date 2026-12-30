@@ -619,7 +619,7 @@ var referenceKinds = map[string]string{
 	"project": "prj", "repository": "repo", "delivery_baseline": "dbl", "requirement": "req",
 	"work_item": "wi", "work_item_dependency": "dep", "work_item_blocker": "blk", "worker_attempt": "att",
 	"finding": "fnd", "review_result": "rvr", "validation_target": "vt", "package_annotation": "ann",
-	"verification_evidence": "evd", "command_result": "cmd", "ledger_event": "evt", "attempt_binding": "atb", "attempt_launch": "lch", "worker_job": "job",
+	"verification_evidence": "evd", "command_result": "cmd", "ledger_event": "evt", "attempt_binding": "atb", "attempt_launch": "lch", "validation_run": "vrn", "worker_job": "job",
 	"attention_item": "atn", "attempt_report": "rpt", "owner_action": "oac", "storage_grant": "stg", "provider_obligation": "pob",
 	"actor": "act", "route": "rte", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg",
 	"policy": "pol", "rubric_profile": "rbp", "change_request": "chr", "goal": "gol", "constraint": "cst",

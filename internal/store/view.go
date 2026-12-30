@@ -145,6 +145,12 @@ func (v *View) Attention(ctx context.Context, condition string) (b []byte, found
 	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)
 }
 
+// Testing returns the ID of the Validation Run of exactly this target revision that is queued or running, or "" if there is none.
+func (v *View) Testing(ctx context.Context, target Ref) (run string, err error) {
+	return run, v.db.QueryRowContext(ctx, `SELECT coalesce(min(r.id), '') FROM validation_run_target t JOIN validation_run r ON r.id = t.validation_run_id
+		WHERE t.target_id = ? AND t.target_revision = ? AND r.step IN ('QUEUED', 'RUNNING')`, target.ID, target.Revision).Scan(&run)
+}
+
 func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
 		LEFT JOIN record_content c ON c.digest = r.content WHERE `+where, key).Scan(&b)

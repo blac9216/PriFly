@@ -1,0 +1,42 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:validation_run:1",
+ "description": "Validation Run (schemas.md Validation Target/Run; validation.md Validation Run contract): one execution against exact Validation Target revisions, the integrated code they all name, and one configuration. contract holds everything else that was fixed before it was dispatched. Its revisions are the steps, and each keeps everything the ones before it said. results says for each target what was established. BLOCKED means that the target could not be judged, which is neither a pass nor a failure of the product.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "targets", "version_set", "configuration", "contract", "step"],
+ "if": {"properties": {"step": {"const": "QUEUED"}}}, "then": {"properties": {"revision": {"const": 1}}, "maxProperties": 11}, "else": {"properties": {"revision": {"minimum": 2}}},
+ "allOf": [
+  {"if": {"properties": {"step": {"enum": ["RUNNING", "COMPLETED"]}}}, "then": {"required": ["attempt"]}},
+  {"if": {"properties": {"step": {"const": "COMPLETED"}}}, "then": {"required": ["results"]}, "else": {"properties": {"results": false}}},
+  {"if": {"properties": {"step": {"const": "INTERRUPTED"}}}, "then": {"required": ["reason"]}, "else": {"properties": {"reason": false}}}
+ ],
+ "properties": {
+  "kind": {"const": "validation_run"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^vrn_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "targets": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "validation_target"}}}},
+  "version_set": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["repository", "commit", "tree"], "properties": {"repository": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "repository"}}}, "commit": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}, "tree": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}}}},
+  "configuration": {"$ref": "urn:prifly:schema:common:1#/$defs/artifact_ref"},
+  "contract": {"$ref": "urn:prifly:schema:common:1#/$defs/artifact_ref"},
+  "step": {"enum": ["QUEUED", "RUNNING", "COMPLETED", "INTERRUPTED"]},
+  "attempt": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}},
+  "results": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {
+   "type": "object", "additionalProperties": false, "required": ["target", "outcome"],
+   "allOf": [
+    {"if": {"properties": {"outcome": {"const": "BLOCKED"}}}, "then": {"required": ["reason"]}},
+    {"if": {"properties": {"outcome": {"enum": ["PASSED", "FAILED"]}}}, "then": {"required": ["evidence"]}},
+    {"if": {"properties": {"outcome": {"const": "FAILED"}}}, "then": {"required": ["findings"]}}
+   ],
+   "properties": {
+    "target": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "validation_target"}}},
+    "outcome": {"enum": ["PASSED", "FAILED", "BLOCKED"]},
+    "reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+    "evidence": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}}},
+    "findings": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "finding"}}}}
+   }}},
+  "reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}

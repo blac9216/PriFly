@@ -66,6 +66,8 @@ var recordKinds = map[string]recordKind{
 	"attempt_launch":      {steps: launchSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"user", "user"}, {"container", "container"}}},
 	"provider_obligation": {steps: obligationSteps, columns: []field{{"conflict", "conflict"}, {"step", "step"}}},
 	"storage_grant":       {adds: "retired", columns: []field{{"bytes", "bytes"}, {"retired_by", "retired/by"}, {"retired_bytes", "retired/bytes"}}},
+	"validation_run": {steps: runSteps, columns: []field{inProject, {"step", "step"}},
+		links: []link{{"validation_run_target", "validation_run_id", "targets", []field{{"target_id", "id"}, {"target_revision", "revision"}}}}},
 	// The parts of an imported plan are announced by the event of their package.
 	"review_package": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
 	"design_baseline": {exempt: true, columns: []field{inProject}},
@@ -104,6 +106,14 @@ var obligationSteps = map[string]step{
 	"UNKNOWN":    {[]string{"SEND_ARMED"}, []string{"unknown"}},
 	"SUCCEEDED":  {[]string{"SEND_ARMED", "UNKNOWN"}, []string{"evidence"}},
 	"FAILED":     {[]string{"PREPARED", "SEND_ARMED", "UNKNOWN"}, []string{"evidence"}},
+}
+
+// runSteps is what becomes of one Validation Run.
+var runSteps = map[string]step{
+	"QUEUED":      {},
+	"RUNNING":     {[]string{"QUEUED"}, []string{"attempt"}},
+	"COMPLETED":   {[]string{"RUNNING"}, []string{"results"}},
+	"INTERRUPTED": {[]string{"QUEUED", "RUNNING"}, []string{"reason"}},
 }
 
 // at is the value at a path of a decoded record, or nil.

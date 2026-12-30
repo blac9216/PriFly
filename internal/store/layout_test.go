@@ -21,7 +21,7 @@ var kinds = map[string]string{
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
-	"pob": "provider_obligation",
+	"pob": "provider_obligation", "vrn": "validation_run",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -88,7 +88,7 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl", "pob"}
+var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn"}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
@@ -96,7 +96,9 @@ func lateData() string {
 	for i, table := range []string{"plan_constraint", "implementation_envelope", "execution_envelope", "verification_plan"} {
 		s += revision(id(late[i], 1), 1, 1) + fmt.Sprintf("INSERT INTO %s VALUES ('%s', 1, '%s'%s);\n", table, id(late[i], 1), id("prj", 1), map[bool]string{true: ", '" + id("wi", 1) + "'"}[i == 3])
 	}
-	return s + revision(id("pob", 1), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 1) + "', 1, 'a', 'PREPARED');\n"
+	s += revision(id("pob", 1), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 1) + "', 1, 'a', 'PREPARED');\n"
+	s += revision(id("vrn", 1), 1, 1) + "INSERT INTO validation_run VALUES ('" + id("vrn", 1) + "', 1, '" + id("prj", 1) + "', 'QUEUED');\n"
+	return s + "INSERT INTO validation_run_target VALUES ('" + id("vrn", 1) + "', '" + id("vt", 1) + "', 1);\n"
 }
 
 func layoutDB(t *testing.T) *sql.DB {
@@ -348,6 +350,13 @@ func TestLayoutRefuses(t *testing.T) {
 		"obligation for a held scope":     revision(id("pob", 2), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 2) + "', 1, 'a', 'PREPARED')",
 		"obligation for an unknown scope": revision(id("pob", 1), 2, 1) + "UPDATE provider_obligation SET revision = 2, step = 'UNKNOWN';" +
 			revision(id("pob", 2), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 2) + "', 1, 'a', 'PREPARED')",
+		"run queued later":                revision(id("vrn", 1), 2, 1) + "UPDATE validation_run SET revision = 2",
+		"run started at once":             "UPDATE validation_run SET step = 'RUNNING'",
+		"run by a guessed step":           revision(id("vrn", 1), 2, 1) + "UPDATE validation_run SET revision = 2, step = 'DONE'",
+		"run of no project":               fmt.Sprintf("UPDATE validation_run SET project_id = '%s'", id("prj", 9)),
+		"run of an unknown revision":      "UPDATE validation_run_target SET target_revision = 2",
+		"target of no run":                fmt.Sprintf("UPDATE validation_run_target SET validation_run_id = '%s'", id("vrn", 9)),
+		"run of what is no target":        fmt.Sprintf("UPDATE validation_run_target SET target_id = '%s'", prj),
 		"receipt of another prefix":       "UPDATE publication_receipt SET update_id = replace(update_id, 'upd', 'cmd')",
 		"receipt of a short update":       "UPDATE publication_receipt SET update_id = substr(update_id, 1, 35)",
 		"receipt of an odd update":        "UPDATE publication_receipt SET update_id = substr(update_id, 1, 35) || 'g'",
@@ -400,6 +409,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
 		"attention_item":        "'%[1]s', 1, 'OBSERVATION', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', NULL, NULL",
 		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
+		"validation_run":        "'%[1]s', 1, '%[3]s', 'QUEUED'",
 		"provider_obligation":   "'%[1]s', 1, 'b', 'PREPARED'",
 		"storage_grant":         "'%[1]s', 1, 1, NULL, NULL",
 	} {
@@ -539,8 +549,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 48 {
-		t.Errorf("%d primary key columns, want 48", len(keys))
+	if len(keys) != 51 {
+		t.Errorf("%d primary key columns, want 51", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {
