@@ -97,19 +97,47 @@ func of(attempt string) url.Values {
 	return url.Values{"filters": {string(b)}, "all": {"1"}}
 }
 
+// rid takes one thing away, and returns without an error only once the engine says that it has none of this ID.
+func (e Engine) rid(ctx context.Context, kind, id string) error {
+	path, look := "/"+kind+"/"+id, "/"+kind+"/"+id
+	var query url.Values
+	if kind == "containers" || kind == "images" {
+		query, look = url.Values{"force": {"1"}, "v": {"1"}}, path+"/json"
+	}
+	err := e.call(ctx, "DELETE", path, query, nil, nil)
+	if e2 := e.call(ctx, "GET", look, nil, nil, nil); !gone(e2) {
+		return errors.Join(fmt.Errorf("%s is not proved gone", path), err, e2)
+	}
+	return nil
+}
+
 type thing struct {
 	ID, Name string   // a volume has only a name, which is its ID here
 	Names    []string // of a container
 	Labels   map[string]string
 }
 
+// errNoList is for an answer without a list, or with null in its place. The engine (29.10) writes an empty one as [].
+var errNoList = errors.New("the Workers' engine answered without a list")
+
 // things are what has PriFly's label.
 func (e Engine) things(ctx context.Context, path, attempt string) (all []thing, err error) {
 	if path != "/volumes" {
-		return all, e.call(ctx, "GET", path, of(attempt), nil, &all)
+		if err = e.call(ctx, "GET", path, of(attempt), nil, &all); err == nil && all == nil {
+			err = errNoList
+		}
+		return all, err
 	}
-	var got struct{ Volumes []thing }
-	err = e.call(ctx, "GET", path, of(attempt), nil, &got)
+	var got struct {
+		Volumes  []thing
+		Warnings []string // the engine couldn't ask everything that makes volumes, so more can be there
+	}
+	if err = e.call(ctx, "GET", path, of(attempt), nil, &got); err == nil && got.Volumes == nil {
+		err = errNoList
+	}
+	if len(got.Warnings) > 0 {
+		err = errors.Join(err, fmt.Errorf("the engine's list of volumes is not complete: %q", got.Warnings))
+	}
 	for i := range got.Volumes {
 		got.Volumes[i].ID = got.Volumes[i].Name
 	}

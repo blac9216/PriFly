@@ -21,7 +21,8 @@ var lists = []string{"system.posix_acl_access", "system.posix_acl_default"}
 const deepest = 100 // levels of folders. An attempt chooses how deep it nests them, and each level keeps two files open here.
 
 // Give makes everything in the place's two folders belong to the user to, and to its group. Everything must belong to
-// from, or already to to: so a call that was cut short can be repeated. It also removes every access list, and what the
+// from, or already to to: so a call that was cut short can be repeated. Only what an engine leaves of root's is taken
+// over too, see leftover. It also removes every access list, and what the
 // group and others may do, because from chose that. After it, nothing here is from's, so its number may be used again.
 // No program of from may run any more, and none of to yet. A place that is not there holds nothing.
 // It follows no link, and refuses another file system and folders nested too deep: an attempt chose the names, and the
@@ -78,8 +79,16 @@ func (f Folders) Give(p Place, from, to int) error {
 	return errors.Join(walk(unix.AT_FDCWD, at+"/tree", at+"/tree", 0), walk(unix.AT_FDCWD, at+"/cache", at+"/cache", 0))
 }
 
+// leftover says that the engine made this for a mount or a working folder that a container of the Worker's asked for: a
+// folder or an empty file of root's, which stays when the container is gone. An empty file with a second name may be one
+// of the machine's.
+func leftover(s unix.Stat_t) bool {
+	kind := s.Mode & unix.S_IFMT
+	return s.Uid == 0 && (kind == unix.S_IFDIR || kind == unix.S_IFREG && s.Size == 0 && s.Nlink == 1)
+}
+
 func give(fd int, path string, s unix.Stat_t, from, to int) error {
-	if !slices.Contains([]int{from, to}, int(s.Uid)) {
+	if !slices.Contains([]int{from, to}, int(s.Uid)) && !leftover(s) {
 		return fmt.Errorf("%q belongs to user %d, not to %d", path, s.Uid, from)
 	}
 	if s.Mode&unix.S_IFMT != unix.S_IFLNK { // a link has no access list and no mode

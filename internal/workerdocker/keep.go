@@ -31,8 +31,9 @@ func Types() map[string]publication.Type {
 	return map[string]publication.Type{ArmType: {}, SeenType: {Control: true}}
 }
 
-// Uses is what an attempt's launch keeps if it may use the Workers' engine.
-const Uses = "docker"
+// Uses is what an attempt's launch keeps if it may use the Workers' engine, and Image with a digest behind it each image
+// that PriFly loads for it.
+const Uses, Image = "docker", "image/"
 
 // most is how many containers an attempt may have at once, how many networks, and how many volumes.
 const most = 8

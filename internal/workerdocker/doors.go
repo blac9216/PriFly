@@ -6,12 +6,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -29,7 +32,7 @@ type Doors struct {
 	mu   sync.Mutex
 	open map[string]*Door
 
-	images sync.Mutex // held while one is loaded
+	images sync.Mutex // held while one is loaded, and while those that nobody keeps are taken away
 }
 
 // Open makes the attempt's socket, unless it is open. It is repeated after a restart of this process.
@@ -68,6 +71,91 @@ func (s *Doors) begin(d *Door) error {
 	s.open[d.Attempt] = d
 	d.serve(l)
 	return nil
+}
+
+// Retire proves that nothing of an attempt that is over is left on the engine, and takes away what is. After an error the
+// attempt can't be ended, and Retire is called again. Saving waits for the storage as long as ctx allows.
+func (s *Doors) Retire(ctx context.Context, attempt string) error {
+	s.mu.Lock()
+	door := s.open[attempt]
+	delete(s.open, attempt)
+	s.mu.Unlock()
+	if door != nil {
+		door.shut()
+	}
+	all, err := s.Keep.Live(ctx)
+	all = slices.DeleteFunc(all, func(c Container) bool { return c.Attempt.ID != attempt })
+	for _, c := range all { // without an ID it is found by its label
+		if err == nil && c.Container != "" {
+			err = s.Engine.rid(ctx, "containers", c.Container)
+		}
+	}
+	if err == nil {
+		err = s.sweep(ctx, attempt, nil)
+	}
+	if err != nil {
+		return err
+	}
+	for _, c := range all { // only now: until then the records say what has to go
+		if _, err := s.Keep.Step(ctx, c, "RETIRED", ""); err != nil {
+			return fmt.Errorf("nothing of %s is left on the Workers' engine, and only saving that is missing: %w", attempt, err)
+		}
+	}
+	return nil
+}
+
+// Held says which attempts aren't ended, and what the launch of each keeps.
+type Held func() (map[string][]string, error)
+
+// sweep takes away what has the attempt's label, until the engine says that there is none. Without an attempt that is
+// what belongs to none that is held.
+func (s *Doors) sweep(ctx context.Context, attempt string, held Held) error {
+	for _, path := range []string{"/containers/json", "/networks", "/volumes"} {
+		kind := strings.Split(path, "/")[1]
+		for again := range 2 {
+			found, err := s.Engine.list(ctx, path, attempt)
+			var stay map[string][]string
+			if err == nil && held != nil {
+				stay, err = held() // only now: whoever made something was held before
+			}
+			for id, whose := range found {
+				if _, stays := stay[whose]; stays || err != nil {
+					continue
+				} else if again == 1 {
+					err = fmt.Errorf("the Workers' engine still has %s/%s", kind, id)
+				} else {
+					err = s.Engine.rid(ctx, kind, id)
+				}
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Settle takes away what belongs to no attempt that is held: what a create left that ended late, and images. An image is
+// loaded only after the launch that keeps it is saved.
+func (s *Doors) Settle(ctx context.Context, held Held) error {
+	if err := s.sweep(ctx, "", held); err != nil {
+		return err
+	}
+	s.images.Lock()
+	defer s.images.Unlock()
+	var images []thing
+	err := s.Engine.call(ctx, "GET", "/images/json", url.Values{"all": {"1"}}, nil, &images)
+	if err != nil {
+		return err
+	}
+	all, err := held()
+	kept := slices.Concat(slices.Collect(maps.Values(all))...)
+	for _, i := range images {
+		if err == nil && !slices.Contains(kept, Image+i.ID) {
+			err = s.Engine.rid(ctx, "images", i.ID)
+		}
+	}
+	return err
 }
 
 // Load proves that the engine has the image with this digest. If it doesn't yet, it gets the archive that open opens.

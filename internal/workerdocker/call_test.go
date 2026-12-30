@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,6 +71,18 @@ func TestWhatAnAnswerMeans(t *testing.T) {
 		text = answer[:20]
 		if got, err := (Engine{socket}).list(ctx, path, "a"); <-asked == "" || err == nil {
 			t.Error("half a list counts: ", got)
+		}
+	}
+	text = `{"Volumes": [], "Warnings": ["a driver is away"]}`
+	if got, err := (Engine{socket}).list(ctx, "/volumes", "a"); <-asked == "" || err == nil || !strings.Contains(err.Error(), "a driver is away") {
+		t.Error("a list that isn't complete counts: ", got, err)
+	}
+	for _, c := range [][3]string{{"/containers/json", "null", "[]"}, {"/networks", "null", "[]"}, {"/volumes", `{"Warnings": null}`, `{"Volumes": [], "Warnings": null}`}, {"/volumes", `{"Volumes": null}`, `{"Volumes": []}`}} {
+		for i, answer := range c[1:] {
+			text = answer
+			if got, err := (Engine{socket}).list(ctx, c[0], "a"); <-asked == "" || len(got) != 0 || (i == 0) != errors.Is(err, errNoList) || i == 1 && err != nil {
+				t.Errorf("%s of %s: %v %v", answer, c[0], got, err)
+			}
 		}
 	}
 	if status, text = 200, "cut"; (Engine{socket}).call(ctx, "DELETE", "/x", nil, nil, nil) == nil || <-asked == "" || said != "DELETE" {
