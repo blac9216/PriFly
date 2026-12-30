@@ -5,8 +5,11 @@ package workspaces
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/blac9216/PriFly/internal/launcher"
 )
 
 func must[T any](v T, err error) T {
@@ -58,5 +61,27 @@ func TestNamesStayBelowTheRoot(t *testing.T) {
 	}
 	if w, v := must(f.path(Work("i1"))), must(f.path(View("i1"))); w != "/srv/pf/work/i1" || v != "/srv/pf/view/i1" {
 		t.Errorf("got %s and %s", w, v)
+	}
+}
+
+// The controller can't see the host's folders, and still knows what an attempt gets.
+func TestListLooksAtNoFolder(t *testing.T) {
+	f := Folders{Root: "/srv/pf"}
+	for at, p := range map[string]Place{"": {}, "work/i1": Work("i1"), "view/a1": View("a1")} {
+		want := []launcher.Mount{{Source: "/srv/pf/given/a1", Target: "/run/prifly/given", ReadOnly: true}}
+		if at != "" {
+			want = append(want, launcher.Mount{Source: "/srv/pf/" + at + "/tree", Target: "/work/tree"}, launcher.Mount{Source: "/srv/pf/" + at + "/cache", Target: "/work/cache"})
+		}
+		if got, err := f.List(p, "a1"); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%q: %+v %v", at, got, err)
+		}
+	}
+	for _, c := range []struct {
+		p       Place
+		attempt string
+	}{{Place{}, "a/b"}, {Work("a/b"), "a1"}, {View("a2"), "a1"}} {
+		if got, err := f.List(c.p, c.attempt); err == nil {
+			t.Errorf("%+v for %q: %+v", c.p, c.attempt, got)
+		}
 	}
 }

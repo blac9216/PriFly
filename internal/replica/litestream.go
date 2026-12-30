@@ -4,9 +4,11 @@
 package replica
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -89,9 +91,10 @@ type Litestream struct {
 	door *http.Server
 	at   string // the door's address
 
-	mu    sync.Mutex
-	ended chan struct{} // closed when the program is not running
-	stop  context.CancelFunc
+	mu      sync.Mutex
+	ended   chan struct{} // closed when the program is not running
+	stop    func()        // ends this program and waits until it has
+	stopped bool
 }
 
 // Listen is where the door stands: an address that only this host, or this container, can reach.
@@ -114,7 +117,7 @@ func Start(ctx context.Context, s Setup) (*Litestream, error) {
 	}
 	l := &Litestream{Setup: s, door: &http.Server{Handler: s.Door, ReadHeaderTimeout: time.Minute}, at: "http://" + door.Addr().String()}
 	go l.door.Serve(door)
-	if err := l.run(ctx); err != nil {
+	if _, err := l.run(ctx); err != nil {
 		return nil, errors.Join(err, l.Stop())
 	}
 	return l, nil
@@ -132,8 +135,17 @@ func (l *Litestream) command(ctx context.Context, client, verb string, args ...s
 	return c
 }
 
-// run starts the program, unless it is running, and waits until it listens.
-func (l *Litestream) run(ctx context.Context) error {
+// approved compares the program at every start: the file can have changed since the last one.
+func (l *Litestream) approved() error {
+	if got, err := digest(l.Program); err != nil || got != l.SHA256 {
+		return fmt.Errorf("the Litestream program's SHA-256 is %q, not the approved %s (%v)", got, l.SHA256, err)
+	}
+	return nil
+}
+
+// run starts the program, unless it is running, and waits until it listens. It returns what stops that program alone,
+// and none that is started later.
+func (l *Litestream) run(ctx context.Context) (stop func(), err error) {
 	ctx, cancel := context.WithTimeout(ctx, l.Wait)
 	defer cancel()
 	l.mu.Lock()
@@ -142,17 +154,19 @@ func (l *Litestream) run(ctx context.Context) error {
 		select {
 		case <-l.ended:
 		default:
-			return nil
+			return l.stop, nil
 		}
 	}
-	// At every start: the file can have changed since the last one.
-	if got, err := digest(l.Program); err != nil || got != l.SHA256 {
-		return fmt.Errorf("the Litestream program's SHA-256 is %q, not the approved %s (%v)", got, l.SHA256, err)
+	if l.stopped {
+		return nil, errors.New("Litestream was stopped, and its door is closed")
+	}
+	if err := l.approved(); err != nil {
+		return nil, err
 	}
 	if err := os.Remove(l.socket()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	life, stop := context.WithCancel(context.Background())
+	life, end := context.WithCancel(context.Background())
 	c := l.command(life, l.Client, "replicate")
 	c.Stdout = l.Log
 	started, ended := make(chan error), make(chan struct{})
@@ -165,33 +179,113 @@ func (l *Litestream) run(ctx context.Context) error {
 		close(ended)
 	}()
 	if err := <-started; err != nil {
-		stop()
-		return err
+		end()
+		return nil, err
 	}
-	l.ended, l.stop = ended, stop
+	l.ended, l.stop = ended, func() { end(); <-ended }
 	for {
 		if c, err := net.Dial("unix", l.socket()); err == nil {
-			return c.Close()
+			return l.stop, c.Close()
 		}
 		select {
 		case <-time.After(20 * time.Millisecond):
 		case <-ended:
-			return errors.New("Litestream ended at its start")
+			return nil, errors.New("Litestream ended at its start")
 		case <-ctx.Done(): // it hangs, so the next call starts another
-			stop()
-			<-ended
-			return ctx.Err()
+			l.stop()
+			return nil, ctx.Err()
 		}
 	}
 }
 
-// Stop ends the program and closes the door.
+// Stop ends the program and closes the door. A later sync is an error, and starts nothing.
 func (l *Litestream) Stop() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.stopped = true
 	if l.ended != nil {
 		l.stop()
-		<-l.ended
 	}
 	return l.door.Close()
+}
+
+// Sync has everything that is committed copied to the storage, and returns the position that is stored then. That is the
+// one Litestream reports at the end, and it may be past the one that was expected. A program that has ended is started
+// again first. After an error nothing is known, and it may be asked again.
+func (l *Litestream) Sync(ctx context.Context) (uint64, error) {
+	stop, err := l.run(ctx)
+	if err != nil {
+		return 0, err
+	}
+	body, err := json.Marshal(map[string]any{"path": l.Database, "wait": true, "timeout": l.Wait / time.Second})
+	if err != nil {
+		return 0, err
+	}
+	r, err := http.NewRequestWithContext(ctx, "POST", "http://litestream/sync", bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	t := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", l.socket())
+	}}
+	resp, err := (&http.Client{Transport: t, Timeout: l.Wait + l.Wait/10}).Do(r)
+	var answer []byte
+	if err == nil {
+		defer resp.Body.Close()
+		answer, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	}
+	if err != nil {
+		if ctx.Err() == nil { // it ended or hangs, so the next call starts another, if none has yet
+			stop()
+		}
+		return 0, err
+	}
+	var a struct {
+		TXID       uint64 `json:"txid"`
+		Replicated uint64 `json:"replicated_txid"`
+		Error      string `json:"error"`
+	}
+	if err := json.Unmarshal(answer, &a); err != nil || resp.StatusCode != http.StatusOK || a.Error != "" {
+		return 0, fmt.Errorf("Litestream's sync: status %d, %q, %v", resp.StatusCode, a.Error, err)
+	} else if a.TXID == 0 || a.Replicated < a.TXID {
+		return 0, fmt.Errorf("Litestream's sync ended at position %d of %d", a.Replicated, a.TXID)
+	}
+	return a.Replicated, nil
+}
+
+// Plan is what a stock restore of position at would read: the number of files. Litestream lists the replica for it as
+// client, and each page of the lists is one more request, which client's account shows.
+// Only ctx limits how long it takes.
+func (l *Litestream) Plan(ctx context.Context, client string, at uint64) (files int, err error) {
+	var out bytes.Buffer
+	c := l.command(ctx, client, "restore", "-dry-run", "-json", "-txid", fmt.Sprintf("%016x", at), "-o", filepath.Join(l.Dir, "plan.db"), l.Database)
+	c.Stdout = &out
+	if err := l.approved(); err != nil {
+		return 0, err
+	}
+	if err := c.Run(); err != nil {
+		return 0, fmt.Errorf("Litestream's restore plan: %w", err)
+	}
+	var plan struct {
+		Max   string `json:"max_txid"`
+		Files []any  `json:"files"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &plan); err != nil || len(plan.Files) == 0 || plan.Max != fmt.Sprintf("%016x", at) {
+		return 0, fmt.Errorf("Litestream's restore plan: %d files to position %q, not %016x (%v)", len(plan.Files), plan.Max, at, err)
+	}
+	return len(plan.Files), nil
+}
+
+// Restore has Litestream restore position at to a new file, which nothing has checked yet. It reads as client.
+// Only ctx limits how long it takes.
+func (l *Litestream) Restore(ctx context.Context, client string, at uint64, path string) error {
+	c := l.command(ctx, client, "restore", "-txid", fmt.Sprintf("%016x", at), "-o", path, l.Database)
+	if err := l.approved(); err != nil {
+		return err
+	}
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("Litestream's restore: %w", err)
+	}
+	return nil
 }
