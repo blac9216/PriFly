@@ -1,6 +1,8 @@
 package results
 
 import (
+	"encoding/json"
+
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/blac9216/PriFly/internal/attempts"
@@ -46,7 +48,16 @@ type ContractError struct {
 	Found         string `json:"found,omitempty"`
 }
 
+// SizeStatement says how large the change will be, as schemas/worker/size_statement.1.json defines.
+type SizeStatement struct {
+	WorkItem string   `json:"work_item"`
+	NetLines int64    `json:"net_lines"`
+	Files    int64    `json:"files"`
+	Read     []string `json:"read"`
+}
+
 var (
+	sizeStatementSchema  = load("size_statement.1.json")
 	contextRequestSchema = load("context_request.1.json")
 	blockerSchema        = load("blocker.1.json")
 	contractErrorSchema  = load("contract_error.1.json")
@@ -74,4 +85,20 @@ func report[T any](m attempts.Message, s *jsonschema.Schema) (any, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// ParseSize reads the size statement in the body of m, a message that attempts.Decide accepted. It
+// is nil if m has none. The error is Malformed if m has a size_statement member and isn't one.
+func ParseSize(m attempts.Message) (*SizeStatement, error) {
+	var body map[string]json.RawMessage
+	if m.Kind != attempts.Progress || json.Unmarshal(m.Body, &body) != nil || body["size_statement"] == nil {
+		return nil, nil
+	}
+	b, err := read[struct {
+		Size SizeStatement `json:"size_statement"`
+	}](m.Body, sizeStatementSchema)
+	if err != nil {
+		return nil, err
+	}
+	return &b.Size, nil
 }

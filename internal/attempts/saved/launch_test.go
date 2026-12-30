@@ -62,7 +62,7 @@ func TestOneOfManyClaimsHolds(t *testing.T) {
 		t.Fatalf("%d claims, %+v, %v", len(won), l, err)
 	}
 	m := bytes.ReplaceAll(r.message(t, 40, `1`), []byte(tid("att", 1)), []byte(tid("att", 3)))
-	if reply, _, err := r.Accept(ctx, tid("att", 3), won[0], m, true); err != nil || reply.Outcome != attempts.Released { // its binding was saved with it
+	if reply, _, err := r.Accept(ctx, tid("att", 3), won[0], m, true, 0); err != nil || reply.Outcome != attempts.Released { // its binding was saved with it
 		t.Errorf("%+v %v", reply, err)
 	}
 	files, _ := filepath.Glob(filepath.Join(r.db.Dir, "*"))

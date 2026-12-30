@@ -153,3 +153,44 @@ func TestContractErrorAlone(t *testing.T) {
 		t.Errorf("got %+v, %v", got, err)
 	}
 }
+
+func TestASizeStatementIsReadWhole(t *testing.T) {
+	raw := exampleOf(t, "size_statement")
+	parse := func(kind attempts.Kind, body string) (*SizeStatement, error) {
+		return ParseSize(attempts.Message{Kind: kind, Body: json.RawMessage(body)})
+	}
+	want := SizeStatement{"wi_00000000000000000000000000000001", 240, 9, []string{"internal/example/", "docs/example.md"}}
+	if got, err := parse(attempts.Progress, raw); err != nil || got == nil || !reflect.DeepEqual(*got, want) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	for _, body := range []string{`{"schema_version": 1}`, `[]`, `1`, `null`, `"size_statement"`, `{"a": {"size_statement": 1}}`} {
+		if got, err := parse(attempts.Progress, body); got != nil || err != nil {
+			t.Errorf("%s: got %+v, %v", body, got, err)
+		}
+	}
+	if got, err := parse(attempts.Blocker, raw); got != nil || err != nil {
+		t.Errorf("a blocker: got %+v, %v", got, err)
+	}
+	refused := func(body string) {
+		t.Helper()
+		if got, err := parse(attempts.Progress, body); got != nil || err != error(Malformed) {
+			t.Errorf("%s: got %+v, %v", body, got, err)
+		}
+	}
+	visited := changeMembers(t, raw, nil, func(_ map[string]any, body string, repeated bool) {
+		if strings.Contains(body, `"size_statement":`) {
+			refused(body)
+		}
+	})
+	if visited != 2 {
+		t.Errorf("visited %d objects", visited)
+	}
+	for _, c := range [][2]string{{`240`, `240.5`}, {`240`, `1e999999999`}, {`: 9`, `: -1`}, {`wi_0`, `prj_0`}, {`"docs/example.md"`, `""`}, {`"docs/example.md"`, `"internal/example/"`}, {`"schema_version": 1`, `"schema_version": 2`}} {
+		refused(edit(t, raw, c[0], c[1]))
+	}
+	refused(`{"schema_version": 1, "size_statement": null}`)
+	refused(`{"schema_version": 1, "size_statement": {"work_item": "wi_00000000000000000000000000000001", "net_lines": 1, "files": 1, "read": []}}`)
+	if got, err := parse(attempts.Progress, edit(t, raw, `240`, `-3`)); err != nil || got.NetLines != -3 { // it removes more than it adds
+		t.Errorf("got %+v, %v", got, err)
+	}
+}

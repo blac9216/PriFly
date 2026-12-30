@@ -109,7 +109,7 @@ func (r *rig) send(t *testing.T, secret, raw []byte) string {
 
 func (r *rig) sendIn(t *testing.T, wait context.Context, secret, raw []byte) string {
 	t.Helper()
-	reply, _, err := r.Accept(wait, tid("att", 1), secret, raw, !r.gone)
+	reply, _, err := r.Accept(wait, tid("att", 1), secret, raw, !r.gone, 0)
 	if errors.Is(err, ErrNotSaved) {
 		return notSaved
 	} else if err != nil {
@@ -198,13 +198,13 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 	r.now = start.Add(time.Hour + time.Nanosecond)
 	is(t, r.send(t, secret, raw), rejected("expired", 10, 2))
 	r.now = start.Add(time.Hour)
-	if stopped, why, err := r.Accept(ctx, tid("att", 1), secret, raw, false); err != nil || why != attempts.NotRunning || stopped.Reason != why {
+	if stopped, why, err := r.Accept(ctx, tid("att", 1), secret, raw, false, 0); err != nil || why != attempts.NotRunning || stopped.Reason != why {
 		t.Fatal(stopped, why, err)
 	}
 	r.Generation = 8
 	is(t, r.send(t, secret, raw), refused)
 	r.Generation, r.Actor = 7, ""
-	if _, _, err := r.Accept(ctx, tid("att", 1), secret, raw, true); err == nil || errors.Is(err, ErrNotSaved) {
+	if _, _, err := r.Accept(ctx, tid("att", 1), secret, raw, true, 0); err == nil || errors.Is(err, ErrNotSaved) {
 		t.Fatal("the writer's own error is lost:", err)
 	}
 	r.Actor = tid("act", 1)
@@ -212,7 +212,7 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 	is(t, r.send(t, secret, raw), released(10, 3))
 	is(t, r.send(t, secret, r.message(t, 10, `{"a": 2}`)), rejected("command_conflict", 10, 3))
 	for want, attempt := range map[attempts.Reason]string{attempts.Conflict: tid("att", 1), "binding": tid("att", 3)} { // 3 is nowhere
-		if _, why, err := r.Accept(ctx, attempt, secret, r.message(t, 10, `3`), true); err != nil || why != want {
+		if _, why, err := r.Accept(ctx, attempt, secret, r.message(t, 10, `3`), true, 0); err != nil || why != want {
 			t.Errorf("the controller's own reason is %q, want %q (%v)", why, want, err)
 		}
 	}
@@ -232,7 +232,7 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 	if cmd, got := r.saved(t); cmd != tid("cmd", 10) || !bytes.Equal(got, raw) {
 		t.Fatalf("saved %s %q", cmd, got)
 	}
-	if _, _, err := r.Accept(ctx, tid("att", 1), secret, progress(raw), true); !errors.Is(err, ErrNotResult) {
+	if _, _, err := r.Accept(ctx, tid("att", 1), secret, progress(raw), true, 0); !errors.Is(err, ErrNotResult) {
 		t.Fatal(err)
 	}
 }
@@ -289,8 +289,8 @@ func TestResultsShareAGroup(t *testing.T) {
 	raw, done := r.message(t, 10, `1`), make(chan error)
 	theirs := bytes.Replace(bytes.Replace(raw, []byte(tid("att", 1)), []byte(tid("att", 2)), 1), []byte(tid("cmd", 10)), []byte(tid("cmd", 11)), 1)
 	for _, send := range []func() error{
-		func() error { _, _, err := r.Accept(ctx, tid("att", 1), secret, raw, true); return err },
-		func() error { _, _, err := r.Accept(ctx, tid("att", 2), other.Bytes(), theirs, true); return err },
+		func() error { _, _, err := r.Accept(ctx, tid("att", 1), secret, raw, true, 0); return err },
+		func() error { _, _, err := r.Accept(ctx, tid("att", 2), other.Bytes(), theirs, true, 0); return err },
 		func() error { _, err := alone(ctx, 5); return err },
 	} {
 		go func() { done <- send() }()
@@ -332,11 +332,11 @@ func TestAFailingStorageRejectsNoResult(t *testing.T) {
 	// Whether a result is saved can't always be known, and then nobody says that it isn't.
 	r.hold(t)
 	c, _ := r.caller()
-	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true); err != ErrNotSaved {
+	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true, 0); err != ErrNotSaved {
 		t.Error(err)
 	}
 	r.db.Store.Close()
-	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true); err == nil || err == ErrNotSaved {
+	if _, _, err := r.Accept(c, tid("att", 1), secret, r.message(t, 12, `3`), true, 0); err == nil || err == ErrNotSaved {
 		t.Error(err)
 	}
 }
@@ -522,17 +522,19 @@ func TestAKilledAcceptance(t *testing.T) {
 		}
 		r.db.Port.Fail.Store(&kill)
 		secret, _ := os.ReadFile(filepath.Join(dir, "secret"))
-		r.sendIn(t, ctx, secret, r.message(t, 10, `1`))
+		raw := map[string][]byte{"result": r.message(t, 10, `1`), "size": r.sizing(t, 10, 1, 200)}[os.Getenv("SAVED_WHAT")]
+		r.sendIn(t, ctx, secret, raw)
 		os.Exit(0) // it was not killed
 	}
-	for _, after := range []string{"", "yes"} {
+	for n, after := range []string{"", "yes", "", "yes"} {
+		what := []string{"result", "size"}[n/2]
 		r := begin(t)
 		secret := r.bound(t)
 		if err := errors.Join(r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, "bound")), r.db.Store.Close(), os.WriteFile(filepath.Join(r.db.Dir, "secret"), secret, 0o600)); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledAcceptance$")
-		cmd.Env = append(os.Environ(), "SAVED_KILLED="+r.db.Dir, "SAVED_AFTER="+after)
+		cmd.Env = append(os.Environ(), "SAVED_KILLED="+r.db.Dir, "SAVED_AFTER="+after, "SAVED_WHAT="+what)
 		if out, err := cmd.CombinedOutput(); err == nil || err.Error() != "signal: killed" {
 			t.Fatalf("the child ended with %v: %s", err, out)
 		}
@@ -542,6 +544,11 @@ func TestAKilledAcceptance(t *testing.T) {
 		}
 		if err := r.Lane.Retry(ctx); err != nil {
 			t.Fatal(err)
+		}
+		if what == "size" {
+			is(t, r.send(t, secret, r.sizing(t, 10, 1, 200)), reported(10, 3))
+			is(t, r.sizes(t, 1), small)
+			continue
 		}
 		is(t, r.send(t, secret, r.message(t, 10, `1`)), released(10, 3))
 		is(t, r.send(t, secret, r.message(t, 11, `1`)), rejected("already_ended", 11, 3))
@@ -563,7 +570,7 @@ func TestABindingSurvivesARestart(t *testing.T) {
 	if _, err := r.Bind(ctx, command(3), "work_item", b); err == nil {
 		t.Fatal("an attempt has two bindings")
 	}
-	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) || accept.Shares(CancelType) || accept.Shares(EndType) {
+	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || Types()[SizeType].Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) || accept.Shares(CancelType) || accept.Shares(EndType) {
 		t.Error("a binding may be published with others, or before a result that needs it, or a binding's rejection forgotten")
 	}
 	if err := errors.Join(r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, "later")), r.db.Store.Close()); err != nil {
@@ -649,7 +656,7 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 		v := r.changed(t, fmt.Sprint("broken", i), change)
 		k := Keeper{Published: query.New(v), Generation: 7, Now: time.Now}
 		raw, whole, _ := v.Binding(ctx, tid("att", 1))
-		_, _, accept := k.Accept(ctx, tid("att", 1), secrets[0].Bytes(), nil, true)
+		_, _, accept := k.Accept(ctx, tid("att", 1), secrets[0].Bytes(), nil, true, 0)
 		if arrived := k.Arrived(ctx, tid("att", 1), secrets[0].Bytes(), nil); accept == nil || arrived == nil {
 			t.Errorf("%s: a message is judged: %v %v", change, accept, arrived)
 		}
@@ -661,7 +668,7 @@ func TestABrokenBindingIsAnError(t *testing.T) {
 		}
 		v.Discard()
 		_, _, err := k.Load(ctx, tid("att", 1))
-		if _, _, e := k.Accept(ctx, tid("att", 1), nil, r.message(t, 10, `1`), true); err == nil || e == nil {
+		if _, _, e := k.Accept(ctx, tid("att", 1), nil, r.message(t, 10, `1`), true, 0); err == nil || e == nil {
 			t.Error("a copy that can't be read has no binding")
 		}
 	}

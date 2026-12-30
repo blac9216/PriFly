@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_size_statement:1",
+ "description": "The body of a progress message that states how large the change will be. A body with a size_statement member has nothing else, and is refused unless it is this.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema_version", "size_statement"],
+ "properties": {
+  "schema_version": {"const": 1},
+  "size_statement": {
+   "type": "object", "additionalProperties": false,
+   "required": ["work_item", "net_lines", "files", "read"],
+   "properties": {
+    "work_item": {"description": "The ID of the attempt's own Work Item.", "type": "string", "pattern": "^wi_[0-9a-f]{32}$"},
+    "net_lines": {"description": "The lines the change will add, less those it will remove.", "type": "integer"},
+    "files": {"description": "The files it will touch.", "type": "integer", "minimum": 0},
+    "read": {"description": "What the Worker read to know that, such as paths in the repository.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+   }
+  }
+ }
+}

@@ -75,7 +75,7 @@ func TestHowAnAttemptEnds(t *testing.T) {
 		result := func(command int, want attempts.Outcome) {
 			t.Helper()
 			raw := bytes.ReplaceAll(r.message(t, command, `1`), []byte(tid("att", 1)), []byte(tid("att", 3)))
-			if reply, _, err := r.Accept(ctx, tid("att", 3), secret, raw, true); err != nil || reply.Outcome != want {
+			if reply, _, err := r.Accept(ctx, tid("att", 3), secret, raw, true, 0); err != nil || reply.Outcome != want {
 				t.Errorf("%s: its result %d: %+v %v", name, command, reply, err)
 			}
 		}
