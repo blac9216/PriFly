@@ -34,12 +34,12 @@ func Types() map[string]publication.Type {
 // Uses is what an attempt's launch keeps if it may use the Workers' engine.
 const Uses = "docker"
 
-// most is how many containers an attempt may have at once.
+// most is how many containers an attempt may have at once, how many networks, and how many volumes.
 const most = 8
 
 var (
 	ErrClosed = errors.New("the attempt is closed, or was never allowed to use Docker")
-	ErrMost   = fmt.Errorf("an attempt may have at most %d containers", most)
+	ErrMost   = fmt.Errorf("an attempt may have at most %d containers, as many networks and as many volumes", most)
 	ErrName   = errors.New("the attempt has a container of this name")
 )
 
@@ -102,6 +102,11 @@ func (k *Keeper) may(ctx context.Context, v *store.View, attempt string) error {
 		err = ErrClosed
 	}
 	return err
+}
+
+// May says whether anything may be made for the attempt now. A network and a volume have no steps of their own.
+func (k *Keeper) May(ctx context.Context, attempt string) error {
+	return k.Published.Read(func(v *store.View) error { return k.may(ctx, v, attempt) })
 }
 
 // Create arms the making of a container for the attempt, on the engine with this ID. Only once it returns without an
