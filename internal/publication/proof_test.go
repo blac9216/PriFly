@@ -34,6 +34,8 @@ type proving struct {
 	via   *r2transport.Transport
 	n     int   // committed
 	from  int64 // proved
+	pubAt uint64
+	image string // recorded for pubAt
 }
 
 func prove(t *testing.T, copier func(p *proving) Replica) *proving {
@@ -41,9 +43,9 @@ func prove(t *testing.T, copier func(p *proving) Replica) *proving {
 	back := httptest.NewServer(p.s3)
 	t.Cleanup(back.Close)
 	at, _ := url.Parse(back.URL)
-	clients := map[string]r2transport.Client{ReaderClient: {Prefix: "db/1/"}, LitestreamClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, PlanClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, CoordinationClient: {Prefix: "coordination.json"}}
+	clients := map[string]r2transport.Client{ReaderClient: {Prefix: "db/1/"}, LitestreamClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, PlanClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, SeedClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, CoordinationClient: {Prefix: "coordination.json"}}
 	p.via = r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: clients, Charge: func(c string, r r2transport.Request) (func(r2transport.Record), error) { return p.Charge(c, r) }, Done: func(r2transport.Record) {}}, &http.Transport{})
-	p.Prover = &Prover{Local: p.db, Factory: p.db.Factory(), Reader: p.via.For(ReaderClient), Meter: &r2transport.Meter{}, Image: &replica.Image{Path: filepath.Join(p.dir, "image.db")}, Lineage: "db/1/"}
+	p.Prover = &Prover{Local: p.db, Factory: p.db.Factory(), Reader: p.via.For(ReaderClient), Meter: &r2transport.Meter{}, Image: &replica.Image{Path: filepath.Join(p.dir, "image.db")}, Lineage: "db/1/", Published: func() (uint64, string, error) { return p.pubAt, p.image, nil }}
 	p.renew(t)
 	p.Replica = copier(p)
 	return p
@@ -68,7 +70,7 @@ func (p *proving) group(t *testing.T, n int) (g Group, r *Receipt, err error) {
 		g.Commands = append(g.Commands, tid("cmd", int(g.Last+1)))
 	}
 	if r, err = p.round(t, g); err == nil {
-		p.from = g.Last
+		p.from, p.pubAt, p.image = g.Last, p.Image.At, r.Image
 	}
 	return g, r, err
 }
@@ -96,8 +98,12 @@ type copier struct {
 	at    uint64
 	syncs int
 	fails error
-	extra bool // it stores one more position, with nothing in it
+	extra bool   // it stores one more position, with nothing in it
+	says  uint64 // once, in place of the position
 	whole bool
+	was   map[uint64][]byte // of each position
+	seeds []uint64
+	stock func(b []byte) ([]byte, error) // in place of what a restore gives
 }
 
 func (c *copier) Sync(context.Context) (uint64, error) {
@@ -117,17 +123,39 @@ func (c *copier) Sync(context.Context) (uint64, error) {
 		var ended func(r2transport.Record)
 		if ended, err = c.Charge(LitestreamClient, r2transport.Request{Method: "PUT", Key: key, Body: b}); err == nil {
 			ended(r2transport.Record{Status: 200})
-			c.s3.Objects[key], c.pages = b, next
+			c.s3.Objects[key], c.pages, c.was[c.at] = b, next, next
 		}
 	}
+	if at := c.says; at != 0 {
+		c.says = 0
+		return at, err
+	}
 	return c.at, err
+}
+
+// Restore is a stock restore. It reads other files than the proof does.
+func (c *copier) Restore(ctx context.Context, client string, at uint64, path string) (err error) {
+	ended, err := c.Meter.Charge(client, r2transport.Request{Method: "GET", Key: "db/1/0009/x.ltx"})
+	if err != nil {
+		return err
+	}
+	ended(r2transport.Record{Status: 200})
+	if _, limited := ctx.Deadline(); !limited {
+		return errors.New("the restore has no limit")
+	}
+	c.seeds = append(c.seeds, at)
+	b := slices.Clone(c.was[at])
+	if c.stock != nil {
+		b, err = c.stock(b)
+	}
+	return errors.Join(err, os.WriteFile(path, b, 0o600))
 }
 
 func (c *copier) Digests() (string, string) { return replica.Pinned, digest("its settings") }
 
 // copied is a proving over a copier, with the image at the first position.
 func copied(t *testing.T) (*proving, *copier) {
-	c := &copier{}
+	c := &copier{was: map[uint64][]byte{}}
 	p := prove(t, func(p *proving) Replica { c.proving = p; return c })
 	var err error
 	if c.db, err = sql.Open("sqlite", filepath.Join(p.dir, "factory.db")); err != nil {
@@ -147,6 +175,7 @@ func (p *proving) seed(t *testing.T, at uint64, b []byte) {
 		t.Fatal(err)
 	}
 	p.Image.At, p.Image.SHA256 = at, digest(string(b))
+	p.pubAt, p.image = at, p.Image.SHA256
 }
 
 func TestAGroupIsProvedByWhatTheStorageHolds(t *testing.T) {

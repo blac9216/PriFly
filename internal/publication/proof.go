@@ -20,6 +20,7 @@ import (
 type Replica interface {
 	Sync(ctx context.Context) (at uint64, err error)
 	Digests() (program, config string)
+	Restore(ctx context.Context, client string, at uint64, path string) error
 }
 
 // The transport's clients of a proof: Litestream itself, and the reader of new files. Each is charged to the round that
@@ -41,11 +42,13 @@ type Prover struct {
 	Replica Replica
 	Reader  storage.Transport // for ReaderClient
 	Meter   *r2transport.Meter
-	Image   *replica.Image // at the published position
-	Lineage string         // the replica's prefix. It ends in "/"
+	Image   *replica.Image // at the published position, or none yet
+	// Published is the published position, with the digest that was recorded for it.
+	Published func() (at uint64, image string, err error)
+	Lineage   string // the replica's prefix. It ends in "/"
 
 	synced int64  // the last sequence that was copied
-	at     uint64 // the position that this left
+	at     uint64 // the position that this left. No new image goes on with it, because it may be the reason for the doubt
 }
 
 // Charge is the transport's Charge, in place of the Meter's. A proof's sync sends new files of level 0, and lists.
@@ -63,7 +66,7 @@ func (p *Prover) Charge(client string, r r2transport.Request) (func(r2transport.
 
 // Prove proves that g, which is everything that is committed and not published, is stored, and charges round. After
 // an error it may be called again with g, and does not repeat what was reached. The group stays unresolved then, and
-// replica.ErrDoubt and replica.ErrWhole need more than another round.
+// after ErrDamaged, replica.ErrMismatch and replica.ErrWhole that may need more than another round.
 func (p *Prover) Prove(ctx context.Context, g Group, round *r2transport.Account) (*Receipt, error) {
 	program, config := p.Replica.Digests()
 	r := &Receipt{Kind: "INCREMENTAL", Lineage: p.Lineage, First: g.First, Last: g.Last, Tools: Tools{program, config, reader()}}
@@ -85,24 +88,44 @@ func (p *Prover) Prove(ctx context.Context, g Group, round *r2transport.Account)
 		p.Meter.Use(c, round)
 		defer p.Meter.Use(c, nil)
 	}
-	if p.at == 0 || p.synced != g.Last {
-		at, err := p.Replica.Sync(ctx)
-		if err != nil {
+	advance := func() error {
+		if p.at == 0 || p.synced != g.Last {
+			at, err := p.Replica.Sync(ctx)
+			if err != nil {
+				return err
+			}
+			p.synced, p.at = g.Last, at
+		}
+		err := p.Image.Advance(ctx, p.Reader, p.Lineage, p.at, func(v *store.View) error {
+			if v.Factory() != p.Factory || v.Sequence() != g.Last {
+				return fmt.Errorf("it is Factory %s at sequence %d, not %s at %d", v.Factory(), v.Sequence(), p.Factory, g.Last)
+			}
+			for i, c := range g.Commands { // a caller who gives up now is no doubt about the image
+				if s, _, err := v.Result(context.WithoutCancel(ctx), c); err != nil || s.Sequence != g.First+int64(i) || !bytes.Equal(s.Result, want[i]) {
+					return fmt.Errorf("the result of command %s is not the committed one (%v)", c, err)
+				}
+			}
+			return nil
+		})
+		if errors.Is(err, replica.ErrDoubt) {
+			p.Discard()
+		}
+		return err
+	}
+	seeded := p.Image.At == 0
+	err := error(nil)
+	if !seeded {
+		err = advance()
+	}
+	if seeded || errors.Is(err, replica.ErrDoubt) { // only an image of the published position may take its place, and once in a round
+		if err = p.seed(ctx, round); err != nil {
 			return nil, err
 		}
-		p.synced, p.at = g.Last, at
+		if err = advance(); errors.Is(err, replica.ErrDoubt) {
+			err = fmt.Errorf("%w: %w", ErrDamaged, err)
+		}
 	}
-	if err := p.Image.Advance(ctx, p.Reader, p.Lineage, p.at, func(v *store.View) error {
-		if v.Factory() != p.Factory || v.Sequence() != g.Last {
-			return fmt.Errorf("it is Factory %s at sequence %d, not %s at %d", v.Factory(), v.Sequence(), p.Factory, g.Last)
-		}
-		for i, c := range g.Commands { // a caller who gives up now is no doubt about the image
-			if s, _, err := v.Result(context.WithoutCancel(ctx), c); err != nil || s.Sequence != g.First+int64(i) || !bytes.Equal(s.Result, want[i]) {
-				return fmt.Errorf("the result of command %s is not the committed one (%v)", c, err)
-			}
-		}
-		return nil
-	}); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	r.TXID, r.Image = fmt.Sprintf("%016x", p.at), p.Image.SHA256

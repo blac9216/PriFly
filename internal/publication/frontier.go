@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -25,11 +26,11 @@ var ErrStopped = errors.New("this generation has stopped publishing")
 // Proof proves a group from what the storage holds: *Prover.
 type Proof interface {
 	Prove(ctx context.Context, g Group, round *r2transport.Account) (*Receipt, error)
+	Discard() // what it holds of the storage: the next proof reads the published position again
 }
 
 // Frontier is the published position, in the coordination record. It implements Port: a group is published by one update
-// of the record, which carries the group's whole receipt. After replica.ErrDoubt every round fails: a new image needs a
-// new Prover, because the old one keeps the position of its last sync, and so a new Frontier.
+// of the record, which carries the group's whole receipt. After a doubt the proof makes a new image itself.
 type Frontier struct {
 	key     string
 	proof   Proof
@@ -45,6 +46,7 @@ type Frontier struct {
 	update  *storage.Update
 	proving bool // a round of the proof is over, and of the update
 	sending bool
+	unclear bool  // an update of this group was not simply answered
 	refused error // another record is in place, and was not read yet
 	stopped bool
 	sure    bool // an update of this process was answered, so nothing of an earlier one is under way
@@ -69,6 +71,16 @@ func (f *Frontier) Now() Coordination {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return *f.now
+}
+
+// Proven is the published position, and the digest that its receipt records.
+func (f *Frontier) Proven() (at uint64, image string, err error) {
+	c := f.Now()
+	if c.Receipt == nil {
+		return 0, "", errors.New("the lineage is not open: nothing is recorded for it")
+	}
+	at, err = strconv.ParseUint(c.TXID, 16, 64)
+	return at, c.Receipt.Image, err
 }
 
 // Replaced is the receipt that the next update replaces: the last one, or the predecessor's after a takeover.
@@ -118,6 +130,7 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 		if !f.now.holds(f.now.Generation, f.receipt) {
 			return fmt.Errorf("%w: sequence %d is published with another group", ErrStopped, g.Last)
 		}
+		f.unclear = true
 		f.done(f.now, f.tag)
 		return nil
 	}
@@ -136,6 +149,7 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 	}
 	tag, err := f.update.Round(ctx, f.storage(round(&f.sending)))
 	f.wrote = time.Now()
+	f.unclear = f.unclear || tag == ""
 	switch {
 	case errors.Is(err, storage.ErrLost) || errors.Is(err, storage.ErrOvertaken):
 		f.refused = err // the next round reads what is there, so that no round sends more than it may
@@ -162,8 +176,11 @@ func (f *Frontier) other(ctx context.Context, a *r2transport.Account) error {
 }
 
 func (f *Frontier) done(now *Coordination, tag string) {
+	if f.unclear {
+		f.proof.Discard()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.now, f.tag = now, tag
-	f.receipt, f.next, f.update, f.proving, f.sending, f.sure = nil, nil, nil, false, false, true
+	f.receipt, f.next, f.update, f.proving, f.sending, f.unclear, f.sure = nil, nil, nil, false, false, false, true
 }
