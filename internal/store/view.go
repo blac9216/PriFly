@@ -215,6 +215,12 @@ func (v *View) Storage(ctx context.Context) (stored, open int64, err error) {
 	return stored, open, err
 }
 
+// Obligations returns the bytes of every provider obligation whose outcome is not proved, by its ID.
+func (v *View) Obligations(ctx context.Context) ([][]byte, error) {
+	return v.records(ctx, `SELECT c.bytes FROM provider_obligation o JOIN record_revision r ON r.record_id = o.id AND r.revision = o.revision
+		JOIN record_content c ON c.digest = r.content WHERE o.step NOT IN ('SUCCEEDED', 'FAILED') ORDER BY o.id`)
+}
+
 // OpenGrants returns the bytes of every storage grant that is not retired, by its ID.
 func (v *View) OpenGrants(ctx context.Context) (out [][]byte, err error) {
 	return v.records(ctx, `SELECT c.bytes FROM storage_grant s JOIN record_revision r ON r.record_id = s.id AND r.revision = s.revision

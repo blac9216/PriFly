@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,7 +104,8 @@ var Start = time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
 // Fixture is the store's fixture n of a kind, with set. A nil leaves the member out.
 func Fixture(t *testing.T, kind string, n int, id string, set map[string]any) map[string]any {
 	t.Helper()
-	b, err := os.ReadFile("../../store/testdata/records/" + kind + ".json")
+	_, here, _, _ := runtime.Caller(0) // the callers are in folders of several depths
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(here), "../../store/testdata/records", kind+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
