@@ -29,7 +29,7 @@ type App struct {
 	Issuer       string // the App's client ID
 	Installation int64
 	Repository   string                 // its name, without its owner
-	Permissions  map[string]string      // without "metadata", which comes with every other one
+	Permissions  map[string]string      // without reading "metadata", which comes with every other one
 	Key          func() ([]byte, error) // reads the App's private key, as GitHub gives it: PEM
 
 	mu    sync.Mutex
@@ -77,7 +77,9 @@ func (a *App) Token(ctx context.Context) (string, error) {
 	if json.Unmarshal(body, &got) != nil || got.Token == "" {
 		return "", errors.New("GitHub's answer holds no token")
 	}
-	delete(got.Permissions, "metadata")
+	if got.Permissions["metadata"] == "read" { // that is what comes by itself
+		delete(got.Permissions, "metadata")
+	}
 	if !maps.Equal(got.Permissions, a.Permissions) || len(got.Repositories) != 1 || got.Repositories[0].Name != a.Repository {
 		return "", fmt.Errorf("GitHub gives a token for %v and %v, not for what was asked", got.Repositories, got.Permissions)
 	}

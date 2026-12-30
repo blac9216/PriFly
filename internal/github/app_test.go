@@ -80,6 +80,7 @@ func TestASignIn(t *testing.T) {
 	lasts = time.Hour
 	for i, wrong := range []string{
 		`"permissions":{"contents":"write","actions":"write"},"repositories":[{"name":"one"}]`,
+		`"permissions":{"contents":"write","metadata":"write"},"repositories":[{"name":"one"}]`,
 		`"permissions":{"contents":"write"},"repositories":[{"name":"one"},{"name":"two"}]`,
 		`"permissions":{"contents":"write"},"repositories":[{"name":"two"}]`,
 		`"permissions":{"contents":"write"}`,
@@ -91,15 +92,15 @@ func TestASignIn(t *testing.T) {
 		want(a, "", 5+2*i) // and nothing of it is kept
 	}
 	status, answer = http.StatusUnauthorized, right
-	want(app(), "", 16)
+	want(app(), "", 18)
 	if _, err := app().Token(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Error("it doesn't say why:", err)
 	}
 	a = app()
 	a.Key = func() ([]byte, error) { return pemKey, io.ErrUnexpectedEOF }
-	want(a, "", 17) // the key can't be read
+	want(a, "", 19) // the key can't be read
 	pemKey = []byte("PRIVATE")
-	want(app(), "", 17)
+	want(app(), "", 19)
 	pemKey = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("PRIVATE")})
-	want(app(), "", 17)
+	want(app(), "", 19)
 }
