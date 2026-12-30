@@ -122,6 +122,26 @@ The door releases and approves nothing: what the owner decides has another one.
 
 The same command with the same bundle gives the first answer.
 
+## A project's settings file
+
+The owner describes a project in one JSON object of at most 256 KiB. Every member is required, once, and no
+other is allowed. A file with a fault is refused whole:
+
+| Member | Meaning |
+|---|---|
+| `schema` | `ProjectSettings/v1` |
+| `name` | The project's name, in printable ASCII |
+| `system_boundary` | What belongs to the project |
+| `owner` | The owner's actor ID, who has to be the one that asks |
+| `repositories` | One `{"name": "owner/name", "target_branch": …}` at GitHub: the one that Factory's settings name, in any letters |
+| `policy` | The text of the baseline policy |
+| `documentation` | Folders of the repository, such as `docs`, or `.` for all of it |
+| `routes` | The IDs of the Routes it may use. Without one no worker can start. Whether one may be used is decided at each launch |
+| `standards`, `validation_places` | Empty lists, until Factory can store such records |
+
+All faults are named at once. But if the file holds what looks like a secret, only that is said, because
+another fault could repeat it. If it can't be checked for secrets, it is neither used nor called wrong.
+
 ## Worker messages
 
 A Worker sends each message with its attempt's secret. [`message.1.json`](../../schemas/worker/message.1.json) defines the message, which carries `schema_version` 1 and is at most 64 KiB. It repeats what the secret is bound to: attempt, run, Factory generation, role, job, exact subject, and the digests of the prompt, tool and output manifests. Each must equal the bound value. The secret's expiry and allowed kinds are Factory's alone, and a message naming them is refused.
