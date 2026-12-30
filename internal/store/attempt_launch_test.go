@@ -244,3 +244,45 @@ func TestOneLaunchForAnAttemptAndOneUserForEach(t *testing.T) {
 		t.Error(found, err)
 	}
 }
+
+// A Worker's container is made once, and may be started again. No step skips another, or changes which container it is.
+func TestTheStepsOfAWorkersContainer(t *testing.T) {
+	made := strings.Repeat("2", 64)
+	other := map[string]any{"attempt": named("worker_attempt", tid("att", 2)), "generation": 8, "engine": "engine-2", "name": "b", "settings": made, "container": strings.Repeat("3", 64)}
+	for way, then := range map[string]string{"CREATE_ARMED": "CREATE_OBSERVED RETIRED", "CREATE_ARMED CREATE_OBSERVED": "START_ARMED RETIRED",
+		"CREATE_ARMED CREATE_OBSERVED START_ARMED": "START_ARMED RETIRED", "CREATE_ARMED RETIRED": "", "CREATE_ARMED CREATE_OBSERVED START_ARMED START_ARMED RETIRED": ""} {
+		for to := range containerSteps {
+			d, _ := opened(t)
+			must(t, d, everyKind(t))
+			rec := fixtureRecord(t, "worker_container", 1, tid("wct", 1), 0, nil)
+			step := func(name string) {
+				rec = maps.Clone(rec)
+				if rec["revision"], rec["step"] = rec["revision"].(int64)+1, name; name == "CREATE_OBSERVED" || name == "START_ARMED" {
+					rec["container"] = made
+				}
+			}
+			for i, name := range strings.Fields(way) {
+				step(name)
+				must(t, d, change(i+2, rec))
+			}
+			had := rec["container"] != nil
+			step(to)
+			if !slices.Contains(strings.Fields(then), to) {
+				if _, err := d.Write(ctx, change(20, rec)); !errors.Is(err, ErrStep) && to != "CREATE_ARMED" || err == nil {
+					t.Errorf("%s after %s: %v", to, way, err)
+				}
+				continue
+			}
+			for name, v := range other {
+				bad := maps.Clone(rec)
+				if bad[name] = v; name == "container" && !had && to == "CREATE_OBSERVED" {
+					continue
+				}
+				if _, err := d.Write(ctx, change(20, bad)); !errors.Is(err, ErrBound) {
+					t.Errorf("%s after %s with another %s: %v", to, way, name, err)
+				}
+			}
+			must(t, d, change(20, rec))
+		}
+	}
+}

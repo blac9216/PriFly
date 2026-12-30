@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_container:1",
+ "description": "A container that a Worker Attempt asked for in the Workers' own engine (schemas.md). Its revisions are the steps, and each start is armed by one before it is sent. engine is the identity of the engine that has it, and settings the digest of all that was asked for. A container that is retired is proved gone from that engine.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "attempt", "generation", "engine", "name", "settings", "step"],
+ "allOf": [
+  {"if": {"properties": {"step": {"const": "CREATE_ARMED"}}}, "then": {"properties": {"revision": {"const": 1}, "container": false}}, "else": {"properties": {"revision": {"minimum": 2}}}},
+  {"if": {"properties": {"step": {"enum": ["CREATE_OBSERVED", "START_ARMED"]}}}, "then": {"required": ["container"]}}
+ ],
+ "properties": {
+  "kind": {"const": "worker_container"}, "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^wct_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "attempt": {"type": "object", "additionalProperties": false, "required": ["kind", "id"], "properties": {"kind": {"const": "worker_attempt"}, "id": {"type": "string", "pattern": "^att_[0-9a-f]{32}$"}}},
+  "generation": {"type": "integer", "minimum": 1},
+  "engine": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "name": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "settings": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
+  "container": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+  "step": {"enum": ["CREATE_ARMED", "CREATE_OBSERVED", "START_ARMED", "RETIRED"]}
+ }
+}

@@ -134,6 +134,17 @@ An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attemp
 
 `RETIRED` says that the attempt's container is proved removed, and is saved with the attempt's `TERMINATED`. It can't follow `CREATE_ARMED`, because that create can still finish: there the attempt is `TERMINATED` alone, and its launch goes on once a container was found. `RELEASED` frees the Linux user, and is refused while the launch names something that lasts.
 
+A Worker's container ([`worker_container.1.json`](../../internal/store/schemas/worker_container.1.json)) is one that a Worker Attempt has on the Workers' own engine. Its revisions are its steps, and an armed one is published before the engine is asked. It names the attempt, the engine's own ID, the name that the Worker gave it, and the digest of the settings that the engine was asked for.
+
+| Step | May follow | Adds |
+|---|---|---|
+| `CREATE_ARMED` | nothing | |
+| `CREATE_OBSERVED` | `CREATE_ARMED` | its exact ID |
+| `START_ARMED` | `CREATE_OBSERVED`, `START_ARMED` | |
+| `RETIRED` | every other step | |
+
+`RETIRED` says that the container is proved gone from that engine. An attempt that may use Docker has `docker` in what its launch keeps.
+
 Launch binding includes generation, attempt/run, immutable prompt/command digest, server/pane incarnation and container/process inventory. Provider obligations include stable operation/payload/profile/identity, authorization source, send state, reconciliation and conflict reservation. A publication verification receipt records exact lineage/TXID, first and last application sequence, each member's sequence, command ID and result digest, the verified image's SHA-256, whether verification was incremental or the full check that starts a lineage, and tool/config and invariant evidence. An audit record names the audited TXID, both digests and the outcome. The coordination record carries the current receipt; the next publication stores the receipt it replaces, without a recursive DB write. Executable schemas validate structure; Go checks semantic cross-record/authority invariants before any admission.
 
 The coordination record ([`coordination_record.2.json`](../../internal/publication/schemas/coordination_record.2.json)) is one object in the storage. It names the published position of one Factory, the generation that published it, the update that wrote it and the one it replaced, and the receipt that proves exactly that position. After a takeover it has no receipt of its own until the first publication. Until then it names the predecessor's position, and keeps the predecessor's whole receipt. The database can't hold the proof of its own last commit, so the next commit stores the receipt in `publication_receipt`.
