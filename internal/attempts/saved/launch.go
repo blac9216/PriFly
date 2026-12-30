@@ -116,6 +116,15 @@ func launches(ctx context.Context, v *store.View) (all []Held, err error) {
 	return all, err
 }
 
+// Open is an attempt's launch, and whether the attempt was claimed by this generation and is open. Only then may
+// something be armed for it.
+func Open(ctx context.Context, v *store.View, attempt string, generation int64) (Launch, bool, error) {
+	l, _, err := launched(ctx, v, attempt)
+	a, err2 := look(ctx, v, attempt)
+	err = errors.Join(err, err2)
+	return l, err == nil && a.open() && l.Generation == generation, err
+}
+
 func launched(ctx context.Context, v *store.View, attempt string) (l Launch, found bool, err error) {
 	b, there, err := v.Launch(ctx, attempt)
 	if err == nil && !there {

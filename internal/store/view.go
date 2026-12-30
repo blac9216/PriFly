@@ -280,6 +280,11 @@ func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
 	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch WHERE step <> 'RELEASED' ORDER BY worker_attempt_id")
 }
 
+// WorkerContainers returns the bytes of every container in the Workers' own engine that is not proved gone, by its ID here.
+func (v *View) WorkerContainers(ctx context.Context) ([][]byte, error) {
+	return v.records(ctx, "SELECT c.bytes FROM worker_container w JOIN record_revision r ON r.record_id = w.id AND r.revision = w.revision JOIN record_content c ON c.digest = r.content WHERE w.step <> 'RETIRED' ORDER BY w.id")
+}
+
 // Attention returns the bytes of the open attention item of a condition, and whether there is one.
 func (v *View) Attention(ctx context.Context, condition string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)
