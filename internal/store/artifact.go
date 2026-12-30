@@ -75,7 +75,7 @@ func artifact(ref any) (a Artifact) {
 // proved refuses rows that require an artifact which is not known to be stored: an external one
 // needs a proof, from this write or an earlier one, and one inside the database its bytes. A
 // place holds one artifact for ever, so another one there is refused, also with a proof.
-func proved(ctx context.Context, q queryer, rows []row, proofs []Artifact, handed map[string]int) error {
+func proved(ctx context.Context, q queryer, rows []row, proofs []Artifact, handed map[string]int, claimed map[string]bool) error {
 	used, known := map[Artifact]bool{}, map[string]Artifact{}
 	for _, r := range rows {
 		external, held := required(r.value)
@@ -83,6 +83,7 @@ func proved(ctx context.Context, q queryer, rows []row, proofs []Artifact, hande
 			if err := inside(ctx, q, a, handed); err != nil {
 				return fmt.Errorf("%s needs %q: %w", r.ID, a.Location, err)
 			}
+			claimed[a.Digest] = true
 		}
 		for _, a := range external {
 			there, seen := known[a.Location]

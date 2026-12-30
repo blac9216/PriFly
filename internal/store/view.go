@@ -57,6 +57,7 @@ type View struct {
 	db       *sql.DB
 	path     string
 	sequence int64
+	factory  string
 }
 
 // OpenView opens the copy at path, after the checks that Open makes.
@@ -74,7 +75,7 @@ func (p profile) openView(ctx context.Context, path string) (*View, error) {
 		return nil, err
 	}
 	v := &View{db: db, path: path}
-	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, new(string))); err == nil {
+	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, &v.factory)); err == nil {
 		err = db.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence)
 	}
 	if err != nil {
@@ -84,11 +85,24 @@ func (p profile) openView(ctx context.Context, path string) (*View, error) {
 	return v, nil
 }
 
+// Now runs f on the database itself, with what was committed and isn't published. Nothing may be written, and f may not
+// discard or keep what it gets, until it returns.
+func (d *DB) Now(ctx context.Context, f func(*View) error) error {
+	v := &View{db: d.read}
+	if err := d.read.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence); err != nil {
+		return err
+	}
+	return f(v)
+}
+
 // Discard closes the copy and deletes its file.
 func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.path)) }
 
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }
+
+// Factory is the ID of the Factory that the copy belongs to.
+func (v *View) Factory() string { return v.factory }
 
 // Size is the size of the published database, in bytes.
 func (v *View) Size() (n int64, err error) {
@@ -121,6 +135,11 @@ func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
 }
 
+// Launches returns the IDs of the Worker Attempts that were claimed.
+func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
+}
+
 // Attention returns the bytes of the open attention item of a condition, and whether there is one.
 func (v *View) Attention(ctx context.Context, condition string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)
@@ -140,6 +159,12 @@ func (v *View) of(ctx context.Context, table, where, key string) (b []byte, foun
 // UserHeld says whether an attempt's launch holds the Linux user.
 func (v *View) UserHeld(ctx context.Context, user int64) (held bool, err error) {
 	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ?)", user).Scan(&held)
+}
+
+// Proved says whether a record needs the external artifact at location already. A place holds one artifact for ever.
+func (v *View) Proved(ctx context.Context, location string) (proved bool, err error) {
+	err = v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM artifact WHERE location = ?)", location).Scan(&proved)
+	return proved, err
 }
 
 // Body returns the exact bytes that the database holds under digest.
