@@ -34,8 +34,8 @@ func newest(open [][]byte, class r2transport.Class) (last *grant, err error) {
 		if err := errors.Join(json.Unmarshal(b, &g.Grant), json.Unmarshal(b, &of)); err != nil {
 			return nil, err
 		}
-		if g.Grant.Class == class && of.Provenance.Sequence > at {
-			last, at = g, of.Provenance.Sequence
+		if g.at = of.Provenance.Sequence; g.Grant.Class == class && g.at > at {
+			last, at = g, g.at
 		}
 	}
 	return last, nil

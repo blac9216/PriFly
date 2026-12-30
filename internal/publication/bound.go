@@ -53,6 +53,13 @@ func (p *Planner) Measure(ctx context.Context, part *r2transport.Account) error 
 	return nil
 }
 
+// Whole is the most that one restore of the published position reads.
+func (p *Planner) Whole() r2transport.Room {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return r2transport.Room{Requests: p.files + int(p.Position()-p.at) + 2*p.lists}
+}
+
 // Due reports whether the plan is so old that it should be made again: each position since then counts as a file, though
 // Litestream has put many together.
 func (p *Planner) Due() bool {

@@ -54,6 +54,7 @@ type grant struct {
 	*r2transport.Account
 	r2transport.Grant
 	record []byte
+	at     int64                // the sequence that saved it, if newest found it
 	first  *r2transport.Account // of the first one: for the first plan, and the first renewal
 	lacks  atomic.Bool          // room that a new grant would have
 }

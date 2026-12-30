@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -81,12 +82,13 @@ func (g *Grants) Replan(ctx context.Context, due func() bool) {
 	}
 }
 
-// Start opens the first grant, and tries again after each failure until ctx ends. Nothing is admitted before.
-func (g *Grants) Start(ctx context.Context, open func() error) error {
+// Start opens the first grant, and tries again after each failure until ctx ends, or after one that is final. Nothing is
+// admitted before.
+func (g *Grants) Start(ctx context.Context, open func() error, final ...error) error {
 	for pause := firstPause; ; pause = min(2*pause, longestPause) {
 		err := open()
-		if err == nil {
-			return nil
+		if err == nil || slices.ContainsFunc(final, func(e error) bool { return errors.Is(err, e) }) {
+			return err
 		}
 		g.OnHold(err, time.Now().Add(pause))
 		select {

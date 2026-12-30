@@ -548,11 +548,22 @@ func TestFiveHundredGroupsWithLitestream(t *testing.T) {
 	t.Log(len(images), "positions,", levels)
 }
 
-// commit saves one more command, which nobody publishes. The first saved the grants, and the project too.
+// checked asks SQLite whether something of the file is damaged.
+func checked(path string) error {
+	db, _ := sql.Open("sqlite", path)
+	defer db.Close()
+	says := ""
+	if err := db.QueryRow("PRAGMA integrity_check").Scan(&says); says != "ok" {
+		return errors.Join(err, errors.New("damaged: "+says))
+	}
+	return nil
+}
+
+// commit saves one more command, which nobody publishes. The grants were the first.
 func (h *halted) commit(t *testing.T) {
 	t.Helper()
 	h.n++
-	if _, err := h.db.Write(t.Context(), project(h.n, int64(h.n))); err != nil {
+	if _, err := h.db.Write(t.Context(), project(h.n, int64(h.n-1))); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -576,7 +587,7 @@ func TestTheServedCopyIsTheOnlyOne(t *testing.T) {
 				os.WriteFile(path, b, 0o600)
 				if v, err := store.OpenView(t.Context(), path); err == nil {
 					b, _, err := v.Record(t.Context(), tid("prj", 1))
-					if err = errors.Join(err, v.Whole(t.Context()), v.Close()); err == nil && bytes.Count(b, []byte(long)) < 1000 {
+					if err = errors.Join(err, v.Close(), checked(path)); err == nil && bytes.Count(b, []byte(long)) < 1000 {
 						return
 					}
 				}
@@ -599,7 +610,9 @@ func TestTheServedCopyIsTheOnlyOne(t *testing.T) {
 				more.Records[0]["system_boundary"] = strings.Repeat(long, 1000)
 				w.Records, w.Events = append(w.Records, more.Records...), append(w.Events, more.Events...)
 			})
-			h.commit(t) // it is ahead of what readers may see
+			if _, err := h.db.Write(t.Context(), project(2, 2)); err != nil { // it is ahead of what readers may see
+				t.Fatal(err)
+			}
 			path := filepath.Join(h.dir, "published-1.db")
 			damage(t, path, h)
 			for _, n := range []string{"published-0.db", "published-2.db", "published-2.db-journal", "published-x.db", "my-published-2.db", "published-2.db.bak", "other"} {
@@ -617,7 +630,7 @@ func TestTheServedCopyIsTheOnlyOne(t *testing.T) {
 			}
 			defer v.Discard()
 			b, _, err := v.Record(t.Context(), tid("prj", 1))
-			if err = errors.Join(err, v.Whole(t.Context())); err != nil || bytes.Count(b, []byte(long)) != 1000 || v.Sequence() != 1 || len(left) != stays {
+			if err = errors.Join(err, checked(path)); err != nil || bytes.Count(b, []byte(long)) != 1000 || v.Sequence() != 1 || len(left) != stays {
 				t.Error(err, len(b), v.Sequence(), left)
 			}
 			files, _ := filepath.Glob(filepath.Join(h.dir, "*"))
