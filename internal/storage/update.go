@@ -19,7 +19,6 @@ var (
 
 // Update replaces the object at Key whose tag is On, and no other. Its body is of this update alone, so that a read
 // which shows it proves it. It never goes on from another tag.
-// It doesn't wait for a place for writes yet, so nothing may use it before it does (#614, part 2).
 type Update struct {
 	Key       string
 	MediaType string
@@ -43,7 +42,7 @@ func (u *Update) Round(ctx context.Context, t Transport) (tag string, err error)
 	if u.On == "" {
 		return "", errors.New("it names no tag to replace")
 	}
-	sends, last := Sends, time.Time{}
+	sends, within, last := Sends, ctx, time.Time{}
 	if u.Sent {
 		a, err := round(ctx, t, u.read(), Sends)
 		if err != nil {
@@ -61,17 +60,20 @@ func (u *Update) Round(ctx context.Context, t Transport) (tag string, err error)
 			if !open {
 				return tag, err
 			}
-			free = err == nil && time.Now().Before(last) // a read that failed takes the turn of the send
+			free = err == nil // a read that failed takes the turn of the send
 		}
 		if free {
-			if tag, open, err := u.send(ctx, t); !open {
+			if tag, open, err := u.send(ctx, within, t, n > 0); !open {
 				return tag, err
 			}
 		}
 		if n+1 == sends {
 			break
 		} else if n == 0 {
+			var stop func()
 			last = u.started.Add(repeatWindow)
+			within, stop = context.WithDeadline(ctx, last)
+			defer stop()
 		}
 		next := u.started.Add(repeatAfter[n] + rand.N(repeatJitter))
 		if next.After(last) || !time.Now().Before(last) {
@@ -92,10 +94,20 @@ func (u *Update) Round(ctx context.Context, t Transport) (tag string, err error)
 func (u *Update) read() Request { return Request{Key: u.Key, Limit: int64(len(u.Body)) + 1} }
 
 // send sends u once. It leaves the outcome open after a temporary failure.
-func (u *Update) send(ctx context.Context, t Transport) (tag string, open bool, err error) {
+func (u *Update) send(ctx, within context.Context, t Transport, repeat bool) (tag string, open bool, err error) {
+	r := Request{Key: u.Key, MediaType: u.MediaType, Body: u.Body, On: u.On}
+	leave, err := t.Place(within)
+	if err == nil && within.Err() != nil { // the place came too late
+		leave()
+		err = within.Err()
+	}
+	if err != nil {
+		return "", repeat && ctx.Err() == nil, err // the round's time is over, unless the caller gave up
+	}
 	first := !u.Sent
 	u.Sent, u.started = true, time.Now()
-	a, err := t.Send(ctx, Request{Key: u.Key, MediaType: u.MediaType, Body: u.Body, On: u.On})
+	a, err := t.Send(ctx, r)
+	leave()
 	switch {
 	case err != nil:
 		u.Sent = !first // nothing went out
