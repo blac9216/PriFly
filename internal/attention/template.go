@@ -18,6 +18,7 @@ type fixed struct {
 var templates = map[string]fixed{
 	"factory_check": {1, "FACTORY_CHECK", map[string]string{"what_happened": "PriFly's own checks found this: {{.found}}"}},
 	"worker_result": {1, "WORKER_RESULT", map[string]string{"what_happened": "A Worker's result reports this, in the Worker's own words: {{printf \"%q\" .words}}"}},
+	"work_stopped":  {1, "WORKER_RESULT", map[string]string{"what_happened": "This work has stopped. {{.reason}}\nWhat lets it go on: {{.clears}}"}},
 	"owner_gate": {1, "OWNER_GATE", map[string]string{
 		"needed":        "Your direction on this decision: {{.decision}}\nThis is not an approval. If a package has to be confirmed, one confirmation follows when it is ready.",
 		"what_happened": "PriFly has reached, or will reach, a decision that is yours alone: {{.decision}}"}},

@@ -36,7 +36,7 @@ const (
 // for what its attempt published before. The others are gates, so each publishes alone.
 func Types() map[string]publication.Type {
 	ends := publication.Type{Control: true} // else no attempt could be stopped or cleaned up at the storage limit
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: ends, CancelType: ends, EndType: ends, AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}, StuckType: {ForgetsRejections: true}, BlockType: {}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: ends, CancelType: ends, EndType: ends, AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}, StuckType: {ForgetsRejections: true}, BlockType: {}, UnblockType: {}}
 }
 
 // ErrNotResult is returned for an authenticated message of which nothing is saved.
@@ -217,8 +217,10 @@ func load(ctx context.Context, v *store.View, attempt string) (r record, b attem
 // looked is what counts here of an attempt's record.
 type looked struct {
 	ID           string
+	Revision     int64
 	Route        ref
-	WorkItem     ref `json:"work_item"` // empty if the attempt is for something else
+	WorkItem     ref          `json:"work_item"` // empty if the attempt is for something else
+	Subject      attempts.Ref // what it is for then
 	State        string
 	FirstCode    string `json:"first_code"`
 	Cancellation json.RawMessage

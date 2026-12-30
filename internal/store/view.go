@@ -289,11 +289,20 @@ func (v *View) Blockers(ctx context.Context, item string) (out [][]byte, err err
 		JOIN record_content c ON c.digest = r.content WHERE a.work_item_id = ? AND a.state = 'ACTIVE' ORDER BY a.id`, item)
 }
 
-// EndedBlocked returns the IDs of the attempts that ended after a blocker that nothing came of yet: no blocker of their Work Item.
+// worked is an active blocker b of a Work Item that a Worker's report opened, with its content c. Other blockers name another cause.
+const worked = ` work_item_blocker b JOIN record_revision r ON r.record_id = b.id AND r.revision = b.revision JOIN record_content c ON c.digest = r.content
+	WHERE coalesce(json_extract(CAST(c.bytes AS TEXT), '$.cause.kind'), 'attempt_report') = 'attempt_report' `
+
+// cancelled says that a blocker b's Work Item is.
+const cancelled = " EXISTS (SELECT 1 FROM work_item w WHERE w.id = b.work_item_id AND w.state = 'CANCELLED') "
+
+// EndedBlocked returns the IDs of the attempts that ended after a blocker that nothing came of yet: neither a blocker of their Work Item, nor
+// an attention item if they have none.
 // The caller reads their results, because SQLite's JSON functions stop at 1,000 levels, and one message with more fails the whole query.
 func (v *View) EndedBlocked(ctx context.Context) (attempts [][]byte, err error) {
-	return v.records(ctx, `SELECT a.id FROM worker_attempt a WHERE a.state = 'TERMINATED' AND a.work_item_id IS NOT NULL
+	return v.records(ctx, `SELECT a.id FROM worker_attempt a WHERE a.state = 'TERMINATED'
 		AND EXISTS (SELECT 1 FROM attempt_report p WHERE p.worker_attempt_id = a.id AND p.report_type = 'BLOCKER')
+		AND NOT EXISTS (SELECT 1 FROM attention_item i WHERE i.condition = 'worker_attempt/' || a.id)
 		AND NOT EXISTS (SELECT 1 FROM work_item_blocker b JOIN record_revision r ON r.record_id = b.id JOIN record_content c ON c.digest = r.content
 			WHERE b.work_item_id = a.work_item_id AND json_extract(CAST(c.bytes AS TEXT), '$.provenance.worker_attempt.id') = a.id
 			AND json_extract(CAST(c.bytes AS TEXT), '$.cause') IS NULL) ORDER BY a.id`)
@@ -303,6 +312,39 @@ func (v *View) EndedBlocked(ctx context.Context) (attempts [][]byte, err error) 
 func (v *View) Stopped(ctx context.Context, attempt string) (out [][]byte, err error) {
 	return v.records(ctx, `SELECT m.bytes FROM attempt_report p JOIN record_revision r ON r.record_id = p.id JOIN artifact_blob m ON m.digest = p.message_digest
 		WHERE p.worker_attempt_id = ? AND p.report_type = 'BLOCKER' ORDER BY r.application_sequence`, attempt)
+}
+
+// OpenedByWorkers returns the bytes of every active blocker that a Worker's report opened, by its ID. Nobody is asked about work
+// that is cancelled.
+func (v *View) OpenedByWorkers(ctx context.Context) (out [][]byte, err error) {
+	return v.records(ctx, "SELECT c.bytes FROM"+worked+"AND b.state = 'ACTIVE' AND NOT "+cancelled+" ORDER BY b.id")
+}
+
+// Raised says whether a condition ever had an attention item, and whether one is open.
+func (v *View) Raised(ctx context.Context, condition string) (ever, open bool, err error) {
+	return ever, open, v.db.QueryRowContext(ctx, "SELECT count(*) > 0, coalesce(max(state = 'OPEN'), 0) FROM attention_item WHERE condition = ?", condition).Scan(&ever, &open)
+}
+
+// Pieces returns the IDs of the Work Items that were cut from one.
+func (v *View) Pieces(ctx context.Context, item string) (ids [][]byte, err error) {
+	return v.records(ctx, `SELECT w.id FROM work_item w JOIN record_revision r ON r.record_id = w.id AND r.revision = w.revision JOIN record_content c ON c.digest = r.content
+		WHERE json_extract(CAST(c.bytes AS TEXT), '$.divided_from.id') = ? ORDER BY w.id`, item)
+}
+
+// StuckOver returns the conditions of the open attention items whose blocker is cleared or whose work is cancelled.
+func (v *View) StuckOver(ctx context.Context) (conditions [][]byte, err error) {
+	return v.records(ctx, `SELECT i.condition FROM attention_item i JOIN work_item_blocker b ON i.condition = 'work_item_blocker/' || b.id
+		WHERE i.state = 'OPEN' AND (b.state = 'CLEARED' OR `+cancelled+`) ORDER BY i.condition`)
+}
+
+// Later returns, for each open attention item about an attempt with no Work Item, the attempts on the same subject that were saved later and
+// ended, at that revision or a newer one: the item's condition, a space and the attempt's ID.
+func (v *View) Later(ctx context.Context) (pairs [][]byte, err error) {
+	return v.records(ctx, `SELECT i.condition || ' ' || a.id FROM attention_item i JOIN worker_attempt was ON i.condition = 'worker_attempt/' || was.id
+		JOIN worker_attempt a ON a.subject_id = was.subject_id AND a.subject_revision >= was.subject_revision
+		WHERE i.state = 'OPEN' AND a.state = 'TERMINATED'
+		AND (SELECT min(application_sequence) FROM record_revision WHERE record_id = a.id) > (SELECT min(application_sequence) FROM record_revision WHERE record_id = was.id)
+		ORDER BY 1`)
 }
 
 func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {
