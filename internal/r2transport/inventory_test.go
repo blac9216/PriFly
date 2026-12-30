@@ -27,20 +27,24 @@ func TestAnInventoryIsWholeOrNothing(t *testing.T) {
 		status        int // of the second
 		want          int64
 	}{
-		"nothing stored":    {page(last), "", 200, 0},
-		"one page":          {page(last, 3, 4), "", 200, 7},
-		"two pages":         {page(more, 3, 4), page(last, 5), 200, 12},
-		"second page fails": {page(more, 3), page(last, 5), 503, -1},
-		"more, unnamed":     {page(more, 3), page("<IsTruncated>true</IsTruncated>", 5), 200, -1},
-		"a broken answer":   {page(last, 3), "", 200, -1},
-		"always more":       {page(more, 3), page(more, 5), 200, -1},
-		"no token":          {page("<IsTruncated>true</IsTruncated>", 3), "", 200, -1},
-		"cut short":         {strings.TrimSuffix(page(last, 3), "</ListBucketResult>"), "", 200, -1},
-		"no end stated":     {page("", 3), "", 200, -1},
-		"no size":           {page("<Contents><Key>a/y</Key></Contents>"+last, 3), "", 200, -1},
-		"a size below zero": {page(last, 3, -1), "", 200, -1},
-		"an endless sum":    {page(last, math.MaxInt64, 1), "", 200, -1},
-		"another answer":    {"<Error><IsTruncated>false</IsTruncated></Error>", "", 200, -1},
+		"nothing stored":               {page(last), "", 200, 0},
+		"one page":                     {page(last, 3, 4), "", 200, 7},
+		"two pages":                    {page(more, 3, 4), page(last, 5), 200, 12},
+		"second page fails":            {page(more, 3), page(last, 5), 503, -1},
+		"a part of a page":             {page(more, 3), page(last, 5), 206, -1},
+		"more, unnamed":                {page(more, 3), page("<IsTruncated>true</IsTruncated>", 5), 200, -1},
+		"a broken answer":              {page(last, 3), "", 200, -1},
+		"always more":                  {page(more, 3), page(more, 5), 200, -1},
+		"no token":                     {page("<IsTruncated>true</IsTruncated>", 3), "", 200, -1},
+		"cut short":                    {strings.TrimSuffix(page(last, 3), "</ListBucketResult>"), "", 200, -1},
+		"no end stated":                {page("", 3), "", 200, -1},
+		"no size":                      {page("<Contents><Key>a/y</Key></Contents>"+last, 3), "", 200, -1},
+		"an empty size":                {page("<Contents><Key>a/y</Key><Size></Size></Contents>"+last, 3), "", 200, -1},
+		"an empty end":                 {page("<IsTruncated/>", 3), "", 200, -1},
+		"an empty end, and more named": {page("<IsTruncated></IsTruncated><NextContinuationToken>n</NextContinuationToken>", 3), "", 200, -1},
+		"a size below zero":            {page(last, 3, -1), "", 200, -1},
+		"an endless sum":               {page(last, math.MaxInt64, 1), "", 200, -1},
+		"another answer":               {"<Error><IsTruncated>false</IsTruncated></Error>", "", 200, -1},
 	} {
 		var asked []url.Values
 		back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +64,7 @@ func TestAnInventoryIsWholeOrNothing(t *testing.T) {
 		tr := New(Transport{Storage: at, Bucket: "b", Region: "auto", Clients: map[string]Client{"factory": {Prefix: "a/"}},
 			Charge: func(string, Request) (func(Record), error) { charged++; return func(Record) {}, nil }, Done: func(Record) {}}, &http.Transport{})
 		sum, err := tr.Stored(t.Context(), "factory", "a/")
-		if c.want < 0 && !errors.Is(err, ErrNoInventory) || c.want >= 0 && (err != nil || sum != c.want) || charged != len(asked) {
+		if c.want < 0 && (!errors.Is(err, ErrNoInventory) || sum != 0) || c.want >= 0 && (err != nil || sum != c.want) || charged != len(asked) {
 			t.Errorf("%s: %d, %v, %d charged for %d", name, sum, err, charged, len(asked))
 		}
 		if name == "more, unnamed" && len(asked) != 2 {
@@ -80,7 +84,7 @@ func TestAnEndlessInventoryUsesItsRoom(t *testing.T) {
 	asked := 0
 	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++ // two pages that name each other
-		fmt.Fprintf(w, "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>%d</NextContinuationToken></ListBucketResult>", asked%2)
+		fmt.Fprintf(w, "<ListBucketResult><Contents><Size>1</Size></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>%d</NextContinuationToken></ListBucketResult>", asked%2)
 	}))
 	defer back.Close()
 	at, _ := url.Parse(back.URL)

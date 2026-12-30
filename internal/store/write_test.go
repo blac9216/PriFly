@@ -678,8 +678,10 @@ func TestWhatCountsAgainstTheStorage(t *testing.T) {
 		if got := short(strings.Join(ids, " ")); err != nil || got != step.grants {
 			t.Errorf("step %d: open are %s, %v", i, got, err)
 		}
-		if got, err := v.GrantPrefixes(ctx); err != nil || i == 0 && got != nil || i == 8 && strings.Join(got, " ") != "1/ 2/ 3/ 4/ 5/ 6/ 7/ 8/ all/" {
-			t.Errorf("step %d: grants were for %q, %v", i, got, err)
+		prefixes, err := v.GrantPrefixes(ctx)
+		// At step 3 one grant is retired and three are open. At the last all are retired.
+		if want, look := map[int]string{0: "", 1: "1/ all/", 3: "1/ 2/ 3/ 4/ all/", 8: "1/ 2/ 3/ 4/ 5/ 6/ 7/ 8/ all/"}[i]; err != nil || look && strings.Join(prefixes, " ") != want {
+			t.Errorf("step %d: grants were for %q, %v", i, prefixes, err)
 		}
 		v.Discard()
 	}

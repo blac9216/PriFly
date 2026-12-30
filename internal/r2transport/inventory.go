@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"strconv"
 )
 
 // ErrNoInventory says that the storage did not list everything, so its size is not known.
@@ -26,25 +27,26 @@ func (t *Transport) Stored(ctx context.Context, client, prefix string) (sum int6
 		resp.Body.Close()
 		var page struct {
 			XMLName  xml.Name `xml:"ListBucketResult"`
-			More     *bool    `xml:"IsTruncated"`
+			More     string   `xml:"IsTruncated"` // as text, because an empty one would be read as false
 			Next     string   `xml:"NextContinuationToken"`
 			Contents []struct {
-				Size *int64
+				Size string // and this one as 0
 			}
 		}
 		if err == nil && resp.StatusCode == 200 {
 			err = xml.Unmarshal(b, &page)
 		}
-		if err != nil || page.More == nil || *page.More && (page.Next == "" || page.Next == q.Get("continuation-token")) {
+		if err != nil || page.More != "true" && page.More != "false" || page.More == "true" && (page.Next == "" || page.Next == q.Get("continuation-token")) {
 			return 0, errors.Join(fmt.Errorf("%w: status %d", ErrNoInventory, resp.StatusCode), err)
 		}
 		for _, o := range page.Contents {
-			if o.Size == nil || *o.Size < 0 || *o.Size > math.MaxInt64-sum {
-				return 0, fmt.Errorf("%w: an object without a possible size", ErrNoInventory)
+			n, err := strconv.ParseInt(o.Size, 10, 64)
+			if err != nil || n < 0 || n > math.MaxInt64-sum {
+				return 0, fmt.Errorf("%w: an object without a possible size: %q", ErrNoInventory, o.Size)
 			}
-			sum += *o.Size
+			sum += n
 		}
-		if !*page.More {
+		if page.More == "false" {
 			return sum, nil
 		}
 		q.Set("continuation-token", page.Next)
