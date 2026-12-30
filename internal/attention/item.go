@@ -12,8 +12,10 @@ import (
 
 // Whoever sends a refused command gets one of these, and nothing is saved.
 var (
+	ErrAuthor = errors.New("a part must name its author, who can only be whoever this command's words come from")
+	ErrOption = errors.New("the options don't agree")
 	ErrBlank  = errors.New("a text is blank")
-	ErrSource = errors.New("the open item of this condition is from another source")
+	ErrSource = errors.New("the open item of this condition is another's")
 	ErrNoItem = errors.New("there is no such open item")
 )
 
@@ -110,6 +112,9 @@ var blank = regexp.MustCompile(`:"([\p{Z}\x{85}]|\\[bfnrt]|\\u(000b|202[89]))*"`
 
 // record is the item as the store writes it.
 func (i Item) record() (rec map[string]any, err error) {
+	if err := i.agree(); err != nil {
+		return nil, err
+	}
 	b, err := json.Marshal(i)
 	if blank.Match(b) {
 		err = ErrBlank
