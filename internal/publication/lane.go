@@ -1,6 +1,7 @@
 package publication
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,8 @@ type Lane struct {
 	turn    chan struct{} // held from the check of a command until its group is published
 	mu      sync.Mutex
 	pending *pending
+	queue   []*caller // in the order in which they arrived
+	arrived int64
 }
 
 // noRoom says that a group has no ticket, so nothing is sent for it. It is closed when it is worth
@@ -73,11 +76,27 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 }
 
 // take is the Take of Tickets, or a renewal's way to its own ticket.
-type take func(context.Context, *store.View, store.Size) (*r2transport.Ticket, <-chan struct{}, error)
+type take func(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error)
+
+// caller has a command that is ready, and waits for its turn.
+type caller struct {
+	command store.Command
+	kind    Type
+	arrived int64
+	turn    chan struct{}
+}
 
 func (l *Lane) submit(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
+	t, known := l.types[c.Type]
+	if !known {
+		return Answer{}, fmt.Errorf("unknown command type %q", c.Type)
+	}
+	l.mu.Lock()
+	l.arrived++
+	e := &caller{c, t, l.arrived, make(chan struct{}, 1)}
+	l.mu.Unlock()
 	for {
-		a, err := l.enter(ctx, c, decide, take)
+		a, err := l.enter(ctx, e, decide, take)
 		var wait noRoom
 		if !errors.As(err, &wait) || wait == nil {
 			return a, err
@@ -91,21 +110,26 @@ func (l *Lane) submit(ctx context.Context, c store.Command, decide Decide, take 
 }
 
 // enter tries once to run a command. After a noRoom nothing has changed.
-func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
-	t, known := l.types[c.Type]
-	if !known {
-		return Answer{}, fmt.Errorf("unknown command type %q", c.Type)
-	}
+func (l *Lane) enter(ctx context.Context, e *caller, decide Decide, take take) (Answer, error) {
+	c := e.command
 	if a, found, err := l.settled(ctx, c); found || err != nil {
 		return a, err
 	}
 	if p := l.holding(c.ID); p != nil {
 		return l.wait(ctx, c, p)
 	}
+	l.queues(e)
 	select {
-	case l.turn <- struct{}{}:
+	case <-e.turn:
 	case <-ctx.Done():
-		return l.unresolved(ctx, c)
+		l.mu.Lock()
+		at := slices.Index(l.queue, e)
+		l.queue = slices.Delete(l.queue, max(at, 0), at+1)
+		l.mu.Unlock()
+		if at >= 0 {
+			return l.unresolved(ctx, c)
+		}
+		<-e.turn
 	}
 	var ticket *r2transport.Ticket
 	committed := false
@@ -115,6 +139,7 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take t
 				l.tickets.Give(ticket)
 			}
 			<-l.turn
+			l.next()
 		}
 	}()
 	// The same command may have been published while this one waited.
@@ -123,20 +148,20 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take t
 	}
 	var w store.Write
 	err := l.snapshot.Read(func(v *store.View) (err error) {
-		if w, err = decide(v); err != nil || w.Rejected != nil && t.ForgetsRejections {
+		if w, err = decide(v); err != nil || w.Rejected != nil && e.kind.ForgetsRejections {
 			return err
 		}
 		w.Command = c
 		writes, err := w.Most()
 		if err == nil {
-			ticket, err = take.ticket(ctx, v, writes)
+			ticket, err = take.ticket(ctx, v, writes, nil)
 		}
 		return err
 	})
 	if err != nil {
 		return l.stopped(ctx, c, err)
 	}
-	if w.Rejected != nil && t.ForgetsRejections {
+	if w.Rejected != nil && e.kind.ForgetsRejections {
 		return Answer{Command: c.ID, Disposition: Declined, Rejection: w.Rejected, Sequence: l.published(), Generation: l.generation}, nil
 	}
 	_, err = l.db.Write(ctx, w)
@@ -157,9 +182,35 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take t
 	return l.wait(ctx, c, p)
 }
 
+// queues puts a command in its place by arrival.
+func (l *Lane) queues(e *caller) {
+	l.mu.Lock()
+	at, _ := slices.BinarySearchFunc(l.queue, e.arrived, func(o *caller, n int64) int { return cmp.Compare(o.arrived, n) })
+	l.queue = slices.Insert(l.queue, at, e)
+	l.mu.Unlock()
+	l.next()
+}
+
+// next gives the turn to the first in the queue, if the lane is free.
+func (l *Lane) next() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.queue) == 0 {
+		return
+	}
+	select {
+	case l.turn <- struct{}{}:
+	default:
+		return
+	}
+	e := l.queue[0]
+	l.queue = l.queue[1:]
+	e.turn <- struct{}{}
+}
+
 // ticket returns a ticket, or an error. That is a noRoom if it is worth asking again later.
-func (take take) ticket(ctx context.Context, v *store.View, writes store.Size) (*r2transport.Ticket, error) {
-	t, wait, err := take(ctx, v, writes)
+func (take take) ticket(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (*r2transport.Ticket, error) {
+	t, wait, err := take(ctx, v, writes, had)
 	if err == nil && t == nil {
 		return nil, noRoom(wait)
 	}
@@ -290,7 +341,7 @@ func (l *Lane) Retry(ctx context.Context) (err error) {
 		if err := l.snapshot.Read(func(v *store.View) error {
 			writes, err := l.db.Wrote(ctx, v.Sequence())
 			if err == nil {
-				p.ticket, err = take(l.tickets.Take).ticket(ctx, v, writes)
+				p.ticket, err = take(l.tickets.Take).ticket(ctx, v, writes, nil)
 			}
 			return err
 		}); err != nil {
@@ -314,4 +365,5 @@ func (l *Lane) release(p *pending) {
 	}
 	<-l.turn // first, so that whoever acts on the answer finds the lane free
 	close(p.done)
+	l.next()
 }

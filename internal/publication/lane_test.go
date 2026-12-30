@@ -320,6 +320,7 @@ func TestTheSameCommandAtOnce(t *testing.T) {
 	stop() // out of time while the lane is held, but the result is published
 	want(t, <-left, Released, 1, 2)
 	<-r.lane.turn
+	r.lane.next()
 	want(t, <-answers, Released, 1, 2)
 	a, err := r.lane.wait(gone, command(1, "project.change", "a"), &pending{done: make(chan struct{})})
 	if want(t, a, Released, 1, 2); err != nil {
