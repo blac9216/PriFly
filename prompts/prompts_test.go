@@ -12,7 +12,7 @@ import (
 
 // mapping is each supported job's role text and job text. The document does not state it.
 var mapping = map[string][2]string{
-	"implementer.implementation/v1":           {"role.implementer/v2", "implement.new/v2"},
+	"implementer.implementation/v1":           {"role.implementer/v2", "implement.new/v3"},
 	"implementer.current-correction/v1":       {"role.implementer/v2", "implement.current-correction/v2"},
 	"reviewer.implementation/v1":              {"role.reviewer/v2", "review.candidate/v2"},
 	"rebaser.semantic-conflict-correction/v1": {"role.rebaser/v2", "rebase.resolve-conflict/v2"},
@@ -117,7 +117,7 @@ func TestJobsMatchDocument(t *testing.T) {
 
 // TestPilotMatchesDocument compares Pilot's text and context names with its section.
 func TestPilotMatchesDocument(t *testing.T) {
-	const name = "pilot-intake-and-release/v2"
+	const name = "pilot-intake-and-release/v3"
 	p := ForPilot()
 	equal(t, "name", p.Text.Name, name)
 	equal(t, "text", p.Text.Body, quoted(t, name)+"\n")
@@ -154,7 +154,7 @@ func TestJobsAreTheBundleSet(t *testing.T) {
 
 // TestOnlyTheseTexts holds the folder to the eleven texts that the tests above compare.
 func TestOnlyTheseTexts(t *testing.T) {
-	want := []string{"worker-contract.v2.md", "pilot-intake-and-release.v2.md"}
+	want := []string{"worker-contract.v2.md", "pilot-intake-and-release.v3.md"}
 	for _, m := range mapping {
 		for _, name := range m {
 			want = append(want, strings.Replace(name, "/", ".", 1)+".md")
@@ -172,7 +172,7 @@ func TestOtherNamesAreRefused(t *testing.T) {
 	names := []string{"", "implementer.implementation", "implementer.implementation/v2", "implementer.implementation/v10",
 		"implementer.implementation/v", "Implementer.implementation/v1", " implementer.implementation/v1",
 		"implementer.implementation/v1 ", "implement.new/v1", "role.implementer/v2", "worker-contract/v2",
-		"pilot-intake-and-release/v2", "pilot"}
+		"pilot-intake-and-release/v3", "pilot"}
 	for name := range rows(t) {
 		names = append(names, name)
 	}

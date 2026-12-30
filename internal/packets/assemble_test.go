@@ -107,15 +107,16 @@ func decode(got Packet) (top map[string]any) {
 	return top
 }
 
-// flatten puts the fields in m into out by their full names. A field's own members are no objects.
+// flatten puts the fields in m into out by their full names. A field's own members are no
+// objects. Those that are belong to a field in it.
 func flatten(out map[string]any, prefix string, m map[string]any) {
+	own := map[string]any{}
 	for name, v := range m {
-		inner, ok := v.(map[string]any)
-		if !ok {
-			out[strings.TrimSuffix(prefix, ".")] = m
-			return
+		if inner, ok := v.(map[string]any); ok {
+			flatten(out, prefix+name+".", inner)
+		} else {
+			own[name], out[strings.TrimSuffix(prefix, ".")] = v, own
 		}
-		flatten(out, prefix+name+".", inner)
 	}
 }
 

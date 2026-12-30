@@ -53,7 +53,7 @@ var (
 	shared      = text("worker-contract/v2")
 	implementer = text("role.implementer/v2")
 	pilot       = Pilot{
-		Text: text("pilot-intake-and-release/v2"),
+		Text: text("pilot-intake-and-release/v3"),
 		Context: []string{"identity", "authority", "tools", "io", "inputs.orientation", "inputs.intake",
 			"inputs.project_baseline", "inputs.attention", "inputs.review_package", "inputs.owner_action"},
 	}
@@ -62,7 +62,7 @@ var (
 var jobs = []Job{
 	{
 		Name: "implementer.implementation/v1", Shared: shared, Role: implementer,
-		Module: text("implement.new/v2"),
+		Module: text("implement.new/v3"),
 		Inputs: []string{"work_item", "design_baseline", "delivery_baseline", "implementation_envelope",
 			"workspace_handoff", "verification_plan", "dependency_versions", "pr_template"},
 		Tools: []string{"ProjectRead", "RepositoryWrite", "CheckRun"},
