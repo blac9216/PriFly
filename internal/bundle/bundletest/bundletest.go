@@ -93,6 +93,14 @@ func Evaluation(t testing.TB, subject, producer string) object {
 		"results": [{"criterion": "c", "result": "PASS", "reason": "r", "evidence": "@pgr1"}]}`)
 }
 
+// Revision is the member that gives a file another revision than 1. The file doesn't hold it.
+const Revision = "~revision"
+
+func (d Draft) revision(name string) int {
+	r, _ := d[name][Revision].(int)
+	return max(r, 1)
+}
+
 // Put writes d as a bundle and returns its folder. Its digests are by file name.
 func (d Draft) Put(t testing.TB) (string, map[string]string) {
 	t.Helper()
@@ -102,7 +110,7 @@ func (d Draft) Put(t testing.TB) (string, map[string]string) {
 		switch v := v.(type) {
 		case string:
 			if name, ok := strings.CutPrefix(v, "@"); ok {
-				return object{"id": Name(name), "revision": 1, "sha256": digests[name]}
+				return object{"id": Name(name), "revision": d.revision(name), "sha256": digests[name]}
 			} else if name, ok := strings.CutPrefix(v, "#"); ok {
 				return Name(name)
 			}
@@ -117,6 +125,7 @@ func (d Draft) Put(t testing.TB) (string, map[string]string) {
 			for name, one := range v {
 				out[name] = fill(one)
 			}
+			delete(out, Revision)
 			return out
 		}
 		return v
@@ -130,7 +139,7 @@ func (d Draft) Put(t testing.TB) (string, map[string]string) {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		entries = append(entries, object{"id": Name(name), "revision": 1, "schema": types[name[:len(name)-1]], "path": name, "sha256": digests[name], "refs": []any{}})
+		entries = append(entries, object{"id": Name(name), "revision": d.revision(name), "schema": types[name[:len(name)-1]], "path": name, "sha256": digests[name], "refs": []any{}})
 	}
 	parents := fill(object{"product": "@bsl3", "design": "@bsl2"})
 	if d["bsl6"] != nil {

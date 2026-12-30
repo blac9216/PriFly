@@ -1,11 +1,13 @@
 package admission
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,11 +44,15 @@ func begin(t *testing.T) (*store.DB, *store.View) {
 		{"kind": "policy", "schema_version": 1, "id": bundletest.ID("pol", 1), "revision": 1, "project": named("project", prj), "statement": "s"}}}, store.Ref{Kind: "project", ID: prj, Revision: 1})
 }
 
-// small is a plan without a delivery baseline and Work Items.
+// small is a plan without Work Items, targets and evaluations.
 func small(t *testing.T) bundletest.Draft {
 	d := bundletest.Plan(t)
-	bundletest.Without("wi1", "wi2", "est1", "xen1", "xen2", "vt1", "bsl1", "qev1")(d)
-	bundletest.Set("rpk2", "inputs", []any{"@bsl2"})(d)
+	bundletest.Without("wi1", "wi2", "est1", "xen1", "xen2", "vt1", "qev1")(d)
+	bundletest.Set("rpk2", "inputs", []any{"@bsl1", "@bsl2"})(d)
+	bundletest.Set("rpk1", "change_size_limit", object{"net_lines": 300, "files": 10})(d) // not the imported package's
+	bundletest.Set("pgr1", "phase", "ARCHITECTURE")(d)                                    // not the release's
+	bundletest.Set("bsl2", "evidence", []any{"@ecr1"})(d)
+	bundletest.Set("bsl2", "predecessor", object{"id": bundletest.ID("bsl", 9), "revision": 1, "sha256": strings.Repeat("9", 64)})(d)
 	return d
 }
 
@@ -159,8 +165,9 @@ type rig struct {
 func importer(t *testing.T, db *store.DB, v *store.View) *rig {
 	t.Helper()
 	r := &rig{&Importer{Trusted: bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}}}, db, query.New(v)}
-	var err error
-	if r.Lane, err = publication.New(ctx, db, disk{}, r.seen, Types(), 7, t.TempDir(), disk{}); err != nil {
+	types, err := Types(), error(nil)
+	types["test"] = publication.Type{}
+	if r.Lane, err = publication.New(ctx, db, disk{}, r.seen, types, 7, t.TempDir(), disk{}); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -201,7 +208,7 @@ func changed(t *testing.T, words ...string) (d bundletest.Draft) {
 func TestAPlanIsSaved(t *testing.T) {
 	db, v := begin(t)
 	r := importer(t, db, v)
-	dir, _ := small(t).Put(t)
+	dir, digests := small(t).Put(t)
 	a, err := r.Import(ctx, command(1), dir)
 	if err != nil || a.Disposition != publication.Released || len(a.Findings)+len(a.Notices) != 0 {
 		t.Fatalf("%+v %v", a, err)
@@ -236,9 +243,17 @@ func TestAPlanIsSaved(t *testing.T) {
 	b, _, _ := bundle.Read(dir, r.Trusted)
 	r.read(t, func(p *plan) {
 		p.b = b
-		p.pack(p.of("ReviewPackage/v1")[0], slices.Concat(p.of("Estimate/v1"), p.of("Baseline/v1")[1:], p.of("Baseline/v1")[1:]))
-		if without := fmt.Sprint(p.records[0]["unsaved"]); without != "[an estimate a design baseline a product baseline]" {
+		p.pack(p.of("ReviewPackage/v1")[0], slices.Concat(p.of("Estimate/v1"), p.of("Baseline/v1 PRODUCT"), p.of("Baseline/v1 PRODUCT")), []any{"l", "l"})
+		if without := fmt.Sprint(p.records[0]["unsaved"]); without != "[l an estimate a product baseline]" {
 			t.Errorf("the package says that it lacks a record of %s", without)
+		}
+		for _, other := range []object{{"revision": json.Number("2")}, {"sha256": strings.Repeat("9", 64)}} {
+			ref := object{"id": bundletest.Name("ecr1"), "revision": json.Number("1"), "sha256": digests["ecr1"]}
+			_, raw := p.find(ref)
+			maps.Copy(ref, other)
+			if r, wrong := p.find(ref); raw == nil || wrong != nil || r.ID != "" {
+				t.Errorf("found with another %v: %v %s", other, r, wrong)
+			}
 		}
 	})
 	if a := r.run(t, 2, small(t)); a.Disposition != publication.Released || len(a.Changed) != 1 {
@@ -252,9 +267,9 @@ func TestAPlanIsSaved(t *testing.T) {
 	if _, err := r.Import(ctx, command(1), dir); !errors.Is(err, publication.ErrConflict) {
 		t.Errorf("another bundle under the same command: %v", err)
 	}
-	later := r.run(t, 4, changed(t, "pgr1", "pgr3", `"revision":4`, `"revision":5`, `"need":"n"`, `"need":"m"`, "rpk1", "rpk6", "rpk2", "rpk5", "rel1", "rel3", "bsl2", "bsl5", "bsl3", "bsl6"))
+	later := r.run(t, 4, changed(t, "pgr1", "pgr3", `"revision":4`, `"revision":5`, `"need":"n"`, `"need":"m"`, "rpk1", "rpk6", "rpk2", "rpk5", "rel1", "rel3", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6"))
 	r.read(t, func(p *plan) {
-		if rec, _ := p.stored(later.Changed[len(later.Changed)-3].ID); !strings.Contains(fmt.Sprint(rec["files"]), "record:"+fmt.Sprint(exact(store.Ref{Kind: "planning_record", ID: bundletest.ID("plr", 1), Revision: 2}))) {
+		if rec, _ := p.stored(later.Changed[slices.IndexFunc(later.Changed, func(r store.Ref) bool { return r.Kind == "ledger_event" })-1].ID); !strings.Contains(fmt.Sprint(rec["files"]), "record:"+fmt.Sprint(exact(store.Ref{Kind: "planning_record", ID: bundletest.ID("plr", 1), Revision: 2}))) {
 			t.Errorf("the package of a later Planning Record: %v", rec)
 		}
 	})
@@ -280,18 +295,28 @@ func TestARefusedPlanSavesNothing(t *testing.T) {
 		"graph, got 0": func(d bundletest.Draft) {
 			delete(d, "pgr1")
 			bundletest.Set("rpk1", "inputs", []any{"@ecr1"})(d)
+			bundletest.Set("bsl1", "members", []any{"@ecr1"})(d)
 			bundletest.Set("bsl2", "members", []any{"@ecr1"})(d)
 			bundletest.Set("bsl3", "members", []any{"@ecr1"})(d)
 		},
-		"came from, got 2":   func(d bundletest.Draft) { d["rpk4"] = d["rpk2"] },
-		"came from, got 0":   bundletest.Without("rpk2"),
-		"revision-too-large": bundletest.Set("pgr1", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": json.Number("9223372036854775808")}),
+		"came from, got 2":                  func(d bundletest.Draft) { d["rpk4"] = d["rpk2"] },
+		"came from, got 0":                  bundletest.Without("rpk2"),
+		"revision-too-large":                bundletest.Set("pgr1", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": json.Number("9223372036854775808")}),
+		"most one delivery baseline, got 2": func(d bundletest.Draft) { d["bsl4"] = d["bsl1"] },
+		"1.changes: it names":               bundletest.Set("bsl1", "changes", []any{"a change"}),
+		"1.evidence: it names":              bundletest.Set("bsl1", "evidence", []any{"@pgr1"}),
+		"1: it releases a Planning Record":  bundletest.Set("rel1", "planning_record", object{"id": bundletest.ID("plr", 2), "revision": 4}),
+		"a revision of one, that":           bundletest.Set("rel1", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": 3}),
+		"1.predecessor: neither":            bundletest.Set("bsl1", "predecessor", object{"id": bundletest.ID("bsl", 9), "revision": 1, "sha256": strings.Repeat("9", 64)}),
+		"no checklist \"another/v1\"":       bundletest.Set("bsl1", "profiles", []any{"another/v1"}),
+		"under the key \"R1\"":              func(d bundletest.Draft) { d["bsl1"]["obligations"].([]any)[0].(object)["key"] = "R1" },
+		"does not fit 64 bits":              bundletest.Set("rel1", "budget", object{"attempts": json.Number("9223372036854775808"), "worker_minutes": 1}),
 	} {
 		d := small(t)
 		change(d)
 		refused(want, d)
 	}
-	for _, kind := range []string{"Baseline/v1 DELIVERY", "WorkItem/v1", "ExecutionEnvelope/v1", "ValidationTarget/v1", "QualityEvaluation/v1"} {
+	for _, kind := range []string{"WorkItem/v1", "ExecutionEnvelope/v1", "ValidationTarget/v1", "QualityEvaluation/v1"} {
 		refused("type "+kind, bundletest.Plan(t))
 	}
 	d := bundletest.Plan(t)
@@ -305,6 +330,11 @@ func TestARefusedPlanSavesNothing(t *testing.T) {
 	}
 	if a, err := r.Import(ctx, command(50), t.TempDir()); err != nil || a.Disposition != "" || len(a.Findings) != 1 {
 		t.Errorf("no bundle: %+v %v", a, err)
+	}
+	dir, _ := small(t).Put(t)
+	_ = os.Remove(filepath.Join(dir, "rpk2"))
+	if a, err := r.Import(ctx, command(48), dir); err != nil || a.Disposition != publication.Rejected || !strings.Contains(a.Rejection.NextAction, "bring back a file that is missing") {
+		t.Errorf("a plan with a missing file: %+v %v", a, err)
 	}
 	r.read(t, func(p *plan) {
 		if rec, _ := p.stored(bundletest.ID("plr", 1)); rec != nil {
@@ -325,7 +355,7 @@ func TestARefusedPlanSavesNothing(t *testing.T) {
 	d = small(t)
 	bundletest.Set("bsl3", "scope", "another")(d)
 	refused("from another bundle", d)
-	dir, _ := small(t).Put(t)
+	dir, _ = small(t).Put(t)
 	raw, _ := os.ReadFile(filepath.Join(dir, "bundle.json"))
 	_ = os.WriteFile(filepath.Join(dir, "bundle.json"), []byte(strings.ReplaceAll(string(raw), bundletest.ID("prj", 1), bundletest.ID("prj", 2))), 0o600)
 	if a, err := r.Import(ctx, command(52), dir); err != nil || len(a.Findings) != 1 || !strings.Contains(a.Rejection.Detail, "unknown-project") {
@@ -333,7 +363,126 @@ func TestARefusedPlanSavesNothing(t *testing.T) {
 	}
 }
 
-// A database that can't be read is an error, and no reason against the plan.
+// published is the current record with this ID in the published copy.
+func (r *rig) published(t *testing.T, id string) (rec object) {
+	t.Helper()
+	r.read(t, func(p *plan) { rec, _ = p.stored(id) })
+	return rec
+}
+
+// kinds lists the records that a changed, as "kind revision".
+func kinds(a Answer) (out []string) {
+	for _, r := range a.Changed {
+		if r.Kind != "ledger_event" {
+			out = append(out, fmt.Sprint(r.Kind, " ", r.Revision))
+		}
+	}
+	return out
+}
+
+// Each plan here has a package of its own, says much twice, and is the same as the first but for what a change makes different.
+func TestALaterPlan(t *testing.T) {
+	db, v := begin(t)
+	r, n := importer(t, db, v), 0
+	set, saved := bundletest.Set, publication.Released
+	run := func(want publication.Disposition, what string, changes ...func(bundletest.Draft)) Answer {
+		t.Helper()
+		d := small(t)
+		set("rpk1", "inputs", []any{"@ecr1"})(d)                                                                                 // or no bundle could have a later graph beside this package
+		d["bsl1"]["obligations"] = append(d["bsl1"]["obligations"].([]any), object{"key": "R2", "statement": "Two hosts agree"}) // whose node doesn't apply
+		for _, list := range []string{"thresholds", "members", "profiles", "obligations"} {
+			d["bsl1"][list] = slices.Concat(d["bsl1"][list].([]any), d["bsl1"][list].([]any))
+		}
+		d["bsl1"]["members"] = append(d["bsl1"]["members"].([]any), object{"id": bundletest.ID("bsl", 9), "revision": 1, "sha256": strings.Repeat("9", 64)})
+		d["rpk3"], n = d["rpk2"], n+1
+		delete(d, "rpk2")
+		for _, change := range append(changes, set("rpk3", bundletest.Revision, n)) {
+			change(d)
+		}
+		a := r.run(t, n, d)
+		if got := fmt.Sprint(kinds(a)); a.Disposition != want || want == saved && got != "["+what+"review_package 1]" || want != saved && !strings.Contains(a.Rejection.Detail, what) {
+			t.Fatalf("plan %d changed %s: %+v", n, got, a)
+		}
+		return a
+	}
+	second := set("bsl2", bundletest.Revision, 2)
+	first := run(saved, "planning_record 1 phase_release 1 design_baseline 1 requirement 1 requirement 1 policy 1 constraint 1 constraint 1 delivery_baseline 1 review_package 1 ", second)
+	unsaved := func(a Answer, want string) {
+		t.Helper()
+		at := slices.IndexFunc(a.Changed, func(r store.Ref) bool { return r.Kind == "ledger_event" })
+		if rec := r.published(t, a.Changed[at-1].ID); fmt.Sprint(rec["unsaved"]) != "["+want+"an estimate correction a product baseline]" {
+			t.Errorf("the package says that it lacks %v", rec["unsaved"])
+		}
+	}
+	unsaved(first, "a member of the delivery baseline that neither the bundle nor Factory holds ")
+	if rec := r.published(t, first.Changed[4].ID); rec["statement"] != "Two hosts agree" || rec["applicability"] != "NOT_APPLICABLE" {
+		t.Errorf("the obligation hides that its node doesn't apply: %v", rec)
+	}
+	// An earlier revision of a design baseline is a record beside the later one.
+	run(saved, "design_baseline 1 ", set("bsl2", "scope", "earlier"))
+	if rec := r.published(t, first.Changed[2].ID); rec["scope"] != "s" || !same(rec["revision"], 1) {
+		t.Errorf("the later baseline became %v", rec)
+	}
+	run(publication.Rejected, "changed-file", second, set("bsl2", "scope", "earlier"))
+	unsaved(run(saved, "", second), "")
+	// An obligation that says something else is a revision of its requirement. The first baseline keeps the exact one it named.
+	more := set("bsl1", "obligations", []any{object{"key": "OB1", "statement": "More"}, object{"key": "R2", "statement": "Two hosts agree"}})
+	run(saved, "requirement 2 delivery_baseline 1 ", second, more, set("bsl1", bundletest.Revision, 2))
+	run(publication.Rejected, "older-file", second)
+	ref := func(file string) (out object) {
+		r.read(t, func(p *plan) {
+			n, _ := p.newest(name("file", bundletest.Name(file)), 1)
+			out = object{"id": bundletest.Name(file), "revision": json.Number("1"), "sha256": n.Digest}
+		})
+		return out
+	}
+	// A later Planning Record changes neither an earlier release nor what is in the same words. In another Planning Record they are others.
+	run(saved, "planning_record 2 requirement 2 delivery_baseline 1 ", func(d bundletest.Draft) {
+		b, _ := json.Marshal(d)
+		graph, _ := json.Marshal(ref("pgr1"))
+		_ = json.Unmarshal(bytes.ReplaceAll(bytes.ReplaceAll(b, []byte(`"@pgr1"`), graph), []byte("NOT_"), nil), &d)
+		d["pgr3"] = d["pgr1"]
+		delete(d, "pgr1")
+		set("pgr3", "need", "m")(d)
+		set("pgr3", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": 5})(d)
+	}, second, more, set("bsl1", bundletest.Revision, 3))
+	run(saved, "planning_record 1 phase_release 1 design_baseline 1 requirement 1 constraint 1 constraint 1 delivery_baseline 1 review_package 1 ", func(d bundletest.Draft) {
+		clear(d)
+		maps.Copy(d, changed(t, "rpk1", "rpk6", "rel1", "rel3", "pgr1", "pgr2", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", "rpk2", "rpk3", bundletest.ID("plr", 1), bundletest.ID("plr", 2)))
+	})
+	release, graph, wrong := ref("rel1"), ref("pgr1"), ref("rel1")
+	wrong["sha256"] = "x"
+	r.read(t, func(p *plan) {
+		p.b.Project = bundletest.ID("prj", 1)
+		if got := p.refer("", "phase_release", release); len(p.found) != 0 || !same(got, exact(first.Changed[1])) {
+			t.Errorf("an earlier import's release is %v %v", got, p.found)
+		}
+		p.refer("", "delivery_baseline", release)
+		p.refer("", "phase_release", wrong)
+		if r, _ := p.find(graph); len(p.found) != 2 || r.ID != "" {
+			t.Errorf("found as another kind, by other bytes, or a Planning Record that can change: %v", p.found)
+		}
+	})
+}
+
+// A key is one plan's, and a policy the project's: the same statement is the same policy, whatever another plan's key says.
+func TestAPolicyIsTheProjects(t *testing.T) {
+	for says, made := range map[string]int{"Three hosts": 1, "One host": 0} {
+		db, v := begin(t)
+		r, with := importer(t, db, v), []string{`"policies":["no paid API"]`, `"policies":["C1","no paid API"]`}
+		a := r.run(t, 1, changed(t, with...))
+		b := r.run(t, 2, changed(t, append(with, "One host", says, "rpk1", "rpk6", "rel1", "rel3", "pgr1", "pgr2", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", "rpk2", "rpk3", bundletest.ID("plr", 1), bundletest.ID("plr", 2))...))
+		r.read(t, func(p *plan) {
+			first, _ := p.newest(name("pol", bundletest.ID("prj", 1), "One host"), 1)
+			second, _ := p.newest(name("pol", bundletest.ID("prj", 1), says), 1)
+			one, revision := p.stored(first.ID)
+			if a.Disposition != publication.Released || strings.Count(fmt.Sprint(kinds(b)), "policy ") != made || revision != 1 || one["statement"] != "One host" || second.ID == "" {
+				t.Errorf("%s: %v beside %v, after %+v", says, second, one, b)
+			}
+		})
+	}
+}
+
 func TestEachPackageIsCompared(t *testing.T) {
 	db, v := begin(t)
 	r := importer(t, db, v)
@@ -343,8 +492,8 @@ func TestEachPackageIsCompared(t *testing.T) {
 	bundletest.Set("rpk2", "split_rule", "another")(imported)
 	for n, d := range []bundletest.Draft{earlier, imported} {
 		name := fmt.Sprintf("rpk%d", n+1)
-		if a := r.run(t, n+2, d); a.Disposition != publication.Rejected || len(a.Findings) != 1 || a.Findings[0].Code != "changed-file" || a.Findings[0].Path != bundletest.Name(name) {
-			t.Errorf("other bytes of %s alone: %+v", name, a)
+		if a := r.run(t, n+2, d); a.Disposition != publication.Rejected || len(a.Findings) == 0 || a.Findings[0].Code != "changed-file" || a.Findings[0].Path != bundletest.Name(name) {
+			t.Errorf("other bytes of %s: %+v", name, a)
 		}
 	}
 	dir, digests := imported.Put(t) // as revision 2, they are a package of their own
@@ -360,6 +509,7 @@ func TestEachPackageIsCompared(t *testing.T) {
 	})
 }
 
+// A database that can't be read is an error, and no reason against the plan.
 func TestAFailedReadIsAnError(t *testing.T) {
 	db, v := begin(t)
 	p, path := converted(t, v, small(t), 1), filepath.Join(t.TempDir(), "damaged")
