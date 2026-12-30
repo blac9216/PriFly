@@ -3,9 +3,12 @@ package publication
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 // SeedClient is the transport's client that restores a published position.
@@ -40,4 +43,58 @@ func (p *Prover) restore(round *r2transport.Account) func(context.Context, uint6
 func (p *Prover) Discard() {
 	p.Image.Discard()
 	p.at = 0
+}
+
+// Start proves a new lineage before anything else is written to it, and charges part. No digest was recorded for it yet.
+// So a stock restore and a rebuild from its single files must be the same, and have every row of source: a separate file
+// that the writer of this lineage never opened. The receipt is the lineage's first.
+func (p *Prover) Start(ctx context.Context, part *r2transport.Account, writer, source string) (_ *Receipt, err error) {
+	w, err := os.Stat(writer)
+	if err != nil {
+		return nil, err
+	}
+	if s, err := os.Stat(source); err != nil {
+		return nil, err
+	} else if os.SameFile(w, s) {
+		return nil, errors.New("the writer's own file says nothing about a new lineage")
+	}
+	p.Discard() // the position of the last sync too
+	defer func() {
+		if err != nil {
+			p.Discard()
+		}
+	}()
+	for _, c := range []string{LitestreamClient, ReaderClient} {
+		p.Meter.Use(c, part)
+		defer p.Meter.Use(c, nil)
+	}
+	at, err := p.Replica.Sync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stock := p.Image.Path + ".new"
+	os.Remove(stock)
+	defer os.Remove(stock)
+	if err := p.restore(part)(ctx, at, stock); err != nil {
+		return nil, err
+	}
+	first := int64(0)
+	if err := p.Image.Rebuild(ctx, p.Reader, p.Lineage, at, func(v *store.View) error {
+		o, err := store.OpenImage(ctx, source)
+		if err != nil {
+			return err
+		}
+		defer o.Close()
+		if first = v.Sequence(); v.Factory() != p.Factory {
+			return fmt.Errorf("it is Factory %s, not %s", v.Factory(), p.Factory)
+		}
+		return v.SameRows(ctx, o)
+	}); err != nil {
+		return nil, err
+	}
+	if err := p.Image.Is(stock); err != nil {
+		return nil, fmt.Errorf("the lineage's restore is not what its files make: %w", err)
+	}
+	program, config := p.Replica.Digests()
+	return &Receipt{Kind: "FULL", Lineage: p.Lineage, TXID: fmt.Sprintf("%016x", at), First: first, Last: first, Members: []Member{}, Image: p.Image.SHA256, Tools: Tools{program, config, reader()}}, nil
 }

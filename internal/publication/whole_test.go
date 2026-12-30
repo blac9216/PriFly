@@ -28,12 +28,15 @@ func (g openGrants) Take(_ context.Context, _ *store.View, _ store.Size, had *r2
 
 func (g openGrants) Give(k *r2transport.Ticket) { k.Release() }
 
+// coordinates sends the coordination record's requests, and charges a.
+func (p *proving) coordinates(a *r2transport.Account) storage.Transport {
+	p.Meter.Use(CoordinationClient, a)
+	return p.via.For(CoordinationClient)
+}
+
 // processes begins a Factory with one published command, and returns what starts a process of its generation.
 func processes(t *testing.T, p *proving) func() (*Lane, *Frontier) {
-	on := func(a *r2transport.Account) storage.Transport {
-		p.Meter.Use(CoordinationClient, a)
-		return p.via.For(CoordinationClient)
-	}
+	on := p.coordinates
 	g, receipt, err := p.group(t, 1)
 	if err := errors.Join(err, p.pub.publish(t.Context(), g, nil)); err != nil { // a Factory begins with one published command
 		t.Fatal(err)

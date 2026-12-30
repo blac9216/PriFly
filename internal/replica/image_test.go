@@ -187,7 +187,7 @@ func TestAnyDoubtDiscardsTheImage(t *testing.T) {
 			to, last = 1, 1
 		}
 		err := im.Advance(t.Context(), s, "db/", to, ends(last))
-		if !errors.Is(err, ErrDoubt) || im.At != 0 || im.SHA256 != "" || strings.HasPrefix(what, "pages of") && !strings.Contains(err.Error(), what) {
+		if !errors.Is(err, ErrDoubt) || im.At != 0 || im.SHA256 != "" || im.files != nil || strings.HasPrefix(what, "pages of") && !strings.Contains(err.Error(), what) {
 			t.Errorf("%s: %v, image at %d", what, err, im.At)
 		}
 		if left, _ := filepath.Glob(im.Path + "*"); len(left) != 0 {
@@ -197,6 +197,12 @@ func TestAnyDoubtDiscardsTheImage(t *testing.T) {
 		if err := im.Advance(t.Context(), s, "db/", 4, ends(3)); !errors.Is(err, ErrDoubt) || len(s.read) != 0 {
 			t.Errorf("%s: and then, with no image: %v, read %q", what, err, s.read)
 		}
+	}
+	at, s := history(t)
+	im := seeded(t, at[1], 2)
+	os.MkdirAll(im.Path+"-wal/x", 0o700)
+	if err := im.Advance(t.Context(), s, "db/", 4, ends(3)); !errors.Is(err, ErrDoubt) || !strings.Contains(err.Error(), "remove "+im.Path+"-wal") {
+		t.Errorf("what can't be removed is not told: %v", err)
 	}
 }
 

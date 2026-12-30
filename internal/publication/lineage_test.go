@@ -2,6 +2,7 @@ package publication
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/replica"
 	"github.com/blac9216/PriFly/internal/replica/replicatest"
+	"github.com/blac9216/PriFly/internal/storage"
 )
 
 // waiting has one group published, and the next one copied but not proved, because its file was refused.
@@ -50,7 +52,7 @@ func TestADoubtSeedsTheImageAnew(t *testing.T) {
 			p, c, g := waiting(t, 403)
 			damage(p)
 			p.s3.Answer = func(*http.Request) int { return 403 }
-			if _, err := p.round(t, g); err == nil || errors.Is(err, ErrDamaged) {
+			if _, err := p.round(t, g); !errors.Is(err, storage.ErrFinal) || errors.Is(err, ErrDamaged) {
 				t.Fatal("a refused read is no damage:", err)
 			}
 			var read []string
@@ -162,6 +164,162 @@ func TestOnlyTheRecordedCopyIsASeed(t *testing.T) {
 	}
 	if err := c.Restore(t.Context(), SeedClient, 1, filepath.Join(p.dir, "x")); !errors.Is(err, r2transport.ErrNoGrant) {
 		t.Error("a restore outside a round:", err)
+	}
+}
+
+// begins is a database with three commands and no lineage yet, and a source copy that nobody else opens.
+func begins(t *testing.T) (p *proving, c *copier, writer, source string) {
+	t.Helper()
+	c = &copier{was: map[uint64][]byte{}}
+	p = prove(t, func(p *proving) Replica { c.proving = p; return c })
+	writer, source = filepath.Join(p.dir, "factory.db"), filepath.Join(p.dir, "source.db")
+	var err error
+	if c.db, err = sql.Open("sqlite", writer); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.db.Close() })
+	for range 3 {
+		p.next(t)
+	}
+	_, err = c.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	b, e := os.ReadFile(writer)
+	if err := errors.Join(err, e, os.WriteFile(source, b, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	return p, c, writer, source
+}
+
+func TestALineageStarts(t *testing.T) {
+	p, c, writer, source := begins(t)
+	p.synced, p.at = 5, 9 // of an earlier lineage
+	r, err := p.Start(t.Context(), p.grant, writer, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.at != 0 {
+		t.Error("the new lineage goes on with position", p.at)
+	}
+	if r.Kind != "FULL" || r.First != 3 || r.Last != 3 || len(r.Members) != 0 || r.TXID != "0000000000000001" || r.Image != digest(string(c.pages)) || p.Image.At != 1 {
+		t.Errorf("%+v", r)
+	}
+	if _, err := p.Reader.Send(t.Context(), storage.Request{Key: "db/1/0000/x"}); !errors.Is(err, r2transport.ErrNoGrant) {
+		t.Error("the reader after the start:", err)
+	}
+	on := p.coordinates
+	first := begun()
+	first.Factory, first.Sequence, first.Lineage, first.TXID, first.Receipt = p.Factory, 3, "db/1/", r.TXID, r
+	open := func(put int) error { // the answers to the write that creates the record
+		p.s3.Answer = func(r *http.Request) int {
+			answer := 0
+			if r.Method == "PUT" {
+				answer, put = put, 0
+			}
+			return answer
+		}
+		defer func() { p.s3.Answer = nil }()
+		if err := Begin(t.Context(), on(p.grant), "coordination.json", first); err != nil {
+			return err
+		}
+		f, err := OpenFrontier(t.Context(), "coordination.json", 7, p.Prover, on, p.grant)
+		if err == nil {
+			p.Published = f.Proven
+		}
+		return err
+	}
+	if err := open(403); err == nil || p.s3.Objects["coordination.json"] != nil {
+		t.Fatal("the lineage opened without its record")
+	}
+	if err := open(1503); err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := first.encode(); !bytes.Equal(p.s3.Objects["coordination.json"], want) {
+		t.Error("another record")
+	}
+	p.from = 3
+	p.Discard()
+	if _, r, err := p.group(t, 2); err != nil || r.First != 4 || !slices.Equal(c.seeds, []uint64{1, 1}) {
+		t.Fatalf("%+v, %v, seeds %v", r, err, c.seeds)
+	}
+}
+
+// V10e (D4): both rebuilds agree on what the writer's own file holds, so only the source copy shows that it is wrong.
+func TestAWrongLineageDoesNotStart(t *testing.T) {
+	for what, damage := range map[string]func(t *testing.T, p *proving, c *copier, writer string, source *string){
+		"rotted": func(t *testing.T, _ *proving, c *copier, _ string, _ *string) {
+			res, err := c.db.Exec("UPDATE ledger_event SET event_type_version = 2 WHERE application_sequence = 2")
+			if err != nil {
+				t.Fatal(err)
+			} else if n, _ := res.RowsAffected(); n != 1 {
+				t.Fatal(n)
+			}
+		},
+		"one command more":      func(t *testing.T, p *proving, _ *copier, _ string, _ *string) { p.next(t) },
+		"the writer's own file": func(_ *testing.T, _ *proving, _ *copier, writer string, source *string) { *source = writer },
+		"a link to it": func(t *testing.T, p *proving, _ *copier, writer string, source *string) {
+			if *source = filepath.Join(p.dir, "link.db"); os.Link(writer, *source) != nil {
+				t.Fatal("no link")
+			}
+		},
+		"another Factory": func(_ *testing.T, p *proving, _ *copier, _ string, _ *string) { p.Factory = tid("fac", 2) },
+		"another restore": func(_ *testing.T, _ *proving, c *copier, _ string, _ *string) {
+			c.stock = func(b []byte) ([]byte, error) { return append(b, 0), nil }
+		},
+		"a restore that fails": func(_ *testing.T, _ *proving, c *copier, _ string, _ *string) {
+			c.stock = func(b []byte) ([]byte, error) { return b, errors.New("away") }
+		},
+		"a missing file": func(_ *testing.T, p *proving, c *copier, _ string, _ *string) {
+			c.stock = func(b []byte) ([]byte, error) { clear(p.s3.Objects); return b, nil }
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			p, c, writer, source := begins(t)
+			damage(t, p, c, writer, &source)
+			r, err := p.Start(t.Context(), p.grant, writer, source)
+			if err == nil || r != nil || p.Image.At != 0 {
+				t.Fatalf("%+v, %v", r, err)
+			}
+			if files, _ := filepath.Glob(p.Image.Path + "*"); len(files) != 0 {
+				t.Error(files)
+			}
+			t.Log(err)
+		})
+	}
+}
+
+// The same with the program itself: a lineage begins, a restart seeds the image, and a rotted database begins none.
+func TestALineageWithLitestream(t *testing.T) {
+	for _, rotted := range []bool{false, true} {
+		b, _, writer, source := begins(t)
+		if rotted {
+			db, _ := sql.Open("sqlite", writer)
+			if _, err := db.Exec("UPDATE ledger_event SET event_type_version = 2 WHERE application_sequence = 2"); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+		}
+		l := litestream(t, b, "")
+		b.Replica = l
+		r, err := b.Start(t.Context(), b.grant, writer, source)
+		if rotted {
+			if err == nil || !strings.Contains(err.Error(), "ledger_event") {
+				t.Fatalf("%+v, %v", r, err)
+			}
+			return
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		b.from, b.pubAt, b.image = 3, b.Image.At, r.Image
+		for range 4 {
+			b.Discard()
+			if _, _, err := b.group(t, 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.Discard()
+		b.image = r.Image
+		if _, _, err := b.group(t, 1); !errors.Is(err, replica.ErrMismatch) {
+			t.Fatal(err)
+		}
 	}
 }
 
