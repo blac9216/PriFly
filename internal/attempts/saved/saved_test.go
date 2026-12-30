@@ -22,6 +22,7 @@ import (
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -38,7 +39,12 @@ type port struct {
 
 var errDown = errors.New("the storage fails")
 
-func (p *port) Publish(context.Context, publication.Group) error {
+func (*port) Take(context.Context, *store.View) (*r2transport.Ticket, <-chan struct{}, error) {
+	return &r2transport.Ticket{}, nil, nil
+}
+func (*port) Give(*r2transport.Ticket) {}
+
+func (p *port) Publish(context.Context, publication.Group, *r2transport.Ticket) error {
 	if f := p.fail.Load(); f != nil {
 		(*f)()
 		return errDown
@@ -69,7 +75,7 @@ func open(t *testing.T, dir, from string) *rig {
 	}
 	r := &rig{db: db, port: &port{}, dir: dir, now: start}
 	r.Keeper = &Keeper{Published: query.New(v), Generation: 7, Actor: tid("act", 1), Now: func() time.Time { return r.now }}
-	if r.Lane, err = publication.New(ctx, db, r.port, r.Published, Types(), 7, dir); err != nil {
+	if r.Lane, err = publication.New(ctx, db, r.port, r.Published, Types(), 7, dir, r.port); err != nil {
 		t.Fatal(err)
 	}
 	return r

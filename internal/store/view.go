@@ -164,8 +164,8 @@ func (v *View) records(ctx context.Context, query string, args ...any) (out [][]
 // ErrNoGrants says that no storage grant was ever published, so nobody knows what is stored.
 var ErrNoGrants = errors.New("no storage grant is published")
 
-// Storage is what counts against the storage limit, in bytes: at most what is stored, and every grant that is not
-// retired, in full. An inventory counts in place of every grant that was retired before it.
+// Storage is what counts against the storage limit, in bytes: stored is the most that retired grants can have stored, and
+// open is every other grant in full. An inventory counts in place of every grant that was retired before it.
 func (v *View) Storage(ctx context.Context) (stored, open int64, err error) {
 	var grants int
 	err = v.db.QueryRowContext(ctx, `WITH g AS (SELECT s.*, r.application_sequence AS at FROM storage_grant s

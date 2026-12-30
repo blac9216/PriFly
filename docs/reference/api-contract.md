@@ -138,7 +138,7 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 
 ### What a Reviewer hands in
 
-[`reviewer.1.json`](../../schemas/worker/reviewer.1.json) defines the `contents` of a Reviewer's result, and [an example](../../schemas/worker/examples/reviewer.1.json) shows it. Quality, conformance and workflow are judged apart from each other. A PASS or a FAIL rests on what the Reviewer ran or read itself, or on stored evidence that it accepted. All of it is the Reviewer's own word. `internal/review` reads it, and doesn't check yet whether it is a complete review.
+[`reviewer.1.json`](../../schemas/worker/reviewer.1.json) defines the `contents` of a Reviewer's result, and [an example](../../schemas/worker/examples/reviewer.1.json) shows it. Quality, conformance and workflow are judged apart from each other. A PASS or a FAIL rests on what the Reviewer ran or read itself, or on stored evidence that it accepted. `internal/review` compares the result with what was given to review, and names everything that keeps it from being a complete review, each thing once, so that one correction can cover it. All of it is the Reviewer's own word.
 
 ### A Worker that can't go on
 
