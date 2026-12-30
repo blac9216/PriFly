@@ -98,6 +98,12 @@ func (m *Meter) Use(client string, a *Account) {
 	m.now[client] = a
 }
 
+func (m *Meter) of(client string) *Account {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.now[client]
+}
+
 // Charge is a Transport's. Once Use has returned, nothing more is charged to the account before.
 func (m *Meter) Charge(client string, r Request) (func(Record), error) {
 	m.mu.Lock()

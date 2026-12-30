@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -38,7 +39,6 @@ type world struct {
 	lost     int           // so many answers don't come, though the write arrived
 	takes    time.Duration // each write, or 100 ms
 	waits    time.Duration // for room
-	checks   time.Duration // each check of one command
 	asks     time.Duration // the accounting, about each send
 	tight    bool          // the first reservation has no room after all
 }
@@ -50,11 +50,12 @@ func newWorld() (*world, *Uploads) {
 
 func (w *world) uploads() *Uploads { // as after a restart
 	return &Uploads{Prefix: "a/", Grants: w,
-		Named: func(ctx context.Context, _ string) (bool, error) {
-			if w.blind == context.DeadlineExceeded { // it hangs
-				<-ctx.Done()
+		Named: func(_ context.Context, of string) (bool, error) {
+			if w.blind == ErrNoDecision { // it hangs, and then says something after all
+				time.Sleep(time.Hour)
+				return true, nil
 			}
-			return w.named, w.blind
+			return w.named && w.sends["a/"+of] > 0, w.blind
 		},
 		OnHold: func(h Hold) { w.holds = append(w.holds, h) },
 		OnPause: func(digest string, why error, until time.Time) {
@@ -384,7 +385,7 @@ func TestWhatEndsOrHoldsAnUpload(t *testing.T) {
 		"other bytes":                   {0, "evidencf", false, nil, storage.ErrOtherBytes, false},
 		"other bytes, and it is named":  {0, "evidencf", true, nil, storage.ErrOtherBytes, true},
 		"other bytes, and nobody knows": {0, "evidencf", false, blind, storage.ErrOtherBytes, false},
-		"other bytes, and no answer":    {0, "evidencf", false, context.DeadlineExceeded, storage.ErrOtherBytes, false},
+		"other bytes, and no answer":    {0, "evidencf", false, ErrNoDecision, storage.ErrOtherBytes, false},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			w, u := newWorld()
@@ -437,7 +438,6 @@ func TestWhatEndsOrHoldsAnUpload(t *testing.T) {
 		}
 	})
 	for name, set := range map[string]func(*world){
-		"for the check":      func(w *world) { w.checks = time.Hour },
 		"for room":           func(w *world) { w.waits = time.Hour },
 		"for the accounting": func(w *world) { w.asks = time.Hour },
 	} {
@@ -450,7 +450,7 @@ func TestWhatEndsOrHoldsAnUpload(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), time.Duration(20-10*i)*time.Second)
 					defer cancel()
 					time.Sleep(time.Duration(i))
-					if _, err := u.Put(ctx, "x", body, func(ctx context.Context) error { return pass(ctx, w.checks) }); !errors.Is(err, context.DeadlineExceeded) || time.Since(w.start) != time.Duration(20-10*i)*time.Second {
+					if _, err := u.Put(ctx, "x", body, yes); !errors.Is(err, context.DeadlineExceeded) || time.Since(w.start) != time.Duration(20-10*i)*time.Second {
 						t.Errorf("%s: %v after %v", name, err, time.Since(w.start))
 					}
 				})
@@ -478,6 +478,27 @@ func TestWhatEndsOrHoldsAnUpload(t *testing.T) {
 			t.Errorf("%v after %d sends, %d open", err, w.sends[key], w.open)
 		}
 	})
+}
+
+// Other bytes are found after 100 ms, and published state never says whether they matter. The owner is told in time.
+func TestAHoldWaitsTwoSecondsForPublishedState(t *testing.T) {
+	for leaves, after := range map[time.Duration]time.Duration{time.Hour: 2100 * time.Millisecond, time.Second: time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			w, u := newWorld()
+			name := digest([]byte("body"))
+			w.objects["a/"+name] = []byte("other")
+			u.Named = func(context.Context, string) (bool, error) { time.Sleep(time.Hour); return true, nil }
+			told := time.Duration(0)
+			u.OnHold = func(h Hold) { w.holds, told = append(w.holds, h), time.Since(w.start) }
+			ctx, cancel := context.WithTimeout(t.Context(), leaves)
+			defer cancel()
+			go func() { _, _ = u.Put(ctx, "x", []byte("body"), yes) }()
+			if later(after); told != after || w.holds[0].Damaged || w.holds[0].Unknown == nil || len(w.places)+w.open+len(u.of(name).turn) != 0 {
+				t.Errorf("a command that leaves after %v: told after %v of %+v, %d places taken, %d open", leaves, told, w.holds, len(w.places), w.open)
+			}
+			time.Sleep(time.Hour) // until the question ends
+		})
+	}
 }
 
 // Every write asks for a place, and one that waits to be sent again holds none.
@@ -559,13 +580,18 @@ func TestAnUploadWaitsForItsPlace(t *testing.T) {
 	}
 }
 
-func TestACheckWithoutAnAnswerRefusesNothing(t *testing.T) {
+// The third question comes late in its round, behind two other writes. The round's time ends before the question's.
+func TestARoundCanEndDuringAQuestion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w, u := newWorld()
 		w.fails = func(string, time.Duration) int { return []int{503, 0}[min(len(w.pauses), 1)] }
-		asked := 0
+		for range 2 {
+			time.AfterFunc(500*time.Millisecond, func() { w.places <- struct{}{} })
+			time.AfterFunc(9*time.Second, func() { <-w.places })
+		}
+		var asked atomic.Int32 // a question that was given up can still run at the next one
 		_, err := u.Put(t.Context(), "x", []byte("body"), func(ctx context.Context) error {
-			if asked++; asked == 3 { // before the second send, until the round's time is over
+			if asked.Add(1) == 3 {
 				<-ctx.Done()
 			}
 			return ctx.Err()
@@ -574,6 +600,66 @@ func TestACheckWithoutAnAnswerRefusesNothing(t *testing.T) {
 			t.Errorf("%v after %v, %d places taken", err, w.sends, len(w.places))
 		}
 	})
+}
+
+// Two commands are asked whether they are still allowed, and don't say. Nobody else waits for them longer than 2 s.
+func TestAQuestionHasTwoSeconds(t *testing.T) {
+	for name, c := range map[string]struct {
+		hang func(context.Context) error
+		took time.Duration
+		want error
+	}{
+		"heeds its context": {func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, 2 * time.Second, ErrNoDecision},
+		"refuses too late":  {func(context.Context) error { time.Sleep(time.Hour); return errors.New("no") }, 2 * time.Second, ErrNoDecision},
+		"allows it late":    {func(context.Context) error { time.Sleep(3 * time.Second); return nil }, 2 * time.Second, ErrNoDecision},
+		"is left alone":     {func(context.Context) error { time.Sleep(time.Hour); return nil }, time.Second, context.Canceled},
+		"panics":            {func(context.Context) error { panic("x") }, 0, nil},
+	} {
+		for hangs := range 3 { // before the round, before the first send, and before the second
+			synctest.Test(t, func(t *testing.T) {
+				w, u := newWorld()
+				third, sends := []byte("third"), hangs/2
+				w.fails = func(key string, _ time.Duration) int { return map[bool]int{false: 503}[key == "a/"+digest(third)] }
+				var done sync.WaitGroup
+				for i := range 2 {
+					done.Go(func() {
+						ctx, leave := context.WithCancel(t.Context())
+						defer leave()
+						var asked, from atomic.Int64
+						_, err := u.Put(ctx, "x", fmt.Append(nil, i), func(ctx context.Context) error {
+							if _, limited := ctx.Deadline(); asked.Add(1) <= int64(hangs) || !limited {
+								return nil
+							}
+							if from.Store(int64(time.Since(w.start))); c.want == context.Canceled {
+								time.AfterFunc(c.took, leave)
+							}
+							return c.hang(ctx)
+						})
+						if took := time.Since(w.start) - time.Duration(from.Load()); err == nil || c.want != nil && !errors.Is(err, c.want) || took != c.took || asked.Load() != int64(hangs)+1 {
+							t.Errorf("%s at question %d: %v after %v", name, hangs+1, err, took)
+						}
+					})
+				}
+				synctest.Wait()
+				leave, err := (&room{world: w}).Place(t.Context()) // another client's write
+				leave()
+				if _, err2 := u.Put(t.Context(), "x", third, yes); err != nil || err2 != nil || time.Since(w.start) > c.took+200*time.Millisecond {
+					t.Errorf("%s at question %d: the others after %v: %v, %v", name, hangs+1, time.Since(w.start), err, err2)
+				}
+				if done.Wait(); len(w.places)+w.open+len(w.told) != 0 {
+					t.Errorf("%s at question %d: %d places taken, %d open, told %v", name, hangs+1, len(w.places), w.open, w.told)
+				}
+				w.fails = func(string, time.Duration) int { return 0 }
+				for i := range 2 {
+					key, at := "a/"+digest(fmt.Append(nil, i)), time.Now()
+					if _, err := u.Put(t.Context(), "x", fmt.Append(nil, i), yes); err != nil || w.sends[key] != sends+1 || i == 0 && (time.Since(at) < time.Second) != (sends == 0) || sends == 0 && w.asked[len(w.asked)-1] != "4 4 4" {
+						t.Errorf("%s at question %d: the next: %v after %v, reserved %q", name, hangs+1, err, time.Since(at), w.asked)
+					}
+				}
+				time.Sleep(time.Hour) // until the questions end
+			})
+		}
+	}
 }
 
 // The first send arrived, its answer was lost, and the second never starts. Nobody may take that for "not stored".
