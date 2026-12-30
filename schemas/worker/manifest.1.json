@@ -1,0 +1,55 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_manifest:1",
+ "description": "Everything that one attempt, or Pilot, is given. The SHA-256 of the canonical JSON of prompt, of tool and of output is what the attempt's secret is bound to. Only the digest of the whole manifest covers harness and fixtures. A null means that the item is missing, and such a manifest starts no real Worker. Fields and references have the names that they have in the packet.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema_version", "job", "subject", "prompt", "tool", "output", "harness", "fixtures"],
+ "properties": {
+  "schema_version": {"const": 1},
+  "job": {"description": "The job's name in planning bundles, or pilot.", "$ref": "#/$defs/text"},
+  "subject": {"description": "Null only for Pilot, which has none.", "$ref": "#/$defs/pin"},
+  "prompt": {
+   "type": "object", "additionalProperties": false, "required": ["instructions", "texts", "artifacts"],
+   "properties": {
+    "instructions": {"description": "Of the exact bytes that the Worker is started with.", "$ref": "#/$defs/digest"},
+    "texts": {"type": "array", "minItems": 1, "items": {
+     "type": "object", "additionalProperties": false, "required": ["name", "digest"],
+     "properties": {"name": {"description": "With its version.", "$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/digest"}}}},
+    "artifacts": {"description": "Every reference, the tools' and formats' schemas included.", "$ref": "#/$defs/references"}
+   }
+  },
+  "tool": {
+   "type": "object", "additionalProperties": false, "required": ["tools", "readers", "scope"],
+   "properties": {
+    "tools": {"description": "Every field of every tool: its text, or the schema or example it refers to.", "type": "object",
+     "additionalProperties": {"if": {"type": "string"}, "then": {"minLength": 1}, "else": {"$ref": "#/$defs/reference"}}},
+    "readers": {"description": "Which tool reads each reference that isn't attached, and with what.", "type": "object",
+     "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["tool", "arguments"],
+      "properties": {"tool": {"$ref": "#/$defs/text"}, "arguments": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/text"}}}}},
+    "scope": {"description": "What the tools may be used for, and when to stop. A field that is empty has .empty after its name, and the reason.", "type": "object", "additionalProperties": {"$ref": "#/$defs/text"}}
+   }
+  },
+  "output": {
+   "type": "object", "additionalProperties": false, "required": ["schemas", "contents"],
+   "properties": {
+    "schemas": {"description": "The format of each message.", "$ref": "#/$defs/references"},
+    "contents": {"description": "The job's own part of a result, whose schema may be a test schema.",
+     "type": ["object", "null"], "additionalProperties": false, "required": ["id", "digest", "test"],
+     "properties": {"id": {"$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/digest"}, "test": {"type": "boolean"}}}
+   }
+  },
+  "harness": {"$ref": "#/$defs/pin"},
+  "fixtures": {"$ref": "#/$defs/pin"}
+ },
+ "$defs": {
+  "text": {"type": "string", "minLength": 1},
+  "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+  "pin": {"type": ["object", "null"], "additionalProperties": false, "required": ["id", "revision", "digest"],
+   "properties": {"id": {"$ref": "#/$defs/text"}, "revision": {"type": "integer", "minimum": 1}, "digest": {"$ref": "#/$defs/digest"}}},
+  "references": {"type": "object", "additionalProperties": {"$ref": "#/$defs/reference"}},
+  "reference": {"type": "object", "additionalProperties": false, "required": ["kind", "id", "source", "authority", "scope", "digest"],
+   "properties": {"kind": {"$ref": "#/$defs/text"}, "id": {"$ref": "#/$defs/text"}, "source": {"$ref": "#/$defs/text"},
+    "authority": {"enum": ["governing", "evidence"]}, "scope": {"$ref": "#/$defs/text"}, "digest": {"$ref": "#/$defs/digest"},
+    "revision": {"type": "string", "pattern": "^[1-9][0-9]*$"}, "commit": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"}}}
+ }
+}
