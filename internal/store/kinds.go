@@ -87,6 +87,9 @@ var launchSteps = map[string]step{
 	"ENDED":           {[]string{"START_ARMED", "LAUNCH_UNKNOWN", "SEEN_RUNNING", "PANE_KNOWN", "PANE_LOST"}, []string{"exit", "started"}},
 }
 
+// NeedsEvent is whether a changed record of this kind needs an event that names it.
+func NeedsEvent(kind string) bool { return !recordKinds[kind].exempt }
+
 // at is the value at a path of a decoded record, or nil.
 func at(v any, path string) any {
 	for _, name := range strings.Split(path, "/") {
