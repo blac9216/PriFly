@@ -1,7 +1,6 @@
 package saved
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/attempts/channel"
@@ -47,7 +48,7 @@ func (l *sender) run(t *testing.T, args ...string) (string, int) {
 	_ = cmd.Run()
 	<-l.turn
 	if all := out.String() + bad.String(); strings.Contains(all, string(l.secret)) || strings.Contains(all, "secret\":") {
-		t.Fatal("the output shows the secret")
+		t.Error("the output shows the secret")
 	}
 	return strings.TrimSpace(out.String()), cmd.ProcessState.ExitCode()
 }
@@ -120,47 +121,74 @@ func TestAWorkerSendsEachKindAndItsResult(t *testing.T) {
 	}
 }
 
-// The command calls a cut answer unknown.
+// instead answers in the server's place.
+func (l *sender) instead(t *testing.T, answer func(channel.Request) string) {
+	l.stop()
+	n, err := channel.Listen(l.base, tid("att", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.stop = func() { n.Close() }
+	go func() {
+		for c, err := n.Accept(); err == nil; c, err = n.Accept() {
+			var q channel.Request
+			_ = json.NewDecoder(c).Decode(&q)
+			_, _ = io.WriteString(c, answer(q))
+			c.Close()
+		}
+	}()
+}
+
+// The same message gives the same bytes, and any other has others.
+func TestOnlyTheSameMessageHasTheSameID(t *testing.T) {
+	l := worker(t)
+	l.turn = make(chan bool, 20) // so many commands run at the same moment
+	sent := make(chan string, 20)
+	l.instead(t, func(q channel.Request) string {
+		files, _ := filepath.Glob(filepath.Join(l.home, ".prifly-worker", "*.json"))
+		if !slices.ContainsFunc(files, func(f string) bool { b, _ := os.ReadFile(f); return bytes.Equal(b, q.Message) }) {
+			t.Error("it was sent before it was saved")
+		}
+		sent <- string(q.Message)
+		return accepted
+	})
+	other, _ := json.Marshal(channel.Credentials{Secret: l.secret, Identity: l.db.Who(t, 2)})
+	one, two, all := l.body(t, `1`), l.body(t, `22`), map[string]bool{}
+	for n, args := range [][]string{{"-number", "1", "send", "progress", one}, {"-number", "2", "send", "progress", one}, {"-number", "1", "send", "progress", two},
+		{"-status", "completed", "send", "result", one}, {"-status", "incomplete", "send", "result", one}, {"-credentials", l.body(t, string(other)), "-number", "1", "send", "progress", one}} {
+		for range 20 {
+			go l.run(t, args...)
+		}
+		for range 20 {
+			all[<-sent] = true // each with its command ID
+		}
+		if len(all) != n+1 {
+			t.Fatalf("%v: %d sent for %d messages", args, len(all), n+1)
+		}
+	}
+}
+
+// The command calls a cut answer unknown, and one that comes too late.
 func TestTheCommandTrustsNoAnswer(t *testing.T) {
 	l := worker(t)
 	doc := l.body(t, `1`)
-	for reply, want := range map[string]struct {
-		out  string
-		code int
-	}{
-		``: {``, 1}, `{"outcome":"rele`: {``, 1}, `{}`: {``, 1}, `{"outcome":"done"}`: {``, 1},
-		`{"outcome":"released","reason":"` + strings.Repeat("x", 200<<10) + `"}`: {``, 1}, "silence": {``, 1},
-	} {
-		l.stop()
-		n, err := channel.Listen(l.base, tid("att", 1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		l.stop = func() { n.Close() }
-		go func() {
-			if c, err := n.Accept(); err == nil {
-				_, _ = bufio.NewReader(c).ReadString('\n')
-				if reply == "silence" {
-					_, _ = io.Copy(io.Discard, c) // until the command goes
-				}
-				_, _ = io.WriteString(c, reply)
-				c.Close()
-			}
-		}()
-		l.expect(t, want.code, want.out, "-wait", "2s", "-status", "incomplete", "send", "result", doc)
+	for _, reply := range []string{``, `{"outcome":"rele`, `{}`, `{"outcome":"done"}`, `{"outcome":"released","reason":"` + strings.Repeat("x", 200<<10) + `"}`} {
+		l.instead(t, func(channel.Request) string { return reply })
+		l.expect(t, 1, ``, "-status", "incomplete", "send", "result", doc)
 	}
-	before := l.ids(t)["result"]
 	l.restart(t)
-	l.expect(t, 0, final, "-status", "incomplete", "send", "result", doc)
-	if l.ids(t)["result"] != before {
-		t.Fatal("a lost answer led to a new ID")
+	l.keeper.during = func() { time.Sleep(time.Second) }
+	l.expect(t, 1, ``, "-wait", "500ms", "-status", "incomplete", "send", "result", doc)
+	if saved, _ := l.saved(t); saved != l.ids(t)["result"] {
+		t.Fatal("it isn't accepted once the command has gone")
 	}
+	l.expect(t, 0, final, "-status", "incomplete", "send", "result", doc)
 }
 
 func TestWrongUseSendsNothing(t *testing.T) {
 	l := worker(t)
 	doc := l.body(t, `1`)
-	for _, args := range [][]string{{}, {"send", "result"}, {"send", "result", doc}, {"-status", "done", "send", "result", doc}, {"send", "progress", doc}, {"send", "blockers", doc},
+	for _, args := range [][]string{{}, {"send", "result"}, {"send", "result", doc}, {"-status", "done", "send", "result", doc}, {"send", "progress", doc}, {"-number", "-1", "send", "progress", doc}, {"send", "blockers", doc},
 		{"-number", "1", "send", "blocker", doc}, {"-status", "completed", "send", "blocker", doc}, {"ask", "blocker", doc}, {"send", "blocker", doc, doc}, {"-x"}} {
 		l.expect(t, 64, ``, append([]string{"-credentials", "/none"}, args...)...)
 	}
@@ -169,8 +197,8 @@ func TestWrongUseSendsNothing(t *testing.T) {
 	}
 	l.expect(t, 65, ``, "-credentials", "/none", "send", "contract_error", doc)
 	l.expect(t, 65, ``, "-kept", "here", "send", "contract_error", doc)
-	if help, _ := exec.Command(l.exe, "-h").CombinedOutput(); strings.Count(string(help), workspaces.GivenAt+"/socket") != 1 || strings.Count(string(help), workspaces.GivenAt+"/credentials") != 1 {
-		t.Errorf("it looks elsewhere: %s", help)
+	if help, _ := exec.Command(l.exe, "-h").CombinedOutput(); strings.Count(string(help), workspaces.GivenAt+"/socket") != 1 || strings.Count(string(help), workspaces.GivenAt+"/credentials") != 1 || !strings.Contains(string(help), "45s") {
+		t.Errorf("its defaults are others: %s", help)
 	}
 	if len(l.ids(t)) != 0 || len(l.delivered)+len(l.why) != 0 {
 		t.Error("something was kept or sent:", l.ids(t), l.delivered, l.why)

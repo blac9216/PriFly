@@ -47,7 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	kept := f.String("kept", filepath.Join(os.Getenv("HOME"), ".prifly-worker"), "the folder for messages sent")
 	number := f.Int64("number", 0, "progress only: higher than the last one")
 	status := f.String("status", "", "result only: completed or incomplete")
-	wait := f.Duration("wait", 45*time.Second, "how long to wait for the answer")
+	wait := f.Duration("wait", 45*time.Second, "how long to wait for the answer. After that the outcome is unknown")
 	if f.Parse(args) != nil {
 		return usage
 	}
