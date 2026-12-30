@@ -141,6 +141,7 @@ func printSchema(t *testing.T) []byte {
 	pattern := func(re fmt.Stringer) jsonObject { return jsonObject{"type": "string", "pattern": re.String()} }
 	p := printer{t, jsonObject{
 		"text":      jsonObject{"type": "string", "minLength": 1},
+		"path":      jsonObject{"type": "string", "pattern": `^[^/\\]`},
 		"count":     jsonObject{"type": "integer", "minimum": 0},
 		"positive":  jsonObject{"type": "integer", "minimum": 1},
 		"digest":    pattern(digestRE),

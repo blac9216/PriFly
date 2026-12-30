@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -16,28 +17,36 @@ type Lane struct {
 	*publisher
 	types      map[string]Type
 	generation int64
+	tickets    Tickets
 
 	turn    chan struct{} // held from the check of a command until its group is published
 	mu      sync.Mutex
 	pending *pending
 }
 
+// noRoom says that a group has no ticket, so nothing is sent for it. It is closed when it is worth
+// asking again.
+type noRoom <-chan struct{}
+
+func (noRoom) Error() string { return "there is no room for the group's publication" }
+
 // pending is the group that holds the lane.
 type pending struct {
 	group  Group
-	busy   bool          // a call to the port is running
-	done   chan struct{} // closed once it is published
-	failed error         // the last attempt's error
+	ticket *r2transport.Ticket // nil after a restart, until there is one
+	busy   bool                // a call to the port is running
+	done   chan struct{}       // closed once it is published
+	failed error               // the last attempt's error
 }
 
 // New returns a lane. snapshot serves the published position, from which dir's copies go on.
 // Commands that were committed after it become the pending group: call Retry to publish them.
-func New(ctx context.Context, db Local, port Port, snapshot *query.Snapshot, types map[string]Type, generation int64, dir string) (*Lane, error) {
+func New(ctx context.Context, db Local, port Port, snapshot *query.Snapshot, types map[string]Type, generation int64, dir string, tickets Tickets) (*Lane, error) {
 	p, err := newPublisher(ctx, db, port, snapshot, dir)
 	if err != nil {
 		return nil, err
 	}
-	l := &Lane{publisher: p, types: types, generation: generation, turn: make(chan struct{}, 1)}
+	l := &Lane{publisher: p, types: types, generation: generation, tickets: tickets, turn: make(chan struct{}, 1)}
 	g, err := l.committed(ctx)
 	if err != nil {
 		return nil, err
@@ -56,7 +65,33 @@ type Decide func(published *store.View) (store.Write, error)
 // Submit runs one command. Its outcome is unresolved when ctx ends first, and the command may
 // still be published later, or never have entered the lane. The same ID with the same request
 // digest then gives the original outcome, and with another digest ErrConflict.
+//
+// A command commits only with a ticket for its publication. While there is no room for one, it
+// waits outside the lane, and is decided again when it comes back.
 func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answer, error) {
+	return l.submit(ctx, c, decide, l.tickets.Take)
+}
+
+// take is the Take of Tickets, or a renewal's way to its own ticket.
+type take func(context.Context, *store.View, store.Size) (*r2transport.Ticket, <-chan struct{}, error)
+
+func (l *Lane) submit(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
+	for {
+		a, err := l.enter(ctx, c, decide, take)
+		var wait noRoom
+		if !errors.As(err, &wait) || wait == nil {
+			return a, err
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return l.unresolved(ctx, c)
+		}
+	}
+}
+
+// enter tries once to run a command. After a noRoom nothing has changed.
+func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
 	t, known := l.types[c.Type]
 	if !known {
 		return Answer{}, fmt.Errorf("unknown command type %q", c.Type)
@@ -72,9 +107,13 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 	case <-ctx.Done():
 		return l.unresolved(ctx, c)
 	}
+	var ticket *r2transport.Ticket
 	committed := false
 	defer func() { // also when decide panics
 		if !committed {
+			if ticket != nil {
+				l.tickets.Give(ticket)
+			}
 			<-l.turn
 		}
 	}()
@@ -83,14 +122,23 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 		return a, err
 	}
 	var w store.Write
-	err := l.snapshot.Read(func(v *store.View) (err error) { w, err = decide(v); return err })
+	err := l.snapshot.Read(func(v *store.View) (err error) {
+		if w, err = decide(v); err != nil || w.Rejected != nil && t.ForgetsRejections {
+			return err
+		}
+		w.Command = c
+		writes, err := w.Most()
+		if err == nil {
+			ticket, err = take.ticket(ctx, v, writes)
+		}
+		return err
+	})
 	if err != nil {
 		return l.stopped(ctx, c, err)
 	}
 	if w.Rejected != nil && t.ForgetsRejections {
 		return Answer{Command: c.ID, Disposition: Declined, Rejection: w.Rejected, Sequence: l.published(), Generation: l.generation}, nil
 	}
-	w.Command = c
 	_, err = l.db.Write(ctx, w)
 	if w.Rejected != nil && errors.Is(err, store.ErrReference) { // perhaps because its target isn't stored
 		w.Command.Target = nil
@@ -101,12 +149,21 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 		return l.stopped(ctx, c, err)
 	}
 	committed = true
-	p := &pending{group: Group{Commands: []string{c.ID}}, done: make(chan struct{})}
+	p := &pending{group: Group{Commands: []string{c.ID}}, ticket: ticket, done: make(chan struct{})}
 	l.mu.Lock()
 	l.pending = p
 	l.mu.Unlock()
 	go func() { _ = l.Retry(context.WithoutCancel(ctx)) }()
 	return l.wait(ctx, c, p)
+}
+
+// ticket returns a ticket, or an error. That is a noRoom if it is worth asking again later.
+func (take take) ticket(ctx context.Context, v *store.View, writes store.Size) (*r2transport.Ticket, error) {
+	t, wait, err := take(ctx, v, writes)
+	if err == nil && t == nil {
+		return nil, noRoom(wait)
+	}
+	return t, err
 }
 
 // holding is the pending group if the command is in it, else nil.
@@ -229,7 +286,18 @@ func (l *Lane) Retry(ctx context.Context) (err error) {
 		p.group = g
 		l.mu.Unlock()
 	}
-	if err := l.publish(ctx, p.group); err != nil {
+	if p.ticket == nil {
+		if err := l.snapshot.Read(func(v *store.View) error {
+			writes, err := l.db.Wrote(ctx, v.Sequence())
+			if err == nil {
+				p.ticket, err = take(l.tickets.Take).ticket(ctx, v, writes)
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if err := l.publish(ctx, p.group, p.ticket); err != nil {
 		return err
 	}
 	l.release(p)
@@ -241,6 +309,9 @@ func (l *Lane) release(p *pending) {
 	l.mu.Lock()
 	l.pending = nil
 	l.mu.Unlock()
+	if p.ticket != nil {
+		l.tickets.Give(p.ticket)
+	}
 	close(p.done)
 	<-l.turn
 }

@@ -1,6 +1,3 @@
-// Package replica copies the database to the storage with Litestream, and reads back what arrived. What it proves rests
-// on the bytes that the storage returned, and never on a file that the writer or Litestream has on this machine
-// (persistence-and-durability.md, "Incremental remote verification").
 package replica
 
 import (

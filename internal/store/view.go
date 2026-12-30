@@ -94,6 +94,11 @@ func (v *View) Sequence() int64 { return v.sequence }
 // Factory is the ID of the Factory that the copy belongs to.
 func (v *View) Factory() string { return v.factory }
 
+// Size is the size of the published database, in bytes.
+func (v *View) Size() (n int64, err error) {
+	return n, v.db.QueryRow("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size").Scan(&n)
+}
+
 // Result returns the stored result of a command, and whether there is one.
 func (v *View) Result(ctx context.Context, command string) (Stored, bool, error) {
 	return stored(ctx, v.db, command)
@@ -112,17 +117,27 @@ func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err
 // Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
 // whose record is missing is an error.
 func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
-	return v.of(ctx, "attempt_binding", attempt)
+	return v.of(ctx, "attempt_binding", "a.worker_attempt_id = ?", attempt)
 }
 
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
-	return v.of(ctx, "attempt_launch", attempt)
+	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
 }
 
-func (v *View) of(ctx context.Context, table, attempt string) (b []byte, found bool, err error) {
+// Launches returns the IDs of the Worker Attempts that were claimed.
+func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
+}
+
+// Attention returns the bytes of the open attention item of a condition, and whether there is one.
+func (v *View) Attention(ctx context.Context, condition string) (b []byte, found bool, err error) {
+	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)
+}
+
+func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
-		LEFT JOIN record_content c ON c.digest = r.content WHERE a.worker_attempt_id = ?`, attempt).Scan(&b)
+		LEFT JOIN record_content c ON c.digest = r.content WHERE `+where, key).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	} else if err == nil && b == nil {
@@ -145,8 +160,12 @@ func (v *View) Body(ctx context.Context, digest string) (b []byte, err error) {
 // Events returns the bytes of the Ledger events above sequence after, in order, at most limit.
 // A limit below 1 gives none.
 func (v *View) Events(ctx context.Context, after int64, limit int) (out [][]byte, err error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT c.bytes FROM ledger_event e JOIN record_revision r ON r.record_id = e.id
+	return v.records(ctx, `SELECT c.bytes FROM ledger_event e JOIN record_revision r ON r.record_id = e.id
 		JOIN record_content c ON c.digest = r.content WHERE e.application_sequence > ? ORDER BY e.application_sequence, e.event_index LIMIT ?`, after, max(limit, 0))
+}
+
+func (v *View) records(ctx context.Context, query string, args ...any) (out [][]byte, err error) {
+	rows, err := v.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -159,4 +178,29 @@ func (v *View) Events(ctx context.Context, after int64, limit int) (out [][]byte
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// ErrNoGrants says that no storage grant was ever published, so nobody knows what is stored.
+var ErrNoGrants = errors.New("no storage grant is published")
+
+// Storage is what counts against the storage limit, in bytes: stored is the most that retired grants can have stored, and
+// open is every other grant in full. An inventory counts in place of every grant that was retired before it.
+func (v *View) Storage(ctx context.Context) (stored, open int64, err error) {
+	var grants int
+	err = v.db.QueryRowContext(ctx, `WITH g AS (SELECT s.*, r.application_sequence AS at FROM storage_grant s
+			JOIN record_revision r ON r.record_id = s.id AND r.revision = s.revision),
+		i AS (SELECT coalesce(max(at), 0) AS at FROM g WHERE retired_by = 'INVENTORY')
+		SELECT count(*), coalesce(sum(bytes) FILTER (WHERE retired_by IS NULL), 0),
+			coalesce(sum(retired_bytes) FILTER (WHERE retired_by = 'FINAL_SUM' AND g.at >= i.at), 0)
+			+ coalesce(max(retired_bytes) FILTER (WHERE retired_by = 'INVENTORY' AND g.at = i.at), 0) FROM g, i`).Scan(&grants, &open, &stored)
+	if err == nil && grants == 0 {
+		err = ErrNoGrants
+	}
+	return stored, open, err
+}
+
+// OpenGrants returns the bytes of every storage grant that is not retired, by its ID.
+func (v *View) OpenGrants(ctx context.Context) (out [][]byte, err error) {
+	return v.records(ctx, `SELECT c.bytes FROM storage_grant s JOIN record_revision r ON r.record_id = s.id AND r.revision = s.revision
+		JOIN record_content c ON c.digest = r.content WHERE s.retired_by IS NULL ORDER BY s.id`)
 }
