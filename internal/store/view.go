@@ -90,6 +90,11 @@ func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.pa
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }
 
+// Size is the size of the published database, in bytes.
+func (v *View) Size() (n int64, err error) {
+	return n, v.db.QueryRow("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size").Scan(&n)
+}
+
 // Result returns the stored result of a command, and whether there is one.
 func (v *View) Result(ctx context.Context, command string) (Stored, bool, error) {
 	return stored(ctx, v.db, command)

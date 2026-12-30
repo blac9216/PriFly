@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for check-ci-agreement.sh over scratch copies of the four files it
+# Regression tests for check-ci-agreement.sh over scratch copies of the five files it
 # reads and, for the exemption cases, of the checker itself. Every case asserts both the
 # exit status and the diagnostic, so a checker that started exiting non-zero for the
 # wrong reason would not pass. Each mutation #337 names has a case here, and each
@@ -38,15 +38,17 @@ wf_go="$fixture_dir/.github/workflows/go-checks.yml"
 wf_docs="$fixture_dir/.github/workflows/docs-checks.yml"
 testing="$fixture_dir/docs/process/testing.md"
 manifest="$fixture_dir/docs/doc-manifest.md"
+proof="$fixture_dir/tests/qualification/early_publication/test-probe.sh"
 checker="$SCRIPT_DIR/check-ci-agreement.sh"
 
 reset_fixture() {
   checker="$SCRIPT_DIR/check-ci-agreement.sh"
-  mkdir -p "$fixture_dir/.github/workflows" "$fixture_dir/docs/process"
+  mkdir -p "$fixture_dir/.github/workflows" "$fixture_dir/docs/process" "$(dirname "$proof")"
   cp "$REPO/.github/workflows/go-checks.yml" "$wf_go"
   cp "$REPO/.github/workflows/docs-checks.yml" "$wf_docs"
   cp "$REPO/docs/process/testing.md" "$testing"
   cp "$REPO/docs/doc-manifest.md" "$manifest"
+  cp "$REPO/tests/qualification/early_publication/test-probe.sh" "$proof"
 }
 
 # check_case NAME EXIT TEXT [ARG...]: run the checker (default args: --root <fixture>)
@@ -243,7 +245,7 @@ edits = [
     ('        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n',
      '        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n        "%s",\n' % name),
     ('then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n',
-     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 25,\n' % name),
+     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 21,\n' % name),
     ('    SUITE_JOB: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
      '    SUITE_JOB: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
      '        "Check out the PR head commit (not the synthetic merge ref)": {\n' % (name, uses)),
@@ -258,10 +260,10 @@ PY
 
 reset_fixture
 check_case 'unmodified copies agree' 0 'workflow steps agree with their documented commands'
-also_expect 'unmodified copies account for every key of both scopes' '4 job scopes and 2 workflow scopes carry no unaccounted-for key'
-also_expect 'unmodified copies use the live job environment declaration' '6 job environment variables are declared and in use'
+also_expect 'unmodified copies account for every key of both scopes' '6 job scopes and 2 workflow scopes carry no unaccounted-for key'
+also_expect 'unmodified copies use the live job environment declaration' '10 job environment variables are declared and in use'
 also_expect 'unmodified copies use every exemption' 'exemptions are all in use'
-also_expect 'unmodified copies hold every declared exempt position' '10 exempt step positions are declared and hold'
+also_expect 'unmodified copies hold every declared exempt position' '16 exempt step positions are declared and hold'
 also_expect 'unmodified copies match the manifest CI list' "CI list of fourteen matches"
 
 check_case 'empty root is a usage error' 2 '--root must name a directory' --root ''
@@ -364,7 +366,7 @@ printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' >>"$testing
 check_case 'a Commands table with no rows fails' 3 'Commands table with no rows'
 reset_fixture
 printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' '| Extra | `true` | Scratch. |' >>"$testing"
-check_case 'a sixth Commands table fails' 3 'tables, not the 5 this checker pairs'
+check_case 'an eighth Commands table fails' 3 'tables, not the 7 this checker pairs'
 reset_fixture
 sed -i 's@^| Vet | .*@| Vet | run go vet over the tree | Same. |@' "$testing"
 check_case 'a Command cell with no command fails' 3 'the Command cell holds no backtick-quoted command'
@@ -945,7 +947,7 @@ check_case 'a brace inside a flow scalar does not close the mapping' 3 'has a ti
 # The same shape in the other job and the other file, because the reader is the same one.
 reset_fixture
 printf '%s\n' '        timeout-minutes: "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Container client proof (real Docker)'"
+check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)'"
 
 # The cost of refusing rather than reading the value through, pinned rather than left to
 # prose: a continued value with no step written after it hides nothing, and this checker
@@ -1022,7 +1024,7 @@ check_case 'a tagged integer folded to 10 by a trailing backslash is refused' 3 
 
 reset_fixture
 printf '%s\n' '        timeout-minutes: !!str "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Container client proof (real Docker)'"
+check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)'"
 
 # Two shapes the flow-depth bookkeeping is the only thing that catches. Without the depth
 # on a closer, a nested flow collection is called closed at its inner ]; without the depth
@@ -1335,14 +1337,14 @@ reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)'
 sorted_case 'moving the toolchain install changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 24"
+check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 20"
 also_expect 'the move says what an exempt step loses by moving' 'changes which documented steps it runs before'
 
 reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the go checkout changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 24"
+check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 20"
 
 reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
@@ -1411,7 +1413,7 @@ for file in go-checks docs-checks; do
 done
 # The name of a job that go-checks.yml may hold is not a pass for docs-checks.yml: a second
 # job named go would report under the required check's name.
-for job in go q13-probe; do
+for job in go q13-probe docker; do
   reset_fixture
   printf '%s\n' "  $job:" '    runs-on: ubuntu-latest' >>"$wf_docs"
   check_case "a job named $job in docs-checks.yml fails" 1 "docs-checks.yml job $job is neither paired"
@@ -1434,12 +1436,12 @@ last_case() {
 }
 last_case 'the last job without its if: fails' 1 '/^    if:/d'
 last_case 'the last job with another if: fails' 1 's/always()/!cancelled()/'
-for job in go-suite q13-probe publication; do
+for job in go-suite q13-probe q13-accept publication docker; do
   last_case "the last job not waiting for $job fails" 2 "/needs:/ { s/$job//; s/, ,/,/; s/\[, /[/; s/, \]/]/ }"
 done
 last_case 'continue-on-error on the last job fails' 3 's/^    runs-on:.*/    continue-on-error: true\n&/'
 last_case 'continue-on-error on the step of the last job fails' 9 's/^        run:.*/        continue-on-error: true\n&/'
-last_case 'a last job that reads fixed text instead of the results fails' 8 's/RESULTS: .*/RESULTS: success success success/'
+last_case 'a last job that reads fixed text instead of the results fails' 8 's/RESULTS: .*/RESULTS: success success success success success/'
 last_case 'a last job with another command fails' 9 's/^        run:.*/        run: test -n "$RESULTS"/'
 last_case 'a second step in the last job fails' 10 's/^        run:.*/&\n      - name: More\n        run: true/'
 last_case 'a last job that stops at its env: fails' 9 '/^        run:/d'
@@ -1449,9 +1451,9 @@ for line in 1 2 3 4 5 6 7 8 9; do
 done
 reset_fixture
 in_job go 's/^    steps:$/# a comment\n\n&/'
-check_case 'a comment and a blank line in the last job change nothing' 0 'job go waits for the other 3 and is the one declared'
+check_case 'a comment and a blank line in the last job change nothing' 0 'job go waits for the other 5 and is the one declared'
 
-for job in go-suite q13-probe publication; do
+for job in go-suite q13-probe q13-accept publication docker; do
   for key in 'if: ${{ success() }}' 'needs: go' 'continue-on-error: true'; do
     reset_fixture
     in_job "$job" "s/^    timeout-minutes: 45\$/&\\n    $key/"
@@ -1472,51 +1474,86 @@ probe='      - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virt
 reset_fixture
 sed -i "/^$probe\$/,+1d" "$wf_go"
 check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 4) has no step in .github/workflows/go-checks.yml job q13-probe"
-printf '%s\n' "$probe" '        run: bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
-check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 22) has no row"
+printf '%s\n' "$probe" '        run: ONLY="refusals group fixture image damage" bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
+check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 18) has no row"
 also_expect 'the move names the row it left behind' "row 'Q13 probe proof' in the Q13 probe job table"
 
-# #743: the three publication proofs run in a job of their own. Losing one, or the job, is red.
-while IFS='|' read -r row step script; do
-  line="      - name: Early publication $step"
+# #743, #753: these proofs run in jobs of their own. Losing one, its row or the job is red.
+while IFS='|' read -r job last row step script; do
+  line="      - name: $step"
   reset_fixture
   sed -i "/^$line/,+1d" "$wf_go"
-  check_case "the $row dropped from the workflow fails" 1 "row 'Publication runner proof' in the publication job table (position 5) has no step in .github/workflows/go-checks.yml job publication"
-  printf '%s\n' "$line" "        run: bash tests/qualification/early_publication/$script" >>"$wf_go"
-  check_case "the $row moved back to go-suite fails" 1 "job go-suite step '${line#*: }' (position 22) has no row"
+  check_case "the $row dropped from the workflow fails" 1 "row '${last%:*}' in the ${last#*:} has no step in .github/workflows/go-checks.yml job $job"
+  printf '%s\n' "$line" "        run: $script" >>"$wf_go"
+  check_case "the $row moved to go-suite fails" 1 "job go-suite step '$step' (position 18) has no row"
   reset_fixture
   sed -i "/^| $row |/d" "$testing"
-  check_case "the row of the $row deleted fails" 1 "job publication step 'Early publication $step"
+  check_case "the row of the $row deleted fails" 1 "job $job step '$step"
 done <<'PROOFS'
-Publication input proof|input proof|test-input.sh
-Publication evaluator proof|evaluator proof|test-fixture.sh
-Publication runner proof|runner local proof|test-publication.sh
+publication|Publication runner proof:publication job table (position 5)|Publication input proof|Early publication input proof|bash tests/qualification/early_publication/test-input.sh
+publication|Publication runner proof:publication job table (position 5)|Publication evaluator proof|Early publication evaluator proof|bash tests/qualification/early_publication/test-fixture.sh
+publication|Publication runner proof:publication job table (position 5)|Publication runner proof|Early publication runner local proof|bash tests/qualification/early_publication/test-publication.sh
+q13-accept|Q13 probe proof, group accept:Q13 accept job table (position 3)|Q13 probe proof, group accept|Q13 probe local proof, group accept|ONLY=accept bash tests/qualification/early_publication/test-probe.sh
+docker|Container client proof:Docker job table (position 7)|Q12 launcher proof|Q12 launcher local proof|bash tests/qualification/early_harness/test-launcher.sh
+docker|Container client proof:Docker job table (position 7)|HerdR client proof|HerdR client proof|bash tests/herdr/test-real.sh
+docker|Container client proof:Docker job table (position 7)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
+docker|Container client proof:Docker job table (position 7)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
 PROOFS
-reset_fixture
-sed -i '/^  publication:$/,/^  go-suite:$/ { /^  go-suite:$/! d }' "$wf_go"
-check_case 'the whole job publication deleted fails' 3 'go-checks.yml has no job named publication'
-reset_fixture
-in_job publication 's/GOFLAGS: .*/GOFLAGS: -mod=mod/'
-check_case "a changed variable of publication's environment fails" 1 "go-checks.yml job 'publication' declares '-mod=readonly', but the job sets '-mod=mod'"
-reset_fixture
-in_job publication 's@--into "$RUNNER_TEMP/gotc"@--into /tmp/gotc@'
-check_case "publication's toolchain install changed fails" 1 "of .github/workflows/go-checks.yml job publication declares run:"
+for job in q13-accept publication docker; do
+  reset_fixture
+  awk -v job="  $job:" '/^  [a-z]/ { skip = $0 == job } !skip' "$REPO/.github/workflows/go-checks.yml" >"$wf_go"
+  check_case "the whole job $job deleted fails" 3 "go-checks.yml has no job named $job"
+  reset_fixture
+  in_job "$job" 's/GOFLAGS: .*/GOFLAGS: -mod=mod/'
+  check_case "a changed variable of $job's environment fails" 1 "go-checks.yml job '$job' declares '-mod=readonly', but the job sets '-mod=mod'"
+  reset_fixture
+  in_job "$job" 's@--into "$RUNNER_TEMP/gotc"@--into /tmp/gotc@'
+  check_case "$job's toolchain install changed fails" 1 "of .github/workflows/go-checks.yml job $job declares run:"
+done
 
-# The last job's command, taken from the workflow and run on each three results GitHub
+# #753: each group of the Q13 probe proof is named in one job. only_case NAME EXIT TEXT OLD NEW: replace OLD by NEW in
+# the workflow and in testing.md alike, so that only the check of the groups can see it.
+only_case() {
+  reset_fixture
+  sed -i "s@$4@$5@" "$wf_go" "$testing"
+  check_case "$1" "$2" "$3"
+  also_reject "$1 (the documents agree)" 'but the row it pairs with'
+}
+# check_script NAME EXIT TEXT: run the fixture's copy of the proof in the place of the checker.
+check_script() { checker="$proof"; check_case "$@"; checker="$SCRIPT_DIR/check-ci-agreement.sh"; }
+reset_fixture
+script=tests/qualification/early_publication/test-probe.sh
+# The script itself refuses these before it builds anything.
+ONLY='accept nope' check_script 'the proof refuses a name that is no group' 2 'REFUSED: ONLY names nope, which is no group: accept refusals'
+ONLY=' ' check_script 'the proof refuses a blank ONLY' 2 'REFUSED: ONLY names no group'
+sed -i 's/^if \[\[ -z "${LITESTREAM:-}" \]\]; then$/if group extra; then :; fi\n&/' "$proof"
+check_script 'the proof fails at a group that is written another way' 1 'FAIL extra is not written as a group of this script'
+only_case 'a group that no job names fails' 1 "group 'fixture' of $script must be named in exactly one job, but is named in none" 'group fixture image' 'group image'
+only_case 'a group that both jobs name fails' 1 "group 'image' of $script must be named in exactly one job, but is named in q13-probe, q13-accept" 'ONLY=accept' 'ONLY="accept image"'
+only_case 'a misspelled group fails' 1 "names group 'damages' in ONLY, which $script does not have" 'image damage"' 'image damages"'
+also_expect 'and the group it meant is missing' "group 'damage' of $script must be named in exactly one job, but is named in none"
+only_case 'a job without ONLY fails' 1 "job q13-accept step 'Q13 probe local proof, group accept (S3 stand-in, pinned Litestream, virtual clock)' runs $script without naming groups in ONLY" "ONLY=accept bash" bash
+only_case 'an empty ONLY fails' 1 'without naming groups in ONLY, so it runs every group' 'ONLY=accept' 'ONLY=""'
+only_case 'an ONLY that the checker cannot read fails' 3 'in a way this checker cannot read the groups of' 'ONLY=accept' 'ONLY=$GROUP'
+reset_fixture
+sed -i 's/^if group damage; then$/if group extra; then\n  :\nfi\n&/' "$proof"
+check_case 'a new group that no job names fails' 1 "group 'extra' of $script must be named in exactly one job, but is named in none"
+reset_fixture
+sed -i '/^if group /d' "$proof"
+check_case 'a script without groups fails' 3 "holds no line of the form 'if group NAME; then'"
+
+# The last job's command, taken from the workflow and run on each five results GitHub
 # can report: it exits 0 only when all are success.
 reset_fixture
 gate="$(sed -n '/^  go:$/,/^  q13-probe:$/ s/^        run: //p' "$wf_go")"
 green=''
-for a in success failure cancelled skipped; do
-  for b in success failure cancelled skipped; do
-    for c in success failure cancelled skipped; do
-      if RESULTS="$a $b $c" bash -e -c "$gate"; then green+="[$a $b $c]"; fi
-    done
-  done
-done
+outcomes='success failure cancelled skipped'
+for a in $outcomes; do for b in $outcomes; do for c in $outcomes; do for d in $outcomes; do for e in $outcomes; do
+  if RESULTS="$a $b $c $d $e" bash -e -c "$gate"; then green+="[$a $b $c $d $e]"; fi
+done; done; done; done; done
 echo "green: $green" >"$fixture_dir/output"
-also_expect 'the last job is green only when every other job succeeded' 'green: [success success success]'
-also_reject 'and on no other of the 64 sets of results' ']['
+also_expect 'the last job is green only when every other job succeeded' 'green: [success success success success success]'
+also_reject 'and on no other of the 1024 sets of results' ']['
 
 reset_fixture
 echo "test-check-ci-agreement: $passed cases passed, $failed failed"
