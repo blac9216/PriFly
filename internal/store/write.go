@@ -90,6 +90,15 @@ type Write struct {
 	Bodies   [][]byte
 	Proofs   []Artifact // of each external artifact that a record needs, unless an earlier write had it
 	Events   []Event
+	Receipt  *Receipt // of the publication before this command
+}
+
+// Receipt is the proof of one publication, by the update that made it. A write stores it, whatever becomes of its command,
+// and storing it again changes nothing.
+type Receipt struct {
+	Update               string
+	Generation, Sequence int64
+	Body                 []byte // JSON
 }
 
 // Stored is a command's stored result.
@@ -202,8 +211,7 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	}
 	seen := map[string]bool{}
 	for i, e := range w.Events {
-		r, err := add(map[string]any{"kind": "ledger_event", "schema_version": 1, "id": e.ID, "revision": 1,
-			"event_type": e.Type, "event_type_version": e.TypeVersion, "subject": e.Subject.json(), "event_index": i})
+		r, err := add(e.record(i))
 		if err != nil {
 			return 0, nil, fmt.Errorf("event %d: %w", i, err)
 		}
@@ -273,6 +281,11 @@ func keeps(ctx context.Context, q queryer, r row, k recordKind) error {
 		}
 	}
 	return nil
+}
+
+func (e Event) record(index int) map[string]any {
+	return map[string]any{"kind": "ledger_event", "schema_version": 1, "id": e.ID, "revision": 1,
+		"event_type": e.Type, "event_type_version": e.TypeVersion, "subject": e.Subject.json(), "event_index": index}
 }
 
 // result is the command's result record.
@@ -355,7 +368,7 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 		return Stored{}, err
 	}
 	d.at("begin")
-	if err := d.save(ctx, conn, w.Command.ID, seq, rows, w.Bodies); err != nil {
+	if err := d.save(ctx, conn, w.Command.ID, seq, rows, w.Bodies, w.Receipt); err != nil {
 		return Stored{}, err
 	}
 	for _, r := range rows {
@@ -381,7 +394,7 @@ func commitNow(ctx context.Context, conn *sql.Conn) error {
 }
 
 // save writes the rows. The foreign keys are checked at the commit, so the order is free.
-func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64, rows []row, bodies [][]byte) error {
+func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64, rows []row, bodies [][]byte, p *Receipt) error {
 	exec := func(query string, args ...any) error {
 		_, err := conn.ExecContext(ctx, query, args...)
 		return err
@@ -390,6 +403,12 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 		return err
 	}
 	d.at("sequence")
+	if p != nil {
+		if err := exec("INSERT INTO publication_receipt VALUES (?, ?, ?, ?, ?) ON CONFLICT (update_id) DO NOTHING", p.Update, p.Generation, p.Sequence, string(p.Body), seq); err != nil {
+			return err
+		}
+		d.at("receipt")
+	}
 	for _, b := range bodies {
 		if err := exec("INSERT INTO artifact_blob (digest, size, bytes) VALUES (?, ?, ?) ON CONFLICT (digest) DO NOTHING", digestOf(b), len(b), b); err != nil {
 			return err
