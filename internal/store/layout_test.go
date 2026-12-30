@@ -18,7 +18,7 @@ var kinds = map[string]string{
 	"wi": "work_item", "dep": "work_item_dependency", "blk": "work_item_blocker", "att": "worker_attempt",
 	"fnd": "finding", "rvr": "review_result", "vt": "validation_target", "ann": "package_annotation",
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
-	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant",
+	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "plr": "planning_record", "pol": "policy",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -70,10 +70,14 @@ INSERT INTO attempt_report VALUES ('%[25]s', 1, 'SIZE_STATEMENT', '%[10]s', '%[6
 INSERT INTO storage_grant VALUES ('%[26]s', 1, 10, NULL, NULL);
 INSERT INTO artifact VALUES ('r2:a', '%[17]s', 1, 1);
 INSERT INTO artifact_pin VALUES ('%[20]s', 1, 'r2:a');
+INSERT INTO record_name VALUES ('a file', 1, '%[17]s', '%[2]s', 1);
 INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 `, id("cmd", 1), id("prj", 1), id("repo", 1), id("dbl", 1), id("req", 1), id("wi", 1), id("wi", 2),
 		id("dep", 1), id("blk", 1), id("att", 1), id("job", 1), id("rvr", 1), id("evt", 1), id("fnd", 1),
 		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1), id("atn", 1), id("oac", 1), id("rpt", 1), id("stg", 1))
+	for _, p := range []string{"plr", "pol"} {
+		fmt.Fprintf(&b, "INSERT INTO %s VALUES ('%s', 1, '%s');\n", kinds[p], id(p, 1), id("prj", 1))
+	}
 	return b.String()
 }
 
@@ -235,6 +239,14 @@ func TestLayoutRefuses(t *testing.T) {
 		"target revision missing":     "UPDATE validation_target SET revision = 2",
 		"annotation project missing":  fmt.Sprintf("UPDATE package_annotation SET project_id = '%s'", id("prj", 9)),
 		"annotation revision missing": "UPDATE package_annotation SET revision = 2",
+		"policy project missing":      fmt.Sprintf("UPDATE policy SET project_id = '%s'", id("prj", 9)),
+		"policy revision missing":     "UPDATE policy SET revision = 2",
+		"plan project missing":        fmt.Sprintf("UPDATE planning_record SET project_id = '%s'", id("prj", 9)),
+		"plan revision missing":       "UPDATE planning_record SET revision = 2",
+		"name empty":                  "UPDATE record_name SET name = ''",
+		"name revision 0":             "UPDATE record_name SET revision = 0",
+		"name of no record":           "UPDATE record_name SET record_id = 'x'",
+		"name sequence missing":       "UPDATE record_name SET application_sequence = 9",
 
 		"attention source unknown":           "UPDATE attention_item SET source = 'RUMOUR'",
 		"attention urgency unknown":          "UPDATE attention_item SET urgency = 'URGENT'",
@@ -323,6 +335,8 @@ func TestLayoutRefuses(t *testing.T) {
 		"finding":               "'%[1]s', 1, '%[3]s', '%[2]s', 1, '%[8]s', NULL, 'FOLLOW_UP', 'HELD', NULL, NULL",
 		"validation_target":     "'%[1]s', 1, '%[3]s', 'VALIDATED'",
 		"package_annotation":    "'%[1]s', 1, '%[3]s'",
+		"policy":                "'%[1]s', 1, '%[3]s'",
+		"planning_record":       "'%[1]s', 1, '%[3]s'",
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
 		"attention_item":        "'%[1]s', 1, 'OBSERVATION', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', NULL, NULL",
 		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
@@ -464,8 +478,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 35 {
-		t.Errorf("%d primary key columns, want 35", len(keys))
+	if len(keys) != 39 {
+		t.Errorf("%d primary key columns, want 39", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {
