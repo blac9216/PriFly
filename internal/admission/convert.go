@@ -13,8 +13,8 @@ import (
 // unsaved are the files that Factory keeps in their package and has no record for.
 var unsaved = map[string]string{"Baseline/v1 PRODUCT": "a product baseline", "Estimate/v1": "an estimate", "EstimateCorrection/v1": "an estimate correction"}
 
-// kept are the files that become records. A plan with any other is refused, and none is dropped in silence.
-var kept = []string{"PlanningGraph/v1", "ReviewPackage/v1", "PhaseRelease/v1", "Baseline/v1 DESIGN", "Baseline/v1 DELIVERY"}
+// kept are the files that become records, or part of their package's. A plan with any other is refused, and none is dropped in silence.
+var kept = []string{"PlanningGraph/v1", "ReviewPackage/v1", "PhaseRelease/v1", "Baseline/v1 DESIGN", "Baseline/v1 DELIVERY", "ValidationTarget/v1", "QualityEvaluation/v1"}
 
 func typeOf(f bundle.File) string {
 	return strings.TrimSpace(f.Type + " " + text(f.Content["baseline_kind"]))
@@ -74,7 +74,7 @@ func (p *plan) say(path string, about object) {
 
 // release saves a release that was made elsewhere. It is history: nothing reads it as the owner's confirmation.
 func (p *plan) release(f bundle.File) {
-	if p.place(f, "phase_release") != nil {
+	if p.place(f, "phase_release", "") != nil {
 		return
 	}
 	c, by := f.Content, f.Content["confirmation"].(object)
@@ -88,7 +88,7 @@ func (p *plan) release(f bundle.File) {
 }
 
 func (p *plan) design(f bundle.File) {
-	p.place(f, "design_baseline")
+	p.place(f, "design_baseline", "")
 	rec := maps.Clone(f.Content)
 	delete(rec, "baseline_kind")
 	rec["source"] = source(f.ID, f.Revision, f.Digest)
@@ -101,14 +101,33 @@ func (p *plan) design(f bundle.File) {
 	p.save("design_baseline", p.refs[f.ID].ID, rec)
 }
 
+// target saves a Validation Target as pending. What was validated since stays so, unless the target changed.
+func (p *plan) target(f bundle.File) {
+	c := f.Content
+	if len(c["blockers"].([]any)) > 0 {
+		p.add(f.ID+".blockers", "unsaved-record", "a blocker is a Finding, and Factory holds none for these words")
+	}
+	if len(c["version_set"].([]any)) > 0 {
+		p.left = append(p.left, "the versions that a Validation Target was planned against")
+	}
+	p.place(f, "validation_target", f.ID)
+	revision, _ := p.save("validation_target", f.ID, object{"state": "PENDING_VALIDATION", "capability": c["capability"], "intended_behavior": c["intended_behavior"],
+		"requirements": each(c["requirements"], p.requirement), "scenarios": each(c["scenarios"], itself), "version_set": []any{}, "blockers": []any{},
+		"configuration": p.body([]byte(text(c["configuration"])), "text/plain; charset=utf-8")}, "capability", "intended_behavior", "requirements", "scenarios", "configuration")
+	p.refs[f.ID] = store.Ref{Kind: "validation_target", ID: f.ID, Revision: revision}
+}
+
 // delivery saves the delivery baseline. Its members are its obligations, as requirements, and the records of its
 // files. A file that is no record is one of its artifacts, and so is its own.
 func (p *plan) delivery(f, imported bundle.File) {
-	c, held, thresholds := f.Content, p.place(f, "delivery_baseline"), slices.Clone(f.Content["thresholds"].([]any))
+	c, held, thresholds := f.Content, p.place(f, "delivery_baseline", ""), slices.Clone(f.Content["thresholds"].([]any))
 	if limit, ok := imported.Content["change_size_limit"].(object); ok {
 		thresholds = append(thresholds, object{"name": "change size limit", "value": limit["net_lines"], "unit": "net lines"}, object{"name": "change size limit", "value": limit["files"], "unit": "files"})
 	}
-	if held != nil {
+	if thresholds = each(thresholds, itself); held != nil {
+		if !same(held["thresholds"], thresholds) {
+			p.left = append(p.left, "a change size limit that isn't the saved delivery baseline's")
+		}
 		return
 	}
 	for _, name := range []string{"evidence", "changes"} {
@@ -129,7 +148,7 @@ func (p *plan) delivery(f, imported bundle.File) {
 			p.left = append(p.left, "a member of the delivery baseline that neither the bundle nor Factory holds")
 		}
 	}
-	p.save("delivery_baseline", p.refs[f.ID].ID, object{"members": each(members, itself), "artifacts": each(artifacts, itself), "thresholds": each(thresholds, itself), "scope": c["scope"],
+	p.save("delivery_baseline", p.refs[f.ID].ID, object{"members": each(members, itself), "artifacts": each(artifacts, itself), "thresholds": thresholds, "scope": c["scope"],
 		"source_package": p.refer(f.ID+".source_package", "review_package", c["source_package"]), "phase_release": p.refer(f.ID+".phase_release", "phase_release", c["phase_release"]),
 		"policies": each(c["policies"], p.policy), "profiles": each(c["profiles"], p.profile), "constraints": each(c["constraints"], p.constraint),
 		"evidence": []any{}, "change_requests": []any{}, "predecessor": p.refer(f.ID+".predecessor", "delivery_baseline", c["predecessor"])})

@@ -148,21 +148,20 @@ func (p *plan) save(kind, id string, rec object, says ...string) (int64, bool) {
 // prefixes are of the kinds that a file of one revision becomes for good. Each revision is a record of its own.
 var prefixes = map[string]string{"review_package": "pkg", "phase_release": "phr", "design_baseline": "dsb", "delivery_baseline": "dbl"}
 
-// place names the record that a file becomes, and gives that record if an earlier import brought the same file.
-// An older revision of a delivery baseline is refused, because it would revise its obligations' records.
-func (p *plan) place(f bundle.File, kind string) object {
+// place names the record that a file becomes, and gives that record if an earlier import brought the same file. id is of
+// a record that the plan itself names, which later revisions of the file revise. An older revision of such a file is
+// refused, and one of a delivery baseline, whose obligations are such records.
+func (p *plan) place(f bundle.File, kind, id string) object {
 	if _, err := store.Canonical(f.Content); err != nil {
 		p.add(f.ID, "unsaved-record", "Factory can't save what it says: %v", err)
 	}
 	n, newest := p.newest(name("file", f.ID), f.Revision)
 	held := n.ID != ""
-	if held && n.Digest != f.Digest {
-		p.add(f.ID, "changed-file", "Factory holds other bytes under this ID and revision")
-	} else if newest > f.Revision && kind == "delivery_baseline" {
+	if newest > f.Revision && (id != "" || kind == "delivery_baseline") {
 		p.add(f.ID, "older-file", "Factory holds revision %d of it", newest)
 	}
 	if !held {
-		n.Digest, n.ID = f.Digest, newID(prefixes[kind])
+		n.Digest, n.ID = f.Digest, cmp.Or(id, newID(prefixes[kind]))
 		p.names = append(p.names, n)
 	}
 	rec, revision := p.stored(n.ID)

@@ -192,10 +192,20 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 		if r.value, err = decodeRecord(b); err != nil {
 			return row{}, err
 		}
-		// These tables take only a stored subject, so without this check the commit would fail, each time.
-		kind, _ := at(r.value, "subject/kind").(string)
-		if _, tabled := recordKinds[kind]; kind != "" && !tabled && slices.Contains(recordKinds[r.Kind].columns, field{"subject_id", "subject/id"}) {
-			return row{}, fmt.Errorf("%s is about a %s, a kind that has no table: %w", r.ID, kind, ErrReference)
+		// These tables take only stored records, so without this check the commit would fail, each time.
+		var named []any
+		if k := recordKinds[r.Kind]; slices.Contains(k.columns, field{"subject_id", "subject/id"}) {
+			named = []any{at(r.value, "subject")}
+		} else if r.Kind == "work_item_dependency" {
+			named = []any{at(r.value, "prerequisite")}
+		} else if r.Kind == "delivery_baseline" {
+			named, _ = at(r.value, "members").([]any)
+		}
+		for _, one := range named {
+			kind, _ := at(one, "kind").(string)
+			if _, tabled := recordKinds[kind]; kind != "" && !tabled {
+				return row{}, fmt.Errorf("%s names a %s, a kind that has no table: %w", r.ID, kind, ErrReference)
+			}
 		}
 		return r, nil
 	}

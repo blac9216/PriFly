@@ -124,6 +124,22 @@ func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err
 	return b, err == nil, err
 }
 
+// Revision returns the bytes of one exact revision. One that is missing is an error.
+func (v *View) Revision(ctx context.Context, r Ref) (b []byte, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content
+		WHERE r.record_id = ? AND r.revision = ?`, r.ID, r.Revision).Scan(&b)
+	return b, err
+}
+
+// Filed returns the digest that the saved packages list for a file's revision, as a file or as an evaluation. It is empty if none does.
+func (v *View) Filed(ctx context.Context, id string, revision int64) (digest string, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT coalesce(min(f.value ->> '$.source.digest'), '') FROM review_package p
+		JOIN record_revision r ON r.record_id = p.id AND r.revision = p.revision JOIN record_content c ON c.digest = r.content,
+		json_each(json_array(json(CAST(c.bytes AS TEXT)) -> '$.files', json(CAST(c.bytes AS TEXT)) -> '$.evaluations')) l, json_each(l.value) f
+		WHERE f.value ->> '$.source.id' = ? AND f.value ->> '$.source.revision' = ?`, id, revision).Scan(&digest)
+	return digest, err
+}
+
 // Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
 // whose record is missing is an error.
 func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
