@@ -14,6 +14,7 @@ import (
 	"github.com/blac9216/PriFly/internal/herdr"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/internal/workerdocker"
 	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
@@ -29,17 +30,19 @@ func (a *Arms) Drop(ctx context.Context, attempt string) error {
 }
 
 // Retire ends every attempt that can't go on, each in one order: it is closed, its container is removed and proved gone,
-// its pane is closed, its secret is removed, its folders are given back, and only then its Work Item is free, and after
-// it its Linux user. The caller repeats it at intervals beside Look. Its error names the attempts whose cleanup isn't
-// proved. They stay as they are, with all that they hold.
+// and then all that it has on the Workers' engine, its pane is closed, its secret is removed, its folders are given back,
+// and only then its Work Item is free, and after it its Linux user. The others get their way to that engine again if this
+// process has none for them yet. The caller repeats it at intervals beside Look. Its error names the attempts whose
+// cleanup isn't proved. They stay as they are, with all that they hold.
 func (a *Arms) Retire(ctx context.Context) error {
 	all, err := a.launches(ctx)
 	if err != nil {
 		return err // what can't be read is left alone
 	}
+	opened := a.reopen(ctx, all)            // not in a look: nobody retires one meanwhile
 	containers, err := a.Launcher.List(ctx) // after it, since what was saved as unknown may run by now
 	if err != nil {
-		return err
+		return errors.Join(opened, err)
 	}
 	for _, h := range all {
 		failed := a.retire(ctx, h, containers)
@@ -53,7 +56,7 @@ func (a *Arms) Retire(ctx context.Context) error {
 	for _, attempt := range never { // nothing was ever made for it
 		failed = errors.Join(failed, released(a.Keeper.End(ctx, a.command(attempt), attempt, "")))
 	}
-	return errors.Join(err, failed)
+	return errors.Join(opened, err, failed, a.settle(ctx))
 }
 
 func (a *Arms) retire(ctx context.Context, h held, containers []launcher.Container) error {
@@ -83,7 +86,13 @@ func (a *Arms) retire(ctx context.Context, h held, containers []launcher.Contain
 	if h.Container != "" {
 		if err := a.Launcher.Remove(ctx, attempt, h.Container); err != nil {
 			return err
-		} else if err := a.shut(ctx, h); err != nil {
+		}
+	}
+	if err := a.strip(ctx, h); err != nil { // what it has there may still write to its folders
+		return err
+	}
+	if h.Container != "" {
+		if err := a.shut(ctx, h); err != nil {
 			return err
 		}
 	}
@@ -102,7 +111,9 @@ func (a *Arms) back(ctx context.Context, h held) error {
 	for _, place := range h.Keeps {
 		item, work := strings.CutPrefix(place, "work/")
 		view, clean := strings.CutPrefix(place, "view/")
-		if work {
+		if place == workerdocker.Uses || strings.HasPrefix(place, workerdocker.Image) {
+			continue // strip and settle see to that
+		} else if work {
 			view = ""
 		} else if item = ""; !clean {
 			return fmt.Errorf("it keeps %q, which nobody can give back", place)

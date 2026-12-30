@@ -43,6 +43,12 @@ func (s *Doors) Open(ctx context.Context, a Access) error {
 	if a.User == 0 || slices.ContainsFunc(a.Images, func(i string) bool { return !exact.MatchString(i) }) {
 		return fmt.Errorf("%+v: it needs a user of its own, and each image its digest", a)
 	}
+	s.mu.Lock()
+	open := s.open[a.Attempt] != nil
+	s.mu.Unlock()
+	if open {
+		return nil // it is asked for often, and the engine only once
+	}
 	engine, err := s.Engine.ID(ctx)
 	if err != nil {
 		return err
