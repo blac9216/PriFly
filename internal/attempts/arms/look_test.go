@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -147,6 +148,27 @@ func TestWhatBecameOfAContainer(t *testing.T) {
 	}
 }
 
+// What nobody knew is saved once it is seen.
+func TestAfterAnUnknownLaunch(t *testing.T) {
+	r := begin(t)
+	r.world.lose = "permit"
+	for i, c := range []struct {
+		is   launcher.State
+		want string
+	}{{launcher.Running, running}, {launcher.Ended, "ENDED DRAINING"}} {
+		if err := r.Launch(ctx, r.plan(t, 3+i)); !errors.Is(err, lost) {
+			t.Error(err)
+		}
+		r.look(t)
+		r.want(t, "not started yet", 3+i, unknown)
+		r.world.there[i].State, r.world.there[i].Started, r.world.there[i].Code = c.is, seen, 3
+		r.look(t)
+		if l := r.want(t, "started late", 3+i, c.want); !l.Started.Equal(seen) || (l.Exit != nil) != (c.is == launcher.Ended) || l.Exit != nil && l.Exit.Code != 3 {
+			t.Errorf("%s: started %s, %+v", c.is, l.Started, l.Exit)
+		}
+	}
+}
+
 // A create can finish after its caller has gone, and is seen only by a later list. Nothing is said to be absent.
 func TestACreateThatFinishesLate(t *testing.T) {
 	r := begin(t)
@@ -165,14 +187,19 @@ func TestACreateThatFinishesLate(t *testing.T) {
 		if again {
 			r.restart(r.Given)
 		}
-		r.world.there = slices.Clone(late)
-		r.world.there[i].Name = "other"
-		r.look(t)
-		r.want(t, "one with another name", n, "CREATE_ARMED ADMITTED")
+		name, user := late[i], late[i]
+		name.Name, user.ID, user.Config = "other", strings.Repeat("e", 64), maps.Clone(user.Config)
+		user.Config["User"] = "20009:20009"
+		for what, other := range map[string]launcher.Container{"another name": name, "another user": user} {
+			r.world.there = append(slices.Clone(late[:i]), other)
+			r.look(t)
+			r.want(t, "one with "+what, n, "CREATE_ARMED ADMITTED")
+		}
 		late[i].State, late[i].Started = launcher.Running, seen // whoever started it: no step allowed that
-		r.world.there, r.world.calls = late, nil
+		r.world.there, r.world.calls = append([]launcher.Container{user}, late...), nil
 		r.look(t)
 		r.look(t)
+		r.world.there = late
 		if l := r.want(t, "it is there", n, "CREATE_OBSERVED ADMITTED"); l.Container != container(r.attempt) || l.User != int64(20001+i) || len(r.world.calls) != 2 {
 			t.Errorf("%+v after %q", l, r.world.calls)
 		}
