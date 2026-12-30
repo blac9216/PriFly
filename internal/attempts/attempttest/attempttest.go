@@ -41,7 +41,8 @@ func exact(kind, prefix string) map[string]any {
 
 // Port publishes, unless Fail is set.
 type Port struct {
-	Fail atomic.Pointer[context.CancelFunc]
+	Fail   atomic.Pointer[context.CancelFunc]
+	Groups atomic.Int32 // that are published
 }
 
 // ErrDown is how it fails.
@@ -57,6 +58,7 @@ func (p *Port) Publish(context.Context, publication.Group, *r2transport.Ticket) 
 		(*f)()
 		return ErrDown
 	}
+	p.Groups.Add(1)
 	return nil
 }
 
