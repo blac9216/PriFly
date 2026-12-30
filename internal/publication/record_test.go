@@ -48,6 +48,7 @@ func TestTheFirstRecordIsStoredOnce(t *testing.T) {
 	}
 	later, taken := begun(), begun()
 	later.Replaces, taken.Predecessor = &other.Update, &Predecessor{tid("upd", 0), 6, 4, first.TXID, "l", "db/0/", first.Receipt}
+	taken.Receipt, taken.Lifecycle = nil, "INITIALIZING"
 	for _, bad := range []*Coordination{later, taken} {
 		if _, err := bad.encode(); err != nil || Begin(t.Context(), &cell{tag: "a"}, "k", bad) == nil {
 			t.Errorf("a first record that comes after another: %v", err)
@@ -97,7 +98,7 @@ func TestTheRecordIsCheckedBothWays(t *testing.T) {
 	}
 	c := begun()
 	c.Predecessor = &Predecessor{tid("upd", 0), 6, 4, c.TXID, "l", "db/0/", c.Receipt}
-	c.Receipt, c.Lifecycle = nil, "INITIALIZING"
+	c.Receipt, c.Lifecycle, c.Lineage = nil, "INITIALIZING", "m" // the lineage and the prefix are its own
 	b, err := c.encode()
 	if err != nil {
 		t.Fatal(err)
@@ -110,17 +111,33 @@ func TestTheRecordIsCheckedBothWays(t *testing.T) {
 			t.Errorf("a predecessor whose receipt is of another %s", what)
 		}
 	}
+	for what, change := range map[string]func(n *Coordination){
+		"another sequence":          func(n *Coordination) { n.Sequence = 99 },
+		"another position":          func(n *Coordination) { n.TXID = fmt.Sprintf("%016x", 1) },
+		"the same generation":       func(n *Coordination) { n.Generation = 6 },
+		"active":                    func(n *Coordination) { n.Lifecycle = "ACTIVE" },
+		"the predecessor's receipt": func(n *Coordination) { n.Receipt, n.Lineage = n.Predecessor.Receipt, "l" },
+	} {
+		n := *c
+		change(&n)
+		if _, err := n.encode(); err == nil {
+			t.Errorf("before its first publication: %s", what)
+		}
+	}
 	next := *c.Predecessor.Receipt
+	next.Lineage = "m"
 	next.Kind, next.First, next.Last, next.TXID, next.Members = "INCREMENTAL", 5, 20, fmt.Sprintf("%016x", 120), slices.Repeat([]Member{{tid("cmd", 5), next.Image}}, 16)
 	n := c.after(&next)
-	if _, err := n.encode(); err != nil || n.Lifecycle != "ACTIVE" || *n.Replaces != c.Update || n.Update == c.Update || n.Predecessor.Receipt != nil || n.Predecessor.Prefix != "db/0/" || c.Predecessor.Receipt == nil {
-		t.Errorf("after a takeover: %+v, %v", n, err)
+	full, err := n.encode()
+	if got, _, err2 := ReadRecord(t.Context(), &cell{full, "a"}, "k"); err != nil || err2 != nil || len(got.Receipt.Members) != 16 || n.Lifecycle != "ACTIVE" || *n.Replaces != c.Update || n.Update == c.Update || n.Predecessor.Receipt != nil || n.Predecessor.Prefix != "db/0/" || c.Predecessor.Receipt == nil {
+		t.Errorf("after a takeover: %+v, %v, %v", n, err, err2)
 	}
 	of, other, later := &Receipt{Last: 5, Members: []Member{{"c", "d"}}}, &Receipt{Last: 5, Members: []Member{{"c", "e"}}}, &Receipt{Last: 6, Members: []Member{{"c", "d"}}}
 	if n := c.after(of); c.holds(7, &Receipt{}) || !n.holds(7, of) || n.holds(8, of) || n.holds(7, other) || n.holds(7, later) {
 		t.Error("a record holds exactly the group that its receipt proves, by its own generation")
 	}
-	for _, bad := range []string{string(b[:len(b)-1]) + `,"z":1}`, strings.Replace(string(b), `"db/0/"`, `"db/0/","x":1`, 1), string(b) + "\n", string(b[1:]), strings.Replace(string(b), `"schema_version":2`, `"schema_version":1`, 1)} {
+	for _, bad := range []string{string(b[:len(b)-1]) + `,"z":1}`, strings.Replace(string(b), `"db/0/"`, `"db/0/","x":1`, 1), string(b) + "\n", string(b[1:]), strings.Replace(string(b), `"schema_version":2`, `"schema_version":1`, 1),
+		strings.Replace(string(b), `"published_application_sequence":4,"receipt":null`, `"published_application_sequence":99,"receipt":null`, 1), strings.Replace(string(b), c.TXID+`","update_id":"`+c.Update, c.Update[4:20]+`","update_id":"`+c.Update, 1)} {
 		if _, err := decodeCoordination([]byte(bad)); err == nil {
 			t.Errorf("read: %s", bad)
 		}

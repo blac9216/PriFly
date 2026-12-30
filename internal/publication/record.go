@@ -59,6 +59,19 @@ func (r *Receipt) proves(sequence int64, lineage, txid string) error {
 	return nil
 }
 
+// succeeds reports whether c may come after p. Until c's generation publishes, what is published is still p's position, and
+// only p's receipt proves it.
+func (c *Coordination) succeeds(p *Predecessor) error {
+	if p.Generation >= c.Generation {
+		return fmt.Errorf("generation %d doesn't come after %d", c.Generation, p.Generation)
+	} else if c.Receipt != nil && p.Receipt != nil {
+		return errors.New("it still has its predecessor's receipt beside its own")
+	} else if c.Receipt == nil && (c.Lifecycle == "ACTIVE" || c.Sequence != p.Sequence || c.TXID != p.TXID) {
+		return fmt.Errorf("it is %s at sequence %d and %s with no receipt of its own, and its predecessor ended at %d and %s", c.Lifecycle, c.Sequence, c.TXID, p.Sequence, p.TXID)
+	}
+	return nil
+}
+
 // encode is the record's one form. It is checked before every write, and after every read.
 func (c *Coordination) encode() ([]byte, error) {
 	b, err := json.Marshal(c)
@@ -90,7 +103,9 @@ func decodeCoordination(b []byte) (*Coordination, error) {
 		}
 	}
 	if p := c.Predecessor; err == nil && p != nil {
-		err = p.Receipt.proves(p.Sequence, p.Lineage, p.TXID)
+		if err = p.Receipt.proves(p.Sequence, p.Lineage, p.TXID); err == nil {
+			err = c.succeeds(p)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the coordination record: %w", err)
