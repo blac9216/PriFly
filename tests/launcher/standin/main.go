@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
@@ -37,6 +38,14 @@ func main() {
 			}
 		}()
 		time.Sleep(2 * time.Second)
+	case "dial": // it says who answers at each address
+		for _, at := range os.Args[2:] {
+			c, err := net.DialTimeout("tcp", at, 2*time.Second)
+			if err == nil {
+				c.Close()
+			}
+			fmt.Println(at, err == nil)
+		}
 	case "look": // it tries what its settings allow, and what they do not
 		self, _ := os.ReadFile(os.Args[0])
 		for _, path := range []string{"/x", "/secret/x", "/work/x", "/tmp/x"} {
