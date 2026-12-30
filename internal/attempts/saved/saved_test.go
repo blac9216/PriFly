@@ -522,7 +522,7 @@ func TestAKilledAcceptance(t *testing.T) {
 		}
 		r.db.Port.Fail.Store(&kill)
 		secret, _ := os.ReadFile(filepath.Join(dir, "secret"))
-		raw := map[string][]byte{"result": r.message(t, 10, `1`), "size": r.sizing(t, 10, 1, 200)}[os.Getenv("SAVED_WHAT")]
+		raw := map[string][]byte{"result": r.message(t, 10, `1`), "size": r.sizing(t, 10, 1, 301)}[os.Getenv("SAVED_WHAT")]
 		r.sendIn(t, ctx, secret, raw)
 		os.Exit(0) // it was not killed
 	}
@@ -546,8 +546,9 @@ func TestAKilledAcceptance(t *testing.T) {
 			t.Fatal(err)
 		}
 		if what == "size" {
-			is(t, r.send(t, secret, r.sizing(t, 10, 1, 200)), reported(10, 3))
-			is(t, r.sizes(t, 1), small)
+			is(t, r.send(t, secret, r.sizing(t, 10, 1, 301)), reported(10, 3))
+			is(t, r.sizes(t, 1), strings.Replace(small, "200", "301", 1))
+			is(t, r.blocked(t, 1), fmt.Sprintf(tooMany, 301, 3))
 			continue
 		}
 		is(t, r.send(t, secret, r.message(t, 10, `1`)), released(10, 3))

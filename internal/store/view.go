@@ -204,6 +204,12 @@ func (v *View) Sizes(ctx context.Context, item string, since int64) (out [][]byt
 		WHERE a.work_item_id = ? AND f.application_sequence > ? ORDER BY r.application_sequence`, item, since)
 }
 
+// Blockers returns the bytes of a Work Item's active blockers, by their ID.
+func (v *View) Blockers(ctx context.Context, item string) (out [][]byte, err error) {
+	return v.records(ctx, `SELECT c.bytes FROM work_item_blocker a JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
+		JOIN record_content c ON c.digest = r.content WHERE a.work_item_id = ? AND a.state = 'ACTIVE' ORDER BY a.id`, item)
+}
+
 func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
 		LEFT JOIN record_content c ON c.digest = r.content WHERE `+where, key).Scan(&b)
