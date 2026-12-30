@@ -82,17 +82,17 @@ func digest(body string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
 }
 
-// baseline decides on a delivery baseline that needs these artifacts.
-func baseline(n int, bodies ...string) (Decide, map[string]Body) {
+// packaged decides on a review package that needs these artifacts.
+func packaged(n int, bodies ...string) (Decide, map[string]Body) {
 	w, held, parts := project(n, int64(n)), map[string]Body{}, []any{}
+	from := map[string]any{"id": tid("rpk", n), "revision": 1, "digest": digest("f")}
 	for _, b := range bodies {
 		held[digest(b)] = Body{"text/plain", []byte(b)}
-		parts = append(parts, map[string]any{"digest": digest(b), "size": len(b), "media_type": "text/plain", "location": "r2:a/" + digest(b), "access": "factory", "requirement": "REQUIRED", "retention": "recovery root"})
+		parts = append(parts, map[string]any{"source": from, "schema": "s", "artifact": map[string]any{"digest": digest(b), "size": len(b), "media_type": "text/plain", "location": "r2:a/" + digest(b), "access": "factory", "requirement": "REQUIRED", "retention": "recovery root"}})
 	}
-	w.Records = append(w.Records, map[string]any{"kind": "delivery_baseline", "schema_version": 1, "id": tid("dbl", n), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)},
-		"members": []any{map[string]any{"kind": "project", "id": tid("prj", 1), "revision": n}}, "artifacts": parts, "source_package": map[string]any{"kind": "review_package", "id": tid("pkg", 1), "revision": 1}, "phase_release": map[string]any{"kind": "phase_release", "id": tid("phr", 1), "revision": 1}, "scope": "s",
-		"policies": []any{}, "profiles": []any{}, "thresholds": []any{}, "constraints": []any{}, "evidence": []any{}, "change_requests": []any{}})
-	w.Events = append(w.Events, store.Event{ID: tid("evt", 100+n), Type: "changed", TypeVersion: 1, Subject: store.Ref{Kind: "delivery_baseline", ID: tid("dbl", n), Revision: 1}})
+	w.Records = append(w.Records, map[string]any{"kind": "review_package", "schema_version": 1, "id": tid("pkg", n), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "source": from, "bundle": from,
+		"proposed_release": "EXECUTION", "files": parts, "evaluations": []any{}, "unsaved": []any{}, "unknown_producer": "u"})
+	w.Events = append(w.Events, store.Event{ID: tid("evt", 100+n), Type: "changed", TypeVersion: 1, Subject: store.Ref{Kind: "review_package", ID: tid("pkg", n), Revision: 1}})
 	return func(*store.View) (store.Write, error) { return w, nil }, held
 }
 
@@ -100,7 +100,7 @@ const nothing = "sequence 0, project 0, 0 events" // is published
 
 func TestACommandsArtifactsGoFirst(t *testing.T) {
 	storing(t, func(t *testing.T, r *line, b *bucket) {
-		first, held := baseline(1, "one", "two")
+		first, held := packaged(1, "one", "two")
 		held[digest("two")] = Body{"image/png", []byte("two")}
 		b.fails = func() bool { return len(r.lane.turn) != 0 } // the lane is free while it uploads
 		for range 2 {                                          // the second time it only answers, and decides nothing
@@ -109,7 +109,7 @@ func TestACommandsArtifactsGoFirst(t *testing.T) {
 			}
 			held, first = nil, func(*store.View) (store.Write, error) { t.Error("asked again"); return store.Write{}, nil }
 		}
-		second, held := baseline(2, "two", "three")
+		second, held := packaged(2, "two", "three")
 		delete(held, digest("two")) // it is proved already
 		if a, err := r.lane.SubmitStored(t.Context(), command(2, "project.change", "a"), held, b.up, second); err != nil || a.Disposition != Released || b.writes != 3 {
 			t.Errorf("%+v, %v, %d writes", a, err, b.writes)
@@ -120,11 +120,11 @@ func TestACommandsArtifactsGoFirst(t *testing.T) {
 func TestOtherContentIsRefused(t *testing.T) {
 	storing(t, func(t *testing.T, r *line, b *bucket) {
 		for name, change := range map[string]Body{"missing": {}, "without a type": {"", []byte("four")}, "other bytes": {"x", []byte("4our")}, "of another size": {"x", []byte("four")}, "at another place": {"x", []byte("four")}} {
-			decide, held := baseline(1, "four", "five")
+			decide, held := packaged(1, "four", "five")
 			held[digest("four")] = change
 			if delete(held, map[string]string{"missing": digest("four")}[name]); name == "of another size" {
 				w, _ := decide(nil)
-				w.Records[len(w.Records)-1]["artifacts"].([]any)[0].(map[string]any)["size"] = 5
+				w.Records[len(w.Records)-1]["files"].([]any)[0].(map[string]any)["artifact"].(map[string]any)["size"] = 5
 			}
 			writes := 0
 			if name == "at another place" { // only then something is sent, and its proof doesn't fit
@@ -151,7 +151,7 @@ func TestACallerWhoLeavesAnUpload(t *testing.T) {
 			}
 		}
 		b.meter.Use("factory", nil)
-		first, held := baseline(1, "one")
+		first, held := packaged(1, "one")
 		submit(time.Minute, 1, held, first, Unresolved, 0) // it waits for a grant, outside the lane
 		if len(r.lane.turn) != 0 {
 			t.Error("it holds the lane")
@@ -159,7 +159,7 @@ func TestACallerWhoLeavesAnUpload(t *testing.T) {
 		b.renew(t, "g2")
 		submit(time.Minute, 1, held, first, Released, 1)
 		r.port.set(func(Group) error { return errors.New("no reply") })
-		second, held := baseline(2, "two")
+		second, held := packaged(2, "two")
 		submit(time.Minute, 2, held, second, Unresolved, 2)
 		submit(time.Minute, 2, held, func(*store.View) (store.Write, error) { t.Error("asked again"); return store.Write{}, nil }, Unresolved, 2) // now it waits with the pending group
 	})
@@ -168,7 +168,7 @@ func TestACallerWhoLeavesAnUpload(t *testing.T) {
 // A decision that hangs ends the command after 2 s, before it is uploaded or saved. It can be sent again.
 func TestADecisionThatHangsEndsTheCommand(t *testing.T) {
 	storing(t, func(t *testing.T, r *line, b *bucket) {
-		yes, held := baseline(1, "one")
+		yes, held := packaged(1, "one")
 		end := make(chan bool)
 		defer close(end)
 		hangs := func(*store.View) (store.Write, error) { <-end; return store.Write{}, os.ErrPermission }
@@ -196,8 +196,8 @@ func TestADecisionThatHangsEndsTheCommand(t *testing.T) {
 // the last cases, and then it is asked again before the next round.
 func TestARefusedCommandStoresNothing(t *testing.T) {
 	stale, denied := reject(1, "STALE_REVISION"), func(*store.View) (store.Write, error) { return store.Write{}, os.ErrPermission }
-	yes, held := baseline(1, "one", "two")
-	other, more := baseline(1, "three")
+	yes, held := packaged(1, "one", "two")
+	other, more := packaged(1, "three")
 	held[digest("three")] = more[digest("three")]
 	for name, c := range map[string]struct {
 		first, then Decide
@@ -242,8 +242,8 @@ func TestARefusedCommandStoresNothing(t *testing.T) {
 // The same command is saved, published or not, while a second caller uploads for it. Whatever stops that one then, it
 // gets the command's answer, or a conflict if it asks for something else.
 func TestTheSameCommandTwiceAtOnce(t *testing.T) {
-	yes, held := baseline(1, "one")
-	other, _ := baseline(1, "two")
+	yes, held := packaged(1, "one")
+	other, _ := packaged(1, "two")
 	denied := func(*store.View) (store.Write, error) { return store.Write{}, os.ErrPermission }
 	for name, then := range map[string]Decide{"stale": reject(1, "STALE_REVISION"), "denied": denied, "denied before it sends again": denied, "without content": other, "at another place": yes} {
 		for i, want := range []Disposition{Released, Unresolved, "", ""} {

@@ -1,0 +1,26 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:phase_release:1",
+ "description": "Phase Release, immutable (schemas.md): the exact package, the Planning Record, the phase and scope, the budget, the limitations and baselines, and the owner's confirmation with where it is. It records a release that was made elsewhere, and grants nothing by itself.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "source", "package", "planning_record", "phase", "scope", "budget", "limitations", "baselines", "confirmation"],
+ "properties": {
+  "kind": {"const": "phase_release"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^phr_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "source": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "package": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "review_package"}}},
+  "planning_record": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "planning_record"}}},
+  "phase": {"enum": ["ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION"]},
+  "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "budget": {"type": "object", "additionalProperties": false, "required": ["attempts", "worker_minutes"], "properties": {"attempts": {"type": "integer", "minimum": 1}, "worker_minutes": {"type": "integer", "minimum": 1}}},
+  "limitations": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "baselines": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}},
+  "confirmation": {"type": "object", "additionalProperties": false, "required": ["by", "at", "locator"], "properties": {"by": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}, "locator": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+  "valid_until": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"},
+  "supersedes": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}
+ }
+}
