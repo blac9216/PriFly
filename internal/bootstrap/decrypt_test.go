@@ -54,7 +54,7 @@ func seal(t *testing.T, id *age.X25519Identity, plaintext string, damage ...int)
 		buf.Truncate(buf.Len() - cut)
 		buf.Bytes()[buf.Len()-1] ^= byte(1 - cut)
 	}
-	m := Manifest{ManifestSchema, factory, SecretsPath, fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())), []RequiredSecret{{"r2", 1}}, SecretSchema}
+	m := Manifest{ManifestSchema, factory, SecretsPath, fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())), []RequiredSecret{{"r2", 1}}, SecretSchema, strings.Repeat("a", 64), Storage{"https://storage.invalid", "b", "auto"}}
 	return &Verified{Revision: strings.Repeat("a", 40), Manifest: m, Secrets: buf.Bytes()}
 }
 

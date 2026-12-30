@@ -24,8 +24,8 @@ const factory = "prifly-fixture-factory"
 var (
 	ciphertext = []byte("fixture ciphertext placeholder\n")
 	digestHex  = fmt.Sprintf("%x", sha256.Sum256(ciphertext))
-	manifest   = fmt.Sprintf(`{"schema":%q,"factory_id":%q,"secrets_path":%q,"secrets_sha256":%q,"required_secrets":[{"id":"r2","generation":1}],"secret_schema":"prifly.secrets/v1"}`,
-		ManifestSchema, factory, SecretsPath, digestHex)
+	manifest   = fmt.Sprintf(`{"schema":%q,"factory_id":%q,"secrets_path":%q,"secrets_sha256":%q,"required_secrets":[{"id":"r2","generation":1}],"secret_schema":"prifly.secrets/v1","release":%q,"storage":{"endpoint":"https://storage.invalid","bucket":"b","region":"auto"}}`,
+		ManifestSchema, factory, SecretsPath, digestHex, digestHex)
 )
 
 // entry is one index entry of a fixture commit; an empty mode removes path.
@@ -129,8 +129,8 @@ func TestFetchRejects(t *testing.T) {
 		"missing secrets":       {tree(entry{"", SecretsPath, ""}), factory, ErrTree},
 		"identity mismatch":     {withManifest(factory, "other-factory"), factory, ErrManifest},
 		"empty identity":        {withManifest(factory, ""), "", ErrManifest},
-		"unknown field":         {withManifest(`v1"}`, `v1","extra":1}`), factory, ErrManifest},
-		"trailing data":         {withManifest(`v1"}`, `v1"}{}`), factory, ErrManifest},
+		"unknown field":         {withManifest(`auto"}}`, `auto"},"extra":1}`), factory, ErrManifest},
+		"trailing data":         {withManifest(`auto"}}`, `auto"}}{}`), factory, ErrManifest},
 		"schema":                {withManifest(ManifestSchema, "prifly.bootstrap/v0"), factory, ErrManifest},
 		"digest format":         {withManifest(`"secrets_sha256":"`, `"secrets_sha256":"X`), factory, ErrManifest},
 		"secrets path":          {withManifest(`"secrets_path":"`+SecretsPath, `"secrets_path":"other.age`), factory, ErrManifest},
@@ -452,6 +452,31 @@ func TestFetchServerRefusesUnadvertisedCommit(t *testing.T) {
 		v, err := fetch(t, "ssh://fixture-host"+dir, c.rev, factory)
 		if !errors.Is(err, c.want) || c.want != nil && !strings.Contains(err.Error(), "remote or revision unavailable") || c.want == nil && (v == nil || v.Revision != c.rev) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+func TestReleaseAndStorage(t *testing.T) {
+	m, err := parseManifest([]byte(manifest), factory)
+	if err != nil || m.Release != digestHex || m.Storage != (Storage{"https://storage.invalid", "b", "auto"}) {
+		t.Fatalf("%+v, %v", m, err)
+	}
+	for _, c := range []struct {
+		old, new string
+		good     bool
+	}{
+		{`"release":"` + digestHex + `",`, ``, false}, {`"release":"`, `"release":"0`, false}, {digestHex + `","storage"`, digestHex + `0","storage"`, false},
+		{`,"storage":{"endpoint":"https://storage.invalid","bucket":"b","region":"auto"}`, ``, false},
+		{`"endpoint":"https://storage.invalid",`, ``, false}, {`"bucket":"b",`, ``, false}, {`,"region":"auto"`, ``, false},
+		{`.invalid"`, `.invalid:9000"`, true}, {`https:`, `http:`, false}, {`"https:`, `"xhttps:`, false}, {`.invalid"`, `.invalid/"`, false}, {`.invalid"`, `.invalid?x"`, false},
+		{`.invalid"`, `.invalid:"`, false}, {`//storage`, `//key:secret@storage`, false}, {`//storage.invalid`, `//`, false},
+		{`"b"`, `"my-2.b"`, true}, {`"b"`, `"-b"`, false}, {`"b"`, `"b/x"`, false}, {`"auto"`, `"us-east-1"`, true}, {`"auto"`, `"/auto"`, false}, {`"auto"`, `"auto "`, false},
+	} {
+		if strings.Count(manifest, c.old) != 1 {
+			t.Fatal("not one of", c.old)
+		}
+		if _, err := parseManifest([]byte(strings.Replace(manifest, c.old, c.new, 1)), factory); (err == nil) != c.good || err != nil && !errors.Is(err, ErrManifest) {
+			t.Errorf("%s for %s: %v", c.new, c.old, err)
 		}
 	}
 }
