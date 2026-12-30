@@ -12,6 +12,9 @@ var (
 	retry      = Room{64 << 20, 192, 192}
 )
 
+// A ticket has rounds later rounds for all steps together, and each sends at most requests, and one file once.
+const rounds, requests = 24, 8
+
 // ErrTooLarge says that no other grant can help: one publication needs more than a ticket may hold, or somebody more than
 // a new grant would have.
 var ErrTooLarge = errors.New("beyond what any storage grant has")
@@ -21,6 +24,7 @@ type Ticket struct {
 	First *Account // for the first round of every step
 	Retry *Account // for the later rounds
 	whole *Account
+	later int // rounds that sent something
 }
 
 // Whole is what a publication's ticket takes from a grant: its bound, and the reserve for its later rounds.
@@ -39,7 +43,45 @@ func (a *Account) Ticket(bound Room) (*Ticket, error) {
 	}
 	first, err := whole.Reserve(bound, 0)
 	later, err2 := whole.Reserve(retry, 0)
-	return &Ticket{first, later, whole}, errors.Join(err, err2)
+	return &Ticket{First: first, Retry: later, whole: whole}, errors.Join(err, err2)
+}
+
+// Round is the ticket for one round: Retry is its own, and nobody else uses the reserve until it ended. End says why no
+// other round can follow, if none can.
+func (t *Ticket) Round() (round *Ticket, end func() error, err error) {
+	t.Retry.mu.Lock()
+	bytes := t.Retry.left.Bytes
+	t.Retry.mu.Unlock()
+	part, err := t.Retry.Reserve(Room{bytes, requests, requests}, 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &Ticket{First: t.First, Retry: part}, func() error {
+		part.Release()
+		part.mu.Lock()
+		defer part.mu.Unlock()
+		if part.left != part.all { // what fails here, and not at the storage, uses up no round
+			t.later++
+		}
+		if part.beyond {
+			return fmt.Errorf("%w: a file is larger than what the later rounds have left", ErrNoRoom)
+		} else if t.later >= rounds {
+			return fmt.Errorf("%w: all %d later rounds were used", ErrNoRoom, rounds)
+		}
+		return nil
+	}, nil
+}
+
+// Refused says whether the storage's last answer to any of the ticket's requests was that it may not do this.
+func (t *Ticket) Refused() bool {
+	for _, a := range []*Account{t.First, t.Retry} {
+		for _, end := range a.Ends() {
+			if end == Refused {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Grow makes the ticket large enough for bound. Nothing may be charged to it yet. After an error it is as it was.

@@ -502,7 +502,7 @@ func TestAGroupPaysWithItsOwnTicket(t *testing.T) {
 		}
 	}
 	r.port.set(nil)
-	if err := l.Retry(bg); err != nil || len(r.port.paid) != 3 || r.port.paid[0] == nil || r.port.paid[0] != r.port.paid[1] || r.port.paid[0] != r.port.paid[2] {
+	if err := l.Retry(bg); err != nil || len(r.port.paid) != 3 || r.port.paid[0].First != r.port.paid[1].First || r.port.paid[0].First != r.port.paid[2].First {
 		t.Fatalf("paid with %v: %v", r.port.paid, err)
 	}
 	r.back(t, 1)

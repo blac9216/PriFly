@@ -49,7 +49,13 @@ type Port struct {
 var ErrDown = errors.New("the storage fails")
 
 func (*Port) Take(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
-	return &r2transport.Ticket{}, nil, nil
+	room := r2transport.Room{Bytes: 1 << 30, Writes: 4096, Requests: 10_000}
+	a, err := (&r2transport.Adapter{Name: "x", Generation: 7}).Open(r2transport.Grant{ID: "g", Generation: 7, Adapter: "x", Class: r2transport.Ordinary, Prefixes: []string{"a/"}, Room: room, Until: time.Now().Add(time.Minute)})
+	if err != nil {
+		return nil, nil, err
+	}
+	t, err := a.Ticket(r2transport.Room{})
+	return t, nil, err
 }
 func (*Port) Give(*r2transport.Ticket) {}
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -21,8 +22,8 @@ var ctx = context.Background()
 // port has a ticket for everyone, and publishes unless it has an error.
 type port struct{ fails error }
 
-func (*port) Take(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
-	return &r2transport.Ticket{}, nil, nil
+func (*port) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+	return (*attempttest.Port)(nil).Take(ctx, v, writes, had)
 }
 func (*port) Give(*r2transport.Ticket)                                                {}
 func (p *port) Publish(context.Context, publication.Group, *r2transport.Ticket) error { return p.fails }
