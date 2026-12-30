@@ -118,6 +118,8 @@ func (f *failing) After(ctx context.Context, sequence int64) ([]store.Pending, e
 	return f.Local.After(ctx, sequence)
 }
 
+func (*failing) Wrote(context.Context, int64) (store.Size, error) { return store.Size{}, os.ErrClosed }
+
 func TestNewReadsWhatIsCommittedOrFails(t *testing.T) {
 	r := start(t)
 	r.commit(t, 1)
@@ -358,7 +360,10 @@ func TestARestartFinishesItsPendingGroup(t *testing.T) {
 	if err := r.lane.Retry(bg); err != nil {
 		t.Fatal(err)
 	}
-	want(t, r.submit(t, bg, command(1, "project.change", "a"), nil), Released, 1, 2)
+	db, err := r.db.Wrote(bg, 0)
+	if want(t, r.submit(t, bg, command(1, "project.change", "a"), nil), Released, 1, 2); err != nil || db == (store.Size{}) || r.size != db {
+		t.Fatalf("the ticket was asked for %+v, and the database says %+v, %v", r.size, db, err)
+	}
 }
 
 func TestAnUnclearCommitIsSettled(t *testing.T) {
@@ -443,6 +448,11 @@ func TestAGroupPaysWithItsOwnTicket(t *testing.T) {
 	r, lost := start(t), errors.New("no reply")
 	r.commit(t, 1)
 	l := r.lane(t)
+	l.db = &failing{r.db, 9}
+	if err := l.Retry(bg); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("nobody knows what the group writes: %v", err)
+	}
+	l.db = r.db
 	r.take = func() (*r2transport.Ticket, <-chan struct{}, error) { return nil, make(chan struct{}), nil }
 	var none noRoom
 	if err := l.Retry(bg); !errors.As(err, &none) || len(r.port.groups) != 0 || len(l.turn) != 1 {
