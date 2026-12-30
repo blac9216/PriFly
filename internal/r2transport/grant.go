@@ -116,6 +116,7 @@ type Account struct {
 	ends     map[Asked]End
 	asking   map[Asked]int // how often each is under way
 	closed   bool
+	beyond   bool // a file was larger than what was left
 	out      *int // of the whole grant: its open parts, and the requests that are under way
 	short    func(*Account, Room) bool
 	most     Room // of a new grant. In a part neither is set
@@ -191,6 +192,7 @@ func (a *Account) Charge(r Request) (ended func(Record), err error) {
 		}
 	}
 	if a.left.less(use).negative() {
+		a.beyond = a.beyond || use.Bytes > a.left.Bytes
 		return nil, fmt.Errorf("%w: %+v is needed, and %+v is left", ErrNoRoom, use, a.left)
 	}
 	a.left = a.left.less(use)

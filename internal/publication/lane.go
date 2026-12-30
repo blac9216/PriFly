@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -21,13 +22,18 @@ type Lane struct {
 	tickets    Tickets
 	// Replaced is what the next commit stores of the publication before it: a Frontier's. It may be nil.
 	Replaced func() (*store.Receipt, error)
+	// Helpless are errors of the port that no later round can help.
+	Helpless []error
+	// OnStop is told once why the pending group stops, and has to return soon. It may be nil.
+	OnStop func(error)
 
 	turn    chan struct{} // held from the check of a group's first command until the group is published
 	mu      sync.Mutex
 	pending *pending
 	queue   []*caller // in the order in which they arrived
 	arrived int64
-	runs    bool // a command has its turn, so nobody else gets one
+	runs    bool          // a command has its turn, so nobody else gets one
+	failed  chan struct{} // tells Keep
 }
 
 // groupMost is how many commands one group may have (D4).
@@ -50,6 +56,8 @@ type pending struct {
 	busy   bool                // it is open, or a call to the port is running
 	done   chan struct{}       // closed once it is published
 	failed error               // the last attempt's error
+	stops  bool                // no later round starts by itself
+	next   time.Time           // when one does
 }
 
 // New returns a lane. snapshot serves the published position, from which dir's copies go on.
@@ -59,7 +67,7 @@ func New(ctx context.Context, db Local, port Port, snapshot *query.Snapshot, typ
 	if err != nil {
 		return nil, err
 	}
-	l := &Lane{publisher: p, types: types, generation: generation, tickets: tickets, turn: make(chan struct{}, 1)}
+	l := &Lane{publisher: p, types: types, generation: generation, tickets: tickets, turn: make(chan struct{}, 1), failed: make(chan struct{}, 1)}
 	g, err := l.committed(ctx)
 	if err != nil {
 		return nil, err
@@ -383,9 +391,8 @@ func (l *Lane) Pending() (g Group, failed error, holds bool) {
 }
 
 // Retry tries to publish the pending group, and releases it once readers see it. After an error
-// the lane stays blocked with the same group, and the caller retries: the lane does not by
-// itself. A group that is proved published is not published again. It does nothing if none is
-// pending or an attempt runs.
+// the lane stays blocked with the same group, until Keep or a caller retries. A group that is
+// proved published is not published again. It does nothing if none is pending or an attempt runs.
 func (l *Lane) Retry(ctx context.Context) (err error) {
 	l.mu.Lock()
 	p := l.pending
@@ -399,6 +406,12 @@ func (l *Lane) Retry(ctx context.Context) (err error) {
 		l.mu.Lock()
 		p.busy, p.failed = false, err
 		l.mu.Unlock()
+		if err != nil {
+			select {
+			case l.failed <- struct{}{}:
+			default:
+			}
+		}
 	}()
 	if p.group.Last == 0 {
 		g, err := l.committed(ctx)
@@ -424,7 +437,7 @@ func (l *Lane) Retry(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	if err := l.publish(ctx, p.group, p.ticket); err != nil {
+	if err := l.round(ctx, p); err != nil {
 		return err
 	}
 	l.release(p)

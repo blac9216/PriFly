@@ -420,8 +420,12 @@ func TestLargeCommandsShareSmallerGroups(t *testing.T) {
 		p.sends = func(k *r2transport.Ticket) error {
 			return p.snap.Read(func(v *store.View) error {
 				wrote, err := p.db.Wrote(ctx, v.Sequence())
-				if room, err2 := p.Bound(v, wrote); err != nil || err2 != nil || !k.Holds(room) {
-					t.Errorf("a group writes %+v, and its ticket isn't made for it: %v %v", wrote, err, err2)
+				room, err2 := p.Bound(v, wrote)
+				part, err3 := k.First.Reserve(room, 0) // all that the first round needs
+				if err := errors.Join(err, err2, err3); err != nil {
+					t.Errorf("a group writes %+v, and its ticket isn't made for it: %v", wrote, err)
+				} else {
+					part.Release()
 				}
 				return nil
 			})

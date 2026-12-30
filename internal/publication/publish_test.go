@@ -66,7 +66,8 @@ func (p *purse) Take(_ context.Context, _ *store.View, writes store.Size, had *r
 			return nil, wait, err
 		}
 	}
-	if t = (&r2transport.Ticket{}); p.take != nil {
+	a, _ := (&r2transport.Adapter{Name: "x", Generation: 7}).Open(r2transport.Grant{ID: "g", Generation: 7, Adapter: "x", Class: r2transport.Ordinary, Prefixes: []string{"a/"}, Room: r2transport.Room{Bytes: 1 << 30, Writes: 4096, Requests: 10_000}, Until: time.Now().Add(time.Minute)})
+	if t, _ = a.Ticket(r2transport.Room{Bytes: 100, Writes: 10, Requests: 10}); p.take != nil {
 		t, wait, err = p.take()
 	}
 	if had != nil && t != nil {

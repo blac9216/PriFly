@@ -41,7 +41,10 @@ func TestTheBoundCountsWhatIsWritten(t *testing.T) {
 	list := func(page string) r2transport.Request {
 		return r2transport.Request{Method: "GET", Query: url.Values{"prefix": {"db/1/"}, "continuation-token": {page}}}
 	}
-	p := &Planner{Meter: m, Position: func() uint64 { return at }, Plan: func(_ context.Context, client string, of uint64) (int, error) {
+	p := &Planner{Meter: m, Position: func() uint64 { return at }, Plan: func(ctx context.Context, client string, of uint64) (int, error) {
+		if by, limited := ctx.Deadline(); !limited || time.Until(by) > 5*time.Minute {
+			t.Error("a plan may hang")
+		}
 		for _, page := range []string{"1", "2"} {
 			ended, err := m.Charge(client, list(page))
 			if err != nil {

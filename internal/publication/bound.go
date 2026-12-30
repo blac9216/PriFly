@@ -33,6 +33,8 @@ type Planner struct {
 
 // Measure plans a restore of the published position, and charges part. It may run beside a publication.
 func (p *Planner) Measure(ctx context.Context, part *r2transport.Account) error {
+	ctx, stop := context.WithTimeout(ctx, longestPause) // Plan has no limit of its own
+	defer stop()
 	p.Meter.Use(PlanClient, part)
 	defer p.Meter.Use(PlanClient, nil)
 	at := p.Position()

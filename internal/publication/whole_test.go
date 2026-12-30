@@ -2,10 +2,13 @@ package publication
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/storage"
@@ -130,4 +133,26 @@ func TestACommandGoesTheWholeWay(t *testing.T) {
 func TestTheWholeWayWithLitestream(t *testing.T) {
 	p, _ := withLitestream(t, "")
 	whole(t, p)
+}
+
+// A file needs its size of the reserve in each round, and Litestream's message doesn't say when that is not left.
+func TestLargeFilesHaveFewerRounds(t *testing.T) {
+	for mibs, rounds := range map[int]int{21: 3, 70: 0} {
+		p, _ := withLitestream(t, "")
+		l, _ := processes(t, p)()
+		p.s3.Answer = func(r *http.Request) int { return map[bool]int{true: 503}[r.Method == "PUT"] }
+		body := make([]byte, mibs*mib/2)
+		rand.Read(body)
+		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+		w := project(2, 2)
+		w.Records = append(w.Records, map[string]any{"kind": "policy", "schema_version": 1, "id": tid("pol", 2), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "statement": hex.EncodeToString(body)})
+		l.Submit(ctx, command(2, "project.change", "a"), func(*store.View) (store.Write, error) { return w, nil })
+		stop()
+		n := 0
+		for ; !errors.Is(l.Retry(t.Context()), ErrStops) && n < 24; n++ {
+		}
+		if n != rounds {
+			t.Errorf("a file of %d MiB had %d later rounds, not %d", mibs, n, rounds)
+		}
+	}
 }
