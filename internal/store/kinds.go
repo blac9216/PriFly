@@ -75,7 +75,7 @@ var recordKinds = map[string]recordKind{
 // launchSteps is how one Worker Attempt is launched (C4). Its schema says what each step has to have.
 var launchSteps = map[string]step{
 	"CLAIMED":         {},
-	"CREATE_ARMED":    {[]string{"CLAIMED"}, []string{"create"}},
+	"CREATE_ARMED":    {[]string{"CLAIMED"}, []string{"create", "keeps"}},
 	"CREATE_OBSERVED": {[]string{"CREATE_ARMED"}, []string{"container"}},
 	"START_ARMED":     {[]string{"CREATE_OBSERVED"}, nil},
 	"LAUNCH_UNKNOWN":  {[]string{"START_ARMED"}, []string{"unknown"}},
@@ -83,6 +83,8 @@ var launchSteps = map[string]step{
 	"PANE_KNOWN":      {[]string{"SEEN_RUNNING"}, []string{"pane"}},
 	"PANE_LOST":       {[]string{"SEEN_RUNNING", "PANE_KNOWN"}, []string{"pane_lost"}},
 	"ENDED":           {[]string{"START_ARMED", "LAUNCH_UNKNOWN", "SEEN_RUNNING", "PANE_KNOWN", "PANE_LOST"}, []string{"exit", "started"}},
+	"RETIRED":         {[]string{"CLAIMED", "CREATE_OBSERVED", "START_ARMED", "LAUNCH_UNKNOWN", "SEEN_RUNNING", "PANE_KNOWN", "PANE_LOST", "ENDED"}, nil},
+	"RELEASED":        {[]string{"RETIRED"}, nil},
 }
 
 // at is the value at a path of a decoded record, or nil.

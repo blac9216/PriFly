@@ -18,7 +18,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "ecae8250f388e0b6b26598b2ea2879b93e61949e4db1f3d922c8b1ab217e384b"
+const wantFingerprint = "6ea19b9b1a281851da0e6c30951eb6a855c262471546ad159682b8bc832949a5"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -181,7 +181,7 @@ func TestMigrationsKeepTheRows(t *testing.T) {
 			t.Fatalf("before %s: %v", l[n].ID, err)
 		}
 		state := func() []string {
-			s := strings.Split(text("SELECT group_concat(sql, ';') FROM (SELECT sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name)"), ";")
+			s := strings.Split(text("SELECT group_concat(sql, ';') FROM (SELECT replace(sql, ' WHERE step <> ''RELEASED''', '') AS sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name)"), ";") // a released user is free since attempt-end
 			for table, names := range old {
 				if table != "schema_migration" {
 					s = append(s, text("SELECT group_concat(r, char(10)) FROM (SELECT concat_ws(' ', '"+table+"', quote("+strings.Join(names, "), quote(")+")) AS r FROM "+table+" ORDER BY 1)"))

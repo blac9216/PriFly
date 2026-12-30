@@ -110,12 +110,12 @@ The initial representation uses exact versioned JSON artifact bytes plus relatio
 
 An attempt binding ([`attempt_binding.1.json`](../../internal/store/schemas/attempt_binding.1.json)) keeps what one Worker Attempt's secret is bound to: the attempt, run, generation, role, job, subject, manifests, expiry, allowed message kinds and the secret's digest, never the secret. The subject names a record's kind, ID, revision and digest, and one that has a table must be stored exactly so. Revision 2 adds the one accepted final result: its command, and the digest and size of the message's exact bytes. Accepting a result changes neither the attempt's state nor its terminal result.
 
-An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attempt_launch.1.json)) saves how one Worker Attempt is launched. Its revisions are the steps, and each keeps everything that the ones before it said. The claim is revision 1, saved with the binding, and names the attempt's Linux user, which no other attempt gets.
+An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attempt_launch.1.json)) saves how one Worker Attempt is launched. Its revisions are the steps, and each keeps everything that the ones before it said. The claim is revision 1, saved with the binding, and names the attempt's Linux user, which no other attempt gets until it is released.
 
 | Step | May follow | Adds |
 |---|---|---|
 | `CLAIMED` | nothing | the generation and the user |
-| `CREATE_ARMED` | `CLAIMED` | the container's name, labels and settings' digest |
+| `CREATE_ARMED` | `CLAIMED` | the container's name, labels and settings' digest, and what outlasts it and belongs to the user |
 | `CREATE_OBSERVED` | `CREATE_ARMED` | its exact ID |
 | `START_ARMED` | `CREATE_OBSERVED` | |
 | `LAUNCH_UNKNOWN` | `START_ARMED` | why |
@@ -123,6 +123,10 @@ An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attemp
 | `PANE_KNOWN` | `SEEN_RUNNING` without a pane | the pane |
 | `PANE_LOST` | `SEEN_RUNNING`, `PANE_KNOWN` | why |
 | `ENDED` | `START_ARMED` and every step after it | the start time if it wasn't saved, and how the container exited or, only once it was seen running, that it is gone |
+| `RETIRED` | every step but `CREATE_ARMED` | |
+| `RELEASED` | `RETIRED` | |
+
+`RETIRED` says that the attempt's container is proved removed. It can't follow `CREATE_ARMED`, because that create can still finish. `RELEASED` frees the Linux user.
 
 Launch binding includes generation, attempt/run, immutable prompt/command digest, server/pane incarnation and container/process inventory. Provider obligations include stable operation/payload/profile/identity, authorization source, send state, reconciliation and conflict reservation. A publication verification receipt records exact lineage/TXID, first and last application sequence, each member's sequence, command ID and result digest, the verified image's SHA-256, whether verification was incremental or the full check that starts a lineage, and tool/config and invariant evidence. An audit record names the audited TXID, both digests and the outcome. The coordination record carries the current receipt; the next publication stores the receipt it replaces, without a recursive DB write. Executable schemas validate structure; Go checks semantic cross-record/authority invariants before any admission.
 

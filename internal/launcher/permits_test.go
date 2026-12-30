@@ -80,7 +80,7 @@ func TestNoSecondStartAfterACrash(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		}
 		os.Rename(e.engine+"x", e.engine)
-		again := &Client{e.engine, e.seen, e.limit} // as after a restart: only the folder is left
+		again := &Client{e.engine, e.seen, e.limit, e.proof} // as after a restart: only the folder is left
 		if err := again.StartOnce(context.Background(), p, "a1", id); !errors.Is(err, ErrUsed) || strings.Count(e.sent(), "\n") != want {
 			t.Errorf("%s: got %v after %q", name, err, e.sent())
 		}

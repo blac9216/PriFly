@@ -125,9 +125,9 @@ func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
 }
 
-// Launches returns the IDs of the Worker Attempts that were claimed.
+// Launches returns the IDs of the Worker Attempts that were claimed and still hold their Linux user.
 func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
-	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
+	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch WHERE step <> 'RELEASED' ORDER BY worker_attempt_id")
 }
 
 // Attention returns the bytes of the open attention item of a condition, and whether there is one.
@@ -148,7 +148,7 @@ func (v *View) of(ctx context.Context, table, where, key string) (b []byte, foun
 
 // UserHeld says whether an attempt's launch holds the Linux user.
 func (v *View) UserHeld(ctx context.Context, user int64) (held bool, err error) {
-	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ?)", user).Scan(&held)
+	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ? AND step <> 'RELEASED')", user).Scan(&held)
 }
 
 // Proved says whether a record needs the external artifact at location already. A place holds one artifact for ever.

@@ -11,7 +11,7 @@ import (
 
 // request is the one thing that is asked on a connection.
 type request struct {
-	Do          string // "create", "list", "permit" or "attach"
+	Do          string // "create", "list", "permit", "remove" or "attach"
 	Spec        *Spec  `json:",omitempty"`
 	Item, View  string `json:",omitempty"` // see Create
 	Attempt, ID string
@@ -112,5 +112,12 @@ func (l Launcher) List(ctx context.Context) ([]Container, error) {
 // Permit allows one start of this container, for this attempt. The start comes when the attempt's pane attaches.
 func (l Launcher) Permit(ctx context.Context, attempt, id string) error {
 	_, err := l.call(ctx, request{Do: "permit", Attempt: attempt, ID: id})
+	return err
+}
+
+// Remove stops this attempt's container and removes it. It returns without an error only once the engine says that it
+// is gone. Until then, everything that the attempt could write stays its own. It may be repeated.
+func (l Launcher) Remove(ctx context.Context, attempt, id string) error {
+	_, err := l.call(ctx, request{Do: "remove", Attempt: attempt, ID: id})
 	return err
 }
