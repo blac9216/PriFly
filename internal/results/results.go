@@ -7,6 +7,7 @@ package results
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -33,6 +34,8 @@ const (
 	BadLocalID    Refusal = "local_id"
 	NoContents    Refusal = "no_contents_schema"
 	WrongContents Refusal = "contents"
+	// OtherContents is a registered contents schema that is not the promised one.
+	OtherContents Refusal = "contents_schema"
 )
 
 // Promise is what Factory asked the attempt for. Job has the outer message's spelling.
@@ -40,6 +43,8 @@ type Promise struct {
 	Job     string
 	Subject attempts.Subject
 	Output  string // the output manifest digest, as in attempts.Manifests
+	// Contents is the SHA-256 of the contents schema that the attempt was given, in hex.
+	Contents string
 }
 
 // Body is a result's body, as schemas/worker/result_body.1.json defines it.
@@ -207,11 +212,14 @@ func (r *Registry) Parse(p Promise, m attempts.Message) (Result, error) {
 		return Result{}, err
 	}
 	c, ok := r.jobs[p.Job]
+	sum := sha256.Sum256(c.raw)
 	switch {
 	case !b.resolves():
 		return Result{}, BadLocalID
 	case !ok:
 		return Result{}, NoContents
+	case hex.EncodeToString(sum[:]) != p.Contents:
+		return Result{}, OtherContents
 	case !valid(c.schema, b.Contents):
 		return Result{}, WrongContents
 	}

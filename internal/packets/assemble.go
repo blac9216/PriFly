@@ -56,8 +56,9 @@ func addReports(declared map[string]rule, names string) {
 // caller's, such as tools.read_record.input, which readers and reports' destinations use. The
 // name that the Worker calls is in its exposed_name, and its need is required or optional. One
 // that the job lacks has only a category, a purpose and the reason in unavailable. The limit
-// is in bytes of JSON, so it doesn't count content that is read through a reader.
-func ForJob(ctx context.Context, name string, given map[string]Input, readers map[string]Reader, limit int) (Packet, error) {
+// is in bytes of JSON, so it doesn't count content that is read through a reader. The job has
+// ArtifactWrite exactly if files says that its result contract asks for separate files.
+func ForJob(ctx context.Context, name string, given map[string]Input, readers map[string]Reader, limit int, files bool) (Packet, error) {
 	j, err := prompts.ForJob(name)
 	if err != nil {
 		return Packet{}, refuse("job", Undeclared) // err quotes the name
@@ -84,7 +85,11 @@ func ForJob(ctx context.Context, name string, given map[string]Input, readers ma
 		add(declared, "continuation", "checkpoints evidence current_subject",
 			"completed_work unresolved_requests remaining_allowance changes", "evidence unresolved_requests changes")
 	}
-	return assemble(ctx, declared, given, readers, limit, append(j.Tools, "ContextRead"), true, map[string]string{"role": j.Role.Name, "job": j.Name,
+	tools := append(slices.DeleteFunc(j.Tools, func(kind string) bool { return kind == "ArtifactWrite" }), "ContextRead")
+	if files {
+		tools = append(tools, "ArtifactWrite")
+	}
+	return assemble(ctx, declared, given, readers, limit, tools, true, map[string]string{"role": j.Role.Name, "job": j.Name,
 		"shared_text": j.Shared.Name, "job_text": j.Module.Name})
 }
 

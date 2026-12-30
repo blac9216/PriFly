@@ -130,11 +130,17 @@ func complete(t *testing.T, who string) map[string]Input {
 	return given
 }
 
+// writes says whether the table gives the job ArtifactWrite, as complete does.
+func writes(who string) bool {
+	j, _ := prompts.ForJob(who)
+	return slices.Contains(j.Tools, "ArtifactWrite")
+}
+
 func assembleFor(who string, given map[string]Input, limit int) (Packet, error) {
 	if who == pilot {
 		return ForPilot(inAttempt, given, records, limit)
 	}
-	return ForJob(inAttempt, who, given, records, limit)
+	return ForJob(inAttempt, who, given, records, limit, writes(who))
 }
 
 func refusedField(t *testing.T, who string, given map[string]Input, limit int, name string, want Reason) {
@@ -254,7 +260,7 @@ func TestNothingIsReadForARefusedSet(t *testing.T) {
 	_, err := ForJob(context.Background(), reviewer, given, map[string]Reader{"records": func(context.Context, map[string]string) Content {
 		t.Error("a reader was asked")
 		return Content{}
-	}}, plenty)
+	}}, plenty, true)
 	if err == nil {
 		t.Error("the set was accepted")
 	}
