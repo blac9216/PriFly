@@ -2,8 +2,10 @@ package publication
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -158,6 +160,38 @@ func TestAGroupIsPublishedByOneUpdate(t *testing.T) {
 	})
 }
 
+// Each commit stores the receipt that its publication replaces, and nothing is shown before it is published.
+func TestTheNextCommitStoresTheReceipt(t *testing.T) {
+	r, o, g := start(t), &one{}, begun().Receipt
+	f := frontier(t, o)
+	f.now.Sequence = 0 // the database is empty
+	l, err := New(t.Context(), r.db, f, r.snap, map[string]Type{"project.change": {}}, 7, r.dir, r.purse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updates []string
+	for n := 1; n <= 3; n++ {
+		if a, err := l.Submit(t.Context(), command(n, "project.change", "a"), change(n, int64(n))); err != nil || a.Disposition != Released {
+			t.Fatalf("%+v, %v", a, err)
+		}
+		updates, l.Replaced = append(updates, f.Now().Update), f.Replaced
+	}
+	db, err := sql.Open("sqlite", filepath.Join(r.dir, "factory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var stored string
+	err = db.QueryRow("SELECT group_concat(update_id || ' ' || generation || ' ' || application_sequence || ' ' || (body ->> 'image_sha256')) FROM (SELECT * FROM publication_receipt ORDER BY application_sequence)").Scan(&stored)
+	if want := updates[0] + " 7 2 " + digest("1") + "," + updates[1] + " 7 3 " + digest("2"); err != nil || stored != want {
+		t.Errorf("stored %s, not %s, %v", stored, want, err)
+	}
+	f.now = &Coordination{Predecessor: &Predecessor{Update: "u", Generation: 3, Sequence: 9, Receipt: g}}
+	if p, err := f.Replaced(); err != nil || p.Update != "u" || p.Generation != 3 || p.Sequence != 9 || !strings.Contains(string(p.Body), g.Image) {
+		t.Errorf("after a takeover: %+v, %v", p, err)
+	}
+}
+
 func TestARoundOfThePublicationGoesOn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := &one{}
@@ -227,4 +261,133 @@ func TestAnAnswerWithoutATagIsReadAgain(t *testing.T) {
 			}
 		}
 	})
+}
+
+// V03l: another record is in place, and this generation's update may be part of its history.
+func TestAnotherRecordStopsThisGeneration(t *testing.T) {
+	for way, answers := range map[string]string{"applied": "lost 503 503 503 503", "not applied": "503 503 503 503 503", "a lost race": ""} { // to the update, and to each look at it
+		t.Run(way, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := &one{}
+				f := frontier(t, o)
+				if err := f.Publish(t.Context(), members(5, 5), o.t); err != nil {
+					t.Fatal(err)
+				}
+				g, before := members(6, 6), f.Now()
+				take := func() { // a successor puts its own record in place
+					c := *o.record(t)
+					c.Predecessor = &Predecessor{c.Update, c.Generation, c.Sequence, c.TXID, c.Lineage, c.Prefix, c.Receipt}
+					c.Generation, c.Lifecycle, c.Receipt, c.Replaces, c.Update = 8, "INITIALIZING", nil, &c.Update, tid("upd", 9)
+					b, err := c.encode()
+					if err != nil {
+						t.Fatal(err)
+					}
+					o.body, o.tag = b, o.tag+1
+				}
+				if answers == "" {
+					take()
+				}
+				o.do = strings.Fields(answers)
+				err := f.Publish(t.Context(), g, o.t)
+				if answers != "" {
+					if !errors.Is(err, storage.ErrRanOut) {
+						t.Fatal(err)
+					}
+					take()
+					err = f.Publish(t.Context(), g, o.t)
+				}
+				o.do = strings.Fields("503 503 503 503") // no read of the other record works in the next round
+				if unread := f.Publish(t.Context(), g, o.t); errors.Is(err, ErrStopped) || !errors.Is(unread, storage.ErrRanOut) || !strings.HasSuffix(strings.Join(o.sent, " "), " read-later") {
+					t.Fatalf("%v, and then %v", err, unread)
+				}
+				if err := f.Publish(t.Context(), g, o.t); !errors.Is(err, ErrStopped) {
+					t.Fatal(err)
+				}
+				o.sent = nil
+				for range 3 { // nothing goes out any more
+					if err := f.Publish(t.Context(), g, o.t); !errors.Is(err, ErrStopped) {
+						t.Fatal(err)
+					}
+				}
+				if len(o.sent) != 0 || f.Now().Update != before.Update {
+					t.Errorf("sent %v", o.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestAnUpdateOfAnEarlierProcess(t *testing.T) {
+	for _, when := range []string{"before the start", "after the start", "at the send", "never"} {
+		t.Run(when, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := &one{}
+				early := frontier(t, o)
+				g := members(5, 6)
+				arrive := func() {
+					o.image = "" // so that its receipt differs
+					if err := early.Publish(t.Context(), g, o.t); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if when == "before the start" {
+					arrive()
+				}
+				f := frontier(t, o)
+				if when == "after the start" {
+					arrive()
+				}
+				o.image = "another position"
+				if when == "at the send" {
+					o.do = []string{"ok", "503", "503", "503", "503", "503"} // it looked, and its own send came too late
+					if err := f.Publish(t.Context(), g, o.t); err == nil {
+						t.Fatal("published")
+					}
+					arrive()
+				}
+				o.image = "another position"
+				err := f.Publish(t.Context(), g, o.t)
+				if when == "after the start" || when == "at the send" { // the round after it reads the record
+					if !errors.Is(err, storage.ErrOvertaken) {
+						t.Fatal(err)
+					}
+					err = f.Publish(t.Context(), g, o.t)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c := o.record(t); c.Sequence != 6 || c.Update != f.Now().Update || (c.Receipt.Image == digest("6")) != (when != "never") {
+					t.Errorf("%+v", c)
+				}
+				if err := f.Publish(t.Context(), members(7, 7), o.t); err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
+	for what, there := range map[string]Group{"with other members": members(5, 5), "with another command": {5, 6, []string{tid("cmd", 5), tid("cmd", 9)}}, "of another generation": members(5, 6), "in another form": members(5, 6)} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := &one{}
+				early, f := frontier(t, o), frontier(t, o)
+				if what == "of another generation" {
+					early.now.Generation = 8
+				}
+				if err := early.Publish(t.Context(), there, o.t); err != nil {
+					t.Fatal(err)
+				}
+				if what == "in another form" {
+					o.body = []byte(`{"schema_version":3}`)
+				} else if what == "with another command" { // a process that starts now stops too
+					if err := frontier(t, o).Publish(t.Context(), members(5, 6), o.t); !errors.Is(err, ErrStopped) {
+						t.Error(err)
+					}
+				}
+				f.Publish(t.Context(), members(5, 6), o.t)
+				if err := f.Publish(t.Context(), members(5, 6), o.t); !errors.Is(err, ErrStopped) {
+					t.Error(err)
+				}
+			})
+		})
+	}
 }

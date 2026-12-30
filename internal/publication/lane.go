@@ -19,6 +19,8 @@ type Lane struct {
 	types      map[string]Type
 	generation int64
 	tickets    Tickets
+	// Replaced is what the next commit stores of the publication before it: a Frontier's. It may be nil.
+	Replaced func() (*store.Receipt, error)
 
 	turn    chan struct{} // held from the check of a group's first command until the group is published
 	mu      sync.Mutex
@@ -238,6 +240,11 @@ func (l *Lane) run(ctx context.Context, e *caller, decide Decide, take take) (a 
 			return err
 		}
 		w.Command = c
+		if l.Replaced != nil {
+			if w.Receipt, err = l.Replaced(); err != nil {
+				return err
+			}
+		}
 		writes, err = w.Most()
 		return err
 	})
