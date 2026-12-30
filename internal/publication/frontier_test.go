@@ -376,8 +376,8 @@ func TestAnUpdateOfAnEarlierProcess(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if c := o.record(t); c.Sequence != 6 || c.Update != f.Now().Update || (c.Receipt.Image == digest("6")) != (when != "never") {
-					t.Errorf("%+v", c)
+				if c := o.record(t); c.Sequence != 6 || c.Update != f.Now().Update || (c.Receipt.Image == digest("6")) != (when != "never") || (o.discards == 1) != (when != "never") {
+					t.Errorf("%+v, discarded %d times", c, o.discards)
 				}
 				if err := f.Publish(t.Context(), members(7, 7), o.t); err != nil {
 					t.Error(err)

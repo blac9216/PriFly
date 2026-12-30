@@ -143,6 +143,9 @@ func (c *copier) Restore(ctx context.Context, client string, at uint64, path str
 	if _, limited := ctx.Deadline(); !limited {
 		return errors.New("the restore has no limit")
 	}
+	if _, err := os.Lstat(path); err == nil {
+		return errors.New("a restore writes only a new file")
+	}
 	c.seeds = append(c.seeds, at)
 	b := slices.Clone(c.was[at])
 	if c.stock != nil {
@@ -410,8 +413,8 @@ func TestSavedGrantsPayForCompaction(t *testing.T) {
 	sends("0002", second, 1000)
 }
 
-// withLitestream is a proving over the real program, which PRIFLY_LITESTREAM names, with the image at the first position.
-func withLitestream(t *testing.T, config string) (*proving, *replica.Litestream) {
+// litestream is the real program for p's database, which PRIFLY_LITESTREAM names.
+func litestream(t *testing.T, p *proving, config string) *replica.Litestream {
 	program := os.Getenv("PRIFLY_LITESTREAM")
 	if program == "" {
 		t.Skip("PRIFLY_LITESTREAM names no Litestream")
@@ -421,16 +424,19 @@ func withLitestream(t *testing.T, config string) (*proving, *replica.Litestream)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	var l *replica.Litestream
-	p := prove(t, func(p *proving) Replica {
-		l, err = replica.Start(t.Context(), replica.Setup{Program: program, SHA256: replica.Pinned, Dir: dir, Database: filepath.Join(p.dir, "factory.db"), Bucket: "b", Prefix: "db/1/", Door: p.via,
-			Client: LitestreamClient, Config: config, Secret: "door", Log: io.Discard})
-		return l
-	})
+	l, err := replica.Start(t.Context(), replica.Setup{Program: program, SHA256: replica.Pinned, Dir: dir, Database: filepath.Join(p.dir, "factory.db"), Bucket: "b", Prefix: "db/1/", Door: p.via,
+		Client: LitestreamClient, Config: config, Secret: "door", Log: io.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Stop() })
+	return l
+}
+
+// withLitestream is a proving over the real program, with the image at the first position.
+func withLitestream(t *testing.T, config string) (*proving, *replica.Litestream) {
+	var l *replica.Litestream
+	p := prove(t, func(p *proving) Replica { l = litestream(t, p, config); return l })
 	first, err := l.Sync(t.Context())
 	if err != nil {
 		t.Fatal(err)
