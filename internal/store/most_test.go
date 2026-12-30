@@ -2,14 +2,16 @@ package store
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"strings"
 	"testing"
 )
 
-// What a commit adds to the write-ahead log is what it writes to the database file, page by page.
-func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
+// measured compares each write with what was said of it. What a commit adds to the write-ahead log is what it writes to
+// the database file, page by page. total has what was said after them all.
+func measured(t *testing.T) (d *DB, write func(name string, w Write, members int64), total func()) {
 	d, path := opened(t)
 	for _, q := range []string{"PRAGMA wal_autocheckpoint = 0", "PRAGMA synchronous = OFF"} {
 		if _, err := d.write.Exec(q); err != nil {
@@ -29,8 +31,8 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 		}
 		return n
 	}
-	n, last, ids := 10, int64(0), rand.New(rand.NewPCG(1, 1))
-	write := func(name string, w Write, members int64) {
+	last, all := int64(0), Size{}
+	write = func(name string, w Write, members int64) {
 		t.Helper()
 		most, err := w.Most()
 		if err != nil {
@@ -43,17 +45,30 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 		if err != nil || after.New > most.New || after.Old > most.Old {
 			t.Errorf("%s: %+v before, and more after it: %+v, %v", name, most, after, err)
 		}
+		all.add(after)
 		if least := after.New + min(after.Old, pages); least < wrote || after.New < grew || says > 6*wrote+1<<20+members*memberPages {
 			t.Errorf("%s: wrote %d, %d of it new, and was said to write %d before and %d after, %d new", name, wrote, grew, says, least, after.New)
 		}
 	}
+	return d, write, func() {
+		t.Helper()
+		none, _ := d.Wrote(t.Context(), last)
+		if every, err := d.Wrote(t.Context(), 0); err != nil || every != all || none != (Size{}) {
+			t.Errorf("all commits together: %+v, not %+v, and none: %+v, %v", every, all, none, err)
+		}
+	}
+}
+
+func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
+	_, write, total := measured(t)
+	n, ids := 10, rand.New(rand.NewPCG(1, 1))
 	many := func(records int) Write { // each has its place anywhere in the file
-		var all []map[string]any
+		var recs []map[string]any
 		for range records {
-			all = append(all, fixtureRecord(t, "requirement", 0, tid("req", ids.Int()), 1, nil))
+			recs = append(recs, fixtureRecord(t, "requirement", 0, tid("req", ids.Int()), 1, nil))
 		}
 		n++
-		w := change(n, all...)
+		w := change(n, recs...)
 		for i := range w.Events {
 			w.Events[i].ID = tid("evt", ids.Int())
 		}
@@ -79,7 +94,7 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 	rejected.Rejected = &Rejection{Reason: "STALE_REVISION", Detail: strings.Repeat("x", 2<<20), NextAction: "none"}
 	write("a rejection", rejected, 0)
 	proved := many(1)
-	proved.Receipt = &Receipt{tid("upd", 1), 7, 1, []byte(`{"a":"` + strings.Repeat("x", 3<<20) + `"}`)}
+	proved.Receipt = &Receipt{tid("upd", 1), 7, 1, []byte(`{"a":"` + strings.Repeat("\u20ac", 1<<20) + `"}`)}
 	write("a receipt", proved, 0)
 	listed, members := many(1000), []any{}
 	for _, r := range listed.Records {
@@ -87,17 +102,36 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 	}
 	write("the listed", listed, 0)
 	write("a list", change(1004, fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 9), 1, map[string]any{"predecessor": nil, "members": members})), 1000)
-	one, _ := d.Wrote(t.Context(), last-1)
-	before, _ := d.Wrote(t.Context(), last-2)
-	if of, _ := d.Wrote(t.Context(), last); of != (Size{}) || before.New < one.New+1000*4096/2 || before.Old < one.Old+1000*recordPages {
-		t.Errorf("nothing is %+v, one %+v, two %+v", of, one, before)
-	}
 	needs := func(revision int64, requirements []any) Write {
 		return change(1010+int(revision), fixtureRecord(t, "work_item", 0, tid("wi", 1), revision, map[string]any{"project": named("project", tid("prj", 1)),
 			"repository": named("repository", tid("repo", 1)), "delivery_baseline": exact("delivery_baseline", tid("dbl", 2), 1), "requirements": requirements}))
 	}
 	write("a Work Item", needs(2, members), 1000)
 	write("one that needs less", needs(3, members[:1]), 0)
+	total()
+}
+
+// A text that has columns and indexes of its own, and the other bodies, in a database that is small.
+func TestMostCountsEveryCopyOfAText(t *testing.T) {
+	d, write, total := measured(t)
+	write("every kind", everyKind(t), 3)
+	for i, l := range [][2]int{{5000, 200}, {100, 1200}, {1, 1 << 20}} { // a needed artifact's location is stored five times
+		var files []any
+		for range l[0] {
+			files = append(files, map[string]any{"location": fmt.Sprintf("r2://%0*x", l[1], rand.Uint64()), "requirement": "REQUIRED", "digest": digest(body), "size": 1, "media_type": "a", "access": "a", "retention": "a"})
+		}
+		write("many locations", change(1020+i, fixtureRecord(t, "finding", 0, tid("fnd", 1020+i), 1, map[string]any{"evidence": files, "subject": exact("work_item", tid("wi", 1), 1),
+			"producer/worker_attempt": named("worker_attempt", tid("att", 2)), "work_item": named("work_item", tid("wi", 2))})), 0)
+	}
+	for i, l := range []int{1200, 4 << 20} { // and a condition three times
+		write("a long condition", change(1030+i, fixtureRecord(t, "attention_item", 0, tid("atn", 1030+i), 1, map[string]any{"condition": strings.Repeat("c", l)})), 0)
+	}
+	write("a binding", change(1040, binding(t, d, 1, nil)), 0)
+	message := bytes.Repeat([]byte("m"), 3<<20)
+	bound := change(1041, accepted(t, d, 1, 1041, message, nil))
+	bound.Bodies = [][]byte{message}
+	write("its result", bound, 0)
+	total()
 }
 
 // Every part of the estimate, one at a time. The test above says whether the numbers are enough.
@@ -108,6 +142,9 @@ func TestWhatEachPartOfARecordCounts(t *testing.T) {
 	}
 	needs := sample(t, "project", tid("prj", 1), 1)
 	needs["files"] = []any{map[string]any{"location": "r2://a", "requirement": "REQUIRED", "digest": "a", "size": 1}}
+	long := func(text string) map[string]any {
+		return fixtureRecord(t, "attention_item", 0, tid("atn", 1), 1, map[string]any{"condition": text})
+	}
 	for _, c := range []struct {
 		name  string
 		r     map[string]any
@@ -116,9 +153,11 @@ func TestWhatEachPartOfARecordCounts(t *testing.T) {
 		size  Size  // beside twice the bytes
 	}{
 		{"a record", project(t, 1), 7, 0, Size{2 * (7 + 1024), 16 * 4096}},
-		{"a list", list(members), 0, 1 + 3, Size{2 * 1024, 16*4096 + 6*4096 + 3*4096}}, // and one artifact,
-		{"an artifact", needs, 0, 1, Size{2 * 1024, 16*4096 + 6*4096}},
-		{"a body", evidence(t, tid("evd", 1), []byte("x"), 5000), 0, 1 + 3, Size{2 * (5000 + 1024), 16*4096 + 4*6*4096}}, // and three,
+		{"a list", list(members), 0, 1 + 3, Size{2 * (1024 + 4*30), 16*4096 + 6*4096 + 3*4096}}, // and one artifact, with four more copies of its location
+		{"an artifact", needs, 0, 1, Size{2 * (1024 + 4*6), 16*4096 + 6*4096}},
+		{"a text in a column", long(strings.Repeat("x", 900)), 0, 0, Size{2 * (1024 + 2*900), 16 * 4096}},
+		{"a longer one", long(strings.Repeat("x", 901)), 0, 0, Size{2 * (1024 + 2*(901+2048)), 16 * 4096}},
+		{"a body", evidence(t, tid("evd", 1), []byte("x"), 5000), 0, 1 + 3, Size{2 * (5000 + 1024 + 4*3*30), 16*4096 + 4*6*4096}}, // and three
 		{"a result", change(1).result(nil), 0, 0, Size{2*1024 + 1<<18, 5 * 16 * 4096}},
 	} {
 		b, err := Canonical(c.r)

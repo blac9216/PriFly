@@ -17,6 +17,16 @@ type Size struct {
 // each commit changes has room for 3,000 of them.
 const recordPages, partPages, memberPages = 16 * 4096, 6 * 4096, 4096
 
+// copies is so many more copies of a text, in rows and in indexes. A long key leaves an index's page for pages of its own,
+// of which the last is hardly used. The caller doubles the number.
+func copies(text string, n int64) int64 {
+	size := int64(len(text))
+	if size > 900 {
+		size += 2048
+	}
+	return n * size
+}
+
 func (s *Size) add(t Size) { s.New, s.Old = s.New+t.New, s.Old+t.Old }
 
 // sized is what one record takes, with the body that it names, as its bytes say it. extra is for bytes that are not in b.
@@ -29,6 +39,14 @@ func sized(b []byte, extra int64) (Size, error) {
 	r.Kind, _ = at(v, "kind").(string)
 	external, _ := required(v)
 	bytes, parts, members := int64(len(b))+extra, int64(len(external)), int64(0)
+	for _, a := range external {
+		bytes += copies(a.Location, 4) // in artifact and in artifact_pin, each with an index
+	}
+	for _, c := range recordKinds[r.Kind].columns {
+		if text, _ := at(v, c.path).(string); len(text) > 100 { // the KiB below is enough for shorter ones
+			bytes += copies(text, 2) // in its column, and in an index if it has one
+		}
+	}
 	for _, l := range recordKinds[r.Kind].links {
 		list, _ := at(v, l.list).([]any)
 		members += int64(len(list))
