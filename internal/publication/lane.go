@@ -303,6 +303,6 @@ func (l *Lane) release(p *pending) {
 	if p.ticket != nil {
 		l.tickets.Give(p.ticket)
 	}
+	<-l.turn // first, so that whoever acts on the answer finds the lane free
 	close(p.done)
-	<-l.turn
 }

@@ -142,6 +142,12 @@ func (v *View) UserHeld(ctx context.Context, user int64) (held bool, err error) 
 	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ?)", user).Scan(&held)
 }
 
+// Proved says whether a record needs the external artifact at location already. A place holds one artifact for ever.
+func (v *View) Proved(ctx context.Context, location string) (proved bool, err error) {
+	err = v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM artifact WHERE location = ?)", location).Scan(&proved)
+	return proved, err
+}
+
 // Body returns the exact bytes that the database holds under digest.
 func (v *View) Body(ctx context.Context, digest string) (b []byte, err error) {
 	err = v.db.QueryRowContext(ctx, "SELECT bytes FROM artifact_blob WHERE digest = ?", digest).Scan(&b)
