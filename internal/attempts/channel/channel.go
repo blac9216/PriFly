@@ -31,16 +31,28 @@ type Credentials struct {
 // WriteCredentials makes the file credentials in the attempt's folder below base, from the secret
 // and the values given to attempts.Bind. Any user may read it, because the attempt has a user of
 // its own and this process can't give files away: folder keeps others out.
-func WriteCredentials(base, attempt string, s attempts.Secret, who attempts.Identity) (err error) {
+func WriteCredentials(base, attempt string, s attempts.Secret, who attempts.Identity) error {
 	if who.Attempt != attempt {
 		return errors.New("the identity is another attempt's")
 	}
+	b, _ := json.Marshal(Credentials{s.Bytes(), who}) // can't fail for these types
+	return put(base, attempt, "credentials", b)
+}
+
+// Give puts a file for the attempt to read beside its credentials, by the same rule. It is never written over.
+func Give(base, attempt, name string, b []byte) error {
+	if plain(name) != nil || name == "credentials" || name == "socket" {
+		return fmt.Errorf("%q can't be the name of a file that is given", name)
+	}
+	return put(base, attempt, name, b)
+}
+
+func put(base, attempt, name string, b []byte) error {
 	dir, err := folder(base, attempt)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "credentials")
-	b, _ := json.Marshal(Credentials{s.Bytes(), who}) // can't fail for these types
+	path := filepath.Join(dir, name)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
 	if err != nil {
 		return err
