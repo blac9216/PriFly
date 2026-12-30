@@ -67,7 +67,7 @@ func (f *record) Send(_ context.Context, r Request) (Answer, error) {
 		f.stop()
 		fallthrough
 	default:
-		return Answer{Status: map[string]int{"401": 401, "403": 403, "404": 404, "412": 412, "429": 429, "503": 503, "lost503": 503, "end": 503}[do]}, nil
+		return Answer{Status: map[string]int{"401": 401, "403": 403, "404": 404, "412": 412, "429": 429, "500": 500, "503": 503, "lost503": 503, "end": 503}[do]}, nil
 	}
 	return a, nil
 }
@@ -85,7 +85,7 @@ func TestAnUpdate(t *testing.T) {
 		"applied, no answer":                   {false, "lost", "", "send read"},
 		"applied, 503":                         {false, "lost503", "", "send read"},
 		"not applied, 503":                     {false, "503", "", "send read send"},
-		"not applied, 429 twice":               {false, "429 ok 429", "", "send read send read send"},
+		"not applied, 429 and 500":             {false, "429 ok 500", "", "send read send read send"},
 		"no answer, four times":                {false, "gone ok gone ok gone ok gone ok", "unknown", "send read send read send read send read"},
 		"the last one was applied":             {false, "503 ok 503 ok 503 ok lost ok", "", "send read send read send read send read"},
 		"the read fails, and takes the turn":   {false, "503 503 ok", "", "send read read send"},
@@ -105,6 +105,7 @@ func TestAnUpdate(t *testing.T) {
 		"refused later":                        {false, "503 ok 401", "final", "send read send"},
 		"the read is refused":                  {false, "503 403", "final", "send read"},
 		"no room":                              {false, "full", "refused", ""},
+		"no room for the repeat":               {false, "gone ok full", "refused", "send read"}, // still sent once
 		"no room for the read":                 {false, "503 full", "refused", "send"},
 		"the caller gives up":                  {false, "end", "cancelled", "send"},
 		"the caller gives up at the read":      {false, "503 end", "cancelled", "send read"},
@@ -149,12 +150,15 @@ func TestWhenAnUpdateIsSentAgain(t *testing.T) {
 		t.Errorf("read %q, %q, %v; an update that names no tag: %v", b, tag, err, none)
 	}
 	synctest.Test(t, func(t *testing.T) {
+		gaps := [3]map[time.Duration]bool{{}, {}, {}}
 		for range 200 {
 			f := &record{do: strings.Fields("gone ok gone ok gone ok gone ok"), body: "old", tag: "t1"}
 			(&Update{Body: []byte("new"), On: "t1"}).Round(t.Context(), f)
 			for i, after := range repeatAfter {
 				if gap := f.at[2*i+2] - f.at[2*i]; gap < after || gap >= after+repeatJitter {
 					t.Fatalf("repeat %d after %s", i+1, gap)
+				} else {
+					gaps[i][gap] = true
 				}
 			}
 			if f.at[6] >= repeatWindow {
@@ -165,6 +169,9 @@ func TestWhenAnUpdateIsSentAgain(t *testing.T) {
 			if len(f.at) != 6 || f.at[5] != f.at[4] {
 				t.Fatalf("sent %v at %v", f.sent, f.at) // the fourth would start too late, and nobody waits for it
 			}
+		}
+		if min(len(gaps[0]), len(gaps[1]), len(gaps[2])) < 100 {
+			t.Error("the pauses are not random")
 		}
 	})
 }
