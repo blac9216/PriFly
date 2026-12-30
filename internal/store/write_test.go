@@ -604,7 +604,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory Launch Launches List Named OpenGrants Proved Record Result Sequence Size Storage UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory GrantPrefixes Launch Launches List Named OpenGrants Proved Record Result Sequence Size Storage UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "
@@ -629,11 +629,11 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 }
 
 func grant(t *testing.T, n int, bytes int64) map[string]any {
-	return fixtureRecord(t, "storage_grant", 0, tid("stg", n), 1, map[string]any{"bytes": bytes})
+	return fixtureRecord(t, "storage_grant", 0, tid("stg", n), 1, map[string]any{"bytes": bytes, "prefixes": []any{"all/", fmt.Sprint(n, "/")}})
 }
 
 func retired(t *testing.T, n int, bytes int64, by string, counts int64) map[string]any {
-	return fixtureRecord(t, "storage_grant", 1, tid("stg", n), 2, map[string]any{"bytes": bytes, "retired": map[string]any{"by": by, "bytes": counts}})
+	return fixtureRecord(t, "storage_grant", 1, tid("stg", n), 2, map[string]any{"bytes": bytes, "prefixes": []any{"all/", fmt.Sprint(n, "/")}, "retired": map[string]any{"by": by, "bytes": counts}})
 }
 
 // TestWhatCountsAgainstTheStorage covers P12b's sum: a grant counts in full until it is retired.
@@ -677,6 +677,11 @@ func TestWhatCountsAgainstTheStorage(t *testing.T) {
 		}
 		if got := short(strings.Join(ids, " ")); err != nil || got != step.grants {
 			t.Errorf("step %d: open are %s, %v", i, got, err)
+		}
+		prefixes, err := v.GrantPrefixes(ctx)
+		// At step 3 one grant is retired and three are open. At the last all are retired.
+		if want, look := map[int]string{0: "", 1: "1/ all/", 3: "1/ 2/ 3/ 4/ all/", 8: "1/ 2/ 3/ 4/ 5/ 6/ 7/ 8/ all/"}[i]; err != nil || look && strings.Join(prefixes, " ") != want {
+			t.Errorf("step %d: grants were for %q, %v", i, prefixes, err)
 		}
 		v.Discard()
 	}
