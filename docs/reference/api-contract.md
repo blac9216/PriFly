@@ -117,8 +117,12 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 | Receipt | Meaning |
 |---|---|
 | `released` | The right attempt delivered the message. It is never evidence that the content is right. |
-| `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended` and `old_progress`. |
+| `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended`, `old_progress` and `too_many`. |
 | `unresolved` | A result was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
+
+A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. The other kinds are `provisional`, as their receipts say, and carry none of these.
+
+`prifly-worker` sends the messages over the attempt's own socket. The answer `not_known` is no receipt: PriFly can't say what became of the message, or remembers none with that ID. A result gets it as long as it is not saved, for example while the storage fails. It is still judged by the moment it first arrived, which only a controller restart forgets. `prifly-worker` takes the same kind and content for the same message.
 
 Factory remembers accepted messages, not rejected ones. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.
 
