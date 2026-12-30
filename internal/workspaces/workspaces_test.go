@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/launcher"
 )
@@ -83,5 +84,37 @@ func TestListLooksAtNoFolder(t *testing.T) {
 		if got, err := f.List(c.p, c.attempt); err == nil {
 			t.Errorf("%+v for %q: %+v", c.p, c.attempt, got)
 		}
+	}
+}
+
+func TestAfterBackNothingIsGiven(t *testing.T) {
+	me := os.Getuid() + 1 // the test need not be root: what is given stays its own
+	h := &Handover{Folders: Folders{Root: t.TempDir()}, Keeper: me}
+	if err := h.Back("i1", "", "a1", me); err == nil {
+		t.Error("PriFly's folders can't be seen, and nothing is held")
+	}
+	must(0, os.MkdirAll(h.Root+"/work/i2/tree", 0o700))
+	if err := h.Back("i1", "", "a1", me); err != nil {
+		t.Error("a place that was never made:", err)
+	}
+	if _, err := h.For("i1", "", "a1", me); err == nil || !strings.Contains(err.Error(), "gave its folders back") {
+		t.Error("a request that waited:", err)
+	}
+	for _, c := range [][3]string{{"i2", "", "belongs to user"}, {"", "a3", "is not for a2"}, {"i2", "a2", "a Work Item's folders and a view"}, {"../i2", "", "can't name a folder"}} {
+		_, err := h.For(c[0], c[1], "a2", me)
+		if back := h.Back(c[0], c[1], "a2", me); err == nil || !strings.Contains(err.Error(), c[2]) || back == nil || back.Error() != err.Error() {
+			t.Errorf("%v: %v, and back: %v", c, err, back)
+		}
+		h.back = nil
+	}
+	for _, pass := range []func(){func() { h.For("", "", "a2", me) }, func() { h.Back("", "", "a2", me) }} { // one after the other
+		h.mu.Lock()
+		passed := make(chan bool, 1)
+		go func() { pass(); passed <- true }()
+		if time.Sleep(50 * time.Millisecond); len(passed) > 0 {
+			t.Error("folders are passed on while others are")
+		}
+		h.mu.Unlock()
+		<-passed
 	}
 }

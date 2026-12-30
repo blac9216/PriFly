@@ -5,8 +5,10 @@ package workspaces_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -19,12 +21,14 @@ import (
 
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/workspaces"
+	"golang.org/x/sys/unix"
 )
 
 const (
 	factory = 70900 // PriFly's own user
-	first   = 71001 // and two attempts'
+	first   = 71001 // and three attempts'
 	second  = 71002
+	third   = 71003
 )
 
 func must[T any](v T, err error) T {
@@ -71,6 +75,9 @@ func TestInside(t *testing.T) {
 		case "mounts": // as the launcher would, from inside its own container
 			f := workspaces.Folders{Root: os.Getenv("ROOT"), Host: path, Trusted: []int{factory}}
 			_, err = f.Mounts(workspaces.Work("i1"), "a2", first)
+		case "give":
+			f := workspaces.Folders{Root: os.Getenv("ROOT")}
+			err = f.Give(workspaces.Work("i1"), first, first)
 		}
 		if err != nil {
 			fmt.Printf("%s:%s no (%v)\n", what, path, err)
@@ -83,6 +90,7 @@ func TestInside(t *testing.T) {
 type host struct {
 	*testing.T
 	workspaces.Folders
+	over   *workspaces.Handover // what the launcher does with them
 	engine *launcher.Client
 	socket string // a folder with one that must stay out of reach
 }
@@ -92,6 +100,7 @@ func setup(t *testing.T) *host {
 	dir := must(os.MkdirTemp("/", "prifly-test-"))
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	h := &host{T: t, Folders: workspaces.Folders{Root: dir + "/pf", Host: "/", Trusted: []int{factory}}, socket: dir + "/ctl"}
+	h.over = &workspaces.Handover{Folders: h.Folders, Keeper: factory}
 	must(0, os.Chmod(dir, 0o755))
 	for _, d := range []string{h.Root, h.socket} {
 		must(0, os.Mkdir(d, 0o755))
@@ -108,16 +117,16 @@ func setup(t *testing.T) *host {
 	return h
 }
 
-// make makes a place that belongs to user, with one file.
+// make makes the place at this path as PriFly would, and gives it to user.
 func (h *host) make(at string, user int) {
 	for _, d := range []string{"/tree", "/cache"} {
 		must(0, os.MkdirAll(h.Root+at+d, 0o755))
 		must(0, os.Chmod(h.Root+at+d, 0o700))
-		must(0, os.WriteFile(h.Root+at+d+"/file", []byte("one"), 0o644))
+		must(0, os.WriteFile(h.Root+at+d+"/file", []byte("one"), 0o600))
 		must(0, os.Chown(h.Root+at+d, user, user))
 		must(0, os.Chown(h.Root+at+d+"/file", user, user))
 	}
-	must(0, os.Chown(h.Root+at, factory, factory))
+	must(0, errors.Join(os.Chmod(h.Root+at, 0o700), os.Chown(h.Root+at, factory, factory)))
 }
 
 // create makes a container with the place's mounts, and run starts it and returns what it says.
@@ -158,6 +167,22 @@ func (h *host) as(user int, steps string) string {
 	return string(out)
 }
 
+// owned looks whether everything below path is user's and its group's, and has no access list.
+func (h *host) owned(path string, user int) {
+	h.Helper()
+	must(0, filepath.WalkDir(path, func(at string, _ fs.DirEntry, err error) error {
+		var s unix.Stat_t
+		if err := errors.Join(err, unix.Lstat(at, &s)); err != nil {
+			return err
+		}
+		_, list := unix.Lgetxattr(at, "system.posix_acl_access", nil)
+		if int(s.Uid) != user || int(s.Gid) != user || s.Mode&unix.S_IFMT != unix.S_IFLNK && s.Mode&0o7077 != 0 || list == nil {
+			h.Errorf("%q is %d:%d's, not %d's, with mode %o", at, s.Uid, s.Gid, user, s.Mode)
+		}
+		return nil
+	}))
+}
+
 func (h *host) want(got string, lines ...string) {
 	h.Helper()
 	for _, line := range lines {
@@ -167,17 +192,99 @@ func (h *host) want(got string, lines ...string) {
 	}
 }
 
+func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
+	h, item := setup(t), workspaces.Work("i1")
+	h.make("/work/i1", first)
+	h.make("/work/i2", third)
+	h.want(h.run(h.create(item, first, "work:/work/tree work:/work/cache write:/work/tree/new write:/work/cache/c write:/tmp/chat read:/work/tree/file")),
+		"work:/work/tree yes", "work:/work/cache yes", "new yes", "c yes", "chat yes", "read=one:")
+	tree := h.Root + "/work/i1/tree"
+	// what a worker may leave behind: a program that runs as its user, access for its number, a link out, odd kinds and names
+	must(0, os.WriteFile(tree+"/suid", nil, 0o755))
+	must(0, os.Chown(tree+"/suid", first, first))
+	must(0, os.Chmod(tree+"/suid", 0o755|os.ModeSetuid|os.ModeSetgid))
+	acl := []byte{2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 2, 0, 7, 0, 0x59, 0x15, 1, 0, 4, 0, 0, 0, 255, 255, 255, 255, 16, 0, 7, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255, 255, 255, 255} // user 71001 may do all
+	for _, list := range []string{"system.posix_acl_access", "system.posix_acl_default"} {
+		must(0, unix.Setxattr(tree, list, acl, 0))
+	}
+	must(0, os.Symlink(h.socket, tree+"/out"))
+	must(0, unix.Mkfifo(tree+"/pipe\n", 0o000))
+	must(0, os.Lchown(tree+"/pipe\n", first, first))
+	must(0, os.Lchown(tree+"/out", first, first))
+
+	open := func(user int) { // whoever has the folders may open them to everybody
+		must(0, os.WriteFile(tree+"/open", []byte("open"), 0o666))
+		for _, dir := range []string{"/all", "/shut"} {
+			must(0, os.MkdirAll(tree+dir, 0o777))
+		}
+		for _, path := range []string{"", "/open", "/all", "/shut"} {
+			must(0, errors.Join(os.Chown(tree+path, user, user), os.Chmod(tree+path, 0o777)))
+		}
+		must(0, os.Chmod(tree+"/shut", 0))
+	}
+	open(first)
+	h.want(h.as(second, "read:"+tree+"/open write:"+tree+"/open"), tree+"/open no", "write:"+tree+"/open no")
+	must(0, os.Chmod(filepath.Dir(tree), 0o755)) // from here on, only what Give does keeps them out
+
+	for _, turn := range []struct{ from, to int }{{first, second}, {second, third}} { // corrected twice
+		open(turn.from)
+		must(0, h.over.Back("i1", "", "a1", turn.from))
+		must(0, h.over.Back("i1", "", "a1", turn.from)) // again, as after a crash
+		h.owned(tree, factory)
+		h.want(h.as(factory, "work:"+tree+"/shut"), "shut yes") // even what was closed to its own user
+		must(h.over.For("i1", "", "a2", turn.to))
+		must(h.over.For("i1", "", "a2", turn.to))
+		h.owned(tree, turn.to)
+		if _, err := unix.Getxattr(tree, "system.posix_acl_default", nil); err != unix.ENODATA {
+			t.Errorf("new files would still get an access list: %v", err)
+		}
+		h.want(h.run(h.create(item, turn.to, "read:/work/tree/new read:/work/cache/c list:/tmp work:/work/tree write:/work/tree/new write:/work/cache/c")),
+			fmt.Sprintf("read=by %d:/work/tree/new yes", turn.from), "/work/cache/c yes", "list:/tmp yes", "work:/work/tree yes", "write:/work/tree/new yes")
+		h.want(h.as(turn.from, "write:"+tree+"/new list:"+tree+" read:"+h.Root+"/work/i1/cache/c"), "write:"+tree+"/new no", "list:"+tree+" no", "/cache/c no")
+		must(0, os.Chmod(tree, 0o755)) // the next one opens the top again
+		h.want(h.as(turn.from, "read:"+tree+"/open write:"+tree+"/all/x"), tree+"/open no", "write:"+tree+"/all/x no")
+		if _, err := h.Mounts(item, "a2", turn.from); err == nil {
+			t.Error("the last attempt could still get the folders")
+		}
+	}
+	if must(os.Stat(tree+"/suid")).Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 || must(os.Stat(h.socket)).Sys().(*syscall.Stat_t).Uid != 0 {
+		t.Error("a set-user-ID stayed, or a link was followed")
+	}
+	h.owned(h.Root+"/work/i2/tree", third)
+	must(0, os.Chown(tree+"/new", third, first)) // by group only
+	must(0, h.Give(item, third, third))
+	h.owned(tree, third)
+	for _, bad := range [][2]int{{0, third}, {third, 0}, {-1, third}} {
+		if h.Give(item, bad[0], bad[1]) == nil {
+			t.Errorf("gave from %d to %d", bad[0], bad[1])
+		}
+	}
+	must(0, os.WriteFile(tree+"/root", nil, 0o600))
+	if err := h.Give(item, third, first); err == nil {
+		t.Error("a file of another user was given")
+	}
+	must(0, os.Remove(tree+"/root"))
+	must(0, os.Mkdir(tree+"/m", 0o700))
+	must(0, unix.Mount("none", tree+"/m", "tmpfs", 0, ""))
+	must(0, os.Chown(tree+"/m", first, first))
+	err := h.over.Back("i1", "", "a3", first)
+	unix.Unmount(tree+"/m", 0)
+	if err == nil || !strings.Contains(err.Error(), "another file system") {
+		t.Errorf("another file system was entered: %v", err)
+	}
+}
+
 func TestRealPathStaysTheSame(t *testing.T) {
 	h, item := setup(t), workspaces.Work("i1")
 	h.make("/work/i1", second)
 	source := h.Root + "/work/i1/tree"
-	c := h.create(item, second, "read:/work/tree/file work:/work/tree work:/work/cache read:/run/prifly/given/note write:/run/prifly/given/note connect:/work/tree/s")
+	c := h.create(item, second, "read:/work/tree/file connect:/work/tree/s")
 	for _, user := range []int{first, second} { // an earlier attempt's, and this one's
 		for path := source; path != "/"; path = filepath.Dir(path) {
 			h.want(h.as(user, "replace:"+path), "replace:"+path+" no")
 		}
 	}
-	h.want(h.run(c), "read=one:", "work:/work/tree yes", "work:/work/cache yes", "read=given:", "write:/run/prifly/given/note no", "connect:/work/tree/s no")
+	h.want(h.run(c), "read=one:", "connect:/work/tree/s no")
 
 	// The limit: root can still swap the path, and the engine follows it.
 	c = h.create(item, second, "connect:/work/tree/s")
@@ -249,7 +356,7 @@ func TestRealPathStaysTheSame(t *testing.T) {
 	}
 }
 
-// Only a container that has the host's own "/" can check the folders above. It needs one capability, to look into them.
+// Only a container that has the host's own "/" can check the folders above, and it needs three capabilities to give.
 func TestRealLauncherSeesTheHost(t *testing.T) {
 	h := setup(t)
 	h.make("/work/i1", first)
@@ -259,7 +366,8 @@ func TestRealLauncherSeesTheHost(t *testing.T) {
 		return string(out)
 	}
 	must(0, os.Chmod(h.Root, 0o700)) // else anyone could look
-	h.want(run("/c", "--cap-add", "DAC_READ_SEARCH", "-v", "/:/host:ro", "-e", "DO=mounts:/host"), "mounts:/host yes")
-	h.want(run("/c", "--cap-add", "DAC_READ_SEARCH", "-v", h.Root+":"+h.Root, "-e", "DO=mounts:/ mounts:/host"), "mounts:/ no", "only a part", "mounts:/host no")
-	h.want(run("/t", "-v", "/:/host:ro", "-e", "DO=mounts:/host"), "mounts:/host no", "permission denied")
+	caps := []string{"--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH", "--cap-add", "FOWNER"}
+	h.want(run("/c", append(caps, "-v", "/:/host:ro", "-v", h.Root+":"+h.Root, "-e", "DO=mounts:/host give:")...), "mounts:/host yes", "give: yes")
+	h.want(run("/c", append(caps, "-v", h.Root+":"+h.Root, "-e", "DO=mounts:/ mounts:/host")...), "mounts:/ no", "only a part", "mounts:/host no")
+	h.want(run("/t", "-v", "/:/host:ro", "-v", h.Root+":"+h.Root, "-e", "DO=mounts:/host give:"), "mounts:/host no", "permission denied", "give: no")
 }

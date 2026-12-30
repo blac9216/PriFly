@@ -80,7 +80,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		s := &launcher.Service{Engine: client, Permits: launcher.Permits(*permits), Users: users, Folders: folders.For}
+		s := &launcher.Service{Engine: client, Permits: launcher.Permits(*permits), Users: users, Folders: &workspaces.Handover{Folders: folders, Keeper: int(users.Controller)}}
 		groups, err := os.Getgroups()
 		if err != nil {
 			return err

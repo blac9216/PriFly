@@ -160,7 +160,7 @@ func TestStackLauncherGoesAway(t *testing.T) {
 
 // The whole stack runs here, HerdR's service too.
 func TestStackSettings(t *testing.T) {
-	for name, settings := range map[string]string{"herdr": "[] false [no-new-privileges:true]", "launcher": "[CAP_DAC_READ_SEARCH] false [no-new-privileges:true] / false"} {
+	for name, settings := range map[string]string{"herdr": "[] false [no-new-privileges:true]", "launcher": "[CAP_CHOWN CAP_DAC_READ_SEARCH CAP_FOWNER] false [no-new-privileges:true] / false"} {
 		got := docker(t, "inspect", "--format", "{{.State.Running}} {{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.Privileged}} {{.HostConfig.SecurityOpt}}{{range .Mounts}}{{if eq .Source \"/\"}} / {{.RW}}{{end}}{{end}}", prefix+name+"-1")
 		if want := "true none true [ALL] " + settings; got != want {
 			t.Errorf("%s: %s", name, got)
@@ -205,7 +205,7 @@ func TestStackFolders(t *testing.T) {
 	}
 	refused("can't name a folder", "../given", "")
 	refused("is not for folders", "", "a2")
-	for n, why := range []string{"is not in the range", "is not in the range", "is not an attempt's user"} { // PriFly's own users
+	for n, why := range []string{"is not in the range", "is not in the range", "is not in the range"} { // PriFly's own users
 		user = strconv.Itoa(10001+n) + ":64109"
 		refused(why, "", "")
 	}
@@ -216,7 +216,7 @@ func TestStackFolders(t *testing.T) {
 	os.Chmod(home+"/given", 0o755)
 	// The capability is on the program's file, and reaches it although no-new-privileges is on.
 	status, _ := os.ReadFile("/proc/" + docker(t, "inspect", "--format", "{{.State.Pid}}", stack) + "/status")
-	if !strings.Contains(string(status), "CapEff:\t0000000000000004\n") || !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
+	if !strings.Contains(string(status), "CapEff:\t000000000000000d\n") || !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
 		t.Errorf("the launcher runs with %s", status)
 	}
 }

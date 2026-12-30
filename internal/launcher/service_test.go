@@ -22,8 +22,18 @@ var me = uint32(os.Getuid())
 
 func init() { buildinfo.Commit = "c1" }
 
-// folders stands in for the check of the host's folders.
-func folders(item, view, attempt string, user int) ([]Mount, error) {
+// folders stands in for the host's folders.
+type folders struct{}
+
+func (folders) Back(item, view, attempt string, user int) error {
+	if view == "slow" {
+		time.Sleep(200 * time.Millisecond)
+		return nil
+	}
+	return fmt.Errorf("%s, %s, %s and %d are kept", item, view, attempt, user)
+}
+
+func (folders) For(item, view, attempt string, user int) ([]Mount, error) {
 	if item != "" {
 		return nil, fmt.Errorf("%s, %s, %s and %d are refused", item, view, attempt, user)
 	}
@@ -33,7 +43,7 @@ func folders(item, view, attempt string, user int) ([]Mount, error) {
 // serve runs a launcher on a fake engine.
 func serve(t *testing.T, controller, herdr uint32, answer http.HandlerFunc) (*engine, *Service, Launcher, net.Listener) {
 	e := fake(t, answer)
-	s := &Service{e.Client, Permits(t.TempDir()), Users{controller, herdr, 5000, 5009}, folders}
+	s := &Service{e.Client, Permits(t.TempDir()), Users{controller, herdr, 5000, 5009}, folders{}}
 	l := Launcher{strings.TrimSuffix(e.engine, "/e") + "/service", me}
 	listener := must(net.Listen("unix", l.Socket))
 	t.Cleanup(func() { listener.Close() })
@@ -112,12 +122,30 @@ func TestChannel(t *testing.T) {
 	if _, err := l.Create(context.Background(), spec, "i1", "a2"); !refused(err, "create") || !strings.Contains(err.Error(), "i1, a2, a1 and 5000 are refused") || e.sent() != "" {
 		t.Errorf("refused folders: got %v after %q", err, e.sent())
 	}
+	for _, user := range []string{"4999:5000", "0:0", "5000:5010"} { // before any file is given
+		spec := spec
+		spec.User = user
+		if _, err := l.Create(context.Background(), spec, "i1", ""); !refused(err, "create") || err.(*Error).Setting != "User" {
+			t.Errorf("%s: got %v", user, err)
+		}
+	}
+	for user, why := range map[uint32]string{4999: "4999 is not an attempt's", 5010: "5010 is not an attempt's", 0: "0 is not an attempt's", 5009: "i1, , a1 and 5009 are kept", 5000: "i1, , a1 and 5000 are kept"} {
+		if err := l.GiveBack(context.Background(), "a1", "i1", "", user); err == nil || !strings.Contains(err.Error(), why) || refused(err, "give back") != (why[:2] != "i1") {
+			t.Errorf("give back from %d: got %v", user, err)
+		}
+	}
+	was := remoteLimit
+	remoteLimit = 50 * time.Millisecond // many files take longer than any other call
+	if err := l.GiveBack(context.Background(), "a1", "", "slow", 5000); err != nil || e.sent() != "" {
+		t.Error("give back:", err)
+	}
+	remoteLimit = was
 	mount := object{"Type": "bind", "Source": "/srv/work", "Target": "/work/tree"}
 	asked["Config"].(object)["User"], asked["HostConfig"].(object)["Mounts"] = spec.User, []any{mount}
 	asked["Mounts"] = []any{object{"Type": "bind", "Source": "/srv/work", "Destination": "/work/tree", "Mode": "", "RW": true, "Propagation": "rprivate"}}
 	read = describe(asked)
 	got, err := l.Create(context.Background(), spec, "", "")
-	if spec.Mounts, _ = folders("", "", "", 0); err != nil || got.ID != id || got.Differs(spec) != "" {
+	if spec.Mounts, _ = (folders{}).For("", "", "", 0); err != nil || got.ID != id || got.Differs(spec) != "" {
 		t.Errorf("got %+v, %v", got, err)
 	}
 	if all, err := l.List(context.Background()); err != nil || len(all) != 1 || all[0].ID != id || all[0].State != NeverStarted || all[0].Label(AttemptLabel) != "a1" {
