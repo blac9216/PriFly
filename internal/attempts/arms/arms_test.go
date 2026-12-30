@@ -22,117 +22,23 @@ import (
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
-	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
 var (
 	ctx   = context.Background()
 	start = attempttest.Start
-	seen  = start.Add(time.Second + time.Nanosecond) // when a container started
-	lost  = errors.New("no reply")
+	seen  = attempttest.Seen
+	lost  = attempttest.ErrLost
 )
-
-// world is the launcher and the terminal server. It notes each call, with the step that is published by then. The reply
-// to the call named lose is lost, although it worked. The one named refuse does nothing.
-type world struct {
-	rig          *rig
-	calls        []string
-	lose, refuse string
-	user         string // whom it makes a container for, if not for the one that was asked for
-	there        []launcher.Container
-	panes        []herdr.Pane
-	is           herdr.State      // what a pane that is known is now
-	still        bool             // a pane doesn't start its container
-	at           func(now string) // runs before each call, and after it as "made", "shown" and "listed"
-}
-
-func (w *world) call(t string, about ...string) error {
-	w.now(t)
-	l, _, err := w.rig.keeper.Launch(ctx, w.rig.attempt)
-	w.calls = append(w.calls, strings.Join(append([]string{l.Step, t}, about...), " "))
-	if t == w.lose || t == w.refuse {
-		err = lost
-	}
-	return err
-}
-
-func (w *world) now(t string) {
-	if w.at != nil {
-		w.at(t)
-	}
-}
-
-// container is the ID of an attempt's container.
-func container(attempt string) string { return strings.Repeat(attempt[len("att_"):], 2) }
-
-func (w *world) Create(_ context.Context, spec launcher.Spec, item, view string) (launcher.Container, error) {
-	err := w.call("create", spec.Name, spec.User, fmt.Sprint(spec.Labels, spec.Mounts), item+"/"+view)
-	spec.Mounts = []launcher.Mount{{Source: "/srv/pf/given/" + w.rig.attempt, Target: "/run/prifly/given", ReadOnly: true}}
-	at := "/srv/pf/work/" + item
-	if view != "" {
-		at = "/srv/pf/view/" + view
-	}
-	if item+view != "" {
-		spec.Mounts = append(spec.Mounts, launcher.Mount{Source: at + "/tree", Target: "/work/tree"}, launcher.Mount{Source: at + "/cache", Target: "/work/cache"})
-	}
-	if w.user != "" {
-		spec.User = w.user
-	}
-	made := spec.Made()
-	made.ID = container(w.rig.attempt)
-	if w.refuse != "create" {
-		w.there = append(w.there, made)
-	}
-	w.now("made")
-	return made, err
-}
-
-func (w *world) List(context.Context) ([]launcher.Container, error) {
-	err, all := w.call("list"), slices.Clone(w.there)
-	w.now("listed")
-	return all, err
-}
-
-func (w *world) Permit(_ context.Context, attempt, id string) error {
-	return w.call("permit", attempt, id)
-}
-
-// terminals is the half of the world with the panes.
-type terminals struct{ *world }
-
-func (w terminals) Start(_ context.Context, attempt, id string) (herdr.Pane, error) {
-	err := w.call("pane", attempt, id)
-	for i := range w.there {
-		if c := &w.there[i]; c.ID == id && !w.still && w.refuse != "pane" {
-			c.State, c.Started = launcher.Running, seen
-		}
-	}
-	if w.refuse != "pane" {
-		p := herdr.Pane{Attempt: attempt, ID: id, Watched: herdr.Watched{Observation: herdr.Observation{State: herdr.StateRunning}}}
-		p.Program = herdr.Program{PaneID: "w1:p1", TerminalID: "t1", Server: herdr.Process{PID: 60, Start: "6"}, Process: herdr.Process{PID: 70, Start: "7"}, Argv: []string{"/l", attempt, id}}
-		w.panes = append(w.panes, p)
-	}
-	w.now("shown")
-	return herdr.Pane{}, err
-}
-
-func (w terminals) Look(_ context.Context, p herdr.Program) (now herdr.Watched, _ herdr.Untrusted, _ bool, err error) {
-	err = w.call("look", fmt.Sprint(p))
-	now.State = w.is
-	return now, "", false, err
-}
-
-func (w terminals) List(context.Context) ([]herdr.Pane, error) {
-	return slices.Clone(w.panes), w.call("panes")
-}
 
 type rig struct {
 	*Arms
 	keeper  *saved.Keeper
 	db      *attempttest.DB
-	world   *world
+	world   *attempttest.World
 	attempt string
 	now     time.Time
+	heard   []string // see hears
 }
 
 func begin(t *testing.T) *rig {
@@ -143,16 +49,18 @@ func begin(t *testing.T) *rig {
 	if err := os.Chmod(given, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{keeper: k, db: db, world: &world{is: herdr.StateRunning}, now: start}
-	r.world.rig = r
+	r := &rig{keeper: k, db: db, now: start}
+	r.world = &attempttest.World{Is: herdr.StateRunning, Step: func() string { l, _, _ := k.Launch(ctx, r.attempt); return l.Step }}
 	r.restart(given)
+	r.look(t)
+	r.world.Calls = nil
 	return r
 }
 
 // restart is a new controller on what is published. The world goes on.
 func (r *rig) restart(given string) {
-	r.Arms = &Arms{Keeper: r.keeper, Launcher: r.world, Panes: terminals{r.world}, Users: saved.Users{First: 20001, Last: 20030}, Actor: r.keeper.Actor, Given: given,
-		Folders: workspaces.Folders{Root: "/srv/pf"}, Settle: time.Minute, Now: func() time.Time { return r.now }}
+	r.Arms = &Arms{Keeper: r.keeper, Launcher: r.world, Panes: attempttest.Terminals{World: r.world}, Users: saved.Users{First: 20001, Last: 20030}, Actor: r.keeper.Actor, Given: given,
+		Folders: attempttest.Folders, Settle: time.Minute, Now: func() time.Time { return r.now }}
 }
 
 func (r *rig) plan(t *testing.T, n int) Plan {
@@ -169,14 +77,14 @@ func TestALaunchInOrder(t *testing.T) {
 		places string
 	}{{3, false, attempttest.ID("wi", 3) + "/"}, {4, true, "/" + attempttest.ID("att", 4)}, {25, false, "/"}} {
 		p := r.plan(t, c.n)
-		p.View, r.world.calls = c.view, nil
+		p.View, r.world.Calls = c.view, nil
 		if err := r.Launch(ctx, p); err != nil {
 			t.Fatal(err)
 		}
 		of, user := r.attempt, 20001+i
 		if want := []string{fmt.Sprintf("CREATE_ARMED create prifly-%s %d:%[2]d map[prifly.attempt:%[1]s] [] %[3]s", of, user, c.places),
-			"START_ARMED permit " + of + " " + container(of), "START_ARMED pane " + of + " " + container(of)}; !slices.Equal(r.world.calls, want) {
-			t.Errorf("%q\nwant %q", r.world.calls, want)
+			"START_ARMED permit " + of + " " + attempttest.Container(of), "START_ARMED pane " + of + " " + attempttest.Container(of)}; !slices.Equal(r.world.Calls, want) {
+			t.Errorf("%q\nwant %q", r.world.Calls, want)
 		}
 		got, err := channel.ReadCredentials(filepath.Join(r.Given, of, "credentials"))
 		b, _, err2 := r.keeper.Load(ctx, of)
@@ -184,11 +92,11 @@ func TestALaunchInOrder(t *testing.T) {
 		if err := errors.Join(err, err2, err3); err != nil || got.Identity != p.Identity || got.Identity != b.Identity || sha256.Sum256(got.Secret) != b.SecretDigest || !b.Expires.Equal(p.Expires) || len(b.Allowed) != 2 {
 			t.Errorf("%+v, bound %+v, %v", got.Identity, b.Identity, err)
 		}
-		if l.Step != "START_ARMED" || l.User != int64(user) || l.Container != container(of) || l.Create.Name != "prifly-"+of || !slices.Equal(l.Create.Labels, []string{"prifly.attempt=" + of}) {
+		if l.Step != "START_ARMED" || l.User != int64(user) || l.Container != attempttest.Container(of) || l.Create.Name != "prifly-"+of || !slices.Equal(l.Create.Labels, []string{"prifly.attempt=" + of}) {
 			t.Errorf("%+v", l)
 		}
 		r.now = r.now.Add(time.Minute)
-		if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) || len(r.world.calls) != 3 {
+		if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) || len(r.world.Calls) != 3 {
 			t.Error("the same attempt again:", err)
 		}
 	}
@@ -205,14 +113,14 @@ func TestNoStepBeforeTheOneThatAllowsIt(t *testing.T) {
 		for _, how := range []string{"held back", "refused"} {
 			r := begin(t)
 			p := r.plan(t, 3)
-			_, r.world.lose, _ = strings.Cut(c.stop, "the ")
+			_, r.world.Lose, _ = strings.Cut(c.stop, "the ")
 			if r.Keeper = (stopping{r.keeper, r.db, c.stop, how}); c.stop == "the secret's file" {
 				r.Given = "/nonexistent"
 			}
 			err := r.Launch(ctx, p)
 			_, missing := os.Stat(filepath.Join(r.Given, r.attempt))
-			if err == nil || !strings.Contains(err.Error(), r.attempt+" stopped at "+c.stop+": ") || len(r.world.calls) != c.calls || os.IsNotExist(missing) != (c.last == "" || r.Given == "/nonexistent") {
-				t.Errorf("%s %s: %v after %q, the secret's folder: %v", c.stop, how, err, r.world.calls, missing)
+			if err == nil || !strings.Contains(err.Error(), r.attempt+" stopped at "+c.stop+": ") || len(r.world.Calls) != c.calls || os.IsNotExist(missing) != (c.last == "" || r.Given == "/nonexistent") {
+				t.Errorf("%s %s: %v after %q, the secret's folder: %v", c.stop, how, err, r.world.Calls, missing)
 			}
 			if l, _, err := r.keeper.Launch(ctx, r.attempt); err != nil || l.Step != c.last {
 				t.Errorf("%s %s: %+v %v", c.stop, how, l, err)
@@ -251,9 +159,9 @@ func (k stopping) Step(ctx context.Context, c store.Command, attempt, step strin
 
 func TestAnotherContainerIsNotStarted(t *testing.T) {
 	r := begin(t)
-	r.world.user = "20002:20002"
-	if err := r.Launch(ctx, r.plan(t, 3)); err == nil || !strings.Contains(err.Error(), "stopped at the create: container "+container(r.attempt)+" is not") || len(r.world.calls) != 1 {
-		t.Errorf("%v after %q", err, r.world.calls)
+	r.world.User = "20002:20002"
+	if err := r.Launch(ctx, r.plan(t, 3)); err == nil || !strings.Contains(err.Error(), "stopped at the create: container "+attempttest.Container(r.attempt)+" is not") || len(r.world.Calls) != 1 {
+		t.Errorf("%v after %q", err, r.world.Calls)
 	}
 }
 
@@ -264,12 +172,12 @@ func (unread) Launches(context.Context) ([]saved.Held, error) { return nil, lost
 func TestAClaimThatCannotBeReadStops(t *testing.T) {
 	r := begin(t)
 	r.Keeper = unread{r.keeper}
-	if err := r.Launch(ctx, r.plan(t, 3)); !errors.Is(err, lost) || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.calls) != 0 {
-		t.Errorf("%v after %q", err, r.world.calls)
+	if err := r.Launch(ctx, r.plan(t, 3)); !errors.Is(err, lost) || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.Calls) != 0 {
+		t.Errorf("%v after %q", err, r.world.Calls)
 	}
 	r.Keeper, r.Folders.Root = r.keeper, "" // its mounts can't be listed
-	if err := r.Launch(ctx, r.plan(t, 4)); err == nil || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.calls) != 0 {
-		t.Errorf("%v after %q", err, r.world.calls)
+	if err := r.Launch(ctx, r.plan(t, 4)); err == nil || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.Calls) != 0 {
+		t.Errorf("%v after %q", err, r.world.Calls)
 	}
 	r.want(t, "no mounts", 4, "CLAIMED ADMITTED")
 }

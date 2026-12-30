@@ -5,7 +5,10 @@ package arms
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts/saved"
 	"github.com/blac9216/PriFly/internal/herdr"
@@ -53,20 +56,52 @@ func (a *Arms) Spent(ctx context.Context) (spent []string, err error) {
 // Look compares every launch with what is there, once, and saves what it saw. The caller repeats it at intervals. Its
 // error is about what could not be asked or saved: the rest is settled, and nobody is cancelled for it.
 func (a *Arms) Look(ctx context.Context) error {
-	a.looking.Lock()
+	return a.look(ctx, "")
+}
+
+// Running is for channel.Server: whether the attempt runs, and whether that is known, for an authenticated message. If
+// nobody saw its container run yet, this looks first, and saves what it sees.
+func (a *Arms) Running(ctx context.Context, attempt string) (running, known bool) {
+	l, _, err := a.Keeper.Launch(ctx, attempt)
+	if err == nil && l.Started.IsZero() {
+		_ = a.look(ctx, attempt) // what it could not find out isn't known below
+		l, _, err = a.Keeper.Launch(ctx, attempt)
+	}
+	return slices.Contains([]string{"SEEN_RUNNING", "PANE_KNOWN", "PANE_LOST"}, l.Step), err == nil && !l.Started.IsZero()
+}
+
+// look settles one attempt, or every one if only is empty.
+func (a *Arms) look(ctx context.Context, only string) error {
+	for !a.looking.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 	defer a.looking.Unlock()
 	// In this order: a pane is started before its container, and what allows a container is published before it is made.
 	var now there
 	now.containers, now.unasked = a.Launcher.List(ctx)
 	now.panes, now.noList = a.Panes.List(ctx)
 	all, err := a.launches(ctx)
+	if now.unasked == nil && err == nil {
+		a.compare(now.containers, all)
+	}
 	for _, h := range all {
-		for {
+		for only == "" || h.Attempt.ID == only {
 			step, said := a.judge(ctx, h, &now)
 			if step == "" {
 				break
 			}
 			failed := a.save(ctx, h.Attempt.ID, step, said)
+			if errors.Is(failed, saved.ErrWaiting) { // a message is answered before the end is saved
+				if !h.Started.IsZero() {
+					break // the next look ends it
+				}
+				step, said.Exit = "SEEN_RUNNING", nil
+				failed = a.save(ctx, h.Attempt.ID, step, said)
+			}
 			if err = errors.Join(err, failed); failed != nil || step != "SEEN_RUNNING" {
 				break
 			}
@@ -135,6 +170,37 @@ func (a *Arms) judge(ctx context.Context, h held, now *there) (step string, said
 // there is one, any with the digest of all that was asked for, its name, its labels and its user among it.
 func mine(c launcher.Container, h held) bool {
 	return c.ID == h.Container || h.Container == "" && c.Digest() == h.Create.Settings
+}
+
+// allowed says whether the saved steps allow c as it is: this launch's, as it was asked for, and not started too early.
+func allowed(c launcher.Container, h held) bool {
+	early := h.Step == "CREATE_ARMED" || h.Step == "CREATE_OBSERVED"
+	return h.Create != nil && mine(c, h) && c.Digest() == h.Create.Settings && (c.State == launcher.NeverStarted || !early)
+}
+
+// compare notes the containers that no saved step allows.
+func (a *Arms) compare(containers []launcher.Container, all []held) {
+	var strange []string
+	for _, c := range containers {
+		if !slices.ContainsFunc(all, func(h held) bool { return allowed(c, h) }) {
+			strange = append(strange, fmt.Sprintf("%s (attempt %q)", c.ID, c.Label(launcher.AttemptLabel)))
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.looked, a.strange = true, strange
+}
+
+// Stopped says why no attempt is launched now, or "". It ends by itself, once a look finds nothing strange.
+func (a *Arms) Stopped() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.looked {
+		return "nobody has seen yet which containers are there"
+	} else if len(a.strange) > 0 {
+		return "no saved step allows these containers: " + strings.Join(a.strange, ", ")
+	}
+	return ""
 }
 
 // pane finds the pane of a container that runs, if it is not saved yet, or says how it was lost. It does neither if that

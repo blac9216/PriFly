@@ -69,20 +69,24 @@ func TestAStoppedLaunch(t *testing.T) {
 		{"", "", "", running},
 	} {
 		for _, again := range []bool{false, true} {
-			r.Keeper, r.world.refuse, r.world.lose = stopping{r.keeper, r.db, c.step, "refused"}, c.refuse, c.lose
+			r.Keeper, r.world.Refuse, r.world.Lose = stopping{r.keeper, r.db, c.step, "refused"}, c.refuse, c.lose
 			if err := r.Launch(ctx, r.plan(t, n)); (err == nil) != (c.step+c.refuse+c.lose == "") {
 				t.Errorf("%+v: %v", c, err)
 			}
-			r.Keeper, r.world.refuse, r.world.lose, r.world.calls = r.keeper, "", "", nil
+			r.Keeper, r.world.Refuse, r.world.Lose, r.world.Calls = r.keeper, "", "", nil
 			if again {
 				r.restart(r.Given)
+				if err := r.Launch(ctx, r.plan(t, 26)); !errors.Is(err, ErrStopped) || !strings.Contains(err.Error(), "nobody has seen yet") {
+					t.Error("a launch before the first look:", err)
+				}
+				r.plan(t, n)
 			}
 			r.look(t)
 			r.want(t, "after "+c.step+c.refuse+c.lose, n, c.want)
 			before := r.sequence(t)
 			sends := func(call string) bool { return !regexp.MustCompile(" (list|panes|look.*)$").MatchString(call) }
-			if r.look(t); r.sequence(t) != before || slices.ContainsFunc(r.world.calls, sends) {
-				t.Errorf("%+v: calls %q, and the second look saved %d", c, r.world.calls, r.sequence(t)-before)
+			if r.look(t); r.sequence(t) != before || slices.ContainsFunc(r.world.Calls, sends) {
+				t.Errorf("%+v: calls %q, and the second look saved %d", c, r.world.Calls, r.sequence(t)-before)
 			}
 			if strings.HasPrefix(c.want, "C") {
 				spent = append(spent, r.attempt)
@@ -133,9 +137,9 @@ func TestWhatBecameOfAContainer(t *testing.T) {
 			}
 			r.restart(r.Given)
 			if c.change == nil {
-				r.world.refuse = "list"
+				r.world.Refuse = "list"
 			} else {
-				c.change(&r.world.there[len(r.world.there)-1])
+				c.change(&r.world.Containers[len(r.world.Containers)-1])
 			}
 			if err := r.Look(ctx); errors.Is(err, lost) != (c.change == nil) || c.change != nil && err != nil {
 				t.Errorf("%s: %v", c.name, err)
@@ -152,7 +156,8 @@ func TestWhatBecameOfAContainer(t *testing.T) {
 			if r.sequence(t) != before {
 				t.Errorf("%s: a second look saved more", c.name)
 			}
-			r.world.refuse = ""
+			r.world.Refuse, r.world.Containers = "", nil
+			r.look(t)
 			n++
 		}
 	}
@@ -161,8 +166,8 @@ func TestWhatBecameOfAContainer(t *testing.T) {
 // Every row of the table about panes, from the start on, and after the pane was known.
 func TestWhatBecameOfAPane(t *testing.T) {
 	r, n := begin(t), 3
-	is := func(s herdr.State) func(*herdr.Pane) { return func(*herdr.Pane) { r.world.is = s } }
-	refuse := func(call string) func(*herdr.Pane) { return func(*herdr.Pane) { r.world.refuse = call } }
+	is := func(s herdr.State) func(*herdr.Pane) { return func(*herdr.Pane) { r.world.Is = s } }
+	refuse := func(call string) func(*herdr.Pane) { return func(*herdr.Pane) { r.world.Refuse = call } }
 	for _, c := range []struct {
 		name        string
 		change      func(*herdr.Pane)
@@ -175,7 +180,7 @@ func TestWhatBecameOfAPane(t *testing.T) {
 		{"no pane can be asked", refuse("panes"), "", ""},
 		{"none can be read", func(p *herdr.Pane) { *p = herdr.Pane{}; p.State = herdr.StateUnknown }, "", ""},
 		{"another one can't be read", func(p *herdr.Pane) {
-			r.world.panes = []herdr.Pane{{Watched: herdr.Watched{Observation: herdr.Observation{State: herdr.StateUnknown}}}, *p}
+			r.world.Panes = []herdr.Pane{{Watched: herdr.Watched{Observation: herdr.Observation{State: herdr.StateUnknown}}}, *p}
 		}, "", ""},
 		{"another program", func(p *herdr.Pane) { p.Attempt, p.ID, p.State = "", "", herdr.StateLost }, "ABSENT", ""},
 		{"another attempt", func(p *herdr.Pane) { p.Attempt = attempttest.ID("att", 1) }, "ABSENT", ""},
@@ -183,19 +188,19 @@ func TestWhatBecameOfAPane(t *testing.T) {
 	} {
 		for _, late := range []bool{false, true} {
 			r.launch(t, n)
-			if r.world.panes = r.world.panes[len(r.world.panes)-1:]; late {
+			if r.world.Panes = r.world.Panes[len(r.world.Panes)-1:]; late {
 				r.look(t)
 			}
-			mine, how, want := r.world.panes[0], map[bool]string{false: c.first, true: c.late}[late], running
-			if c.change(&r.world.panes[0]); how != "" {
+			mine, how, want := r.world.Panes[0], map[bool]string{false: c.first, true: c.late}[late], running
+			if c.change(&r.world.Panes[0]); how != "" {
 				want = "PANE_LOST RUNNING"
 			}
-			refused := r.world.refuse != ""
-			r.world.calls = nil
+			refused := r.world.Refuse != ""
+			r.world.Calls = nil
 			if err := r.Look(ctx); errors.Is(err, lost) != refused || !refused && err != nil {
 				t.Errorf("%s: %v", c.name, err)
 			}
-			if asked := strings.Join(r.world.calls, " "); late && !strings.Contains(asked, "look "+fmt.Sprint(mine.Program)) {
+			if asked := strings.Join(r.world.Calls, " "); late && !strings.Contains(asked, "look "+fmt.Sprint(mine.Program)) {
 				t.Errorf("%s: %s", c.name, asked)
 			}
 			l := r.want(t, c.name, n, want)
@@ -207,7 +212,7 @@ func TestWhatBecameOfAPane(t *testing.T) {
 			if _ = r.Look(ctx); r.sequence(t) != before {
 				t.Errorf("%s: a second look saved more", c.name)
 			}
-			r.world.is, r.world.refuse, r.world.panes[0] = herdr.StateRunning, "", mine
+			r.world.Is, r.world.Refuse, r.world.Panes[0] = herdr.StateRunning, "", mine
 			if r.look(t); how == "" && !listed {
 				r.want(t, c.name+", found later", n, "PANE_KNOWN RUNNING")
 			}
@@ -221,22 +226,22 @@ func TestAfterAPaneThatCannotBeRead(t *testing.T) {
 	r := begin(t)
 	for i, looks := range []string{"unread none ended", "unread found over gone", "unread found gone retired"} {
 		r.launch(t, 3+i)
-		mine := r.world.panes[len(r.world.panes)-1:]
+		mine := r.world.Panes[len(r.world.Panes)-1:]
 		for _, now := range strings.Fields(looks) {
 			want, how := running, "" // how the pane was lost, or the container ended
 			switch now {
 			case "unread":
-				r.world.panes = []herdr.Pane{{Watched: herdr.Watched{Observation: herdr.Observation{State: herdr.StateUnknown}}}}
+				r.world.Panes = []herdr.Pane{{Watched: herdr.Watched{Observation: herdr.Observation{State: herdr.StateUnknown}}}}
 			case "none":
-				r.world.panes, want, how = nil, "PANE_LOST RUNNING", "ABSENT"
+				r.world.Panes, want, how = nil, "PANE_LOST RUNNING", "ABSENT"
 			case "found":
-				r.world.panes, want = mine, "PANE_KNOWN RUNNING"
+				r.world.Panes, want = mine, "PANE_KNOWN RUNNING"
 			case "over":
-				r.world.is, want, how = herdr.StateEnded, "PANE_LOST RUNNING", "ENDED"
+				r.world.Is, want, how = herdr.StateEnded, "PANE_LOST RUNNING", "ENDED"
 			case "ended":
-				r.world.there[i].State, r.world.there[i].Code, want, how = launcher.Ended, 3, "ENDED DRAINING", "false 3"
+				r.world.Containers[i].State, r.world.Containers[i].Code, want, how = launcher.Ended, 3, "ENDED DRAINING", "false 3"
 			case "gone":
-				r.world.there, r.world.is, want, how = nil, herdr.StateRunning, "ENDED DRAINING", "true 0"
+				r.world.Containers, r.world.Is, want, how = nil, herdr.StateRunning, "ENDED DRAINING", "true 0"
 			case "retired": // its container is proved removed
 				if want, how = "RETIRED DRAINING", "true 0"; r.save(ctx, r.attempt, "RETIRED", saved.Said{}) != nil {
 					t.Error("not retired")
@@ -264,7 +269,7 @@ func TestAContainerWithOtherSettings(t *testing.T) {
 			r.look(t)
 		}
 		r.restart(r.Given)
-		c := &r.world.there[i]
+		c := &r.world.Containers[0]
 		c.HostConfig["Memory"] = 1
 		r.look(t)
 		r.want(t, "it runs", n, want[0])
@@ -273,13 +278,15 @@ func TestAContainerWithOtherSettings(t *testing.T) {
 		if l := r.want(t, "it has ended", n, want[1]); ran && (l.Exit.Gone || l.Exit.Code != 3) {
 			t.Errorf("%+v", l.Exit)
 		}
+		r.world.Containers = nil
+		r.look(t)
 	}
 }
 
 // What nobody knew is saved once it is seen.
 func TestAfterAnUnknownLaunch(t *testing.T) {
 	r := begin(t)
-	r.world.lose, r.world.still = "pane", true
+	r.world.Lose, r.world.Still = "pane", true
 	for i, c := range []struct {
 		is   launcher.State
 		want string
@@ -289,7 +296,7 @@ func TestAfterAnUnknownLaunch(t *testing.T) {
 		}
 		r.look(t)
 		r.want(t, "not started yet", 3+i, unknown)
-		r.world.there[i].State, r.world.there[i].Started, r.world.there[i].Code = c.is, seen, 3
+		r.world.Containers[i].State, r.world.Containers[i].Started, r.world.Containers[i].Code = c.is, seen, 3
 		r.look(t)
 		if l := r.want(t, "started late", 3+i, c.want); !l.Started.Equal(seen) || (l.Exit != nil) != (c.is == launcher.Ended) || l.Exit != nil && l.Exit.Code != 3 {
 			t.Errorf("%s: started %s, %+v", c.is, l.Started, l.Exit)
@@ -302,12 +309,12 @@ func TestACreateThatFinishesLate(t *testing.T) {
 	r := begin(t)
 	for i, again := range []bool{false, true} {
 		n := 3 + i
-		r.world.lose = "create"
+		r.world.Lose = "create"
 		if err := r.Launch(ctx, r.plan(t, n)); !errors.Is(err, lost) {
 			t.Error(err)
 		}
-		late := r.world.there
-		r.world.there = nil
+		late := r.world.Containers
+		r.world.Containers = nil
 		for range 2 {
 			r.look(t)
 			r.want(t, "a list finds nothing", n, "CREATE_ARMED ADMITTED")
@@ -319,17 +326,26 @@ func TestACreateThatFinishesLate(t *testing.T) {
 		name.Name, user.ID, user.Config = "other", strings.Repeat("e", 64), maps.Clone(user.Config)
 		user.Config["User"] = "20009:20009"
 		for what, other := range map[string]launcher.Container{"another name": name, "another user": user} {
-			r.world.there = append(slices.Clone(late[:i]), other)
+			r.world.Containers = append(slices.Clone(late[:i]), other)
 			r.look(t)
 			r.want(t, "one with "+what, n, "CREATE_ARMED ADMITTED")
 		}
 		late[i].State, late[i].Started = launcher.Running, seen // whoever started it: no step allowed that
-		r.world.there, r.world.calls = append([]launcher.Container{user}, late...), nil
+		r.world.Containers, r.world.Calls = append([]launcher.Container{user}, late...), nil
+		if r.look(t); !strings.Contains(r.Stopped(), attempttest.Container(r.attempt)) {
+			t.Error("started before its ID was saved, and no step allowed it")
+		}
 		r.look(t)
-		r.look(t)
-		r.world.there = late
-		if l := r.want(t, "it is there", n, "CREATE_OBSERVED ADMITTED"); l.Container != container(r.attempt) || l.User != int64(20001+i) || strings.Contains(strings.Join(r.world.calls, " "), "permit") {
-			t.Errorf("%+v after %q", l, r.world.calls)
+		r.world.Containers = late
+		if r.look(t); r.Stopped() == "" {
+			t.Error("started, and no step allowed it")
+		}
+		late[i].State = launcher.NeverStarted
+		if r.look(t); r.Stopped() != "" {
+			t.Error("it stops others:", r.Stopped())
+		}
+		if l := r.want(t, "it is there", n, "CREATE_OBSERVED ADMITTED"); l.Container != attempttest.Container(r.attempt) || l.User != int64(20001+i) || strings.Contains(strings.Join(r.world.Calls, " "), "permit") {
+			t.Errorf("%+v after %q", l, r.world.Calls)
 		}
 	}
 }
@@ -337,7 +353,7 @@ func TestACreateThatFinishesLate(t *testing.T) {
 // A start that got every reply has some time to be seen, and what comes later is still seen.
 func TestALateStart(t *testing.T) {
 	r := begin(t)
-	r.world.still = true
+	r.world.Still = true
 	r.launch(t, 3)
 	for _, c := range []struct {
 		after time.Duration
@@ -347,7 +363,7 @@ func TestALateStart(t *testing.T) {
 		r.look(t)
 		r.want(t, "after "+c.after.String(), 3, c.want)
 	}
-	r.world.there[0].State, r.world.there[0].Started = launcher.Running, seen
+	r.world.Containers[0].State, r.world.Containers[0].Started = launcher.Running, seen
 	r.look(t)
 	r.want(t, "it came", 3, running)
 }
@@ -356,7 +372,7 @@ func TestALateStart(t *testing.T) {
 func TestALookDuringALaunch(t *testing.T) {
 	r, inside := begin(t), false
 	want := map[string]string{"create": "CREATE_ARMED ADMITTED", "made": "CREATE_ARMED ADMITTED", "permit": "START_ARMED ADMITTED", "pane": "START_ARMED ADMITTED", "shown": running}
-	r.world.at = func(now string) {
+	r.world.At = func(now string) {
 		if inside {
 			return
 		}
@@ -366,15 +382,15 @@ func TestALookDuringALaunch(t *testing.T) {
 		}
 		r.look(t)
 		r.want(t, now, 3, want[now])
-		if spent, err := r.Spent(ctx); err != nil || spent != nil {
-			t.Errorf("spent at %s: %q %v", now, spent, err)
+		if spent, err := r.Spent(ctx); err != nil || spent != nil || r.Stopped() != "" {
+			t.Errorf("spent at %s: %q %v, stopped: %q", now, spent, err, r.Stopped())
 		}
 		inside = false
 	}
 	r.launch(t, 3)
-	r.world.at = func(now string) { // a whole launch, just after the containers were listed
+	r.world.At = func(now string) { // a whole launch, just after the containers were listed
 		if now == "listed" {
-			r.world.at = nil
+			r.world.At = nil
 			r.launch(t, 4)
 		}
 	}
@@ -409,14 +425,14 @@ func (k locked) Launches(ctx context.Context) ([]saved.Held, error) {
 func TestALookGoesOnAlone(t *testing.T) {
 	r := begin(t)
 	r.Keeper = locked{r.keeper, r, t}
-	r.world.at = func(string) {
+	r.world.At = func(string) {
 		if free(&r.looking) {
 			t.Error("another look is let in")
 		}
 	}
 	r.look(t)
-	r.Keeper, r.world.at = r.keeper, func(string) { // a whole launch, just before the containers are listed
-		r.world.at = nil
+	r.Keeper, r.world.At = r.keeper, func(string) { // a whole launch, just before the containers are listed
+		r.world.At = nil
 		r.launch(t, 3)
 	}
 	r.look(t)
@@ -433,18 +449,17 @@ func TestOneThatCannotBeSaved(t *testing.T) {
 	r := begin(t)
 	r.launch(t, 3)
 	r.launch(t, 4)
-	r.world.there[0].State = launcher.Ended
+	r.world.Containers[0].State = launcher.Ended
 	answered := r.keeper.Received(attempttest.ID("att", 3))
-	if err := r.Look(ctx); !errors.Is(err, saved.ErrWaiting) {
-		t.Error(err)
-	}
-	r.want(t, "a message waits", 3, "START_ARMED ADMITTED")
+	r.look(t)
+	r.look(t)
+	r.want(t, "a message waits", 3, running)
 	r.want(t, "another one", 4, running)
 	answered()
 	r.look(t)
 	r.want(t, "it was answered", 3, "ENDED DRAINING")
 	r.launch(t, 5)
-	r.Keeper, r.world.panes = stopping{r.keeper, r.db, "SEEN_RUNNING", "refused"}, nil
+	r.Keeper, r.world.Panes = stopping{r.keeper, r.db, "SEEN_RUNNING", "refused"}, nil
 	if err := r.Look(ctx); err == nil || err.Error() != store.ErrStep.Error() {
 		t.Error("a step was tried after one that was not saved:", err)
 	}
