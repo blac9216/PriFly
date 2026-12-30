@@ -74,7 +74,7 @@ func serve(t *testing.T) *line {
 	secret, b := attempts.Bind(r.db.Who(t, 1), start.Add(time.Hour), attempts.Progress, attempts.Result, attempts.ContextRequest, attempts.ContractError)
 	l := &line{rig: r, keeper: &shaky{rig: r, during: func() {}}, base: filepath.Join(t.TempDir(), "base"), secret: secret.Bytes(), stop: func() {}, turn: make(chan bool, 1)}
 	_, err := r.Bind(ctx, command(2), "work_item", b)
-	if err = errors.Join(err, os.Mkdir(l.base, 0o700)); err != nil {
+	if err = errors.Join(err, os.Mkdir(l.base, 0o700), channel.WriteCredentials(l.base, tid("att", 1), secret, r.db.Who(t, 1))); err != nil {
 		t.Fatal(err)
 	}
 	l.restart(t)
@@ -224,6 +224,24 @@ func TestADamagedRecordTellsNobodyMore(t *testing.T) {
 		if _, err := l.Taken(ctx, tid("att", 1)); l.looked != 0 || l.waiting() != 0 || (err != nil) != (c[0] == "attempt_binding") {
 			t.Errorf("looked %d times, and noted %d; a result is taken: %v", l.looked, l.waiting(), err)
 		}
+	}
+}
+
+func TestAnAttemptCanSendSoMany(t *testing.T) {
+	l := serve(t)
+	for n := range 1000 {
+		is(t, l.ask(t, l.of(t, attempts.Progress, 100+n, n+1)), accepted)
+	}
+	is(t, l.ask(t, l.of(t, attempts.Progress, 99, 1001)), reject("too_many"))
+	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 97, 0)), reject("too_many"))
+	is(t, l.ask(t, l.of(t, attempts.Progress, 100, 1)), accepted) // a resend
+	for n := range 100 {
+		is(t, l.ask(t, l.of(t, attempts.ContractError, 2000+n, 0)), accepted)
+	}
+	is(t, l.ask(t, l.of(t, attempts.ContractError, 98, 0)), reject("too_many"))
+	is(t, l.ask(t, l.message(t, 10, `1`)), released(10, 3))
+	if len(l.delivered) != 1100 || len(l.why) != 3 {
+		t.Errorf("%d delivered, and why the others weren't: %v", len(l.delivered), l.why)
 	}
 }
 
