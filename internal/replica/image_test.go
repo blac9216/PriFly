@@ -130,6 +130,71 @@ func TestTheImageIsTheDatabaseAtEachPosition(t *testing.T) {
 	}
 }
 
+// Follow takes any file and holds few in memory. Nothing looks at the image: what counts is its digest at the end.
+func TestARecoveryFollowsEveryFile(t *testing.T) {
+	at, s := history(t)
+	s.files["db/"+replicatest.Name(3)] = replicatest.File(3, nil, at[2]) // the whole database
+	for n := uint64(6); n <= 2*batch+1; n++ {
+		s.files["db/"+replicatest.Name(n)] = replicatest.File(n, at[4], at[4])
+	}
+	end := uint64(2*batch + 1)
+	follow := func(im *Image, to uint64) error {
+		s.read = nil
+		return im.Follow(t.Context(), s, "db/", to)
+	}
+	fresh := seeded(t, at[4], 0) // what lies there without a position is not used
+	os.WriteFile(fresh.Path+"-wal", nil, 0o600)
+	for _, im := range []*Image{{Path: filepath.Join(t.TempDir(), "new.db")}, fresh, seeded(t, at[1], 2)} {
+		from := im.At
+		if err := follow(im, end); err != nil || !im.is(at[4], end) || len(s.read) != int(end-from) {
+			t.Errorf("from %d: %v, image at %d, %d files", from, err, im.At, len(s.read))
+		}
+		if left, _ := filepath.Glob(im.Path + "*"); len(left) != 1 {
+			t.Errorf("beside the image: %q", left)
+		}
+	}
+	const kept = 2 + 64 // the last file of the first batch
+	name := "db/" + replicatest.Name(kept+3)
+	sound := s.files[name]
+	for what, c := range map[string]struct {
+		file   []byte
+		status int
+		broken bool
+	}{"missing": {nil, 0, true}, "cut short": {sound[:len(sound)-1], 0, true}, "of another position": {s.files["db/"+replicatest.Name(9)], 0, true}, "not readable now": {sound, 403, false}} {
+		if s.files[name] = c.file; c.file == nil {
+			delete(s.files, name)
+		}
+		s.answer = func(key string) int { return map[bool]int{true: c.status}[key == name] }
+		im, broken := seeded(t, at[1], 2), (*Broken)(nil)
+		err := follow(im, end)
+		if !im.is(at[4], kept) || len(im.files) != 0 || errors.As(err, &broken) != c.broken || errors.Is(err, ErrDoubt) != c.broken || c.broken && broken.At != kept+3 || c.file == nil && !errors.Is(err, storage.ErrMissing) || err == nil || s.read[len(s.read)-1] != name {
+			t.Errorf("a file that is %s: %v, image at %d", what, err, im.At)
+		}
+		s.files[name], s.answer = sound, func(string) int { return 0 }
+		if err := follow(im, end); err != nil || !im.is(at[4], end) || len(s.read) != int(end-kept) {
+			t.Errorf("a file that was %s: %v, image at %d", what, err, im.At)
+		}
+	}
+	im := seeded(t, at[1], 2)
+	if err := im.Advance(t.Context(), s, "db/", 3, ends(2)); !errors.Is(err, ErrWhole) {
+		t.Errorf("a proof took a whole database: %v", err)
+	}
+	s.answer = func(key string) int { return map[bool]int{true: 403}[key == "db/"+replicatest.Name(4)] }
+	if err := follow(im, 4); !errors.Is(err, storage.ErrFinal) || im.At != 2 {
+		t.Error(err)
+	}
+	if err := im.Advance(t.Context(), s, "db/", 3, ends(2)); !errors.Is(err, ErrWhole) {
+		t.Errorf("a proof after a recovery took a whole database: %v", err)
+	}
+	os.WriteFile(im.Path, at[2], 0o600)
+	if err := follow(im, 2); !errors.Is(err, ErrDoubt) || errors.As(err, new(*Broken)) || im.At != 0 {
+		t.Errorf("another file in its place: %v", err)
+	}
+	if err := follow(&Image{Path: filepath.Join(t.TempDir(), "no", "folder.db")}, 1); err == nil || errors.Is(err, ErrDoubt) || len(s.read) != 0 {
+		t.Errorf("no place for an image: %v", err)
+	}
+}
+
 func TestAnyDoubtDiscardsTheImage(t *testing.T) {
 	third, fourth := "db/"+replicatest.Name(3), "db/"+replicatest.Name(4)
 	header := func(size uint32, first, last ltx.TXID) ltx.Header {

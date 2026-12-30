@@ -102,6 +102,19 @@ func Listen() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 
 // Start opens the door, and starts Litestream.
 func Start(ctx context.Context, s Setup) (*Litestream, error) {
+	l, err := Open(s)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := l.run(ctx); err != nil {
+		return nil, errors.Join(err, l.Stop())
+	}
+	return l, nil
+}
+
+// Open opens the door alone. Without a Sync nothing is copied to the storage, and the database need not be there: a
+// recovery plans and makes its restores so.
+func Open(s Setup) (*Litestream, error) {
 	if s.Config == "" {
 		s.Config = config
 	}
@@ -117,9 +130,6 @@ func Start(ctx context.Context, s Setup) (*Litestream, error) {
 	}
 	l := &Litestream{Setup: s, door: &http.Server{Handler: s.Door, ReadHeaderTimeout: time.Minute}, at: "http://" + door.Addr().String()}
 	go l.door.Serve(door)
-	if _, err := l.run(ctx); err != nil {
-		return nil, errors.Join(err, l.Stop())
-	}
 	return l, nil
 }
 

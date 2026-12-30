@@ -42,6 +42,8 @@ func TestAnInventoryIsWholeOrNothing(t *testing.T) {
 		"an empty size":                {page("<Contents><Key>a/y</Key><Size></Size></Contents>"+last, 3), "", 200, -1},
 		"an empty end":                 {page("<IsTruncated/>", 3), "", 200, -1},
 		"an empty end, and more named": {page("<IsTruncated></IsTruncated><NextContinuationToken>n</NextContinuationToken>", 3), "", 200, -1},
+		"no name":                      {page("<Contents><Size>1</Size></Contents>"+last, 3), "", 200, -1},
+		"another folder's":             {page("<Contents><Key>b/a/x</Key><Size>1</Size></Contents>"+last, 3), "", 200, -1},
 		"a size below zero":            {page(last, 3, -1), "", 200, -1},
 		"an endless sum":               {page(last, math.MaxInt64, 1), "", 200, -1},
 		"another answer":               {"<Error><IsTruncated>false</IsTruncated></Error>", "", 200, -1},
@@ -73,6 +75,22 @@ func TestAnInventoryIsWholeOrNothing(t *testing.T) {
 		if asked[0].Get("prefix") != "a/" || c.second != "" && (len(asked) < 2 || asked[1].Get("continuation-token") != "n+/2" || asked[1].Get("prefix") != "a/") {
 			t.Errorf("%s: asked %v", name, asked)
 		}
+		asked = nil
+		n, bytes := 0, int64(0)
+		err = tr.List(t.Context(), "factory", "a/", func(key string, size int64) error {
+			if n, bytes = n+1, bytes+size; key != "a/x" {
+				t.Errorf("%s: listed %q", name, key)
+			}
+			return nil
+		})
+		if all := strings.Count(c.first+c.second, "<Key>"); name != "an endless sum" && ((err == nil) != (c.want >= 0) || err != nil && !errors.Is(err, ErrNoInventory) || err == nil && (n != all || bytes != c.want)) {
+			t.Errorf("%s: %d objects of %d bytes, %v", name, n, bytes, err)
+		}
+		asked = nil
+		if err := tr.List(t.Context(), "factory", "a/", func(string, int64) error { return io.EOF }); n > 0 && err != io.EOF {
+			t.Errorf("%s: a refused object: %v", name, err)
+		}
+		asked, charged = nil, 0
 		if _, err := tr.Stored(t.Context(), "factory", "other/"); !errors.Is(err, ErrNoInventory) || charged != len(asked) {
 			t.Errorf("%s: another client's objects: %v", name, err)
 		}
@@ -84,7 +102,7 @@ func TestAnEndlessInventoryUsesItsRoom(t *testing.T) {
 	asked := 0
 	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++ // two pages that name each other
-		fmt.Fprintf(w, "<ListBucketResult><Contents><Size>1</Size></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>%d</NextContinuationToken></ListBucketResult>", asked%2)
+		fmt.Fprintf(w, "<ListBucketResult><Contents><Key>a/x</Key><Size>1</Size></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>%d</NextContinuationToken></ListBucketResult>", asked%2)
 	}))
 	defer back.Close()
 	at, _ := url.Parse(back.URL)

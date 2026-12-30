@@ -166,6 +166,30 @@ func TestLitestreamGetsItsSetupAndNothingElse(t *testing.T) {
 	}
 }
 
+// A recovery needs the door, and no program that copies.
+func TestOnlyTheDoorIsOpen(t *testing.T) {
+	s, _ := setup(t)
+	l, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := http.Get(l.at); err != nil || resp.StatusCode != 418 {
+		t.Error(resp, err)
+	}
+	if err := l.Restore(t.Context(), "recovery", 3, s.Dir+"/copy.db"); err != nil {
+		t.Error(err)
+	}
+	if err := l.Stop(); err != nil {
+		t.Error(err)
+	}
+	if _, err := net.Dial("unix", l.socket()); err == nil || l.ended != nil {
+		t.Error("it copies")
+	}
+	if _, err := http.Get(l.at); err == nil {
+		t.Error("the door is still open")
+	}
+}
+
 func TestTheProgramIsComparedAtEveryStart(t *testing.T) {
 	s, _ := setup(t)
 	self := s.Program
