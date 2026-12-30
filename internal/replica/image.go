@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/storage"
@@ -15,9 +17,6 @@ var (
 	// ErrDoubt says that the image or a file that it needs is not what it must be. The image is gone, and only a new one,
 	// restored from the published position, may take its place. Only a Broken file that Follow meets leaves it.
 	ErrDoubt = errors.New("the verifier image is discarded")
-	// ErrWhole says that a later file holds every page of the database. Litestream makes one from the local file when it
-	// can't prove continuity, so local damage would pass every check here. Only a comparison of all rows may accept it.
-	ErrWhole = errors.New("a later replica file holds the whole database")
 )
 
 // Broken is ErrDoubt about the file of one position alone: it is missing, or it is not what its name says.
@@ -45,6 +44,10 @@ type Image struct {
 // Advance brings the image to position to, by the files that t reads below prefix, and has check look at it there. Every
 // file is read and checked before the first page is written. ErrDoubt means that the image is gone. After any other
 // error it is as it was, and no file that was read and passed is read again: calling again goes on from there.
+//
+// Litestream stores every page of the local file when it can't prove continuity, so local damage would pass every check of
+// a file. After such a file every row is compared with the image before it, and ErrMismatch says that one is wrong. An image
+// that began as an empty file has nothing to compare with: its caller has.
 func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string, to uint64, check func(*store.View) error) (err error) {
 	defer func() {
 		if errors.Is(err, ErrDoubt) && !(im.whole && errors.As(err, new(*Broken))) { // then the image is still good
@@ -77,12 +80,20 @@ func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string
 			return &Broken{at, fmt.Errorf("%s: %w", key, err)}
 		} else if uint64(f.MinTXID) != at || uint64(f.MaxTXID) != at || f.PageSize != pageSize {
 			return &Broken{at, fmt.Errorf("%s holds positions %s to %s, with pages of %d bytes", key, f.MinTXID, f.MaxTXID, f.PageSize)}
-		} else if at > 1 && !im.whole && len(f.pages) >= int(f.Commit) { // a lineage's first file always does
-			return fmt.Errorf("%s: %w", key, ErrWhole)
 		}
 		im.files[key], files = f, append(files, f)
 	}
-	if err := im.set(context.WithoutCancel(ctx), files, check); err != nil {
+	old := ""
+	if im.At > 0 && !im.whole && slices.ContainsFunc(files, func(f *file) bool { return len(f.pages) >= int(f.Commit) }) {
+		old = im.Path + ".old"
+		defer os.Remove(old)
+		if err := duplicate(im.Path, old); err != nil {
+			return err
+		}
+	}
+	if err := im.set(context.WithoutCancel(ctx), files, old, check); errors.Is(err, errBack) {
+		return fmt.Errorf("position %d has a file with the whole database: %w", to, err)
+	} else if err != nil {
 		return fmt.Errorf("%w: at position %d: %w", ErrDoubt, to, err)
 	}
 	sum, err := plain(im.Path)
@@ -95,7 +106,7 @@ func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string
 
 // Discard takes the image away, and what SQLite may have left beside it. The next use needs a Seed.
 func (im *Image) Discard() (err error) {
-	for _, name := range []string{"", "-wal", "-shm", "-journal"} { // nothing may stay for the next image
+	for _, name := range []string{"", "-wal", "-shm", "-journal", ".old"} { // nothing may stay for the next image
 		if e := os.Remove(im.Path + name); !errors.Is(e, os.ErrNotExist) {
 			err = errors.Join(err, e)
 		}
@@ -104,10 +115,25 @@ func (im *Image) Discard() (err error) {
 	return err
 }
 
-// set writes the files' pages and looks at the image then. Once it has begun, only its end leaves an image.
-func (im *Image) set(ctx context.Context, files []*file, check func(*store.View) error) error {
+// errBack says that the image from before is in its place again.
+var errBack = errors.New("the image is as it was before")
+
+// set writes the files' pages and looks at the image then, also beside old, if there is one. Once it has begun, only its
+// end or errBack leaves an image.
+func (im *Image) set(ctx context.Context, files []*file, old string, check func(*store.View) error) error {
 	if err := im.apply(files); err != nil || im.whole {
 		return err
+	}
+	if old != "" {
+		if err := store.Grew(ctx, old, im.Path); err != nil {
+			if errors.Is(err, store.ErrDiffers) {
+				err = fmt.Errorf("%w: %w", ErrMismatch, err)
+			}
+			if e := os.Rename(old, im.Path); e != nil {
+				return errors.Join(err, e)
+			}
+			return fmt.Errorf("%w: %w", errBack, err)
+		}
 	}
 	v, err := store.OpenImage(ctx, im.Path)
 	if err != nil {
@@ -137,4 +163,18 @@ func plain(path string) (string, error) {
 		return "", fmt.Errorf("%s is no plain file (%v)", path, err)
 	}
 	return digest(path)
+}
+
+func duplicate(from, to string) error {
+	f, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	t, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(t, f)
+	return errors.Join(err, t.Close())
 }

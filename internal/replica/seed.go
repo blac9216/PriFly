@@ -58,7 +58,7 @@ func (im *Image) Follow(ctx context.Context, t storage.Transport, prefix string,
 	for more := true; more && err == nil; more = im.At < to {
 		err = im.Advance(ctx, t, prefix, min(to, im.At+batch), nil)
 	}
-	im.whole, im.files = false, nil // Advance would take a file from there without asking what it holds
+	im.whole, im.files = false, nil // so Advance compares again, and nothing stays in memory
 	return err
 }
 

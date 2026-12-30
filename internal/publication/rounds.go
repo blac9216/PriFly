@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
+	"github.com/blac9216/PriFly/internal/replica"
 )
 
 // The pauses before the later rounds of a step that failed (D4 amendment 1, R4).
@@ -30,7 +31,7 @@ func (l *Lane) round(ctx context.Context, p *pending) error {
 	if err == nil {
 		return nil
 	}
-	helpless := over != nil || ticket.Refused() || errors.Is(err, ErrNoRestore)
+	helpless := over != nil || ticket.Refused() || errors.Is(err, ErrNoRestore) || errors.Is(err, replica.ErrMismatch)
 	for _, e := range l.Helpless {
 		helpless = helpless || errors.Is(err, e)
 	}

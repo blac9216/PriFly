@@ -94,22 +94,28 @@ func (p *proving) round(t *testing.T, g Group) (*Receipt, error) {
 // copier copies the database's file as Litestream does: one file for each position, with the pages that changed.
 type copier struct {
 	*proving
-	db    *sql.DB
-	pages []byte
-	at    uint64
-	syncs int
-	fails error
-	extra bool   // it stores one more position, with nothing in it
-	says  uint64 // once, in place of the position
-	whole bool
-	was   map[uint64][]byte // of each position
-	seeds []uint64
-	stock func(b []byte) ([]byte, error) // in place of what a restore gives
+	db     *sql.DB
+	pages  []byte
+	at     uint64
+	syncs  int
+	fails  error
+	before func() error // may fail before anything is stored
+	extra  bool         // it stores one more position, with nothing in it
+	says   uint64       // once, in place of the position
+	whole  bool
+	was    map[uint64][]byte // of each position
+	seeds  []uint64
+	stock  func(b []byte) ([]byte, error) // in place of what a restore gives
 }
 
 func (c *copier) Sync(context.Context) (uint64, error) {
 	if c.syncs++; c.fails != nil {
 		return 0, c.fails
+	}
+	if c.before != nil {
+		if err := c.before(); err != nil {
+			return 0, err
+		}
 	}
 	if _, err := c.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		return 0, err
@@ -298,6 +304,10 @@ func TestACallerWhoGivesUpIsNoDoubt(t *testing.T) {
 func TestARoundGoesOnWhereTheLastOneEnded(t *testing.T) {
 	t.Parallel()
 	p, c := copied(t)
+	var told []string
+	p.Restored = func(at uint64, image string, err error) {
+		told = append(told, fmt.Sprint(at, image == p.image, errors.Is(err, replica.ErrMismatch)))
+	}
 	c.fails = errors.New("away")
 	g, _, err := p.group(t, 1)
 	if !errors.Is(err, c.fails) {
@@ -319,10 +329,30 @@ func TestARoundGoesOnWhereTheLastOneEnded(t *testing.T) {
 		t.Fatalf("%+v, %v, %d syncs, read %v", r, err, c.syncs, p.s3.Seen)
 	}
 	c.whole = true
+	if g, _, err = p.group(t, 1); err != nil || p.Image.At != 4 {
+		t.Errorf("a file with every page: %v, image at %d", err, p.Image.At)
+	}
+	rot(t, p)
 	g, _, err = p.group(t, 1)
 	image, _ := os.ReadFile(p.Image.Path)
-	if !errors.Is(err, replica.ErrWhole) || errors.Is(err, replica.ErrDoubt) || p.Image.At != 3 || digest(string(image)) != p.Image.SHA256 {
-		t.Errorf("a file with every page: %v, image at %d", err, p.Image.At)
+	if !errors.Is(err, replica.ErrMismatch) || errors.Is(err, replica.ErrDoubt) || p.Image.At != 4 || digest(string(image)) != p.Image.SHA256 || fmt.Sprint(told) != fmt.Sprintf("[%d true true]", p.pubAt) {
+		t.Errorf("a damaged row in it: %v, image at %d, told %q", err, p.Image.At, told)
+	}
+	p.Restored = nil
+	if _, err := p.round(t, g); !errors.Is(err, replica.ErrMismatch) || c.syncs != 6 {
+		t.Errorf("with nobody to tell, and with a new copy: %v, %d syncs", err, c.syncs)
+	}
+}
+
+// rot changes the result of the first command, as damage on the disk would.
+func rot(t *testing.T, p *proving) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(p.dir, "factory.db"))
+	if err == nil {
+		_, err = db.Exec("UPDATE command_result SET disposition = 'REJECTED' WHERE id = (SELECT command_id FROM application_transaction ORDER BY sequence LIMIT 1)")
+	}
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
 	}
 }
 
