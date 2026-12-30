@@ -21,6 +21,9 @@ func TestFactoryStoresAndReadsThroughTheTransport(t *testing.T) {
 			io.WriteString(rw, stored)
 			rw.(http.Flusher).Flush()
 			time.Sleep(20 * time.Millisecond) // so that its end comes later
+		case r.Header.Get("If-Match") == `"t"` && r.Header.Get("If-None-Match") == "" && r.Header.Get("Content-Type") == "x/y":
+			stored = w.bodies[len(w.bodies)-1]
+			rw.Header().Set("ETag", `"u"`)
 		case r.Header.Get("If-None-Match") != "*" || r.Header.Get("Content-Type") != "x/y" || stored != "":
 			rw.WriteHeader(412)
 			io.WriteString(rw, "<Code>PreconditionFailed</Code>")
@@ -41,6 +44,12 @@ func TestFactoryStoresAndReadsThroughTheTransport(t *testing.T) {
 		a, err := f.Send(t.Context(), storage.Request{Key: "a/x", Limit: limit})
 		if last := w.records[len(w.records)-1]; err != nil || a.Err != nil || a.Status != 200 || string(a.Body) != want || (last.Err == nil) != (limit >= 4) {
 			t.Errorf("limit %d: %+v, %v, recorded %+v", limit, a, err, last)
+		}
+	}
+	for on, want := range map[string]error{`"t"`: nil, `"x"`: storage.ErrLost} {
+		tag, err := (&storage.Update{Key: "a/x", MediaType: "x/y", Body: []byte("new"), On: on}).Round(t.Context(), f)
+		if !errors.Is(err, want) || (tag == `"u"`) != (want == nil) {
+			t.Errorf("on %s: %q, %v", on, tag, err)
 		}
 	}
 	for _, cut := range []bool{false, true} { // no answer, and half of one
