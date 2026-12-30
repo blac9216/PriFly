@@ -229,7 +229,9 @@ func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size, had
 		}
 	}
 	if errors.Is(err, r2transport.ErrNoRoom) { // both fit a new grant
-		g.ask(live)
+		if t == nil || t.From(live.Account) { // else live may have room
+			g.ask(live)
+		}
 		return nil, wait, nil
 	} else if err != nil {
 		return nil, nil, err

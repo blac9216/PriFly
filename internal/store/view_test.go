@@ -43,7 +43,7 @@ func TestACopyIsWholeAndInItsPlaceOrNowhere(t *testing.T) {
 	for _, name := range []string{"file:x", ":memory:"} { // SQLite has its own meaning for both
 		err := d.Copy(ctx, name)
 		v, unopened := OpenView(ctx, name)
-		if err != nil || unopened != nil || v.Discard() != nil {
+		if err != nil || unopened != nil || v.Factory() != testFactory || v.Discard() != nil {
 			t.Errorf("the copy is not in %s: %v %v", name, err, unopened)
 		}
 	}

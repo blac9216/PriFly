@@ -3,6 +3,7 @@ package r2transport
 import (
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -115,7 +116,17 @@ func TestATicketGrows(t *testing.T) {
 			t.Fatalf("to %+v: %v, first %+v of %+v", c.to, err, k.First.left, k.whole.all)
 		}
 	}
-	if k.Release(); a.left != a.all.less(Room{Requests: a.all.Requests - 1000 - 202}) {
+	var others sync.WaitGroup
+	others.Go(func() { // they use the grant meanwhile, for the race detector
+		for range 100 {
+			a.Reserve(Room{Requests: 1}, 0)
+		}
+	})
+	for n := range 100 {
+		k.Grow(Room{Requests: n})
+	}
+	others.Wait()
+	if k.Release(); a.left != a.all.less(Room{Requests: a.all.Requests - 900 - 202}) {
 		t.Errorf("%+v is left of %+v", a.left, a.all)
 	}
 	k, _ = a.Ticket(Room{})

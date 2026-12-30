@@ -123,9 +123,18 @@ if group accept; then
   # The fixture, upload, group, renewal and audit lines must account every request, every PUT and every uploaded byte
   # (accounted.sh). Plan calls report no use.
   acc() { "$HERE/accounted.sh" "$@"; }
-  cat "$d"/work/run[123]/serve.log >"$work/daemons"
+  # A step's use counts a request that is still open when the step ends, and both logs name it only at its end. Litestream merges
+  # its files every 30 s and every 5 minutes, and may hold a read of 33 MB open for seconds. So the count waits for that, 30 s at most.
+  settled() {  # TRACE
+    for _ in $(seq 60); do
+      cat "$d"/work/run[123]/serve.log >"$work/daemons"
+      ! acc "$1" "$work/daemons" "$log" >/dev/null || return 0
+      sleep 0.5
+    done
+    return 1
+  }
+  ok "trace use equals what the run daemons sent, and what the stand-in received is that: requests, PUTs, uploaded bytes" settled "$t"
   acc "$t" "$work/daemons" "$log" || true  # the totals, passing or not
-  ok "trace use equals what the run daemons sent, and what the stand-in received is that: requests, PUTs, uploaded bytes" acc "$t" "$work/daemons" "$log"
   { cat "$log"; echo "PUT x 200 9"; } >"$work/more"; { cat "$work/more"; echo "PUT x 200 9"; } >"$work/most"; { cat "$log"; echo "PUT x 499 9"; } >"$work/part"
   sed 1d "$log" >"$work/less"
   jq -c 'if .ev == "run" and .run == 1 then .requests += 1 | .writes += 1 | .bytes += 9 else . end' "$t" >"$work/charged"
@@ -139,6 +148,25 @@ if group accept; then
   ok "and if it arrived in part" acc "$work/charged" "$work/left" "$work/part"
   no "but not if a second one arrived with it" acc "$work/charged" "$work/left" "$work/most"
   no "a part that arrived uncharged is refused" acc "$t" "$work/daemons" "$work/part"
+  # A read of the first replica file in a step of run 1, which ends while the read is open: one more request in run 1's use. It is
+  # an upload step, because Litestream still asks for listings and would use up a lane step's one request.
+  python3 - "$d/work/run1" "$(jq -r 'select(.ev == "run" and .run == 1) | .prefix' "$t")" "$work/open" <<'EOF' &
+import socket, sys, time, urllib.request
+d, prefix, opened = sys.argv[1:]
+s = socket.socket(socket.AF_UNIX); s.connect(d + "/m.sock"); step = s.makefile("rw")
+def say(m): step.write(m + "\n"); step.flush(); return step.readline().split()
+name = say("open upload 0 0 1")[1]
+url = f"http://127.0.0.1:{open(d + '/port').read()}/q13-bucket/{prefix}0000/{1:016x}-{1:016x}.ltx"
+answer = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+    urllib.request.Request(url, headers={"Authorization": f"AWS4-HMAC-SHA256 Credential={name}/"}))
+assert say("close") == ["used", "0", "0", "1"]
+open(opened, "w").close(); time.sleep(3); answer.read()
+EOF
+  for _ in $(seq 100); do [[ ! -e "$work/open" ]] || break; sleep 0.1; done
+  jq -c 'if .ev == "run" and .run == 1 then .requests += 1 else . end' "$t" >"$work/one-more"; cat "$d"/work/run[123]/serve.log >"$work/daemons"
+  no "a read still open when its step has ended is in no log yet" acc "$work/one-more" "$work/daemons" "$log"
+  ok "and the count waits for it" settled "$work/one-more"
+  no "but a count that really differs is still refused, once the wait is over" settled "$work/charged"
   ok "plan calls report no remote use" jq -se 'all(.[] | select(.ev == "plan"); .bytes == 0 and .requests == 0)' "$t"
   settings="sqlite=3.54.1 journal_mode=wal synchronous=2 foreign_keys=1"
   ok "each run daemon logged its database's settings, read back" test "$(grep -hc " database $settings\$" "$d"/work/run[123]/serve.log | tr -d '\n')" = 111

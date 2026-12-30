@@ -66,6 +66,9 @@ func (t *Ticket) Grow(bound Room) error {
 	return nil
 }
 
+// From reports whether the ticket was taken from a.
+func (t *Ticket) From(a *Account) bool { return t.whole.from == a }
+
 // Holds reports whether what is left is enough for a publication that needs bound, with the whole reserve beside it.
 func (t *Ticket) Holds(bound Room) bool {
 	t.First.mu.Lock()

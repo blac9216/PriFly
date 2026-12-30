@@ -53,6 +53,8 @@ var (
 	// ErrFinal says that the storage gave an answer that repeating won't change. A send before it may have been
 	// applied.
 	ErrFinal = errors.New("the storage gave a final answer")
+	// ErrMissing says that nothing is stored under a name. It is final too.
+	ErrMissing = fmt.Errorf("%w: nothing is stored there", ErrFinal)
 	// ErrOtherBytes says that other bytes are at an object's place. They are never replaced.
 	ErrOtherBytes = errors.New("other bytes are stored under this name")
 	// ErrRefused says that Factory's own accounting refused a send. Those before it may have been applied.
@@ -120,7 +122,7 @@ func round(ctx context.Context, t Transport, r Request, sends int) (Answer, erro
 	}
 }
 
-// Read returns the object at key, or its first limit bytes. It fails with ErrFinal if there is none.
+// Read returns the object at key, or its first limit bytes. It fails with ErrMissing if there is none.
 func Read(ctx context.Context, t Transport, key string, limit int64) ([]byte, error) {
 	a, err := round(ctx, t, Request{Key: key, Limit: limit}, Sends)
 	switch what := "read " + key; {
@@ -128,6 +130,8 @@ func Read(ctx context.Context, t Transport, key string, limit int64) ([]byte, er
 		return nil, fmt.Errorf("%s: %w", what, err)
 	case a.temporary():
 		return nil, a.as(ErrRanOut, what)
+	case a.Status == 404:
+		return nil, a.as(ErrMissing, what)
 	case a.Status != 200:
 		return nil, a.as(ErrFinal, what)
 	}

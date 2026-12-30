@@ -39,8 +39,16 @@ func (r *line) queued() int {
 // arrive has the commands arrive in this order while the lane is held, opens it, and waits for every answer.
 func (r *line) arrive(t *testing.T, cs ...*ready) {
 	t.Helper()
+	done := r.waits(cs...)
+	<-r.lane.turn
+	r.lane.next()
+	ends(t, done, len(cs))
+}
+
+// waits holds the lane, and has the commands arrive.
+func (r *line) waits(cs ...*ready) (done chan bool) {
 	r.lane.turn <- struct{}{}
-	done := make(chan bool)
+	done = make(chan bool)
 	for i, c := range cs {
 		c.ctx = cmp.Or(c.ctx, bg)
 		go func() { c.a, c.err = r.lane.Submit(c.ctx, c.command, c.decide); done <- true }()
@@ -48,9 +56,12 @@ func (r *line) arrive(t *testing.T, cs ...*ready) {
 			time.Sleep(time.Millisecond)
 		}
 	}
-	<-r.lane.turn
-	r.lane.next()
-	for range cs {
+	return done
+}
+
+func ends(t *testing.T, done chan bool, n int) {
+	t.Helper()
+	for range n {
 		select {
 		case <-done:
 		case <-time.After(20 * time.Second):
@@ -93,40 +104,34 @@ func (r *line) sizes(t *testing.T) (out []int) {
 }
 
 func TestACallerLeavesTheQueue(t *testing.T) {
-	r, left := shared(t), make(chan Answer)
-	ctx, stop := context.WithCancel(bg)
-	for _, late := range []bool{false, true} { // late: its turn comes just then, and it must give it back
-		r.lane.turn <- struct{}{}
-		ctx, stop = context.WithCancel(bg)
-		go func() {
-			left <- r.submit(t, ctx, command(8, "project.change", "a"), func(*store.View) (store.Write, error) { return store.Write{}, ctx.Err() })
-		}()
-		for r.queued() == 0 {
-			time.Sleep(time.Millisecond)
-		}
+	r := shared(t)
+	for i, late := range []bool{false, true} { // late: its turn comes just then, and it must pass it on
+		ctx, stop := context.WithCancel(bg)
+		leaves := &ready{command: command(8, "project.change", "a"), ctx: ctx, decide: func(*store.View) (store.Write, error) { return store.Write{}, ctx.Err() }}
+		other := &ready{command: command(20+i, "project.change", "a"), decide: after(20 + i)}
+		done := r.waits([][]*ready{{other, leaves}, {leaves, other}}[i]...)
 		e := r.lane.queue[0]
-		if late {
-			r.lane.queue = nil
-		}
+		r.lane.queue = r.lane.queue[i:]
 		if stop(); late {
 			time.Sleep(10 * time.Millisecond)
 			e.turn <- struct{}{}
-		}
-		if want(t, <-left, Unresolved, 0, 0); !late {
+		} else {
+			ends(t, done, 1)
 			<-r.lane.turn
+			r.lane.next()
 		}
-		if r.queued() != 0 || len(r.lane.turn) != 0 {
-			t.Fatal("it still waits, or has the lane")
-		}
+		ends(t, done, 1+i)
+		want(t, leaves.a, Unresolved, int64(i), 0)
+		want(t, other.a, Released, int64(i+1), 2)
 	}
 	cs := together(3, "project.change")
-	cs[1].ctx, stop = context.WithCancel(bg)
-	cs[1].decide = func(*store.View) (store.Write, error) { stop(); return store.Write{}, cs[1].ctx.Err() }
+	ctx, stop := context.WithCancel(bg)
+	cs[1].ctx, cs[1].decide = ctx, func(*store.View) (store.Write, error) { stop(); return store.Write{}, ctx.Err() }
 	again := *cs[0] // the same command twice
 	r.arrive(t, cs[0], &again, cs[1], cs[2])
-	want(t, cs[1].a, Unresolved, 1, 0)
-	want(t, cs[2].a, Released, 2, 2)
-	want(t, again.a, Released, 1, 2)
+	want(t, cs[1].a, Unresolved, 3, 0)
+	want(t, cs[2].a, Released, 4, 2)
+	want(t, again.a, Released, 3, 2)
 }
 
 // Who waits for room lets others pass, and then has its place by arrival again.
