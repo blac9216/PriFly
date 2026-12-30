@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -104,7 +105,11 @@ func everyKind(t *testing.T) Write {
 	prj, repo := named("project", tid("prj", 1)), named("repository", tid("repo", 1))
 	item := func(n int) map[string]any { return exact("work_item", tid("wi", n), 1) }
 	attempt := func(n int) map[string]any { return named("worker_attempt", tid("att", n)) }
-	w := change(1, project(t, 1), repository(t, 1),
+	pkg := sample(t, "review_package", tid("pkg", 1), 1)
+	for _, list := range []string{"files", "evaluations"} {
+		pkg[list].([]any)[0].(map[string]any)["artifact"] = evidence(t, tid("evd", 2), body, len(body))["artifact"]
+	}
+	w := change(1, project(t, 1), repository(t, 1), pkg, sample(t, "phase_release", tid("phr", 1), 1), sample(t, "design_baseline", tid("dsb", 1), 1),
 		fixtureRecord(t, "requirement", 0, tid("req", 1), 1, nil), fixtureRecord(t, "requirement", 0, tid("req", 2), 1, nil),
 		fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 1), 1, map[string]any{"predecessor": nil, "members": []any{exact("requirement", tid("req", 1), 1)}}),
 		fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 2), 1, map[string]any{"predecessor": exact("delivery_baseline", tid("dbl", 1), 1),
@@ -138,6 +143,19 @@ func workItem(t *testing.T, requirement int64) map[string]any {
 		"delivery_baseline": exact("delivery_baseline", tid("dbl", 1), 1), "requirements": []any{exact("requirement", tid("req", 1), requirement)}})
 }
 
+// These come with a record that has an event, and need none of their own.
+func TestWhatNeedsNoEvent(t *testing.T) {
+	var kinds []string
+	for kind, k := range recordKinds {
+		if k.exempt {
+			kinds = append(kinds, kind)
+		}
+	}
+	if slices.Sort(kinds); strings.Join(kinds, " ") != "design_baseline planning_record policy verification_evidence" {
+		t.Errorf("%s", kinds)
+	}
+}
+
 func TestEveryKindReadsBack(t *testing.T) {
 	d, _ := opened(t)
 	w := everyKind(t)
@@ -169,6 +187,9 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"review_result_finding", "review_result_id, finding_id"}:                          "rvr1 fnd1\nrvr1 fnd3",
 		{"validation_target", "id, revision, project_id, state"}:                           "vt1 1 prj1 PENDING_VALIDATION",
 		{"package_annotation", "id, revision, project_id"}:                                 "ann1 1 prj1",
+		{"review_package", "id, revision, project_id"}:                                     "pkg1 1 prj1",
+		{"phase_release", "id, revision, project_id"}:                                      "phr1 1 prj1",
+		{"design_baseline", "id, revision, project_id"}:                                    "dsb1 1 prj1",
 		{"verification_evidence", "id, revision, project_id, " + n("work_item_id") + ", " + n("worker_attempt_id") + ", artifact_digest, artifact_size, " + n("inline_digest")}: "evd1 1 prj1 wi1 att2 " + remote +
 			" -\nevd2 1 prj1 wi2 - " + held + "\nevd3 1 prj1 - - " + remote + " -",
 		{"attention_item", "id, revision, source, urgency, condition, first_raised_at, state, " + n("owner_action_id") + ", " + n("owner_action_digest")}: "atn1 1 WORKER_RESULT BLOCKING blocker of wi 1 2026-12-29T03:04:05Z OPEN oac1 " +
@@ -223,7 +244,7 @@ func TestSizesAndSubjectsReadBack(t *testing.T) {
 	}
 	w := change(2, target(1), report(t, 1, tid("rpt", 3), 3, body))
 	w.Bodies = [][]byte{body}
-	base := everyKind(t).Records[7] // Work Item 2, whose references are stored
+	base := everyKind(t).Records[10] // Work Item 2, whose references are stored
 	for i, fx := range fixtures(t)["work_item.2"].Valid {
 		rec := patch(t, base, "/id", tid("wi", 3+i), false).(map[string]any)
 		rec["schema_version"], rec["revision"] = 2, int64(1)
@@ -349,4 +370,55 @@ func TestEveryKindRefuses(t *testing.T) {
 	must(t, d, change(2, evidence(t, tid("evd", 4), body, len(body))))
 	must(t, d, with(change(3, evidence(t, tid("evd", 5), other, len(other)), evidence(t, tid("evd", 6), other, len(other))), other))
 	must(t, d, with(change(4, evidence(t, tid("evd", 7), body, len(body)), evidence(t, tid("evd", 8), third, len(third))), body, third))
+}
+
+// TestLists reads every kind that has a list.
+func TestLists(t *testing.T) {
+	d, _ := opened(t)
+	w := everyKind(t)
+	must(t, d, w)
+	target := exact("validation_target", tid("vt", 1), 1)
+	must(t, d, change(2, workItem(t, 1), fixtureRecord(t, "work_item", 1, tid("wi", 0), 1, map[string]any{"project": named("project", tid("prj", 1)), "repository": named("repository", tid("repo", 1)),
+		"delivery_baseline": exact("delivery_baseline", tid("dbl", 1), 1), "requirements": []any{exact("requirement", tid("req", 1), 1)}}),
+		fixtureRecord(t, "worker_attempt", 5, tid("att", 3), 1, map[string]any{"job": named("worker_job", tid("job", 9)), "subject": target}),
+		fixtureRecord(t, "work_item_blocker", 0, tid("blk", 2), 1, map[string]any{"work_item": named("work_item", tid("wi", 2))})))
+	path := filepath.Join(t.TempDir(), "copy")
+	if err := d.Copy(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	v, err := OpenView(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Discard()
+	name := func(b []byte) string {
+		r := decode(t, b)
+		return fmt.Sprint(" ", get(r, "/id"), "@", get(r, "/revision"))
+	}
+	for _, c := range []struct {
+		kind, state, after string
+		limit              int
+		want               string
+	}{
+		{"work_item", "", "", 9, " wi0@1 wi2@1 wi1@2"}, // the last one new is first, though wi1 has changed since
+		{"work_item", "", "", 2, " wi0@1 wi2@1"},
+		{"work_item", "", tid("wi", 0), 9, " wi2@1 wi1@2"},
+		{"work_item", "", tid("wi", 2), 9, " wi1@2"},
+		{"work_item", "", tid("wi", 1), 9, ""}, // it was new before the others, and changed after them
+		{"work_item", "PROPOSED", "", 9, " wi0@1 wi2@1"},
+		{"work_item", "READY", "", 9, ""}, // an earlier revision was
+		{"work_item", "", "", -1, ""},
+		{"worker_attempt", "", "", 9, " att3@1 att2@1 att1@1"},
+		{"attention_item", "OPEN", "", 9, " atn1@1"},
+		{"validation_target", "", "", 9, " vt1@1"},
+	} {
+		list, err := v.List(ctx, c.kind, c.state, c.after, c.limit)
+		got := ""
+		for _, b := range list {
+			got += name(b)
+		}
+		if got = short(got); err != nil || got != c.want {
+			t.Errorf("%+v: %s %v", c, got, err)
+		}
+	}
 }

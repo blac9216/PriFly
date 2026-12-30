@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:review_package:1",
+ "description": "Review Package (schemas.md Packages): what one import brought. Its own file, the bundle it came in, and every file of that bundle, whose exact bytes the database holds. Its question, its limit and its manifest are in its own file. A later revision may only add evaluations and what they say of the producer.",
+ "type": "object", "additionalProperties": false,
+ "oneOf": [{"required": ["producer"]}, {"required": ["unknown_producer"]}],
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "source", "bundle", "proposed_release", "files", "evaluations", "unsaved"],
+ "properties": {
+  "kind": {"const": "review_package"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^pkg_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "source": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "bundle": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "proposed_release": {"enum": ["ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION"]},
+  "files": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["source", "schema", "artifact"], "properties": {"source": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}, "schema": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "artifact": {"$ref": "urn:prifly:schema:common:1#/$defs/artifact_ref"}, "record": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"}}}},
+  "evaluations": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["source", "artifact", "subject", "producer", "reviewer"], "properties": {"source": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}, "artifact": {"$ref": "urn:prifly:schema:common:1#/$defs/artifact_ref"}, "subject": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}, "producer": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "reviewer": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}},
+  "unsaved": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "producer": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "unknown_producer": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}

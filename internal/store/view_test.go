@@ -89,3 +89,25 @@ func TestReadsCloseAndIdentity(t *testing.T) {
 	refuses(t, approvedProfile(t), made(t, `PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage =
 		(SELECT rootpage FROM sqlite_schema WHERE name = 'worker_attempt_by_item') WHERE name = 'factory_identity'`), "malformed")
 }
+
+func TestNowSeesWhatIsCommitted(t *testing.T) {
+	d, _ := opened(t)
+	for n := range 2 {
+		if err := d.Now(ctx, func(v *View) error {
+			_, found, err := v.Record(ctx, tid("prj", 1))
+			if v.Sequence() != int64(n) || found != (n == 1) {
+				t.Errorf("after %d commits: sequence %d, found %t", n, v.Sequence(), found)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Write(ctx, change(n+1, project(t, int64(n+1)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Close()
+	if d.Now(ctx, nil) == nil {
+		t.Error("a closed database is read")
+	}
+}

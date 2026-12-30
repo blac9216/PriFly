@@ -21,8 +21,16 @@ type Keeper interface {
 	Taken(ctx context.Context, attempt string) (command string, err error)
 }
 
+// most is how many messages are remembered before one of kind k is refused. A stuck Worker has 100 more.
+func most(k attempts.Kind) int {
+	if k == attempts.Progress || k == attempts.ContextRequest {
+		return 1000
+	}
+	return 1100
+}
+
 // Server answers one attempt's messages. A result goes to Keeper. The other kinds are kept in
-// memory only, so a restart forgets them. Nothing limits how many an attempt sends yet: #74 does.
+// memory only, so a restart forgets them.
 type Server struct {
 	Attempt    string
 	Generation int64
@@ -81,6 +89,9 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 	}
 	if d.Message != nil && s.waiting > 0 {
 		return Response{NotKnown: true}, true
+	} else if d.Message != nil && len(s.earlier) >= most(m.Kind) {
+		d.Receipt = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.TooMany}
+		s.rejected(attempts.TooMany, attempts.TooMany)
 	} else if d.Message != nil {
 		s.progress = max(s.progress, m.Number) // the other kinds have none
 		s.earlier = append(s.earlier, attempts.Answer{CommandID: m.CommandID, Kind: m.Kind, Digest: d.Digest, Receipt: d.Receipt})

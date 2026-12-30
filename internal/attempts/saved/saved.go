@@ -22,16 +22,17 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// The two command types, for the lane. Neither declares what it needs, so each publishes alone.
+// The command types, for the lane.
 const (
 	BindType   = "attempt.bind"
 	AcceptType = "attempt.accept_result"
 )
 
 // Types is what the lane must know of them. A result that is rejected is not stored: whether it
-// comes again and is accepted then is decided anew.
+// comes again and is accepted then is decided anew. Results of several attempts may share a group, but each only counts
+// for what its attempt published before. The others are gates, so each publishes alone.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: {}, AcceptType: {ForgetsRejections: true}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: {}, AcceptType: {Needs: []string{BindType, ClaimType, StepType}, ForgetsRejections: true}}
 }
 
 // ErrNotResult is returned for an authenticated message of another kind.
