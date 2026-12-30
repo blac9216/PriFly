@@ -27,7 +27,8 @@ type Lane struct {
 	// OnStop is told once why the pending group stops, and has to return soon. A Prover has to be silent then.
 	OnStop func(error)
 
-	turn    chan struct{} // held from the check of a group's first command until the group is published
+	admit   func(context.Context, *store.View) error // an Admitter's, or nil
+	turn    chan struct{}                            // held from the check of a group's first command until the group is published
 	mu      sync.Mutex
 	pending *pending
 	queue   []*caller // in the order in which they arrived
@@ -68,6 +69,9 @@ func New(ctx context.Context, db Local, port Port, snapshot *query.Snapshot, typ
 		return nil, err
 	}
 	l := &Lane{publisher: p, types: types, generation: generation, tickets: tickets, turn: make(chan struct{}, 1), failed: make(chan struct{}, 1)}
+	if a, knows := tickets.(Admitter); knows {
+		l.admit = a.Admit
+	}
 	g, err := l.committed(ctx)
 	if err != nil {
 		return nil, err
@@ -90,7 +94,28 @@ type Decide func(published *store.View) (store.Write, error)
 // A command commits only with a ticket for its publication. While there is no room for one, it
 // waits outside the lane, and is decided again when it comes back.
 func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answer, error) {
-	return l.submit(ctx, c, decide, l.tickets.Take)
+	return l.submit(ctx, c, decide, func(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+		if err := l.admits(ctx, v, c); err != nil {
+			return nil, nil, err
+		}
+		t, wait, err := l.tickets.Take(ctx, v, writes, had)
+		// Another grant may have been opened since, and a group keeps the ticket of its own.
+		if err == nil && t != nil && !l.types[c.Type].Control && t.Class() != r2transport.Ordinary {
+			if t != had {
+				l.tickets.Give(t)
+			}
+			return nil, nil, fmt.Errorf("%w: its ticket is for control work alone", ErrStorageFull)
+		}
+		return t, wait, err
+	})
+}
+
+// admits refuses a command at the storage limit, unless it is control work. What is committed already is never refused.
+func (l *Lane) admits(ctx context.Context, published *store.View, c store.Command) error {
+	if l.admit == nil || l.types[c.Type].Control {
+		return nil
+	}
+	return l.admit(ctx, published)
 }
 
 // take is the Take of Tickets, or a renewal's way to its own ticket.

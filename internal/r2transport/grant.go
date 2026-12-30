@@ -48,6 +48,9 @@ var most = map[Class]Room{
 	Standby:  {768 << 20, 3072, 24_576},
 }
 
+// Most is the most that one grant of a class holds.
+func Most(c Class) Room { return most[c] }
+
 // Grant is a finite permission to send, as it was published.
 type Grant struct {
 	ID         string

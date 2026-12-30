@@ -39,6 +39,12 @@ type Tickets interface {
 	Give(t *r2transport.Ticket)
 }
 
+// Admitter is what Tickets also are if they know the storage limit: *Grants. Tickets around such ones must pass it on.
+type Admitter interface {
+	// Admit refuses work that isn't control work, before anything is stored for it. It must not wait.
+	Admit(ctx context.Context, published *store.View) error
+}
+
 // Local is the database that groups are committed to: *store.DB.
 type Local interface {
 	Write(context.Context, store.Write) (store.Stored, error)

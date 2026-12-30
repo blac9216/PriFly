@@ -1,7 +1,9 @@
 package publication
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/url"
@@ -194,28 +196,208 @@ func TestAnInventoryWaitsForItsRoom(t *testing.T) {
 	})
 }
 
-func TestAnInventoryFreesAFullStorage(t *testing.T) {
+// asks submits a command that changes the project once more.
+func (p *funds) asks(t *testing.T, kind string, n int, refused ...error) Disposition {
+	t.Helper()
+	ctx, stop := context.WithTimeout(bg, time.Minute)
+	defer func() { stop(); synctest.Wait() }()
+	return p.submit(t, ctx, command(n, kind, "a"), func(v *store.View) (store.Write, error) {
+		var last struct{ Revision int64 }
+		b, found, err := v.Record(ctx, tid("prj", 1))
+		if found {
+			err = json.Unmarshal(b, &last)
+		}
+		return project(n, last.Revision+1), err
+	}, refused...).Disposition
+}
+
+// refused submits ordinary work, which must be refused with nothing saved.
+func (p *funds) refused(t *testing.T) {
+	t.Helper()
+	p.asks(t, "project.change", 1, ErrStorageFull)
+	if _, saved, err := p.db.Result(bg, tid("cmd", 1)); saved || err != nil {
+		t.Error("it is saved: ", err)
+	}
+}
+
+func (p *funds) released(t *testing.T, kind string, n int) {
+	t.Helper()
+	if d := p.asks(t, kind, n); d != Released {
+		t.Fatalf("%s %d is %s, holds %v", kind, n, d, p.held())
+	}
+}
+
+// is checks the live grant's class, and that no renewal was held up.
+func (p *funds) is(t *testing.T, class r2transport.Class) *grant {
+	t.Helper()
+	synctest.Wait()
+	g := p.live.Load()
+	if g.Grant.Class != class || g.Grant.Room != r2transport.Most(class) || !strings.Contains(string(g.record), `"adapter":"x"`) || len(p.held()) != 0 {
+		t.Fatalf("not %s: %+v, holds %v", class, g.Grant, p.held())
+	}
+	return g
+}
+
+func TestAtTheLimitOnlyControlWorkGoesOn(t *testing.T) {
 	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
 		p.sends = func(*r2transport.Ticket) error { return nil }
 		s := p.after()
 		s.ended["w"] = time.Now().Add(-2 * time.Hour)
 		p.before(t, 2, 30<<30+1, "w", "a/") // the next 1 GiB doesn't fit beside it
-		live := p.live.Load()
+		p.live.Load().record = bytes.Replace(p.live.Load().record, []byte(`"adapter":"x"`), []byte(`"adapter":"w"`), 1)
+		p.live.Load().Reserve(r2transport.Room{Bytes: 700 * mib}, 0) // so no group fits
 		go p.Run(ctx, p.lane)
-		p.ask(live)
-		for n, size := range []int64{32 << 30, mib} { // it is full by the first inventory too
+		p.refused(t) // it waited for a renewal
+		live := p.is(t, r2transport.Control)
+		p.counts(t, 0, 31<<30+768*mib+1)
+		p.refused(t) // though there is room for a while
+		for n := 2; n < 5; n++ {
+			p.released(t, "test.cancel", n)
+		}
+		if p.is(t, r2transport.Control) != live {
+			t.Error("a refusal brings a grant")
+		}
+		for i := range 40 { // grant after grant
+			p.live.Load().Reserve(r2transport.Room{Bytes: 700 * mib}, 0)
+			p.released(t, "test.cancel", 10+i)
+			time.Sleep(10 * time.Minute)
+		}
+		p.is(t, r2transport.Control)
+		s.sizes["a/"] = 32 << 30 // it is full by the inventory too
+		live = p.live.Load()
+		p.takes(t, s, 0, "a/", "b/")
+		if p.is(t, r2transport.Control) == live {
+			t.Error("nobody looks for room after an inventory")
+		}
+		p.refused(t)
+		w := issue(3, 1) // as another adapter's
+		w.Records[0]["adapter"] = "w"
+		w.Command.Type = "test.cancel"
+		p.submit(t, bg, w.Command, func(*store.View) (store.Write, error) { return store.Write{Records: w.Records, Events: w.Events}, nil })
+		s.sizes["a/"] = 5 * mib
+		p.takes(t, s, 0, "a/", "b/")
+		p.is(t, r2transport.Ordinary)
+		p.released(t, "project.change", 1)
+	})
+}
+
+// A renewal is published, and its grant opens only once the next command was admitted.
+func TestNoOrdinaryWorkOnAControlGrantThatOpensLate(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		w := issue(2, 768*mib)
+		w.Records[0]["class"], w.Records[0]["writes"], w.Records[0]["requests"] = "CONTROL", 3072, 24_576
+		p.port.set(nil)
+		p.saves(t, w, issue(3, 1<<30))
+		admit := p.lane.admit
+		p.lane.admit = func(ctx context.Context, v *store.View) error {
+			p.lane.admit = admit
+			return errors.Join(admit(ctx, v), p.opens(p.Grants, 2))
+		}
+		p.refused(t)
+		p.is(t, r2transport.Control)
+		p.has(t, 768-214) // its ticket is given back
+		// An ordinary grant opens while a group on the control grant takes members.
+		p.lane.types["test.cancel"] = Type{Needs: []string{}, Control: true}
+		p.lane.types["project.change"] = Type{Needs: []string{}}
+		p.port.set(func(Group) error { // the group's ticket still pays
+			p.port.mu.Lock()
+			defer p.port.mu.Unlock()
+			return pay(p.port.paid[len(p.port.paid)-1].First, 1)
+		})
+		change := change(1, 1)
+		second := make(chan Disposition, 1)
+		p.submit(t, ctx, command(4, "test.cancel", "a"), func(v *store.View) (store.Write, error) {
+			go func() {
+				a, _ := p.lane.Submit(ctx, command(5, "project.change", "a"), func(*store.View) (store.Write, error) {
+					if p.live.Load().ID != tid("stg", 3) { // its first turn, with the other one saved
+						return project(5, 2), p.opens(p.Grants, 3)
+					}
+					return project(5, 2), nil
+				})
+				second <- a.Disposition
+			}()
 			synctest.Wait()
-			if holds := p.held(); len(holds) != n+1 || !errors.Is(holds[n], ErrStorageFull) || p.live.Load() != live {
-				t.Fatal(holds)
+			return change(v)
+		})
+		if d := <-second; d != Released || len(p.port.groups[len(p.port.groups)-1].Commands) != 1 {
+			t.Errorf("%s, in the groups %+v", d, p.port.groups)
+		}
+	})
+}
+
+// The live grant may be ordinary when the limit is reached.
+func TestAnInventoryEndsARefusalAtOnce(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		p.sends = func(*r2transport.Ticket) error { return nil }
+		s := p.after()
+		s.ended["w"] = time.Now().Add(-2 * time.Hour)
+		p.before(t, 2, 31<<30+1, "w", "a/")
+		go p.Run(ctx, p.lane)
+		live := p.live.Load()
+		p.refused(t)
+		p.released(t, "test.cancel", 2)
+		if p.is(t, r2transport.Ordinary) != live {
+			t.Error("renewed with room left, and time")
+		}
+		p.takes(t, s, 0, "a/", "b/")
+		p.is(t, r2transport.Ordinary)
+		p.counts(t, 0, 2<<30)
+		p.released(t, "project.change", 1)
+	})
+}
+
+func TestARefusalLooksForRoomOnceTheGrantIsOver(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		p.sends = func(k *r2transport.Ticket) error { return pay(k.First, 1) }
+		go p.Run(ctx, p.lane)
+		p.renews(t) // two of its grants count in full, and hardly anything was sent
+		p.before(t, 3, 30<<30+1, "w", "a/")
+		live := p.live.Load()
+		if p.refused(t); p.live.Load() != live {
+			t.Fatal("the grant isn't over")
+		}
+		time.Sleep(10*time.Minute - 1)
+		if p.refused(t); p.live.Load() != live {
+			t.Fatal("the grant isn't over, by a moment")
+		}
+		time.Sleep(1)
+		p.refused(t)
+		p.is(t, r2transport.Control) // what it replaced counts until the next
+		time.Sleep(10 * time.Minute)
+		p.refused(t)
+		p.is(t, r2transport.Ordinary)
+		p.released(t, "project.change", 1)
+	})
+}
+
+func TestWhatIsKeptBackIsUsedUpToo(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		p.before(t, 2, 39<<30-768*mib, "w", "a/")
+		go p.Run(ctx, p.lane)
+		p.renews(t) // the last byte of the 40 GiB is granted
+		p.is(t, r2transport.Control)
+		p.counts(t, 0, 40<<30)
+		live, n := p.live.Load(), 1
+		for ; n < 20 && p.asks(t, "test.cancel", n) == Released; n++ { // what is left is used first
+		}
+		if n < 3 || n == 20 || p.live.Load() != live || len(p.held()) == 0 || !errors.Is(p.held()[0], ErrStorageFull) {
+			t.Errorf("after %d, holds %v", n, p.held())
+		}
+		p.counts(t, 0, 40<<30)
+		s := p.after()
+		s.ended["w"] = time.Now().Add(-2 * time.Hour)
+		for _, size := range []int64{39 << 30, 36 << 30} { // by an inventory it is as full, and then not
+			if p.live.Load() != live {
+				t.Error("more than 40 GiB would count")
 			}
 			s.sizes["a/"] = size
 			p.takes(t, s, 0, "a/", "b/")
-			time.Sleep(time.Minute) // the renewal is tried again by itself
+			time.Sleep(4 * time.Minute)
+			synctest.Wait()
 		}
-		if synctest.Wait(); p.live.Load() == live {
-			t.Fatal(p.held())
+		if p.live.Load() == live {
+			t.Error(p.held())
 		}
-		p.counts(t, 1, 2<<30)
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,7 +32,7 @@ type Grants struct {
 	OnHold func(error, time.Time)
 
 	mu      sync.Mutex
-	all     r2transport.Room // of the live grant, and of the one after it
+	all     r2transport.Room // of the live grant
 	renewal *r2transport.Ticket
 	begun   *grant     // the first one, while nothing is planned
 	old     []*grant   // replaced, and not known to be retired
@@ -176,9 +177,9 @@ func (g *Grants) keeps(bound r2transport.Room) {
 
 // short is the Adapter's. A new grant doesn't help if the room doesn't fit beside the ticket for its own renewal: each
 // would only bring the next. Only what the live grant is asked is noted. Whoever asks one before it is woken at once, to ask
-// the live one. Nobody renews a grant of another class, so it never helps to wait there.
+// the live one. Nobody renews a standby grant, so it never helps to wait there.
 func (g *Grants) short(a *r2transport.Account, r r2transport.Room) bool {
-	if a.Class != r2transport.Ordinary || !g.beside.Load().Holds(r) {
+	if a.Class == r2transport.Standby || !g.beside.Load().Holds(r) {
 		return false
 	}
 	if live := g.live.Load(); live != nil && live.Account == a {
@@ -198,11 +199,31 @@ func (g *Grants) ask(live *grant) {
 	}
 }
 
-// Take implements Tickets. It also makes sure that the ticket which is held for the renewal is enough after this group.
-func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
-	if err := Admit(ctx, v, 0); err != nil {
-		return nil, nil, err
+// Admit implements Admitter. Each renewal looks for room anew. So once the live grant is over, a refusal asks for one: what
+// it sent may be far less than it counts for.
+func (g *Grants) Admit(ctx context.Context, published *store.View) error {
+	live := g.live.Load()
+	if live == nil { // Take says so
+		return Admit(ctx, published, 0)
 	}
+	err := g.refuses(ctx, published, live)
+	if err != nil && !time.Now().Before(live.Until) {
+		g.ask(live)
+	}
+	return err
+}
+
+// refuses says why live isn't for ordinary work, if so.
+func (g *Grants) refuses(ctx context.Context, published *store.View, live *grant) error {
+	if live.Grant.Class != r2transport.Ordinary {
+		return fmt.Errorf("%w: the open grant %s is for control work alone", ErrStorageFull, live.ID)
+	}
+	return Admit(ctx, published, 0)
+}
+
+// Take implements Tickets. It also makes sure that the ticket which is held for the renewal is enough after this group. It
+// doesn't ask about the storage limit, because the live grant counts in full already.
+func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
 	now, err := g.Bound(v, writes)
 	if err != nil {
 		return nil, nil, err
@@ -320,21 +341,19 @@ func (g *Grants) held(_ context.Context, v *store.View, writes store.Size, _ *r2
 	return g.renewal, nil, nil
 }
 
-// next issues a grant like the live one, if the storage has room for it. In the same command it retires each old grant
-// whose charges can't change any more, and that makes room at once.
+// next issues an ordinary grant, or a control grant from what is kept back if the storage has no room for that one. In the
+// same command it retires each old grant whose charges can't change any more, and that makes room at once.
 func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Write, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	add := func(o *grant, id string, revision int64, event string, retired any) error {
+	add := func(o *grant, id string, revision int64, event string, changed map[string]any) error {
 		var rec map[string]any
 		d := json.NewDecoder(bytes.NewReader(o.record))
 		d.UseNumber()
 		err := d.Decode(&rec)
 		delete(rec, "provenance")
 		rec["id"], rec["revision"] = id, revision
-		if retired != nil {
-			rec["retired"] = retired
-		}
+		maps.Copy(rec, changed)
 		w.Records = append(w.Records, rec)
 		w.Events = append(w.Events, store.Event{ID: name("evt"), Type: event, TypeVersion: 1, Subject: store.Ref{Kind: "storage_grant", ID: id, Revision: revision}})
 		return err
@@ -344,7 +363,7 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 		return w, err
 	} else if g.found != nil {
 		for _, o := range g.found.gone {
-			if err := add(o, o.ID, 2, "storage_grant.retired", map[string]any{"by": "INVENTORY", "bytes": g.found.sum}); err != nil {
+			if err := add(o, o.ID, 2, "storage_grant.retired", map[string]any{"retired": map[string]any{"by": "INVENTORY", "bytes": g.found.sum}}); err != nil {
 				return w, err
 			}
 			freed += o.Bytes
@@ -359,17 +378,23 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 		}
 		old = append(old, o)
 		if used, final := o.Spent(); final && len(w.Records) < mostRetired {
-			if err := add(o, o.ID, 2, "storage_grant.retired", map[string]any{"by": "FINAL_SUM", "bytes": used.Bytes}); err != nil {
+			if err := add(o, o.ID, 2, "storage_grant.retired", map[string]any{"retired": map[string]any{"by": "FINAL_SUM", "bytes": used.Bytes}}); err != nil {
 				return w, err
 			}
 			freed += o.Bytes - used.Bytes
 		}
 	}
 	g.old = old
-	if err := admit(ctx, v, g.all.Bytes, freed, g.found); err != nil {
-		return w, err
+	class := r2transport.Ordinary
+	if admit(ctx, v, r2transport.Most(class).Bytes, keptBack, freed, g.found) != nil {
+		class = r2transport.Control
+		if err := admit(ctx, v, r2transport.Most(class).Bytes, 0, freed, g.found); err != nil {
+			return w, fmt.Errorf("not even control work goes on, until the owner frees space or raises the limit. Nothing is deleted: %w", err)
+		}
 	}
-	return w, add(g.live.Load(), id, 1, "storage_grant.issued", nil)
+	room := r2transport.Most(class)
+	return w, add(g.live.Load(), id, 1, "storage_grant.issued", map[string]any{"adapter": g.Adapter.Name, "class": string(class),
+		"bytes": room.Bytes, "writes": room.Writes, "requests": room.Requests})
 }
 
 // name is a new ID.
