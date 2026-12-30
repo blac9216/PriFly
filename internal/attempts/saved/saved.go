@@ -31,7 +31,7 @@ const (
 // Types is what the lane must know of them. A result that is rejected is not stored: whether it
 // comes again and is accepted then is decided anew.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, AcceptType: {ForgetsRejections: true}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: {}, AcceptType: {ForgetsRejections: true}}
 }
 
 // ErrNotResult is returned for an authenticated message of another kind.
@@ -49,8 +49,9 @@ type Keeper struct {
 	Actor      string
 	Now        func() time.Time
 
-	mu      sync.Mutex
-	arrived map[string][]note // by attempt
+	mu       sync.Mutex
+	arrived  map[string][]note // by attempt
+	received map[string]int    // by attempt, how many messages wait for their answer
 }
 
 // note is when the message with this digest first came.
@@ -145,10 +146,8 @@ func written(bodies [][]byte, changes ...change) (store.Write, error) {
 		if err != nil {
 			return store.Write{}, err
 		}
-		var rec map[string]any
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.UseNumber()
-		if err := d.Decode(&rec); err != nil {
+		rec, err := members(b)
+		if err != nil {
 			return store.Write{}, err
 		}
 		subject := store.Ref{Kind: rec["kind"].(string), ID: rec["id"].(string)}
@@ -161,6 +160,14 @@ func written(bodies [][]byte, changes ...change) (store.Write, error) {
 		w.Events = append(w.Events, store.Event{ID: newID("evt"), Type: c.event, TypeVersion: 1, Subject: subject})
 	}
 	return w, nil
+}
+
+// members decodes a record, and keeps its numbers as they are written.
+func members(b []byte) (rec map[string]any, err error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	err = d.Decode(&rec)
+	return rec, err
 }
 
 func newID(prefix string) string {
@@ -202,16 +209,23 @@ func load(ctx context.Context, v *store.View, attempt string) (r record, b attem
 	return r, b, err == nil, err
 }
 
-// look returns the Route that a stored attempt names, its state, and whether it still takes a result.
-// One that is draining, ended, cancelled or superseded does not, whenever the result came.
-func look(ctx context.Context, v *store.View, attempt string) (route, state string, open bool, err error) {
-	var a struct {
-		ID           string
-		Route        ref
-		State        string
-		Cancellation json.RawMessage
-		SupersededBy json.RawMessage `json:"superseded_by"`
-	}
+// looked is what counts here of an attempt's record.
+type looked struct {
+	ID           string
+	Route        ref
+	WorkItem     ref `json:"work_item"` // empty if the attempt is for something else
+	State        string
+	Cancellation json.RawMessage
+	SupersededBy json.RawMessage `json:"superseded_by"`
+}
+
+// open says whether the attempt still takes a result. One that is draining, ended, cancelled or superseded does not,
+// whenever the result came.
+func (a looked) open() bool {
+	return (a.State == "ADMITTED" || a.State == "RUNNING") && a.Cancellation == nil && a.SupersededBy == nil
+}
+
+func look(ctx context.Context, v *store.View, attempt string) (a looked, err error) {
 	raw, _, err := v.Record(ctx, attempt)
 	if err = whole(raw, err, &a); err == nil && a.ID != attempt { // an ID also says the kind
 		err = errors.New("it is another's")
@@ -219,7 +233,7 @@ func look(ctx context.Context, v *store.View, attempt string) (route, state stri
 	if err != nil { // also if there is none
 		err = fmt.Errorf("the record of %s: %w", attempt, err)
 	}
-	return a.Route.ID, a.State, (a.State == "ADMITTED" || a.State == "RUNNING") && a.Cancellation == nil && a.SupersededBy == nil, err
+	return a, err
 }
 
 // decide applies the rules to one message, on the published state.
@@ -228,9 +242,9 @@ func (k *Keeper) decide(ctx context.Context, v *store.View, attempt string, pres
 	if err != nil || !found {
 		return r, attempts.Decision{Receipt: attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Refused}, Why: "binding"}, err
 	}
-	by, _, open, err := look(ctx, v, attempt)
-	r.by = by
-	s := attempts.State{Now: now, Generation: k.Generation, Running: running && open}
+	a, err := look(ctx, v, attempt)
+	r.by = a.Route.ID
+	s := attempts.State{Now: now, Generation: k.Generation, Running: running && a.open()}
 	if r.Result != nil { // the lane answers the same command again, so only another one comes here
 		s.Earlier = []attempts.Answer{{CommandID: r.Result.Command.ID, Kind: attempts.Result, Receipt: attempts.Receipt{Outcome: attempts.Released}}}
 	}
@@ -296,6 +310,7 @@ func (k *Keeper) since(attempt string, digest [sha256.Size]byte) time.Time {
 // saved, and ErrNotSaved if it isn't. A storage failure never rejects a result: it is judged by
 // the moment it first arrived. why is the controller's own reason for a rejection.
 func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply attempts.Reply, why attempts.Reason, err error) {
+	defer k.Received(attempt)()
 	by, d, err := k.arrive(ctx, attempt, presented, raw)
 	if err != nil {
 		return attempts.Reply{}, "", err

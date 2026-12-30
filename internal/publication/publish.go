@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -23,8 +24,18 @@ type Group struct {
 type Port interface {
 	// Publish returns nil only with proof that the group is published: its exact success, or
 	// a later read that shows it. Any error leaves the outcome unknown. It is called again
-	// with the same group until it returns nil, also after a restart.
-	Publish(ctx context.Context, g Group) error
+	// with the same group until it returns nil, also after a restart. What it sends is charged to
+	// t alone.
+	Publish(ctx context.Context, g Group, t *r2transport.Ticket) error
+}
+
+// Tickets sets aside what a publication may use, before anything is committed.
+type Tickets interface {
+	// Take returns a ticket for the next group, which writes at most so much, from the published state. If there is no room yet,
+	// it returns a channel that is closed when it is worth asking again. It must not wait itself.
+	Take(ctx context.Context, published *store.View, writes store.Size) (t *r2transport.Ticket, wait <-chan struct{}, err error)
+	// Give takes a ticket back, for what it did not use.
+	Give(t *r2transport.Ticket)
 }
 
 // Local is the database that groups are committed to: *store.DB.
@@ -32,6 +43,7 @@ type Local interface {
 	Write(context.Context, store.Write) (store.Stored, error)
 	Result(ctx context.Context, command string) (store.Stored, bool, error)
 	After(ctx context.Context, sequence int64) ([]store.Pending, error)
+	Wrote(ctx context.Context, sequence int64) (store.Size, error)
 	Copy(ctx context.Context, path string) error
 }
 
@@ -80,14 +92,14 @@ func (p *publisher) published() (seq int64) {
 // published again, and one that is shown needs nothing. A group that leaves a command out is
 // refused. Only the lane may call it, one call at a time, and nothing may be committed meanwhile:
 // a copy that is not at the group's last sequence is not shown.
-func (p *publisher) publish(ctx context.Context, g Group) error {
+func (p *publisher) publish(ctx context.Context, g Group, t *r2transport.Ticket) error {
 	if seq := p.published(); g.Last <= seq {
 		return nil
 	} else if g.First != seq+1 || int64(len(g.Commands)) != g.Last-seq {
 		return fmt.Errorf("the group %+v is not every command after sequence %d", g, seq)
 	}
 	if p.proved != g.Last {
-		if err := p.port.Publish(ctx, g); err != nil {
+		if err := p.port.Publish(ctx, g, t); err != nil {
 			return fmt.Errorf("publish sequences %d to %d: %w", g.First, g.Last, err)
 		}
 		p.proved = g.Last

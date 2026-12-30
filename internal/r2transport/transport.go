@@ -19,7 +19,8 @@ type Transport struct {
 	Key     Key
 	Clients map[string]Client
 	// Charge is asked before each send, with the whole length of a write's body. Its error means that nothing was sent.
-	Charge func(client string, r Request) error
+	// What it returns is told once how the request ended, also if Send panics.
+	Charge func(client string, r Request) (ended func(Record), err error)
 	Done   func(Record)
 	// Whoever sends a write waits for one of these first, and holds it until its answer is there.
 	Places
@@ -61,13 +62,15 @@ func (t *Transport) Send(ctx context.Context, client string, r Request) (resp *h
 	}
 	defer caught() // twice, because Done can panic as well when the first tells it
 	defer caught()
+	var ended func(Record)
 	if err = ctx.Err(); err == nil { // nobody is charged for a caller who has left
-		err = t.Charge(client, r)
+		ended, err = t.Charge(client, r)
 	}
 	if err != nil {
 		leave()
 		return nil, err
 	}
+	end = func(err error) { leave(); ended(Record{Err: err}) }
 	ctx, cancel := context.WithCancelCause(ctx)
 	timer := time.AfterFunc(stall, func() { cancel(errors.New("no progress for 60 s")) })
 	out := r.at(*t.Storage, t.Bucket).WithContext(ctx)
@@ -93,6 +96,7 @@ func (t *Transport) Send(ctx context.Context, client string, r Request) (resp *h
 		rec.Took, rec.Err = time.Since(start), err
 		cancel(nil)
 		leave()
+		ended(rec)
 		t.Done(rec)
 	}
 	resp, err = t.http.Do(out)

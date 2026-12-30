@@ -94,7 +94,9 @@ type workItems struct {
 	corrections, enveloped []workItem
 	packages               []sizeLimit // of the packages proposed for execution
 	declared               []declaration
-	top                    header // what the contents must agree with
+	files                  []File                    // every file that was read
+	contents               map[string]map[string]any // what was decoded, by digest; nil keeps none
+	top                    header                    // what the contents must agree with
 	unknown                bool
 	left                   int
 	values                 int        // the JSON values counted so far, past MaxValues once a content is refused
@@ -121,6 +123,9 @@ func (w *workItems) read(c *checker, p, schema, digest string, content []byte) i
 		return b
 	}
 	m := c.content(p, content)
+	if w.contents != nil {
+		w.contents[digest] = m
+	}
 	if fields := shapes[schema]; fields != nil && m != nil {
 		w.refs = append(w.refs, c.members(m, p+".content", schema, fields)...)
 	}

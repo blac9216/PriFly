@@ -330,12 +330,12 @@ func TestSharedDefinitions(t *testing.T) {
 			t.Errorf("%s is %v, but the stored records have %v", name, got, want)
 		}
 	}
-	implementer := read(worker.Files.ReadFile("implementer.1.json"))
+	implementer, reviewer := read(worker.Files.ReadFile("implementer.1.json")), read(worker.Files.ReadFile("reviewer.1.json"))
 	request, blocker := read(worker.Files.ReadFile("context_request.1.json")), read(worker.Files.ReadFile("blocker.1.json"))
 	if s := at(request, "$defs", "source"); s == nil || !reflect.DeepEqual(s, at(blocker, "$defs", "source")) {
 		t.Error("the two reports define a source differently")
 	}
-	for _, report := range []map[string]any{request, blocker, read(worker.Files.ReadFile("contract_error.1.json")), implementer} {
+	for _, report := range []map[string]any{request, blocker, read(worker.Files.ReadFile("contract_error.1.json")), implementer, reviewer} {
 		if !reflect.DeepEqual(at(report, "$defs", "text"), at(common, "$defs", "text")) {
 			t.Errorf("%v defines text differently", report["$id"])
 		}
@@ -343,7 +343,8 @@ func TestSharedDefinitions(t *testing.T) {
 	finding, attempt := read(os.ReadFile(stored+"finding.1.json")), read(os.ReadFile(stored+"worker_attempt.1.json"))
 	for _, pair := range [][2]any{
 		{at(implementer, "$defs", "timestamp"), at(common, "$defs", "timestamp")}, {at(implementer, "$defs", "git_object"), at(common, "$defs", "git_object")},
-		{at(implementer, "$defs", "local"), at(body, "$defs", "local")},
+		{at(implementer, "$defs", "local"), at(body, "$defs", "local")}, {at(reviewer, "$defs", "local"), at(body, "$defs", "local")}, {at(reviewer, "$defs", "revision"), at(common, "$defs", "revision")},
+		{at(reviewer, "$defs", "timestamp"), at(common, "$defs", "timestamp")}, {at(reviewer, "$defs", "git_object"), at(common, "$defs", "git_object")},
 		{at(body, "$defs", "id"), at(common, "$defs", "typed", "properties", "id")},
 		{at(body, "properties", "findings", "items", "properties", "proposal"), at(finding, "properties", "proposal")},
 		{at(body, "properties", "usage", "properties"), at(attempt, "properties", "usage", "properties")},
