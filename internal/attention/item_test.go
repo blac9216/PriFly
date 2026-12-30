@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 
 func tid(prefix string, n int) string { return fmt.Sprintf("%s_%032x", prefix, n) }
 
-var seen = []Ref{{"policy", tid("pol", 1), 2}}
+var seen = []Ref{{"design_baseline", tid("dsb", 1), 2}, {"design_baseline", tid("dsb", 2), 1}}
 
 func equal(t *testing.T, got, want any) {
 	t.Helper()
@@ -95,21 +96,23 @@ func TestABlankTextIsRefused(t *testing.T) {
 		t.Errorf("in a list: %v", err)
 	}
 	i = open(planner)
-	i.NextAction = "<\n\\n"
-	if rec, err := i.record(); err != nil || rec["next_action"] != i.NextAction {
-		t.Error(rec, err)
+	for _, text := range []string{"<\n\\n", `a Worker's "words"`, `"`, ` " `} {
+		i.NextAction = text
+		if rec, err := i.record(); err != nil || rec["next_action"] != text {
+			t.Error(rec, err)
+		}
 	}
 }
 
 func TestATemplateWritesItsOwnParts(t *testing.T) {
-	text, evidence := `a "b" {{.x}}`, []Ref{{"policy", tid("pol", 1), 2}}
+	text, evidence := `a "b" {{.x}}`, slices.Clone(seen)
 	for _, c := range []struct {
 		name, fact, source, happened, needed string
 	}{
 		{"factory_check", "found", "FACTORY_CHECK", `PriFly's own checks found this: a "b" {{.x}}`, ""},
 		{"worker_result", "words", "WORKER_RESULT", `A Worker's result reports this, in the Worker's own words: "a \"b\" {{.x}}"`, ""},
 		{"owner_gate", "decision", "OWNER_GATE", `PriFly has reached, or will reach, a decision that is yours alone: a "b" {{.x}}`,
-			`Your direction on this decision: a "b" {{.x}} This is not an approval. If a package has to be confirmed, one confirmation follows when it is ready.`},
+			"Your direction on this decision: a \"b\" {{.x}}\nThis is not an approval. If a package has to be confirmed, one confirmation follows when it is ready."},
 	} {
 		f, by, parts, err := write(c.name, map[string]string{c.fact: text}, evidence)
 		want := Parts{"what_happened": {Author: Author{Template: c.name, Version: 1}, Facts: c.happened, Evidence: seen}}
@@ -127,7 +130,7 @@ func TestATemplateWritesItsOwnParts(t *testing.T) {
 		ErrBlank.Error():   {"factory_check", map[string]string{"found": " \n"}},
 		"\"more\" of temp": {"factory_check", map[string]string{"found": "f", "more": ""}},
 	} {
-		if _, _, _, err := write(c.name, c.facts, nil); err == nil || !strings.Contains(err.Error(), want) {
+		if _, _, _, err := write(c.name, c.facts, nil); err == nil || !strings.Contains(err.Error(), want) || errors.Is(err, ErrBlank) != strings.Contains(err.Error(), "blank") {
 			t.Errorf("%s: %v", want, err)
 		}
 	}
