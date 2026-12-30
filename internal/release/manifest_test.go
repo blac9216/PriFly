@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"reflect"
@@ -25,6 +26,61 @@ func some(seed uint64, size int) []byte {
 	b := make([]byte, size)
 	rand.NewChaCha8([32]byte{byte(seed)}).Read(b)
 	return b
+}
+
+// The form prifly.release/v1, written by hand. A program that writes or reads it in another way can't read the releases that exist.
+func TestTheFormStays(t *testing.T) {
+	d := func(c string) string { return strings.Repeat(c, 64) }
+	size := func(indent, digest, size string) string {
+		return indent + `"sha256": "` + d(digest) + "\",\n" + indent + `"size": ` + size
+	}
+	images, files := "", ""
+	for n, s := range []string{"claude-code", "codex-cli", "controller", "herdr", "launcher"} {
+		images += `    "` + s + "\": {\n" + `      "manifest": "sha256:` + d(fmt.Sprint(n)) + "\",\n" + `      "config": "sha256:` + d("a") + "\"\n    },\n"
+	}
+	for _, f := range []string{"compose.yaml", "prifly", "sbom.json", "worker-engine.yaml"} {
+		files += `    "` + f + "\": {\n" + size("      ", "b", "5") + "\n    },\n"
+	}
+	want := `{
+  "schema": "prifly.release/v1",
+  "commit": "` + d("c")[:40] + `",
+  "database": "20261229230000000000_plan-packages",
+  "tools": {
+    "buildkit": "v1 sha256:1",
+    "syft": "2"
+  },
+  "images": {
+` + strings.TrimSuffix(images, ",\n") + `
+  },
+  "files": {
+` + strings.TrimSuffix(files, ",\n") + `
+  },
+  "archive": {
+` + size("    ", "d", "67108867") + `,
+    "parts": [
+      {
+` + size("        ", "e", "67108864") + `
+      },
+      {
+` + size("        ", "f", "3") + `
+      }
+    ]
+  }
+}
+`
+	for v, fields := range map[any]int{reflect.TypeFor[Manifest](): 7, reflect.TypeFor[Archive](): 2, reflect.TypeFor[Image](): 2, reflect.TypeFor[Part](): 2} {
+		if n := v.(reflect.Type).NumField(); n != fields { // one that is left out when it is empty doesn't show above
+			t.Errorf("%v has %d fields", v, n)
+		}
+	}
+	m, err := Parse([]byte(want), sum([]byte(want)))
+	must(t, err)
+	if b, err := m.Bytes(); err != nil || string(b) != want {
+		t.Errorf("%v\n%s", err, b)
+	}
+	if m.Database != "20261229230000000000_plan-packages" || m.Tools["syft"] != "2" || m.Images["herdr"] != (Image{"sha256:" + d("3"), "sha256:" + d("a")}) || m.Files["prifly"] != (Part{d("b"), 5}) || m.Archive.Parts[1] != (Part{d("f"), 3}) {
+		t.Errorf("%+v", m)
+	}
 }
 
 func TestTheManifest(t *testing.T) {
@@ -63,6 +119,11 @@ func TestTheManifest(t *testing.T) {
 		}
 		bads = append(bads, bad)
 	}
+	for _, v := range []string{good.Commit, good.Database, "sha256:" + d("a"), "sha256:" + d("b"), d("f"), d("c"), d("1")} { // each form, with text around it
+		for _, bad := range []string{"!" + v, v + "!", v + `\n`} {
+			bads = append(bads, strings.Replace(string(b), `"`+v+`"`, `"`+bad+`"`, 1))
+		}
+	}
 	for n, lines := 0, strings.SplitAfter(string(b), "\n"); n < len(lines)-1; n++ { // each field, value and bracket left out, and given twice
 		bads = append(bads, strings.Join(slices.Concat(lines[:n], lines[n+1:]), ""), strings.Join(slices.Concat(lines[:n+1], lines[n:]), ""))
 	}
@@ -72,14 +133,10 @@ func TestTheManifest(t *testing.T) {
 		}
 	}
 	for what, change := range map[string]func(m *Manifest){
-		"form":          func(m *Manifest) { m.Schema = "prifly.release/v2" },
-		"commit":        func(m *Manifest) { m.Commit = "main" },
-		"database":      func(m *Manifest) { m.Database = "" },
-		"database form": func(m *Manifest) { m.Database += ".sql" },
-		"commit's end":  func(m *Manifest) { m.Commit += "\n" },
-		"image's end": func(m *Manifest) {
-			m.Images["launcher"] = Image{m.Images["launcher"].Manifest + "0", m.Images["launcher"].Config}
-		},
+		"form":           func(m *Manifest) { m.Schema = "prifly.release/v2" },
+		"commit":         func(m *Manifest) { m.Commit = "main" },
+		"database":       func(m *Manifest) { m.Database = "" },
+		"database form":  func(m *Manifest) { m.Database += ".sql" },
 		"digest's case":  func(m *Manifest) { m.Archive.SHA256 = strings.ToUpper(m.Archive.SHA256) },
 		"tools":          func(m *Manifest) { m.Tools = nil },
 		"tool's version": func(m *Manifest) { m.Tools["y"] = "" },
@@ -93,8 +150,11 @@ func TestTheManifest(t *testing.T) {
 		"file's digest":  func(m *Manifest) { m.Files["prifly"] = Part{"", 3} },
 		"file's size":    func(m *Manifest) { m.Files["prifly"] = Part{m.Archive.SHA256, 0} },
 		"large part": func(m *Manifest) {
-			m.Archive.Parts[1].Size, m.Archive.Size = PartSize+1, m.Archive.Size+1+PartSize-m.Archive.Parts[1].Size
+			m.Archive.Parts[1].Size, m.Archive.Size = 64<<20+1, 3+64<<20+1
 		},
+		"negative part":    func(m *Manifest) { m.Archive.Parts[0].Size, m.Archive.Parts[1].Size = -1, 8 },
+		"negative file":    func(m *Manifest) { m.Files["prifly"] = Part{d("f"), -1} },
+		"parts of more":    func(m *Manifest) { m.Archive.Size-- },
 		"missing part":     func(m *Manifest) { m.Archive.Parts = m.Archive.Parts[1:] },
 		"no archive":       func(m *Manifest) { m.Archive.Parts, m.Archive.Size = nil, 0 },
 		"archive's digest": func(m *Manifest) { m.Archive.SHA256 = "" },
