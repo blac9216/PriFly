@@ -269,12 +269,24 @@ func TestJobsAreSeparate(t *testing.T) {
 	if !add(job, schema, true) || !add("job 2", second, false) {
 		t.Fatal("a job was refused")
 	}
+	theirs := []byte(second)
+	if err := r.Register("job 4", theirs, false); err != nil {
+		t.Fatal(err)
+	}
+	clear(theirs)
+	if kept, _ := r.Contents("job 4"); string(kept) != second {
+		t.Error("the caller can change a registered schema")
+	}
 	if add(job, second, false) || add("job 2", schema, true) || add("job 3", `{}`, true) || add("job 3", `{"$ref": "#/$defs/none"}`, true) {
 		t.Error("a second schema for a job, or a bad one, was registered")
 	}
 	for c, want := range map[[2]string]error{{job, "example"}: nil, {job, "other"}: WrongContents, {"job 2", "other"}: nil, {"job 2", "example"}: WrongContents, {"job 3", "example"}: NoContents} {
 		p, m := promise, message(edit(t, example(t), `{"example"`, `{"`+c[1]+`"`))
 		p.Job, m.Job = c[0], c[0]
+		of, test := r.Contents(c[0])
+		if test != (c[0] == job) || (of == nil) != (want == NoContents) {
+			t.Errorf("%s: its schema is %s, test %v", c, of, test)
+		}
 		if got, err := r.Parse(p, m); err != want || got.Test != (want == nil && c[0] == job) {
 			t.Errorf("%s: test %v, %v", c, got.Test, err)
 		}

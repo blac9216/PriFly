@@ -2,8 +2,6 @@ package packets
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,8 +10,6 @@ import (
 var material = strings.Repeat("source material with ${x} and {{x}}\n", 2000)
 
 var commit = strings.Repeat("a1", 20)
-
-func digestOf(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
 
 func whole(revision string) Content {
 	return Content{Bytes: []byte(material), Digest: digestOf(material), Revision: revision}

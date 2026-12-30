@@ -106,8 +106,8 @@ func complete(t *testing.T, who string) map[string]Input {
 	for i := range kinds {
 		groups["tools."+toolFor(kinds, i)] = "@input @output category exposed_name need purpose effects invocation errors"
 	}
-	for group, fields := range groups {
-		for _, f := range strings.Fields(fields) {
+	for _, group := range slices.Sorted(maps.Keys(groups)) { // so that each run gives the same
+		for _, f := range strings.Fields(groups[group]) {
 			if name, ok := strings.CutPrefix(f, "@"); ok {
 				names = append(names, group+"."+name)
 			} else {

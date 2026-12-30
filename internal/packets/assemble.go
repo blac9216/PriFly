@@ -26,6 +26,7 @@ type Packet struct {
 	JSON []byte
 	// Digest is the SHA-256 of JSON without its member identity.digest, which holds it.
 	Digest string
+	fields map[string]ResolvedInput
 }
 
 // add declares the fields of one group: those that hold references, those that hold a
@@ -152,7 +153,7 @@ func assemble(ctx context.Context, declared map[string]rule, given map[string]In
 	if len(full) > limit {
 		return Packet{}, refuse("limit", TooLarge)
 	}
-	return Packet{full, digest}, nil
+	return Packet{full, digest, fields}, nil
 }
 
 // put sets the member of top called name, where a.b is the member b of the member a.
