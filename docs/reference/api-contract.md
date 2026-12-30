@@ -104,6 +104,20 @@ Executable JSON Schemas and tests must exist when a real producer/consumer for t
 | PF-API-06 | Deterministic renderers own output structure; model prose does not become canonical merely because it looks like a template. |
 | PF-API-07 | Schema/operation compatibility is explicit; unsupported combinations fail admission. |
 
+## Starting `priflyd`
+
+`priflyd <settings-file>` reads one JSON file. It holds no secret. A name that isn't in this table is an error, and so is a missing one, except `actors`. The folder's and the sockets' paths have to begin with `/`. The exit code is 2 if `priflyd` can't start.
+
+| Name | Meaning |
+|---|---|
+| `dir` | The folder of the local state. Only one `priflyd` uses it at a time, and a second one ends at once. |
+| `owner_socket`, `work_socket` | The paths of the owner's door and of the local door. Anyone on the machine may connect, and each request's user is checked. |
+| `owner_user`, `owner_actor` | The number of the owner's Linux user, and the actor that they are. |
+| `actors` | Who may use the local door: a user's number, and the actor that they are. |
+| `storage` | The address of the storage, which has to begin with `https://`. It isn't asked yet. |
+
+`priflyd` can't become active yet: it stays `STARTING`, and `prifly status` says why.
+
 ## The local door
 
 `priflyd` listens on a Unix socket for the `prifly` command. Each connection carries one request and
