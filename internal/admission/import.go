@@ -3,6 +3,7 @@ package admission
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/blac9216/PriFly/internal/bundle"
@@ -48,7 +49,7 @@ func (i *Importer) Import(ctx context.Context, c store.Command, dir string) (out
 			return store.Write{}, p.err
 		}
 		if out.Findings = p.found; len(p.found) > 0 {
-			return store.Write{Rejected: &store.Rejection{Reason: "INVALID_CONTENT", Detail: said(p.found), NextAction: "correct the plan, and import it with a new command"},
+			return store.Write{Rejected: &store.Rejection{Reason: "INVALID_CONTENT", Detail: said(p.found), NextAction: "correct the plan, or bring back a file that is missing, and import it with a new command"},
 				Events: []store.Event{{ID: newID("evt"), Type: "plan.refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
 		}
 		return p.write(imported), nil
@@ -97,16 +98,44 @@ func (p *plan) run() (imported store.Ref) {
 		return imported
 	}
 	for _, f := range p.b.Files {
-		if f.Type != "PlanningGraph/v1" && f.Type != "ReviewPackage/v1" && unsaved[typeOf(f)] == "" {
+		if !slices.Contains(kept, typeOf(f)) && unsaved[typeOf(f)] == "" {
 			p.add(f.ID, "unsaved-record", "Factory can't save a file of the type %s yet", typeOf(f))
 		}
 	}
-	graphs := p.of("PlanningGraph/v1")
+	graphs, delivery := p.of("PlanningGraph/v1"), p.of("Baseline/v1 DELIVERY")
 	if len(graphs) != 1 {
 		p.add("$.artifacts", "want-one-graph", "a plan is saved with exactly one planning graph, got %d", len(graphs))
 		return imported
 	}
-	p.refs = map[string]store.Ref{graphs[0].ID: p.record(graphs[0])}
-	p.packages(packages[0])
+	if len(delivery) > 1 {
+		p.add("$.artifacts", "want-one-delivery-baseline", "a plan is saved with at most one delivery baseline, got %d", len(delivery))
+	}
+	p.graph, p.refs, p.about = graphs[0], map[string]store.Ref{}, map[string]object{}
+	fresh := p.packages(packages[0])
+	p.refs[p.graph.ID] = p.record(p.graph)
+	for _, n := range p.graph.Content["nodes"].([]any) {
+		p.say(p.graph.ID, n.(object))
+	}
+	for _, f := range p.of("PhaseRelease/v1") {
+		p.release(f)
+	}
+	for _, f := range p.of("Baseline/v1 DESIGN") {
+		p.design(f)
+	}
+	for _, f := range delivery {
+		for _, o := range f.Content["obligations"].([]any) {
+			p.say(f.ID, o.(object))
+		}
+	}
+	for _, f := range delivery {
+		p.delivery(f, packages[0])
+	}
+	for _, f := range fresh {
+		if f.ID == packages[0].ID {
+			p.pack(f, p.b.Files, p.left)
+		} else {
+			p.pack(f, []bundle.File{f}, nil)
+		}
+	}
 	return p.refs[packages[0].ID]
 }

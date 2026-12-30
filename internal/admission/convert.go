@@ -3,25 +3,27 @@ package admission
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// unsaved are the files that Factory keeps in their package and has no record for (releases and design baselines: yet).
-// A plan with any other file that becomes no record is refused, and none is dropped in silence.
-var unsaved = map[string]string{"Baseline/v1 DESIGN": "a design baseline", "Baseline/v1 PRODUCT": "a product baseline",
-	"Estimate/v1": "an estimate", "EstimateCorrection/v1": "an estimate correction", "PhaseRelease/v1": "a release"}
+// unsaved are the files that Factory keeps in their package and has no record for.
+var unsaved = map[string]string{"Baseline/v1 PRODUCT": "a product baseline", "Estimate/v1": "an estimate", "EstimateCorrection/v1": "an estimate correction"}
+
+// kept are the files that become records. A plan with any other is refused, and none is dropped in silence.
+var kept = []string{"PlanningGraph/v1", "ReviewPackage/v1", "PhaseRelease/v1", "Baseline/v1 DESIGN", "Baseline/v1 DELIVERY"}
 
 func typeOf(f bundle.File) string {
 	return strings.TrimSpace(f.Type + " " + text(f.Content["baseline_kind"]))
 }
 
-// of lists the bundle's files of a type, in the manifest's order.
+// of lists the bundle's files of a type, or of one kind of baseline, in the manifest's order.
 func (p *plan) of(kind string) (out []bundle.File) {
 	for _, f := range p.b.Files {
-		if f.Type == kind {
+		if f.Type == kind || typeOf(f) == kind {
 			out = append(out, f)
 		}
 	}
@@ -58,4 +60,77 @@ func (p *plan) record(graph bundle.File) store.Ref {
 		p.names = append(p.names, store.Name{Name: file.Name, Revision: file.Revision, Digest: graph.Digest, ID: id}, store.Name{Name: n.Name, Revision: n.Revision, ID: id})
 	}
 	return store.Ref{Kind: "planning_record", ID: id, Revision: current}
+}
+
+// say keeps what the plan says under a key. Two statements under one key can't both be meant by it.
+func (p *plan) say(path string, about object) {
+	key := text(about["key"])
+	if said := p.about[key]; said == nil {
+		p.about[key] = about
+	} else if said["statement"] != about["statement"] {
+		p.add(path, "ambiguous-key", "the plan has two statements under the key %s", bundle.Quote(key))
+	}
+}
+
+// release saves a release that was made elsewhere. It is history: nothing reads it as the owner's confirmation.
+func (p *plan) release(f bundle.File) {
+	if p.place(f, "phase_release") != nil {
+		return
+	}
+	c, by := f.Content, f.Content["confirmation"].(object)
+	if !same(c["planning_record"], p.graph.Content["planning_record"]) {
+		p.add(f.ID, "unknown-record", "it releases a Planning Record, or a revision of one, that isn't the graph's")
+	}
+	p.save("phase_release", p.refs[f.ID].ID, object{"source": source(f.ID, f.Revision, f.Digest), "package": p.refer(f.ID+".package", "review_package", c["package"]),
+		"planning_record": exact(p.refs[p.graph.ID]), "phase": c["authorized_phase"], "scope": c["scope"], "budget": c["budget"], "limitations": c["limitations"],
+		"baselines": each(c["baselines"], cited), "confirmation": object{"by": by["confirmed_by"], "at": by["confirmed_at"], "locator": by["locator"]},
+		"valid_until": c["valid_until"], "supersedes": cited(c["supersedes"])})
+}
+
+func (p *plan) design(f bundle.File) {
+	p.place(f, "design_baseline")
+	rec := maps.Clone(f.Content)
+	delete(rec, "baseline_kind")
+	rec["source"] = source(f.ID, f.Revision, f.Digest)
+	for _, name := range []string{"members", "evidence"} {
+		rec[name] = each(rec[name], cited)
+	}
+	for _, name := range []string{"source_package", "phase_release", "predecessor"} {
+		rec[name] = cited(rec[name])
+	}
+	p.save("design_baseline", p.refs[f.ID].ID, rec)
+}
+
+// delivery saves the delivery baseline. Its members are its obligations, as requirements, and the records of its
+// files. A file that is no record is one of its artifacts, and so is its own.
+func (p *plan) delivery(f, imported bundle.File) {
+	c, held, thresholds := f.Content, p.place(f, "delivery_baseline"), slices.Clone(f.Content["thresholds"].([]any))
+	if limit, ok := imported.Content["change_size_limit"].(object); ok {
+		thresholds = append(thresholds, object{"name": "change size limit", "value": limit["net_lines"], "unit": "net lines"}, object{"name": "change size limit", "value": limit["files"], "unit": "files"})
+	}
+	if held != nil {
+		return
+	}
+	for _, name := range []string{"evidence", "changes"} {
+		if len(c[name].([]any)) > 0 {
+			p.add(f.ID+"."+name, "unsaved-record", "it names %s, and Factory holds no such record yet", name)
+		}
+	}
+	members, artifacts := []any{}, []any{p.body(f.Raw, "application/json")}
+	for _, o := range c["obligations"].([]any) {
+		members = append(members, p.requirement(o.(object)["key"]))
+	}
+	for _, m := range c["members"].([]any) {
+		if r, raw := p.find(m.(object)); r.ID != "" {
+			members = append(members, exact(r))
+		} else if raw != nil {
+			artifacts = append(artifacts, p.body(raw, "application/json"))
+		} else {
+			p.left = append(p.left, "a member of the delivery baseline that neither the bundle nor Factory holds")
+		}
+	}
+	p.save("delivery_baseline", p.refs[f.ID].ID, object{"members": each(members, itself), "artifacts": each(artifacts, itself), "thresholds": each(thresholds, itself), "scope": c["scope"],
+		"source_package": p.refer(f.ID+".source_package", "review_package", c["source_package"]), "phase_release": p.refer(f.ID+".phase_release", "phase_release", c["phase_release"]),
+		"policies": each(c["policies"], p.policy), "profiles": each(c["profiles"], p.profile), "constraints": each(c["constraints"], p.constraint),
+		"evidence": []any{}, "change_requests": []any{}, "predecessor": p.refer(f.ID+".predecessor", "delivery_baseline", c["predecessor"])})
 }
