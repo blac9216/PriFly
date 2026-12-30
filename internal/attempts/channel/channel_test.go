@@ -112,6 +112,16 @@ func TestOnlyThisUserGetsInside(t *testing.T) {
 	}
 }
 
+func TestForgetRemovesOneAttempt(t *testing.T) {
+	base, file, _ := place(t)
+	for _, name := range []string{"", ".", "..", "/", "../x", "att_1/x", "att_2", "att_1", "att_1"} {
+		err := Forget(base, name)
+		if _, gone := os.Stat(file); (gone != nil) != (name == "att_1") || (err == nil) != strings.HasPrefix(name, "att_") && name != "att_1/x" {
+			t.Errorf("%q: %v, and the file: %v", name, err, gone)
+		}
+	}
+}
+
 // stumbling is a listener that fails 20 times before it takes a connection.
 type stumbling struct {
 	net.Listener

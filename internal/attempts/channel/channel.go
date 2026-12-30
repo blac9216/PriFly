@@ -52,12 +52,27 @@ func WriteCredentials(base, attempt string, s attempts.Secret, who attempts.Iden
 	return err
 }
 
+// Forget removes the attempt's folder below base, with its socket and its credentials. It may be gone already.
+func Forget(base, attempt string) error {
+	if err := plain(attempt); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(base, attempt))
+}
+
+// plain refuses an attempt that is no plain name. It could open base itself, or a folder above it.
+func plain(attempt string) error {
+	if !filepath.IsLocal(attempt) || filepath.Base(attempt) != attempt || attempt == "." {
+		return fmt.Errorf("%q is not an attempt's name", attempt)
+	}
+	return nil
+}
+
 // folder makes the attempt's folder below base, if it isn't there. Only this process's user may
 // enter base. Any user can enter the folder where it is mounted, which is in the attempt alone.
-// An attempt that is no plain name could open base itself, or a folder above it.
 func folder(base, attempt string) (dir string, err error) {
-	if !filepath.IsLocal(attempt) || filepath.Base(attempt) != attempt || attempt == "." {
-		return "", fmt.Errorf("%q is not an attempt's name", attempt)
+	if err := plain(attempt); err != nil {
+		return "", err
 	}
 	if i, err := os.Lstat(base); err != nil || !i.IsDir() || i.Mode().Perm()&0o077 != 0 {
 		return "", errors.Join(fmt.Errorf("%s is not a private folder", base), err)

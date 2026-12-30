@@ -126,7 +126,7 @@ An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attemp
 | `RETIRED` | every step but `CREATE_ARMED` | |
 | `RELEASED` | `RETIRED` | |
 
-`RETIRED` says that the attempt's container is proved removed. It can't follow `CREATE_ARMED`, because that create can still finish. `RELEASED` frees the Linux user.
+`RETIRED` says that the attempt's container is proved removed, and is saved with the attempt's `TERMINATED`. It can't follow `CREATE_ARMED`, because that create can still finish: there the attempt is `TERMINATED` alone, and its launch goes on once a container was found. `RELEASED` frees the Linux user, and is refused while the launch names something that lasts.
 
 Launch binding includes generation, attempt/run, immutable prompt/command digest, server/pane incarnation and container/process inventory. Provider obligations include stable operation/payload/profile/identity, authorization source, send state, reconciliation and conflict reservation. A publication verification receipt records exact lineage/TXID, first and last application sequence, each member's sequence, command ID and result digest, the verified image's SHA-256, whether verification was incremental or the full check that starts a lineage, and tool/config and invariant evidence. An audit record names the audited TXID, both digests and the outcome. The coordination record carries the current receipt; the next publication stores the receipt it replaces, without a recursive DB write. Executable schemas validate structure; Go checks semantic cross-record/authority invariants before any admission.
 

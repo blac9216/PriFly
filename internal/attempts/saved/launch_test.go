@@ -136,7 +136,7 @@ func TestADamagedLaunchIsRefused(t *testing.T) {
 			n = 5
 		}
 		k := &Keeper{Published: query.New(r.changed(t, name, sql))}
-		if l, found, err := k.Launch(ctx, tid("att", n)); err == nil || !strings.Contains(err.Error(), tid("att", n)) || found || l != (Launch{}) {
+		if l, found, err := k.Launch(ctx, tid("att", n)); err == nil || !strings.Contains(err.Error(), tid("att", n)) || found || l.ID != "" {
 			t.Errorf("%s: %+v %t %v", name, l, found, err)
 		}
 		if _, err := k.Launches(ctx); err == nil || !strings.Contains(err.Error(), tid("att", n)) {
