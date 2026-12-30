@@ -62,8 +62,29 @@ var ErrNoGrant = errors.New("no storage grant is open")
 
 // Meter charges each client to the account that is open for it.
 type Meter struct {
-	mu  sync.Mutex
-	now map[string]*Account
+	mu   sync.Mutex
+	now  map[string]*Account
+	more chan struct{} // closed when there may be more room
+}
+
+// More returns a channel that is closed when there may be more room. Get it before you ask for room.
+func (m *Meter) More() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.more == nil {
+		m.more = make(chan struct{})
+	}
+	return m.more
+}
+
+// Wake lets those who wait for room ask again. Call it after room was given back, or another account was opened.
+func (m *Meter) Wake() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.more != nil {
+		close(m.more)
+		m.more = nil
+	}
 }
 
 // Use charges the client's requests to a from now on, or refuses them all if a is nil. A request that is under way stays
