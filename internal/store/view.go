@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -148,6 +149,16 @@ func (v *View) Repository(ctx context.Context, project, owner, name string) (id 
 		JOIN record_content c ON c.digest = r.content WHERE p.project_id = ? AND CAST(c.bytes AS TEXT) ->> '$.owner_name' = ? AND CAST(c.bytes AS TEXT) ->> '$.repository_name' = ?`,
 		project, owner, name).Scan(&id)
 	return id, err
+}
+
+// Blocking returns the IDs, joined by spaces, of the unresolved Findings that block one of these records, or that are
+// about one and ask for more than a later improvement.
+func (v *View) Blocking(ctx context.Context, records []string) (ids string, err error) {
+	list, _ := json.Marshal(records)
+	return ids, v.db.QueryRowContext(ctx, `WITH these AS (SELECT value FROM json_each(?))
+		SELECT coalesce(group_concat(f.id, ' '), '') FROM finding f JOIN record_revision r ON r.record_id = f.id AND r.revision = f.revision JOIN record_content c ON c.digest = r.content
+		WHERE f.treatment <> 'RESOLVED' AND (f.proposal <> 'FOLLOW_UP' AND f.subject_id IN these
+			OR EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.blocks') b WHERE json_extract(b.value, '$.id') IN these))`, string(list)).Scan(&ids)
 }
 
 // Prerequisites returns the IDs of the Work Items that one depends on.

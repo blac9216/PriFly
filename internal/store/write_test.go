@@ -607,7 +607,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Blockers Body Candidate Close Discard EndedBlocked Events Factory Filed GrantPrefixes LastAudit Launch Launches List Named Obligations OpenGrants Prerequisites Proved Record Reports Repository Result Revision SameRows Sequence Size Sizes Stopped Storage Testing Unjudged UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Blockers Blocking Body Candidate Close Discard EndedBlocked Events Factory Filed GrantPrefixes LastAudit Launch Launches List Named Obligations OpenGrants Prerequisites Proved Record Reports Repository Result Revision SameRows Sequence Size Sizes Stopped Storage Testing Unjudged UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "

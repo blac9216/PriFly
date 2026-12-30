@@ -435,6 +435,23 @@ func TestABundleHasALimit(t *testing.T) {
 	}
 }
 
+// write saves records as something else than an import does.
+func (r *rig) write(t *testing.T, n int, records ...map[string]any) {
+	t.Helper()
+	w := store.Write{Records: records}
+	for i, rec := range records {
+		if kind := text(rec["kind"]); store.NeedsEvent(kind) {
+			at, _ := rec["revision"].(json.Number).Int64()
+			w.Events = append(w.Events, store.Event{ID: bundletest.ID("evt", 10*n+i), Type: "t", TypeVersion: 1, Subject: store.Ref{Kind: kind, ID: text(rec["id"]), Revision: at}})
+		}
+	}
+	c := command(n)
+	c.Type, c.TypeVersion, c.RequestDigest = "test", 1, strings.Repeat("b", 64)
+	if a, err := r.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) { return w, nil }); err != nil || a.Disposition != publication.Released {
+		t.Fatalf("%+v %v", a, err)
+	}
+}
+
 // advance saves the next revision of a record, with these members changed.
 func (r *rig) advance(t *testing.T, n int, id string, members object) {
 	t.Helper()
@@ -442,13 +459,7 @@ func (r *rig) advance(t *testing.T, n int, id string, members object) {
 	was, _ := rec["revision"].(json.Number).Int64()
 	maps.Copy(rec, members)
 	rec["revision"] = json.Number(fmt.Sprint(was + 1))
-	c := command(n)
-	c.Type, c.TypeVersion, c.RequestDigest = "test", 1, strings.Repeat("b", 64)
-	if a, err := r.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) {
-		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: newID("evt"), Type: "t", TypeVersion: 1, Subject: store.Ref{Kind: text(rec["kind"]), ID: id, Revision: was + 1}}}}, nil
-	}); err != nil || a.Disposition != publication.Released {
-		t.Fatalf("%+v %v", a, err)
-	}
+	r.write(t, n, rec)
 }
 
 // Each plan here has a package of its own, says much twice, and is the same as the first but for what a change makes different.

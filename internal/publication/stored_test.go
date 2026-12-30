@@ -91,7 +91,7 @@ func packaged(n int, bodies ...string) (Decide, map[string]Body) {
 		parts = append(parts, map[string]any{"source": from, "schema": "s", "artifact": map[string]any{"digest": digest(b), "size": len(b), "media_type": "text/plain", "location": "r2:a/" + digest(b), "access": "factory", "requirement": "REQUIRED", "retention": "recovery root"}})
 	}
 	w.Records = append(w.Records, map[string]any{"kind": "review_package", "schema_version": 1, "id": tid("pkg", n), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "source": from, "bundle": from,
-		"proposed_release": "EXECUTION", "files": parts, "evaluations": []any{}, "unsaved": []any{}, "unknown_producer": "u"})
+		"proposed_release": "EXECUTION", "files": parts, "manifest": parts[0].(map[string]any)["artifact"], "evaluations": []any{}, "unsaved": []any{}, "unknown_producer": "u"})
 	w.Events = append(w.Events, store.Event{ID: tid("evt", 100+n), Type: "changed", TypeVersion: 1, Subject: store.Ref{Kind: "review_package", ID: tid("pkg", n), Revision: 1}})
 	return func(*store.View) (store.Write, error) { return w, nil }, held
 }
