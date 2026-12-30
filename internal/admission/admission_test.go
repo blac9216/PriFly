@@ -867,6 +867,11 @@ func TestARevisedPlan(t *testing.T) {
 	// While the first item is PROPOSED, each of its members can change, and then change back.
 	size := bundletest.Plan(t)["wi1"]["predicted_size"].(object)
 	size["exception"] = "one table"
+	outcomes := func(member string) any { // with one of them changed in this member
+		list := bundletest.Plan(t)["wi1"]["outcomes"].([]any)
+		list[0].(object)[member] = "another"
+		return list
+	}
 	parts := []struct {
 		member string
 		value  any
@@ -874,7 +879,7 @@ func TestARevisedPlan(t *testing.T) {
 	}{
 		{"goal", "another", ""}, {"justification", "j", ""}, {"requirements", []any{"R1"}, ""}, {"constraints", []any{"C1"}, ""}, {"predicted_footprint", []any{"b"}, ""},
 		{"collision_keys", []any{"b"}, ""}, {"predicted_size", size, ""}, {"divided_from", bundletest.ID("wi", 9), ""}, {"consumers", []any{"#wi2"}, ""}, {"validation_targets", []any{}, ""},
-		{"design", []any{"C4"}, "implementation_envelope "},
+		{"design", []any{"C4"}, "implementation_envelope "}, {"outcomes", outcomes("statement"), ""}, {"outcomes", outcomes("verification"), "verification_plan "},
 	}
 	was, items := bundletest.Plan(t)["wi1"], 1
 	for i, part := range parts {
@@ -890,15 +895,15 @@ func TestARevisedPlan(t *testing.T) {
 	}
 	parts = append(parts, parts[0])
 	parts[len(parts)-1].member, parts[len(parts)-1].value = "probes", []any{"another"}
-	saved("verification_plan 2 ", revise("wi1", "probes", []any{"another"})) // which the item doesn't name
+	saved("verification_plan 4 ", revise("wi1", "probes", []any{"another"})) // which the item doesn't name
 	first["wi1"]++
-	saved("verification_plan 3 ", revise("wi1", "probes", was["probes"]))
+	saved("verification_plan 5 ", revise("wi1", "probes", was["probes"]))
 	first["wi1"]++
 	refused("dropped-dependency "+one+".dependencies: Factory holds a dependency on "+two, revise("wi1", "dependencies", []any{}))
 	refused("older-file "+one, bundletest.Set("wi1", bundletest.Revision, 1))
 	refused("changed-file "+one, bundletest.Set("wi1", "goal", "another"))
-	saved("work_item 2 work_item_dependency 2 ", revise("wi2", "goal", "revised"))
-	first["wi2"], now["wi2"] = 2, bundletest.Set("wi2", "goal", "revised")
+	saved("work_item 2 work_item_dependency 2 ", revise("wi2", "kind", "SLICE"))
+	first["wi2"], now["wi2"] = 2, bundletest.Set("wi2", "kind", "SLICE")
 	for _, name := range []string{"wi1", "wi2", "xen1"} {
 		refused("other-record "+bundletest.Name(name), func(d bundletest.Draft) {
 			b, _ := json.Marshal(d)
@@ -913,7 +918,7 @@ func TestARevisedPlan(t *testing.T) {
 	begun := r.published(t, one)
 	saved("")
 	saved("work_item 3 ", revise("wi2", "goal", "again"))
-	first["wi2"], now["wi2"] = 3, bundletest.Set("wi2", "goal", "again")
+	first["wi2"], now["wi2"] = 3, func(d bundletest.Draft) { d["wi2"]["kind"], d["wi2"]["goal"] = "SLICE", "again" }
 	if held := r.published(t, one); !same(held, begun) || text(held["state"]) != "READY" {
 		t.Errorf("the started item became %v", held)
 	}
@@ -927,6 +932,7 @@ func TestARevisedPlan(t *testing.T) {
 	refused("not-proposed "+two, func(d bundletest.Draft) {
 		r.advance(t, 1001, two, object{"state": "IMPLEMENTING"})
 	}, revise("wi2", "goal", "later"))
+	refused("not-proposed "+two, revise("wi2", "kind", "ENABLER"))
 	refused("not-proposed "+two, revise("wi2", "dependencies", []any{object{"work_item": bundletest.Name("wi3"), "condition": "PR integrated"}}), more("wi3"))
 	// A new baseline adds an item that waits for the started one, which stays under its own.
 	wider := func(d bundletest.Draft) {
@@ -1102,7 +1108,8 @@ func TestAFailedReadIsAnError(t *testing.T) {
 	if q.run(); q.err == nil {
 		t.Errorf("a damaged repository: %v %v", q.err, q.found)
 	}
-	for name, read := range map[string]func(p *plan){"all": func(p *plan) { p.run() }, "a name": func(p *plan) { p.newest("n", 1) }, "a record": func(p *plan) { p.stored(p.b.Project) }} {
+	for name, read := range map[string]func(p *plan){"all": func(p *plan) { p.run() }, "a name": func(p *plan) { p.newest("n", 1) }, "a record": func(p *plan) { p.stored(p.b.Project) },
+		"what an item waits for": func(p *plan) { p.dependencies(bundle.File{Content: object{"dependencies": []any{}}}, "", nil, false) }} {
 		q = &plan{ctx: ctx, v: damaged, b: p.b}
 		if read(q); q.err == nil || len(q.found)+len(q.records) != 0 {
 			t.Errorf("%s: %v %v %v", name, q.err, q.found, q.records)

@@ -108,6 +108,7 @@ An import saves such a bundle's records in one command, with every file's exact 
 
 - A file with the same ID and revision has the same bytes. Of a Planning Record, Delivery Baseline, Work Item, Execution Envelope or Validation Target, an older revision than the saved one is refused.
 - What says the same keeps its revision and its state. A Work Item that is no longer `PROPOSED` can't be changed by an import. It stays under the Delivery Baseline that it was released under, and one that is still `PROPOSED` goes to the plan's.
+- A plan that leaves out a saved Work Item changes nothing of it, and the answer doesn't say so.
 - A dependency can't be taken back yet, and one whose condition can never be met is refused. The conditions are `PR integrated` and, for a Work Item with a Validation Target, `target validated`; `; ` joins several.
 - A record of another project is never touched. A Delivery Baseline's file, a Work Item, an Execution Envelope and a Validation Target stay with the Planning Record of the plan that brought them, and another one's plan is refused.
 - One key stands for one statement. A Phase Release is of exactly the Planning Record revision that the bundle's graph is of.
