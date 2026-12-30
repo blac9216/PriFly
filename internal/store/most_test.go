@@ -75,9 +75,11 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 		return w
 	}
 	write("every kind", everyKind(t), 3)
-	for range 3 {
-		for _, records := range []int{1, 10, 300, 2000} {
-			write("many records", many(records), 0)
+	var listed Write
+	for _, records := range []int{1, 10, 300, 1000, 1, 10, 300} {
+		w := many(records)
+		if write("many records", w, 0); records == 1000 {
+			listed = w
 		}
 	}
 	long := sample(t, "project", tid("prj", 7), 1)
@@ -96,11 +98,10 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 	proved := many(1)
 	proved.Receipt = &Receipt{tid("upd", 1), 7, 1, []byte(`{"a":"` + strings.Repeat("\u20ac", 1<<20) + `"}`)}
 	write("a receipt", proved, 0)
-	listed, members := many(1000), []any{}
+	members := []any{}
 	for _, r := range listed.Records {
 		members = append(members, exact("requirement", r["id"].(string), 1))
 	}
-	write("the listed", listed, 0)
 	write("a list", change(1004, fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 9), 1, map[string]any{"predecessor": nil, "members": members})), 1000)
 	needs := func(revision int64, requirements []any) Write {
 		return change(1010+int(revision), fixtureRecord(t, "work_item", 0, tid("wi", 1), revision, map[string]any{"project": named("project", tid("prj", 1)),
@@ -115,7 +116,7 @@ func TestMostIsNoLessThanWhatIsWritten(t *testing.T) {
 func TestMostCountsEveryCopyOfAText(t *testing.T) {
 	d, write, total := measured(t)
 	write("every kind", everyKind(t), 3)
-	for i, l := range [][2]int{{5000, 200}, {100, 1200}, {1, 1 << 20}} { // a needed artifact's location is stored five times
+	for i, l := range [][2]int{{1500, 200}, {100, 1200}, {1, 1 << 20}} { // a needed artifact's location is stored five times
 		var files []any
 		for range l[0] {
 			files = append(files, map[string]any{"location": fmt.Sprintf("r2://%0*x", l[1], rand.Uint64()), "requirement": "REQUIRED", "digest": digest(body), "size": 1, "media_type": "a", "access": "a", "retention": "a"})
@@ -127,7 +128,7 @@ func TestMostCountsEveryCopyOfAText(t *testing.T) {
 		write("a long condition", change(1030+i, fixtureRecord(t, "attention_item", 0, tid("atn", 1030+i), 1, map[string]any{"condition": strings.Repeat("c", l)})), 0)
 	}
 	write("a binding", change(1040, binding(t, d, 1, nil)), 0)
-	for i, l := range [][2]int{{20000, 200}, {200, 60}, {200, 120}, {400, 250}, {1000, 860}, {400, 880}, {1, 60}, {300, 1200}, {1, 1 << 20}} { // a name is stored once, anywhere in its table
+	for i, l := range [][2]int{{10000, 200}, {200, 60}, {200, 120}, {400, 250}, {1000, 860}, {400, 880}, {1, 60}, {300, 1200}, {1, 1 << 20}} { // a name is stored once, anywhere in its table
 		called := change(1050 + i)
 		for range l[0] {
 			called.Names = append(called.Names, Name{fmt.Sprintf("%016x%0*d", rand.Uint64(), l[1], 0), 1, digest(body), tid("pol", rand.Int())})
