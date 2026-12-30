@@ -40,19 +40,26 @@ type world struct {
 	lose, refuse string
 	user         string // whom it makes a container for, if not for the one that was asked for
 	there        []launcher.Container
-	at           func() // runs before each call
+	panes        []herdr.Pane
+	is           herdr.State      // what a pane that is known is now
+	still        bool             // a pane doesn't start its container
+	at           func(now string) // runs before each call, and after it as "made", "shown" and "listed"
 }
 
 func (w *world) call(t string, about ...string) error {
-	if w.at != nil {
-		w.at()
-	}
+	w.now(t)
 	l, _, err := w.rig.keeper.Launch(ctx, w.rig.attempt)
 	w.calls = append(w.calls, strings.Join(append([]string{l.Step, t}, about...), " "))
 	if t == w.lose || t == w.refuse {
 		err = lost
 	}
 	return err
+}
+
+func (w *world) now(t string) {
+	if w.at != nil {
+		w.at(t)
+	}
 }
 
 // container is the ID of an attempt's container.
@@ -76,26 +83,47 @@ func (w *world) Create(_ context.Context, spec launcher.Spec, item, view string)
 	if w.refuse != "create" {
 		w.there = append(w.there, made)
 	}
+	w.now("made")
 	return made, err
 }
 
 func (w *world) List(context.Context) ([]launcher.Container, error) {
-	err := w.call("list")
-	return slices.Clone(w.there), err
+	err, all := w.call("list"), slices.Clone(w.there)
+	w.now("listed")
+	return all, err
 }
 
 func (w *world) Permit(_ context.Context, attempt, id string) error {
 	return w.call("permit", attempt, id)
 }
 
-func (w *world) Start(_ context.Context, attempt, id string) (herdr.Pane, error) {
+// terminals is the half of the world with the panes.
+type terminals struct{ *world }
+
+func (w terminals) Start(_ context.Context, attempt, id string) (herdr.Pane, error) {
 	err := w.call("pane", attempt, id)
 	for i := range w.there {
-		if c := &w.there[i]; c.ID == id && w.refuse != "pane" {
+		if c := &w.there[i]; c.ID == id && !w.still && w.refuse != "pane" {
 			c.State, c.Started = launcher.Running, seen
 		}
 	}
+	if w.refuse != "pane" {
+		p := herdr.Pane{Attempt: attempt, ID: id, Watched: herdr.Watched{Observation: herdr.Observation{State: herdr.StateRunning}}}
+		p.Program = herdr.Program{PaneID: "w1:p1", TerminalID: "t1", Server: herdr.Process{PID: 60, Start: "6"}, Process: herdr.Process{PID: 70, Start: "7"}, Argv: []string{"/l", attempt, id}}
+		w.panes = append(w.panes, p)
+	}
+	w.now("shown")
 	return herdr.Pane{}, err
+}
+
+func (w terminals) Look(_ context.Context, p herdr.Program) (now herdr.Watched, _ herdr.Untrusted, _ bool, err error) {
+	err = w.call("look", fmt.Sprint(p))
+	now.State = w.is
+	return now, "", false, err
+}
+
+func (w terminals) List(context.Context) ([]herdr.Pane, error) {
+	return slices.Clone(w.panes), w.call("panes")
 }
 
 type rig struct {
@@ -104,6 +132,7 @@ type rig struct {
 	db      *attempttest.DB
 	world   *world
 	attempt string
+	now     time.Time
 }
 
 func begin(t *testing.T) *rig {
@@ -114,7 +143,7 @@ func begin(t *testing.T) *rig {
 	if err := os.Chmod(given, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{keeper: k, db: db, world: &world{}}
+	r := &rig{keeper: k, db: db, world: &world{is: herdr.StateRunning}, now: start}
 	r.world.rig = r
 	r.restart(given)
 	return r
@@ -122,8 +151,8 @@ func begin(t *testing.T) *rig {
 
 // restart is a new controller on what is published. The world goes on.
 func (r *rig) restart(given string) {
-	r.Arms = &Arms{Keeper: r.keeper, Launcher: r.world, Panes: r.world, Users: saved.Users{First: 20001, Last: 20030}, Actor: r.keeper.Actor, Given: given,
-		Folders: workspaces.Folders{Root: "/srv/pf"}}
+	r.Arms = &Arms{Keeper: r.keeper, Launcher: r.world, Panes: terminals{r.world}, Users: saved.Users{First: 20001, Last: 20030}, Actor: r.keeper.Actor, Given: given,
+		Folders: workspaces.Folders{Root: "/srv/pf"}, Settle: time.Minute, Now: func() time.Time { return r.now }}
 }
 
 func (r *rig) plan(t *testing.T, n int) Plan {
@@ -158,6 +187,7 @@ func TestALaunchInOrder(t *testing.T) {
 		if l.Step != "START_ARMED" || l.User != int64(user) || l.Container != container(of) || l.Create.Name != "prifly-"+of || !slices.Equal(l.Create.Labels, []string{"prifly.attempt=" + of}) {
 			t.Errorf("%+v", l)
 		}
+		r.now = r.now.Add(time.Minute)
 		if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) || len(r.world.calls) != 3 {
 			t.Error("the same attempt again:", err)
 		}
