@@ -20,10 +20,11 @@ func (r *rig) does(n int, what, about string) error {
 	steps++
 	c, attempt := command(steps), tid("att", n)
 	a, err := map[string]func() (publication.Answer, error){
-		"cancel":  func() (publication.Answer, error) { return r.Cancel(ctx, c, attempt, "why") },
-		"close":   func() (publication.Answer, error) { return r.Close(ctx, c, attempt, about) },
-		"end":     func() (publication.Answer, error) { return r.End(ctx, c, attempt, about) },
-		"release": func() (publication.Answer, error) { return r.Release(ctx, c, attempt) },
+		"cancel":    func() (publication.Answer, error) { return r.Cancel(ctx, c, attempt, "why") },
+		"close":     func() (publication.Answer, error) { return r.Close(ctx, c, attempt, about) },
+		"end":       func() (publication.Answer, error) { return r.End(ctx, c, attempt, about) },
+		"release":   func() (publication.Answer, error) { return r.Release(ctx, c, attempt) },
+		"interrupt": func() (publication.Answer, error) { return r.Interrupt(ctx, c, attempt) },
 	}[what]()
 	if err == nil && a.Disposition != publication.Released {
 		err = fmt.Errorf("%+v", a)
@@ -285,5 +286,27 @@ func TestAFullStorageHoldsNoAttempt(t *testing.T) {
 		if !strings.Contains(r.raw(t, n), `"terminal_result":"`+want+`"`) {
 			t.Errorf("%d: %s", n, r.raw(t, n))
 		}
+	}
+}
+
+// An attempt that can't go on is closed once, by nobody's word, and after what it sent was judged.
+func TestInterrupt(t *testing.T) {
+	r := admitted(t)
+	r.goes(t, 3, running...)
+	judged := r.Received(tid("att", 3))
+	if err := r.does(3, "interrupt", ""); !errors.Is(err, ErrWaiting) || !strings.Contains(r.raw(t, 3), `"RUNNING"`) {
+		t.Error("a message is judged: ", err, r.raw(t, 3))
+	}
+	judged()
+	for n := 3; n <= 4; n++ { // attempt 4 was never claimed
+		if err := r.does(n, "interrupt", ""); err != nil || !strings.Contains(r.raw(t, n), `"DRAINING"`) || strings.Contains(r.raw(t, n), "cancel") {
+			t.Error(err, r.raw(t, n))
+		}
+		if err := r.does(n, "interrupt", ""); !errors.Is(err, ErrClosed) {
+			t.Error("twice: ", err)
+		}
+	}
+	if err := r.does(3, "end", said(3, "START_ARMED").Container); err != nil || !strings.Contains(r.raw(t, 3), `"INTERRUPTED"`) {
+		t.Error(err, r.raw(t, 3))
 	}
 }

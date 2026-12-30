@@ -181,6 +181,9 @@ func (d *Door) handler() http.Handler {
 		d.fail(w, refused{fmt.Sprintf("%s %.100s", r.Method, r.URL.Path), "it isn't among the calls that a Worker may make"})
 	})
 	on("POST /containers/create", d.make, "name")
+	for _, kind := range []string{"networks", "volumes"} {
+		on("POST /"+kind+"/create", func(w http.ResponseWriter, r *http.Request, body []byte) error { return d.add(w, r, kind, body) })
+	}
 	container := func(pattern string, f func(r *http.Request, c Container) error, known ...string) {
 		on(pattern, func(w http.ResponseWriter, r *http.Request, _ []byte) error {
 			c, err := d.find(r.Context(), r.PathValue("id"))
@@ -240,11 +243,17 @@ func (d *Door) find(ctx context.Context, what string) (Container, error) {
 func (d *Door) make(w http.ResponseWriter, r *http.Request, body []byte) error {
 	name := cmp.Or(r.URL.Query().Get("name"), newID("c"))
 	settings, err := d.create(name, body)
+	if err == nil {
+		settings, err = d.cover(r.Context(), settings)
+	}
 	if err != nil {
 		return err
 	}
 	ctx := r.Context()
 	return d.alone(func() error {
+		if err := d.fits(ctx, settings); err != nil {
+			return err
+		}
 		sum := fmt.Sprintf("%x", sha256.Sum256(settings))
 		c, err := d.keep.Create(ctx, d.Attempt, d.id, name, sum)
 		if errors.Is(err, ErrMost) || errors.Is(err, ErrName) {

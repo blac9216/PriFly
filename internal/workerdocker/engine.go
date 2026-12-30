@@ -97,26 +97,30 @@ func of(attempt string) url.Values {
 	return url.Values{"filters": {string(b)}, "all": {"1"}}
 }
 
-// list is what has PriFly's label, each with its attempt.
+type thing struct {
+	ID, Name string   // a volume has only a name, which is its ID here
+	Names    []string // of a container
+	Labels   map[string]string
+}
+
+// things are what has PriFly's label.
+func (e Engine) things(ctx context.Context, path, attempt string) (all []thing, err error) {
+	if path != "/volumes" {
+		return all, e.call(ctx, "GET", path, of(attempt), nil, &all)
+	}
+	var got struct{ Volumes []thing }
+	err = e.call(ctx, "GET", path, of(attempt), nil, &got)
+	for i := range got.Volumes {
+		got.Volumes[i].ID = got.Volumes[i].Name
+	}
+	return got.Volumes, err
+}
+
+// list says of each which attempt has it.
 func (e Engine) list(ctx context.Context, path, attempt string) (map[string]string, error) {
-	type one struct {
-		ID, Name string
-		Labels   map[string]string
-	}
-	var all []one
-	var err error
-	if path == "/volumes" {
-		var got struct{ Volumes []one }
-		err = e.call(ctx, "GET", path, of(attempt), nil, &got)
-		all = got.Volumes
-	} else {
-		err = e.call(ctx, "GET", path, of(attempt), nil, &all)
-	}
+	all, err := e.things(ctx, path, attempt)
 	out := map[string]string{}
 	for _, o := range all {
-		if o.ID == "" {
-			o.ID = o.Name
-		}
 		out[o.ID] = o.Labels[label]
 	}
 	return out, err

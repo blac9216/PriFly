@@ -35,8 +35,18 @@ var stopped = []string{"CLAIMED", "CREATE_ARMED", "CREATE_OBSERVED", "LAUNCH_UNK
 // if the launch is at another one by now, because then the attempt may run, and while a message of it is judged. The
 // step "" is that of an attempt which nobody has claimed.
 func (k *Keeper) Close(ctx context.Context, c store.Command, attempt, step string) (publication.Answer, error) {
-	return k.end(ctx, c, EndType, attempt, "close at "+step, func(_ *store.View, l Launch, a looked) (string, map[string]any, error) {
-		if l.Step != step || step != "" && !slices.Contains(stopped, step) {
+	return k.close(ctx, c, attempt, "close at "+step, func(l Launch) bool { return l.Step == step && (step == "" || slices.Contains(stopped, step)) })
+}
+
+// Interrupt closes an open attempt that can't go on, through no fault of its own and at nobody's word. It is refused
+// while a message of it is judged, since that can be its result.
+func (k *Keeper) Interrupt(ctx context.Context, c store.Command, attempt string) (publication.Answer, error) {
+	return k.close(ctx, c, attempt, "interrupt", func(Launch) bool { return true })
+}
+
+func (k *Keeper) close(ctx context.Context, c store.Command, attempt, request string, may func(Launch) bool) (publication.Answer, error) {
+	return k.end(ctx, c, EndType, attempt, request, func(_ *store.View, l Launch, a looked) (string, map[string]any, error) {
+		if !may(l) {
 			return "", nil, store.ErrStep
 		} else if a.State != "ADMITTED" && a.State != "RUNNING" {
 			return "", nil, ErrClosed

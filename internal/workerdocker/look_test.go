@@ -43,8 +43,8 @@ func TestTwoAttempts(t *testing.T) {
 			t.Errorf("%s: %s, want %s", filters, got, want)
 		}
 	}
-	for query, says := range map[string]string{"filters=x": "can't be read", `filters={"name":"web"}`: "can't be read", "x=1": "it can't be chosen", `filters={"name":["web"]}`: "asked for by", `filters={"network":["web"]}`: "asked for by", `filters={"volume":["web"]}`: "asked for by"} {
-		s.want(t, 4, "GET /containers/json?"+query, nil, 403, says)
+	for query, says := range map[string]string{"containers/json?filters=x": "can't be read", `containers/json?filters={"name":"web"}`: "can't be read", "containers/json?x=1": "it can't be chosen", `containers/json?filters={"name":["("]}`: "asked for by", `events?filters={"name":["web"]}`: "asked for by"} {
+		s.want(t, 4, "GET /"+query, nil, 403, says)
 	}
 }
 
@@ -168,7 +168,7 @@ func TestWhatGoesOn(t *testing.T) {
 	c, from, a := ask("POST /containers/web/attach?stream=1")
 	io.WriteString(c, "what it was told")
 	c.CloseWrite()
-	time.Sleep(2 * time.Second) // its client is still there
+	time.Sleep(4 * time.Second) // its client is still there, also after the next look
 	close(silent)
 	if got, err := io.ReadAll(from); a.StatusCode != 101 || string(got) != "all of what it was told" || err != nil {
 		t.Error(a.StatusCode, string(got), err)
