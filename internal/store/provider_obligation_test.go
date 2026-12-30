@@ -20,6 +20,7 @@ func obligation(t *testing.T, n int, revision int64, step string) map[string]any
 
 func TestAnObligationsSteps(t *testing.T) {
 	steps := []string{"PREPARED", "SEND_ARMED", "UNKNOWN", "SUCCEEDED", "FAILED"}
+	own := map[string]string{"SEND_ARMED": "armed_by", "UNKNOWN": "unknown", "SUCCEEDED": "evidence", "FAILED": "evidence"}
 	for from, way := range map[string][]string{"PREPARED": nil, "SEND_ARMED": {"SEND_ARMED"}, "UNKNOWN": {"SEND_ARMED", "UNKNOWN"}, "SUCCEEDED": {"SEND_ARMED", "SUCCEEDED"}, "FAILED": {"SEND_ARMED", "FAILED"}} {
 		may := map[string]string{"PREPARED": "SEND_ARMED FAILED", "SEND_ARMED": "UNKNOWN SUCCEEDED FAILED", "UNKNOWN": "SUCCEEDED FAILED"}[from]
 		for _, to := range steps {
@@ -35,17 +36,23 @@ func TestAnObligationsSteps(t *testing.T) {
 			if from == "UNKNOWN" {
 				rec["unknown"] = "no reply"
 			}
-			said := maps.Clone(rec)
-			if said["payload"] = "another"; from != to {
-				if _, err := d.Write(ctx, change(8, said)); err == nil {
-					t.Errorf("%s changes the payload", to)
+			ok := strings.Contains(may, to)
+			for name, v := range map[string]any{"payload": "another", "armed_by": 8, "unknown": "another", "evidence": "another"} {
+				bad := maps.Clone(rec)
+				if bad[name] = v; ok && name != own[to] { // a step says what is its own, and nothing else
+					if _, err := d.Write(ctx, change(8, bad)); !errors.Is(err, ErrBound) {
+						t.Errorf("%s after %s with another %s: %v", to, from, name, err)
+					}
 				}
 			}
 			_, err := d.Write(ctx, change(9, rec))
-			if ok := strings.Contains(may, to); ok && err != nil || !ok && !errors.Is(err, ErrStep) && (to != "PREPARED" || err == nil) { // that is only a first revision
+			if ok && err != nil || !ok && !errors.Is(err, ErrStep) && (to != "PREPARED" || err == nil) { // that is only a first revision
 				t.Errorf("%s after %s: %v", to, from, err)
 			}
-			if err == nil { // a proved outcome gives the scope back, and nothing else does
+			if err == nil { // a proved outcome gives the scope back, and nothing else does; another scope is always free
+				free := obligation(t, 1, 1, "PREPARED")
+				free["id"], free["conflict"] = tid("pob", 3), "two"
+				must(t, d, change(11, free))
 				_, err = d.Write(ctx, change(10, obligation(t, 2, 1, "PREPARED")))
 				if proved := to == "SUCCEEDED" || to == "FAILED"; proved != (err == nil) {
 					t.Errorf("the scope after %s: %v", to, err)
