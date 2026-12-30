@@ -68,7 +68,7 @@ func (a *Arms) retire(ctx context.Context, h held, containers []launcher.Contain
 	case h.Over() && h.Step == "CREATE_ARMED": // the create that is unknown can still come
 		return nil
 	case h.Step == "RETIRED":
-		return a.over(ctx, h)
+		return a.over(ctx, h, nil)
 	case h.State == "ADMITTED" || h.State == "RUNNING":
 		if h.Step == "LAUNCH_UNKNOWN" && i >= 0 && allowed(containers[i], h) && containers[i].State != launcher.NeverStarted {
 			return nil // it ran after all, and the next look saves that
@@ -87,14 +87,24 @@ func (a *Arms) retire(ctx context.Context, h held, containers []launcher.Contain
 			return err
 		}
 	}
+	var left *saved.Left
 	if err := channel.Forget(a.Given, attempt); err != nil {
 		return err
 	} else if !h.Over() { // else it gave its folders back, and the next attempt may have them
 		if err := a.back(ctx, h); err != nil {
 			return err
 		}
+		for _, place := range h.Keeps {
+			if item, work := strings.CutPrefix(place, "work/"); work {
+				now := saved.Left{Unread: "nobody looked"}
+				if a.Left != nil {
+					now = a.Left(ctx, item)
+				}
+				left = &now
+			}
+		}
 	}
-	return a.over(ctx, h)
+	return a.over(ctx, h, left)
 }
 
 // back gives h's folders back, and deletes its view, also one that no saved step names.
@@ -137,13 +147,13 @@ func (a *Arms) shut(ctx context.Context, h held) error {
 
 // over ends h once all of it is gone, and releases its Linux user, to whom nothing belongs by then. A look
 // that read the containers before that must still find what allowed them.
-func (a *Arms) over(ctx context.Context, h held) error {
+func (a *Arms) over(ctx context.Context, h held, left *saved.Left) error {
 	if err := a.alone(ctx); err != nil {
 		return err
 	}
 	defer a.looking.Unlock()
 	if h.Step != "RETIRED" {
-		if err := released(a.Keeper.End(ctx, a.command(h.Attempt.ID), h.Attempt.ID, h.Container)); err != nil {
+		if err := released(a.Keeper.EndLeaving(ctx, a.command(h.Attempt.ID), h.Attempt.ID, h.Container, left)); err != nil {
 			return err
 		}
 		a.Keeper.Forget(h.Attempt.ID)

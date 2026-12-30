@@ -69,6 +69,11 @@ type Left struct {
 // saved. After CREATE_ARMED one can still be made, so the launch stays there. Once that container was saved and removed,
 // End is called again.
 func (k *Keeper) End(ctx context.Context, c store.Command, attempt, removed string) (publication.Answer, error) {
+	return k.EndLeaving(ctx, c, attempt, removed, nil)
+}
+
+// EndLeaving is End for an attempt that had its Work Item's folder, with what that held. left is nil for any other.
+func (k *Keeper) EndLeaving(ctx context.Context, c store.Command, attempt, removed string, left *Left) (publication.Answer, error) {
 	return k.end(ctx, c, EndType, attempt, "end without "+removed, func(v *store.View, l Launch, a looked) (step string, set map[string]any, err error) {
 		if l.Container != removed {
 			return "", nil, store.ErrStep
@@ -79,6 +84,9 @@ func (k *Keeper) End(ctx context.Context, c store.Command, attempt, removed stri
 			var b record
 			b, _, _, err = load(ctx, v, attempt)
 			set = map[string]any{"state": "TERMINATED", "terminal_result": became(b, l, a)}
+			if left != nil {
+				set["left"] = left
+			}
 		}
 		if l.Step != "" && l.Step != "CREATE_ARMED" {
 			step = "RETIRED"

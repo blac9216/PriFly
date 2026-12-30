@@ -75,6 +75,7 @@ func TestTheEndAfterEveryStep(t *testing.T) {
 			_ = r.Launch(ctx, r.plan(t, n))
 			r.Keeper, r.world.Refuse, r.world.Lose = r.keeper, "", ""
 			r.restart(r.Given)
+			r.Left = r.holds
 			result := "INTERRUPTED"
 			if cancelled {
 				r.cancel(t, n)
@@ -86,6 +87,10 @@ func TestTheEndAfterEveryStep(t *testing.T) {
 			}
 			if name := c.step + c.refuse + c.lose; c.want != "" || cancelled {
 				r.ended(t, name, n, max(c.want, map[bool]string{true: "RELEASED"}[c.want == ""]), result)
+				had := map[bool]string{true: `"left":{"commit":"` + commit + `","uncommitted":true}`}[name != "CREATE_ARMED" && name != "make"] // those never had the folder
+				if _, is, _ := strings.Cut(r.record(t, n), `"left"`); !strings.Contains(r.record(t, n), had) || had == "" && is != "" {
+					t.Errorf("%s: its folder held %s", name, is)
+				}
 			} else {
 				r.want(t, name, n, running)
 			}
@@ -97,6 +102,40 @@ func TestTheEndAfterEveryStep(t *testing.T) {
 	}
 }
 
+// holds is Arms.Left.
+func (r *rig) holds(_ context.Context, item string) saved.Left {
+	if user, there := r.world.Places[workspaces.Work(item)]; !strings.HasPrefix(item, "wi_") || user != 0 || !there {
+		return saved.Left{Unread: "its folder isn't given back"}
+	}
+	more := true
+	return saved.Left{Commit: commit, Uncommitted: &more}
+}
+
+func TestNobodyLookedAtItsFolder(t *testing.T) {
+	r := begin(t)
+	view := r.plan(t, 4)
+	view.View = true // it had no Work Item's folder
+	_, _ = r.Launch(ctx, r.plan(t, 3)), r.Launch(ctx, view)
+	r.cancel(t, 3)
+	r.cancel(t, 4)
+	r.retire(t)
+	if s, none := r.record(t, 3), r.record(t, 4); !strings.Contains(s, `"left":{"unread":"nobody looked"}`) || !strings.Contains(none, "TERMINATED") || strings.Contains(none, `"left"`) {
+		t.Error(s, none)
+	}
+}
+
+func (r *rig) record(t *testing.T, n int) (s string) {
+	t.Helper()
+	if err := r.db.Published.Read(func(v *store.View) error {
+		b, _, err := v.Record(ctx, attempttest.ID("att", n))
+		s = string(b)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 // forgetful notes whose notes are dropped. It doesn't save the end of refuse, and loses the reply to that of lose.
 type forgetful struct {
 	*saved.Keeper
@@ -104,11 +143,11 @@ type forgetful struct {
 	refuse, lose string
 }
 
-func (k *forgetful) End(ctx context.Context, c store.Command, attempt, removed string) (publication.Answer, error) {
+func (k *forgetful) EndLeaving(ctx context.Context, c store.Command, attempt, removed string, left *saved.Left) (publication.Answer, error) {
 	if attempt == k.refuse {
 		return publication.Answer{}, lost
 	}
-	a, err := k.Keeper.End(ctx, c, attempt, removed)
+	a, err := k.Keeper.EndLeaving(ctx, c, attempt, removed, left)
 	return a, errors.Join(err, map[string]error{k.lose: lost}[attempt])
 }
 
