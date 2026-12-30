@@ -506,3 +506,89 @@ func (v *View) Links(ctx context.Context, relations, ids []string, limit int) ([
 		SELECT n.of, n.relation, n.total, c.bytes FROM n JOIN record_content c ON c.digest = n.content
 		WHERE n.place <= ?3 ORDER BY n.of, n.relation, n.place`, string(of), string(sorts), limit)
 }
+
+// Root is a published position from which the database can be built again.
+type Root struct {
+	Position uint64
+	Sequence int64
+	Image    string
+}
+
+// Roots lists a lineage's recovery roots, the newest first.
+func (v *View) Roots(ctx context.Context, lineage string) ([]Root, error) {
+	return list(ctx, v, func(r *Root) []any { return []any{&r.Position, &r.Sequence, &r.Image} },
+		"SELECT position, application_sequence, image_digest FROM recovery_root WHERE lineage = ? ORDER BY position DESC", lineage)
+}
+
+// ErrFar says that a rebuild after damage to the snapshot in use no longer fits what is set aside for it.
+var ErrFar = errors.New("a rebuild from before the snapshot in use takes many requests")
+
+// The requests of one publication ticket, and of the control grant (P12b).
+const ticketRequests, controlRequests = 8192, 24576
+
+// WayBack is how many files a rebuild of the published position would read one by one.
+type WayBack struct {
+	Newest int // from the newest recovery root
+	Older  int // from the newest root before the snapshot in use: if that snapshot is damaged
+	Empty  int // from the first file
+}
+
+// WayBack counts for the published position at. snapshot is where the snapshot is that a stock restore starts from.
+func (v *View) WayBack(ctx context.Context, lineage string, at, snapshot uint64) (WayBack, error) {
+	w := WayBack{int(at), int(at), int(at)}
+	roots, err := v.Roots(ctx, lineage)
+	for _, r := range roots {
+		if r.Position > at { // only files before at are read
+			continue
+		}
+		n := int(at - r.Position)
+		w.Newest = min(w.Newest, n)
+		if r.Position < snapshot {
+			w.Older = min(w.Older, n)
+		}
+	}
+	return w, err
+}
+
+// Warn is nil, or ErrFar once the way from before the snapshot passes one ticket. It says so again once that passes the
+// control grant, because then the owner has to allow more before a recovery can end.
+func (w WayBack) Warn() error {
+	switch {
+	case w.Older > controlRequests:
+		return fmt.Errorf("%w: %d, and the control grant has %d", ErrFar, w.Older, controlRequests)
+	case w.Older > ticketRequests:
+		return fmt.Errorf("%w: %d, and one ticket has %d", ErrFar, w.Older, ticketRequests)
+	}
+	return nil
+}
+
+// Commit is a Git commit that a record names, and its repository's record.
+type Commit struct{ Repository, Name string }
+
+// Commits lists the commits that any revision up to a sequence names, a base too. A tree is part of its commit. A record that
+// names no repository means the one of its Work Item.
+func (v *View) Commits(ctx context.Context, through int64) ([]Commit, error) {
+	return list(ctx, v, func(c *Commit) []any { return []any{&c.Repository, &c.Name} }, `SELECT DISTINCT
+		coalesce(json_extract(CAST(c.bytes AS TEXT), t.path || '.repository.id'), json_extract(CAST(c.bytes AS TEXT), '$.repository.id'),
+			(SELECT json_extract(CAST(i.bytes AS TEXT), '$.repository.id') FROM record_revision w JOIN record_content i ON i.digest = w.content
+				WHERE w.record_id = json_extract(CAST(c.bytes AS TEXT), '$.work_item.id') AND w.revision = json_extract(CAST(c.bytes AS TEXT), '$.work_item.revision'))), t.atom
+		FROM record_revision r JOIN record_content c ON c.digest = r.content, json_tree(CAST(c.bytes AS TEXT)) t
+		WHERE r.application_sequence <= ? AND t.key IN ('commit', 'base') AND t.type = 'text' ORDER BY 1, 2`, through)
+}
+
+// Artifacts lists everything in the external storage that the commands up to the sequence through need.
+func (v *View) Artifacts(ctx context.Context, through int64) ([]Artifact, error) {
+	return list(ctx, v, func(a *Artifact) []any { return []any{&a.Digest, &a.Location, &a.Size} },
+		"SELECT digest, location, size FROM artifact WHERE application_sequence <= ? ORDER BY location", through)
+}
+
+// Published says which lineage and sequence were published at a position with this image. found is false if no receipt says so.
+func (v *View) Published(ctx context.Context, position uint64, image string) (lineage string, sequence int64, found bool, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT json_extract(body, '$.lineage'), published_sequence FROM publication_receipt
+		WHERE json_extract(body, '$.txid') = printf('%016x', ?) AND json_extract(body, '$.image_sha256') = ?
+		ORDER BY application_sequence DESC LIMIT 1`, position, image).Scan(&lineage, &sequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	return lineage, sequence, err == nil, err
+}

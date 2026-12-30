@@ -69,6 +69,7 @@ var recordKinds = map[string]recordKind{
 	"validation_run": {steps: runSteps, columns: []field{inProject, {"step", "step"}},
 		links: []link{{"validation_run_target", "validation_run_id", "targets", []field{{"target_id", "id"}, {"target_revision", "revision"}}}}},
 	"worker_container": {steps: containerSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"container", "container"}}},
+	"recovery_root":    {columns: []field{{"lineage", "lineage"}, {"position", "position"}, {"application_sequence", "application_sequence"}, {"image_digest", "image_digest"}}},
 	// The parts of an imported plan are announced by the event of their package.
 	"review_package": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
 	"design_baseline": {exempt: true, columns: []field{inProject}},

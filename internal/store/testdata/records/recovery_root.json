@@ -1,0 +1,15 @@
+{
+ "valid": [
+  {"kind": "recovery_root", "schema_version": 1, "id": "rrm_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "lineage": "db/1/", "position": 5000, "application_sequence": 1, "image_digest": "1111111111111111111111111111111111111111111111111111111111111111", "manifest": {"digest": "2222222222222222222222222222222222222222222222222222222222222222", "size": 300, "media_type": "application/json", "location": "r2:roots/2222222222222222222222222222222222222222222222222222222222222222", "access": "Factory replica credentials", "requirement": "REQUIRED", "retention": "Recovery root"}}
+ ],
+ "zero": ["/manifest/size"],
+ "adverse": [
+  {"name": "a second revision", "set": "/revision", "value": 2, "at": "/revision"},
+  {"name": "no lineage", "set": "/lineage", "value": "", "at": "/lineage"},
+  {"name": "no position", "set": "/position", "value": 0, "at": "/position"},
+  {"name": "no sequence", "set": "/application_sequence", "value": 0, "at": "/application_sequence"},
+  {"name": "half a digest", "set": "/image_digest", "value": "111111111111111111111111111111111111111111111111111111111111111", "at": "/image_digest"},
+  {"name": "a manifest that may be missing", "set": "/manifest/requirement", "value": "OPTIONAL", "at": "/manifest/requirement"},
+  {"name": "a key's value", "set": "/key", "value": "AGE-SECRET", "at": ""}
+ ]
+}

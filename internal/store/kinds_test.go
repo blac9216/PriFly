@@ -2,8 +2,10 @@ package store
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -463,5 +465,88 @@ func TestListsAndLinks(t *testing.T) {
 		if got = short(got + strings.Repeat("; ", min(len(got), 1))); err != nil || got != c.want {
 			t.Errorf("%s of %s: %s %v\nwant %s", c.relations, c.ids, got, err, c.want)
 		}
+	}
+}
+
+// oddCommits names each Git object of a schema that Commits doesn't list: one that is no commit, base or tree, or has no
+// repository beside it or at the record's top, and no Work Item there. A tree is part of its commit.
+func oddCommits(schema []byte) (odd []string) {
+	var top map[string]any
+	if err := json.Unmarshal(schema, &top); err != nil {
+		return []string{err.Error()}
+	}
+	needs := func(o map[string]any, name string) bool {
+		l, _ := o["required"].([]any)
+		return slices.Contains(l, any(name))
+	}
+	has := func(o map[string]any) bool { return needs(o, "repository") }
+	var walk func(name string, v any, repository bool)
+	walk = func(name string, v any, repository bool) {
+		l, _ := v.([]any)
+		for _, v := range l {
+			walk(name, v, repository)
+		}
+		o, _ := v.(map[string]any)
+		if ref, _ := o["$ref"].(string); strings.HasSuffix(ref, "/git_object") && (!repository || !slices.Contains([]string{"commit", "base", "tree"}, name)) {
+			odd = append(odd, name)
+		}
+		for name, v := range o {
+			walk(name, v, has(top) || needs(top, "work_item") || name == "properties" && has(o) || name != "properties" && repository)
+		}
+	}
+	walk("", top, false)
+	return odd
+}
+
+func TestEveryCommitIsListed(t *testing.T) {
+	files, _ := filepath.Glob("schemas/*.json")
+	named := 0
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if odd := oddCommits(b); err != nil || len(odd) != 0 {
+			t.Errorf("%s: %q, %v", f, odd, err)
+		}
+		named += strings.Count(string(b), "/git_object\"")
+	}
+	if named == 0 {
+		t.Error("no schema names a Git object")
+	}
+	const object = `{"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}`
+	for schema, want := range map[string]string{
+		`{"required": ["repository"], "properties": {"head": ` + object + `}}`:                                                                     "[head]",
+		`{"required": ["repository"], "properties": {"commit": {"type": "array", "items": ` + object + `}}}`:                                       "[items]",
+		`{"properties": {"repository": {}, "commit": ` + object + `}}`:                                                                             "[commit]",
+		`{"properties": {"a": {"required": ["repository"], "properties": {"repository": {}}}, "b": {"properties": {"base": ` + object + `}}}}`:     "[base]",
+		`{"required": ["repository"], "properties": {"a": {"items": {"properties": {"commit": ` + object + `}}}}}`:                                 "[]",
+		`{"required": ["work_item"], "properties": {"base": ` + object + `}}`:                                                                      "[]",
+		`{"properties": {"work_item": {}, "base": ` + object + `}}`:                                                                                "[base]",
+		`{"properties": {"a": {"items": {"required": ["repository", "tree"], "properties": {"commit": ` + object + `, "tree": ` + object + `}}}}}`: "[]",
+	} {
+		if odd := oddCommits([]byte(schema)); fmt.Sprint(odd) != want {
+			t.Errorf("%s: %q, want %s", schema, odd, want)
+		}
+	}
+	d, _ := opened(t)
+	must(t, d, everyKind(t))
+	item := workItem(t, 2)
+	size := fixtureRecord(t, "work_item.2", 0, tid("wi", 1), 2, nil)["predicted_size"]
+	item["schema_version"], item["predicted_size"] = 2, size
+	must(t, d, change(2, item, fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil)))
+	if err := d.Now(ctx, func(v *View) error {
+		for seq, want := range []string{"", "540 a40 b64 e40 f40", "540 a40 b40 b64 c40 e40 f40"} {
+			got, err := v.Commits(ctx, int64(seq))
+			names := make([]string, len(got))
+			for i, c := range got {
+				if names[i] = fmt.Sprintf("%c%d", c.Name[0], len(c.Name)); c.Repository != tid("repo", 1) {
+					t.Errorf("%+v", c)
+				}
+			}
+			if strings.Join(names, " ") != want || err != nil {
+				t.Errorf("up to %d: %v, %v", seq, got, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
