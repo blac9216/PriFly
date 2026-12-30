@@ -54,6 +54,7 @@ func TestTheOwnersDoor(t *testing.T) {
 		return fmt.Sprintf(`{"operation":%q,"command":%q,"ask":{"package":%q,"phase":"EXECUTION","budget":{"attempts":%d,"worker_minutes":900}}%s}`, operation, bundletest.ID("cmd", command), pkg, attempts, rest)
 	}
 	list := `{"operation":"release.list","initiative":"` + bundletest.ID("ini", 1) + `"}`
+	show := func(action string) string { return fmt.Sprintf(`{"operation":"release.show","action":%q}`, action) }
 	_, a := send(t, socket, request("release.ask", 70, 10, ""))
 	if a.Disposition != "RELEASED" || !strings.HasPrefix(a.Text, "Release:         EXECUTION, asked for as "+a.Action+"\n") {
 		t.Fatalf("%+v", a)
@@ -72,6 +73,8 @@ func TestTheOwnersDoor(t *testing.T) {
 		{"half a request", `{"operation":"release.ask"`, `"error":"not a request`},
 		{"refused", request("release.ask", 72, 0, ""), `"next":"correct the plan or what is asked for"`},
 		{"other words", request("release.confirm", 73, 10, words("yes")), `"refused":"this confirms something else than request `},
+		{"shown again", show(a.Action), `"digest":"` + a.Digest + `","phrase":"` + a.Phrase + `"}`},
+		{"another action", show(bundletest.ID("oac", 9)), `"next":"ask for the release again`},
 		{"none yet", list, `{}`},
 		{"confirmed", request("release.confirm", 74, 10, words(a.Phrase)), `"disposition":"RELEASED","release":"phr_`},
 		{"confirmed again", request("release.confirm", 75, 10, words(a.Phrase)), "released already"},

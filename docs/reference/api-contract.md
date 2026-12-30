@@ -227,7 +227,9 @@ What only the owner decides goes through a Unix socket of its own, in the same w
 
 Everything is worked out again at the confirmation: if it isn't what was shown any more, it is refused. The cap of an Initiative is the budget of its last confirmed execution release, and only a release that replaces another one changes it.
 
-Factory raises a package's own question once the package is ready to confirm, with an action that holds for a week. Its budget is the last one that the owner gave this phase. Else it is 8 attempts and 720 Worker minutes. The open question names one action, and only that one can be confirmed. It is withdrawn when its package was released, has a newer revision, no longer passes its checks or has an unresolved Finding that blocks it. One about another budget for the package's open release stays in the last three cases.
+Factory raises the package's own question once the package is ready to confirm, with an action that holds for a week. Its budget is the last one that the owner gave this phase. Else it is the sum of the package's envelopes, or 8 attempts and 720 Worker minutes for a phase before execution. The open question names one action, and only that one can be confirmed.
+
+If it isn't known who made a package, an item says so, and nothing of the package can be confirmed. A question is withdrawn when its package was released, has a newer revision, no longer passes its checks or has an unresolved Finding that blocks it. One about another budget for the package's open release stays in the last three cases. New words of the owner or Pilot stay only while the package file is the same one.
 
 ## Attention items
 

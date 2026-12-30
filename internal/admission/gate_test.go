@@ -153,7 +153,7 @@ func TestWhatAPackageBrought(t *testing.T) {
 	}
 	r.write(t, 50, others...)
 	r.write(t, 51, open...)
-	r.wrong(t, pkg, "isn't resolved:"+ids+"; resolve it")
+	r.wrong(t, pkg, "isn't resolved:"+ids+"; Resolve it")
 }
 
 func TestAPackageOfNobodysIsntReleased(t *testing.T) {
@@ -164,7 +164,7 @@ func TestAPackageOfNobodysIsntReleased(t *testing.T) {
 	bundletest.Set("qev1", "subject", "@wi1")(d)
 	d["rpk3"] = d["rpk2"]
 	delete(d, "rpk2")
-	r.wrong(t, r.run(t, 2, d).Package, "who made the package isn't known: no evaluation is of exactly this package; import an evaluation")
+	r.wrong(t, r.run(t, 2, d).Package, "who made the package isn't known: no evaluation is of exactly this package; Import an evaluation")
 }
 
 // A package is checked before the lane is entered, and may change until then.
@@ -181,7 +181,7 @@ func TestAPackageChangedWhileItWasChecked(t *testing.T) {
 		if err := r.Releaser.Published.Read(func(v *store.View) error {
 			_, err := g.check(ctx, v, running)
 			return err
-		}); err == nil || *err.(*refusal) != (refusal{"STALE_REVISION", "package " + pkg + " has changed", "ask for the release again, and read what it shows then"}) {
+		}); err == nil || *err.(*refusal) != (refusal{reason: "STALE_REVISION", detail: "package " + pkg + " has changed", next: "ask for the release again, and read what it shows then"}) {
 			t.Error(running, err)
 		}
 	}
@@ -194,8 +194,8 @@ func (r *releases) newer(t *testing.T, n int) (pkg string) {
 	var d bundletest.Draft
 	_ = json.Unmarshal([]byte(strings.NewReplacer("pgr1", "pgr3", "rpk1", "rpk6", "rpk2", "rpk4", "rel1", "rel3", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6").Replace(string(b))), &d)
 	revise(d, "wi1", 2, "goal", "another")
-	for _, name := range []string{"wi2", "est1", "qev1"} { // each names what is another file now
-		bundletest.Set(name, bundletest.Revision, 2)(d)
+	for name, revision := range map[string]int{"wi2": 2, "est1": 2, "qev1": 9} { // each names what is another file now
+		bundletest.Set(name, bundletest.Revision, revision)(d)
 	}
 	a := r.run(t, n, d)
 	if a.Disposition != publication.Released {
@@ -234,7 +234,7 @@ func TestAPackageThatIsntHeldWhole(t *testing.T) {
 	rec := r.published(t, pkg)
 	list, file := text(at(rec, "manifest", "digest")), text(at(rec["files"].([]any)[0], "artifact", "digest"))
 	for change, want := range map[string]string{
-		"DELETE FROM artifact_blob WHERE digest = '" + list + "'": `refused: the package can't be put together whole: Factory no longer holds "bundle.json", SHA-256 ` + list + "; import a new package",
+		"DELETE FROM artifact_blob WHERE digest = '" + list + "'": `refused: the package can't be put together whole: Factory no longer holds "bundle.json", SHA-256 ` + list + "; Import a new package",
 		"DELETE FROM artifact_blob WHERE digest = '" + file + "'": `Factory no longer holds "ecr1", SHA-256 ` + file,
 		"ALTER TABLE artifact_blob RENAME TO gone":                "SQL", // a failed read refuses nothing for good
 		"ALTER TABLE finding RENAME TO gone":                      "SQL",
@@ -247,7 +247,16 @@ func TestAPackageThatIsntHeldWhole(t *testing.T) {
 		if err := errors.Join(copied, err, opened, changed, db.Close()); err != nil {
 			t.Fatal(err)
 		}
-		(&releases{rig: r.rig, Releaser: &Releaser{Published: query.New(v), Trusted: r.Releaser.Trusted, Folder: r.Folder}}).wrong(t, pkg, want)
+		r.Releaser.Published = query.New(v)
+		r.wrong(t, pkg, want)
+		_, name, missing := strings.Cut(want, "no longer holds ")
+		if err := r.settle(ctx, pkg); (err == nil) != missing {
+			t.Fatal(err)
+		}
+		r.Releaser.Published = r.rig.Published
+		if name, _, _ = strings.Cut(name, ","); missing && !strings.Contains(r.open(t, trouble("package_refused", pkg)).Parts["what_happened"].Facts, "no longer holds "+name) {
+			t.Error(want)
+		}
 	}
 }
 

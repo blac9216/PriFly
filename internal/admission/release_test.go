@@ -378,6 +378,17 @@ func TestTheBudgetOfARunningReleaseCanAlwaysChange(t *testing.T) {
 	next := r.newer(t, 2)
 	r.Releaser.Trusted = bundle.Profile{}
 	more := r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{20, 1800}, first.Release}))
+	r.ask(t, Ask{pkg, execution, Budget{12, 900}, more.Release})
+	d := bundletest.Plan(t)
+	d["qev2"] = bundletest.Evaluation(t, "@rpk2", "another")
+	if a := r.run(t, 3, d); a.Unknown == "" {
+		t.Fatalf("its maker is known: %+v", a)
+	}
+	a := r.ask(t, Ask{pkg, execution, Budget{12, 900}, more.Release})
+	if i := r.open(t, question(pkg)); i.ID != "" { // nobody known asks it any more
+		t.Errorf("%+v", i)
+	}
+	more = r.confirm(t, a)
 	less := r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{5, 450}, more.Release}))
 	if less.Release == "" {
 		t.Fatal(why(more.Answer), why(less.Answer))

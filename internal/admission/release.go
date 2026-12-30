@@ -122,13 +122,13 @@ func (r *Releaser) Ask(ctx context.Context, c store.Command, ask Ask) (out Asked
 	if err != nil {
 		return out, err
 	}
-	return r.freeze(ctx, c, gate, askedFor, func(*store.View) (Ask, error) { return ask, nil })
+	return r.freeze(ctx, c, gate, askedFor, func(*store.View) (Ask, string, error) { return ask, "", nil })
 }
 
 // freeze saves the action that ask gives, for the owner to confirm within a time, and raises the question with it.
-func (r *Releaser) freeze(ctx context.Context, c store.Command, gate *gate, within time.Duration, ask func(*store.View) (Ask, error)) (out Asked, err error) {
+func (r *Releaser) freeze(ctx context.Context, c store.Command, gate *gate, within time.Duration, ask func(*store.View) (Ask, string, error)) (out Asked, err error) {
 	out.Answer, err = r.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
-		what, err := ask(v)
+		what, of, err := ask(v)
 		if err != nil {
 			return refused(c, err)
 		}
@@ -141,6 +141,9 @@ func (r *Releaser) freeze(ctx context.Context, c store.Command, gate *gate, with
 			return store.Write{}, err
 		}
 		rec["id"], rec["spent"], rec["expires_at"] = newID("oac"), budget(spent), r.Now().Add(within).UTC().Format(time.RFC3339)
+		if of != "" {
+			rec["budget_basis"] = of
+		}
 		if err := gate.show(ctx, v, rec); err != nil {
 			return store.Write{}, err
 		}
@@ -152,15 +155,39 @@ func (r *Releaser) freeze(ctx context.Context, c store.Command, gate *gate, with
 	if err := r.read(ctx, out.Changed[0].ID, &out); err != nil {
 		return out, err
 	}
+	if gate.rec["producer"] == nil { // only a running release's budget comes this far, and nobody known can ask about it
+		return out, r.settle(ctx, text(gate.rec["id"]))
+	}
+	var due bool // a repeated command finds a question that has moved on, or one that a stop left out. Settle ends one that no longer holds
+	if err = r.Published.Read(func(v *store.View) (err error) {
+		due, err = v.Unasked(ctx, text(gate.rec["id"]), out.Action)
+		return err
+	}); err != nil || !due {
+		return out, err
+	}
 	return out, r.raise(ctx, gate, &attention.Action{Action: attention.Ref{Kind: "owner_action", ID: out.Action}, Digest: out.Digest})
 }
 
+// Show is an action that is saved already, if an open question asks for it.
+func (r *Releaser) Show(ctx context.Context, action string) (out Asked, err error) {
+	if err := r.read(ctx, action, &out); err != nil {
+		return out, err
+	}
+	return out, r.Published.Read(func(v *store.View) error {
+		rec, err := current(ctx, v, action)
+		if err != nil {
+			return err
+		}
+		return asksFor(ctx, v, text(at(rec, "package", "id")), action, out.Digest)
+	})
+}
+
 // asksFor fails if the package's open question doesn't ask for exactly this action.
-func asksFor(ctx context.Context, v *store.View, pkg, action string) error {
+func asksFor(ctx context.Context, v *store.View, pkg, action, digest string) error {
 	i, err := attention.Open(v.Attention(ctx, question(pkg)))
 	if err != nil && !errors.Is(err, attention.ErrNoItem) {
 		return err
-	} else if i.OwnerAction == nil || i.OwnerAction.Action.ID != action {
+	} else if i.OwnerAction == nil || i.OwnerAction.Action.ID != action || i.OwnerAction.Digest != digest {
 		return stale("the package's open question doesn't ask for %s", bundle.Quote(action))
 	}
 	return nil
@@ -224,8 +251,10 @@ func (g *gate) confirmed(ctx context.Context, v *store.View, c store.Command, ac
 	if err != nil {
 		return nil, err
 	}
-	if err := asksFor(ctx, v, text(g.rec["id"]), action); err != nil {
-		return nil, err
+	if g.rec["producer"] != nil { // else the owner asked for a running release's budget, and there is no question
+		if err := asksFor(ctx, v, text(g.rec["id"]), action, digest); err != nil {
+			return nil, err
+		}
 	}
 	out := object{"kind": "phase_release", "schema_version": 1, "id": newID("phr"), "revision": 1, "limitations": []any{}, "baselines": []any{},
 		"owner_action": exact(store.Ref{Kind: "owner_action", ID: action, Revision: 1}), "confirmation": object{"by": c.Actor, "at": now.UTC().Format(time.RFC3339), "locator": c.ID}}
@@ -247,7 +276,7 @@ func (g *gate) again(ctx context.Context, v *store.View, old object, now time.Ti
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"id", "spent", "expires_at", "budget_basis"} { // what is spent meanwhile changes nothing that is released
+	for _, name := range []string{"id", "spent", "expires_at", "budget_basis", "package"} { // what is spent, or another evaluation, changes nothing that is released
 		rec[name] = old[name]
 	}
 	if err := g.show(ctx, v, rec); err != nil {

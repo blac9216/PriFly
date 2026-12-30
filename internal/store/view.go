@@ -198,6 +198,13 @@ func (v *View) Packages(ctx context.Context) (out []string, err error) {
 	return strings.Fields(ids), err
 }
 
+// Unasked says whether an action is the last one about a package's release, and no question ever named it.
+func (v *View) Unasked(ctx context.Context, pkg, action string) (yes bool, err error) {
+	return yes, v.db.QueryRowContext(ctx, `SELECT ?2 = (SELECT a.id FROM owner_action a JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision JOIN record_content c
+		ON c.digest = r.content WHERE json_extract(CAST(c.bytes AS TEXT), '$.package.id') = ?1 ORDER BY r.application_sequence DESC LIMIT 1)
+		AND NOT EXISTS (SELECT 1 FROM attention_item WHERE owner_action_id = ?2)`, pkg, action).Scan(&yes)
+}
+
 // Blocking returns the IDs, joined by spaces, of the unresolved Findings that block one of these records, or that are
 // about one and ask for more than a later improvement. A plan's records bring those that only they name: requirements,
 // constraints and implementation envelopes, and each Work Item's verification plan and dependencies.

@@ -18,8 +18,8 @@ import (
 
 // Request asks for one operation. cmd/prifly/release.go writes it.
 type Request struct {
-	Operation  string         `json:"operation"`         // "release.ask", "release.confirm" or "release.list"
-	Command    string         `json:"command,omitempty"` // of the first two
+	Operation  string         `json:"operation"`         // "release.ask", ".confirm", ".show" or ".list"
+	Command    string         `json:"command,omitempty"` // of what saves something
 	Ask        *admission.Ask `json:"ask,omitempty"`
 	Action     string         `json:"action,omitempty"` // what is confirmed
 	Digest     string         `json:"digest,omitempty"` // of what was shown
@@ -47,6 +47,7 @@ var commandID = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
 type Releases interface {
 	Ask(context.Context, store.Command, admission.Ask) (admission.Asked, error)
 	Confirm(ctx context.Context, c store.Command, action, digest, typed string) (admission.Confirmed, error)
+	Show(ctx context.Context, action string) (admission.Asked, error)
 }
 
 // Server answers the owner.
@@ -64,6 +65,8 @@ func (s *Server) Serve(l net.Listener) error {
 		reply, err := s.answer(conn)
 		if errors.Is(err, publication.ErrConflict) {
 			reply = Reply{Refused: "this command ID was used for something else", Next: "use a new one"}
+		} else if why, next, is := admission.Refused(err); is {
+			reply = Reply{Refused: why, Next: next}
 		} else if errors.As(err, new(launcher.Final)) {
 			reply = Reply{Refused: err.Error(), Next: "ask for something else"}
 		} else if err != nil {
@@ -88,6 +91,9 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 			out.Releases, err = admission.Releases(ctx, v, r.Initiative)
 			return err
 		})
+	case r.Operation == "release.show":
+		asked, err := s.Releases.Show(ctx, r.Action)
+		return Reply{Action: asked.Action, Text: asked.Text, Digest: asked.Digest, Phrase: asked.Phrase}, err
 	case !commandID.MatchString(r.Command):
 		return out, launcher.Final("no command ID")
 	case r.Operation == admission.AskType && r.Ask != nil:
