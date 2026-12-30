@@ -44,6 +44,7 @@ type Door struct {
 	making sync.Mutex // held while a container is made or started
 	closed atomic.Bool
 	server *http.Server
+	over   context.CancelFunc // ends the calls that go on until their client leaves
 }
 
 // atOnce is how many connections an attempt may have at a time. Without a limit it could use up those of the controller.
@@ -85,7 +86,9 @@ func (o own) Accept() (net.Conn, error) {
 
 // serve answers the attempt's user on l until shut.
 func (d *Door) serve(l net.Listener) {
-	d.server = &http.Server{Handler: d.handler(), MaxHeaderBytes: 16 << 10, ReadHeaderTimeout: timeout, ErrorLog: log.New(io.Discard, "", 0)}
+	var ctx context.Context
+	ctx, d.over = context.WithCancel(context.Background())
+	d.server = &http.Server{Handler: d.handler(), MaxHeaderBytes: 16 << 10, ReadHeaderTimeout: timeout, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	go d.server.Serve(own{l, d.User, make(chan struct{}, atOnce)})
 }
 
@@ -95,6 +98,7 @@ func (d *Door) shut() {
 	d.closed.Store(true)
 	d.making.Lock()
 	defer d.making.Unlock()
+	d.over()
 	d.server.Close()
 }
 
@@ -117,14 +121,14 @@ func say(w http.ResponseWriter, status int, v any) {
 }
 
 // fail answers with err, as the engine would.
-func fail(w http.ResponseWriter, err error) {
+func (d *Door) fail(w http.ResponseWriter, err error) {
 	status, text := http.StatusInternalServerError, err.Error()
 	var a answered
 	switch {
 	case errors.As(err, &a):
 		var said struct{ Message string }
 		json.Unmarshal(a.body, &said)
-		status, text = a.status, said.Message
+		status, text = a.status, string(d.own([]byte(said.Message)))
 	case errors.As(err, new(refused)), errors.Is(err, ErrClosed):
 		status = http.StatusForbidden
 	case errors.Is(err, ErrName), errors.Is(err, ErrMost):
@@ -133,27 +137,38 @@ func fail(w http.ResponseWriter, err error) {
 	say(w, status, object{"message": text})
 }
 
+// on has f answer a call. known are the settings that its address may have.
+func (d *Door) on(m *http.ServeMux, pattern string, f func(http.ResponseWriter, *http.Request) error, known ...string) {
+	m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if err := knows(r, known); err != nil {
+			d.fail(w, err)
+		} else if err = f(w, r); err != nil {
+			d.fail(w, err)
+		}
+	})
+}
+
 // handler knows the calls that a Worker may make, each with or without the version of the API in front.
 func (d *Door) handler() http.Handler {
 	m := http.NewServeMux()
-	// known are the settings that its address may have. It goes on when the client leaves: what was cut off, nobody knows.
-	on := func(pattern string, f func(http.ResponseWriter, *http.Request) error, known ...string) {
-		m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+	// What on adds goes on when the client leaves: what was cut off, nobody knows.
+	on := func(pattern string, f func(w http.ResponseWriter, r *http.Request, body []byte) error, known ...string) {
+		d.on(m, pattern, func(w http.ResponseWriter, r *http.Request) error {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+			if err != nil {
+				return refused{"the request", "it is longer than 64 KiB, or didn't come whole"}
+			}
 			ctx, end := context.WithTimeout(context.WithoutCancel(r.Context()), 2*timeout)
 			defer end()
-			if err := knows(r, known); err != nil {
-				fail(w, err)
-			} else if err = f(w, r.WithContext(ctx)); err != nil {
-				fail(w, err)
-			}
-		})
+			return f(w, r.WithContext(ctx), body)
+		}, known...)
 	}
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fail(w, refused{fmt.Sprintf("%s %.100s", r.Method, r.URL.Path), "it isn't among the calls that a Worker may make"})
+		d.fail(w, refused{fmt.Sprintf("%s %.100s", r.Method, r.URL.Path), "it isn't among the calls that a Worker may make"})
 	})
 	on("POST /containers/create", d.make, "name")
 	container := func(pattern string, f func(r *http.Request, c Container) error, known ...string) {
-		on(pattern, func(w http.ResponseWriter, r *http.Request) error {
+		on(pattern, func(w http.ResponseWriter, r *http.Request, _ []byte) error {
 			c, err := d.find(r.Context(), r.PathValue("id"))
 			if err == nil {
 				err = f(r, c)
@@ -167,6 +182,7 @@ func (d *Door) handler() http.Handler {
 	container("POST /containers/{id}/start", func(r *http.Request, c Container) error { return d.start(r, c, "/start", nil) })
 	container("POST /containers/{id}/restart", func(r *http.Request, c Container) error { return d.start(r, c, "/restart", r.URL.Query()) }, "t")
 	container("DELETE /containers/{id}", d.remove, "force", "v")
+	d.looks(m)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout)) // for the rest of the request
 		if part := version.FindStringSubmatch(r.URL.Path); part != nil {
@@ -207,19 +223,23 @@ func (d *Door) find(ctx context.Context, what string) (Container, error) {
 }
 
 // make has a container made: armed, asked for once, and saved with its ID. After a lost answer it stays armed.
-func (d *Door) make(w http.ResponseWriter, r *http.Request) error {
+func (d *Door) make(w http.ResponseWriter, r *http.Request, body []byte) error {
 	name := cmp.Or(r.URL.Query().Get("name"), newID("c"))
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-	if err != nil {
-		return refused{"the request", "it is longer than 64 KiB, or didn't come whole"}
-	}
 	settings, err := d.create(name, body)
 	if err != nil {
 		return err
 	}
 	ctx := r.Context()
 	return d.alone(func() error {
-		c, err := d.keep.Create(ctx, d.Attempt, d.id, name, fmt.Sprintf("%x", sha256.Sum256(settings)))
+		create := func() (Container, error) {
+			return d.keep.Create(ctx, d.Attempt, d.id, name, fmt.Sprintf("%x", sha256.Sum256(settings)))
+		}
+		c, err := create()
+		if errors.Is(err, ErrMost) || errors.Is(err, ErrName) {
+			if err = d.tidy(ctx); err == nil {
+				c, err = create()
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -235,6 +255,19 @@ func (d *Door) make(w http.ResponseWriter, r *http.Request) error {
 		}
 		return err
 	})
+}
+
+// tidy retires what the engine removed by itself, as "docker run --rm" asks.
+func (d *Door) tidy(ctx context.Context) error {
+	there, err := d.engine.list(ctx, "/containers/json", d.Attempt)
+	all, err2 := d.keep.Live(ctx)
+	err = errors.Join(err, err2)
+	for _, c := range all {
+		if _, is := there[c.Container]; err == nil && c.Attempt.ID == d.Attempt && c.Container != "" && !is {
+			err = d.retire(ctx, c, c.Container)
+		}
+	}
+	return err
 }
 
 // start has it started. Each start is armed anew.
