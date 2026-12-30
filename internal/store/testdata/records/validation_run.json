@@ -30,6 +30,18 @@
   {"name": "passed without evidence", "delete": "/results/1/evidence", "at": "/results/1"},
   {"name": "failed without a Finding", "delete": "/results/0/findings", "at": "/results/0"},
   {"name": "blocked without a reason", "delete": "/results/2/reason", "at": "/results/2"},
-  {"name": "evidence without its revision", "delete": "/results/0/evidence/0/revision", "at": "/results/0/evidence/0"}
+  {"name": "evidence without its revision", "delete": "/results/0/evidence/0/revision", "at": "/results/0/evidence/0"},
+  {"name": "project of another kind", "set": "/project", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/project"},
+  {"name": "version of what is no repository", "set": "/version_set/0/repository", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/version_set/0/repository"},
+  {"name": "attempt that is not one", "set": "/attempt", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/attempt"},
+  {"name": "result of what is no target", "set": "/results/0/target", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 1}, "at": "/results/0/target"},
+  {"name": "evidence that is not", "set": "/results/0/evidence/0", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 1}, "at": "/results/0/evidence/0"},
+  {"name": "Finding that is not one", "set": "/results/0/findings/0", "value": {"kind": "work_item", "id": "wi_00000000000000000000000000000001"}, "at": "/results/0/findings/0"},
+  {"name": "version twice", "set": "/version_set/2", "value": {"repository": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "dddddddddddddddddddddddddddddddddddddddd"}, "at": "/version_set"},
+  {"name": "result twice", "set": "/results/3", "value": {"target": {"kind": "validation_target", "id": "vt_00000000000000000000000000000001", "revision": 2}, "outcome": "FAILED", "evidence": [{"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}], "findings": [{"kind": "finding", "id": "fnd_00000000000000000000000000000001"}]}, "at": "/results"},
+  {"name": "evidence twice", "set": "/results/0/evidence/1", "value": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}, "at": "/results/0/evidence"},
+  {"name": "Finding twice", "set": "/results/0/findings/1", "value": {"kind": "finding", "id": "fnd_00000000000000000000000000000001"}, "at": "/results/0/findings"},
+  {"name": "passed with no evidence in its list", "set": "/results/1/evidence", "value": [], "at": "/results/1/evidence"},
+  {"name": "failed with no Finding in its list", "set": "/results/0/findings", "value": [], "at": "/results/0/findings"}
  ]
 }
