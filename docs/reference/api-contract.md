@@ -136,6 +136,10 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 
 [`implementer.1.json`](../../schemas/worker/implementer.1.json) defines the `contents` of an Implementer's result, and [an example](../../schemas/worker/examples/implementer.1.json) shows it. `internal/candidate` names everything that such a result lacks by itself, each thing once, so that one correction can cover it. All of it is the Implementer's own word: nothing here compares it with Git.
 
+### What a Reviewer hands in
+
+[`reviewer.1.json`](../../schemas/worker/reviewer.1.json) defines the `contents` of a Reviewer's result, and [an example](../../schemas/worker/examples/reviewer.1.json) shows it. Quality, conformance and workflow are judged apart from each other. A PASS or a FAIL rests on what the Reviewer ran or read itself, or on stored evidence that it accepted. `internal/review` compares the result with what was given to review, and names everything that keeps it from being a complete review, each thing once, so that one correction can cover it. All of it is the Reviewer's own word.
+
 ### A Worker that can't go on
 
 Each of the three reports has its own body, and `internal/results` reads each only as its own kind. A report is the Worker's own words. It ends nothing, dispatches nothing, and has no member that could say that a job succeeded. The rules on repeated members and numbers are those of a result.

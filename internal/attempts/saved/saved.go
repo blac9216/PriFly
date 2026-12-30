@@ -31,7 +31,7 @@ const (
 // Types is what the lane must know of them. A result that is rejected is not stored: whether it
 // comes again and is accepted then is decided anew.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, AcceptType: {ForgetsRejections: true}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: {}, AcceptType: {ForgetsRejections: true}}
 }
 
 // ErrNotResult is returned for an authenticated message of another kind.
@@ -145,10 +145,8 @@ func written(bodies [][]byte, changes ...change) (store.Write, error) {
 		if err != nil {
 			return store.Write{}, err
 		}
-		var rec map[string]any
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.UseNumber()
-		if err := d.Decode(&rec); err != nil {
+		rec, err := members(b)
+		if err != nil {
 			return store.Write{}, err
 		}
 		subject := store.Ref{Kind: rec["kind"].(string), ID: rec["id"].(string)}
@@ -161,6 +159,14 @@ func written(bodies [][]byte, changes ...change) (store.Write, error) {
 		w.Events = append(w.Events, store.Event{ID: newID("evt"), Type: c.event, TypeVersion: 1, Subject: subject})
 	}
 	return w, nil
+}
+
+// members decodes a record, and keeps its numbers as they are written.
+func members(b []byte) (rec map[string]any, err error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	err = d.Decode(&rec)
+	return rec, err
 }
 
 func newID(prefix string) string {
