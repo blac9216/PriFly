@@ -316,7 +316,7 @@ func TestAPlansBasisReadsBack(t *testing.T) {
 	}
 }
 
-// An attempt, a Finding or an event about a record of a kind that has no table is refused with that reason, each
+// An attempt, a Finding, an event, a Delivery Baseline or a dependency that names a record of a kind that has no table is refused with that reason, each
 // time. Elsewhere such a kind may be named.
 func TestASubjectNeedsATable(t *testing.T) {
 	d, _ := opened(t)
@@ -329,7 +329,9 @@ func TestASubjectNeedsATable(t *testing.T) {
 	event.Events[0].Subject = Ref{"change_request", tid("chr", 1), 1}
 	before := dump(t, d.read)
 	for name, w := range map[string]Write{"attempt": change(2, attempt(about)), "event": event,
-		"finding": change(2, fixtureRecord(t, "finding", 1, tid("fnd", 4), 1, map[string]any{"subject": about, "producer/worker_attempt": named("worker_attempt", tid("att", 1))}))} {
+		"baseline":   change(2, fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 3), 1, map[string]any{"members": []any{exact("requirement", tid("req", 1), 1), about}})),
+		"dependency": change(2, fixtureRecord(t, "work_item_dependency", 0, tid("dep", 3), 1, map[string]any{"prerequisite": about})),
+		"finding":    change(2, fixtureRecord(t, "finding", 1, tid("fnd", 4), 1, map[string]any{"subject": about, "producer/worker_attempt": named("worker_attempt", tid("att", 1))}))} {
 		for range 2 {
 			if _, err := d.Write(ctx, w); !errors.Is(err, ErrReference) || errors.Is(err, ErrUnclear) || !strings.Contains(err.Error(), "a change_request, a kind that has no table") {
 				t.Errorf("an %s about a Change Request: %v", name, err)
@@ -604,7 +606,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory GrantPrefixes Launch Launches List Named Obligations OpenGrants Proved Record Result SameRows Sequence Size Storage Testing UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory Filed GrantPrefixes Launch Launches List Named Obligations OpenGrants Proved Record Result Revision SameRows Sequence Size Storage Testing UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "

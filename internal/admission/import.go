@@ -1,13 +1,17 @@
 package admission
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -21,13 +25,18 @@ func Types() map[string]publication.Type {
 
 // Importer saves plans.
 type Importer struct {
-	Lane    *publication.Lane
-	Trusted bundle.Profile // who may have produced and reviewed what an evaluation is of
+	Lane      *publication.Lane
+	Published *query.Snapshot // of what the lane published
+	Trusted   bundle.Profile  // who may have produced and reviewed what an evaluation is of
 }
 
 // Answer is the answer to an import.
 type Answer struct {
 	publication.Answer
+	Package  string              // the ID of the package's record, once the plan is saved
+	Producer string              // who made the package
+	Unknown  string              // why that isn't known
+	Unsaved  []string            // what was checked and has no record
 	Findings []bundle.Diagnostic // why the plan is refused. A repeated command has the first of them in Rejection
 	Notices  []bundle.Diagnostic // what is odd, and refuses nothing
 }
@@ -54,7 +63,27 @@ func (i *Importer) Import(ctx context.Context, c store.Command, dir string) (out
 		}
 		return p.write(imported), nil
 	})
-	return out, err
+	if err != nil || out.Disposition != publication.Released {
+		return out, err
+	}
+	// From the exact revision that this command's event names, so that a repeated command gets the same answer.
+	at := slices.IndexFunc(out.Changed, func(r store.Ref) bool { return r.Kind == "ledger_event" })
+	return out, i.Published.Read(func(v *store.View) error {
+		var imported struct{ Subject store.Ref }
+		var rec struct {
+			Producer string
+			Unknown  string `json:"unknown_producer"`
+			Unsaved  []string
+		}
+		event, err := v.Revision(ctx, out.Changed[at])
+		if err = errors.Join(err, json.Unmarshal(event, &imported)); err != nil {
+			return err
+		}
+		b, err := v.Revision(ctx, imported.Subject)
+		err = errors.Join(err, json.Unmarshal(b, &rec))
+		out.Package, out.Producer, out.Unknown, out.Unsaved = imported.Subject.ID, rec.Producer, rec.Unknown, rec.Unsaved
+		return err
+	})
 }
 
 // said is the first findings in words, for the stored refusal.
@@ -82,10 +111,24 @@ func brought(b bundle.Bundle) (out []bundle.File) {
 	return out
 }
 
+// maxStored is how many bytes the files of one bundle may have. All of them go into the database.
+const maxStored = 8 << 20
+
 // run makes the bundle's records, and names the package that it brings.
 func (p *plan) run() (imported store.Ref) {
 	if len(p.found) > 0 {
 		return imported
+	}
+	size := 0
+	for _, f := range p.b.Files {
+		size += len(f.Raw)
+		digest, err := p.v.Filed(p.ctx, f.ID, f.Revision)
+		if p.err = cmp.Or(p.err, err); digest != "" && digest != f.Digest {
+			p.add(f.ID, "changed-file", "Factory holds other bytes under this ID and revision")
+		}
+	}
+	if size > maxStored {
+		p.add("$.artifacts", "too-large", "the files hold %d bytes, and Factory saves at most %d", size, maxStored)
 	}
 	if rec, _ := p.stored(p.b.Project); rec == nil && p.err == nil {
 		p.add("$.scope.project", "unknown-project", "Factory has no project %s", bundle.Quote(p.b.Project))
@@ -111,7 +154,10 @@ func (p *plan) run() (imported store.Ref) {
 		p.add("$.artifacts", "want-one-delivery-baseline", "a plan is saved with at most one delivery baseline, got %d", len(delivery))
 	}
 	p.graph, p.refs, p.about = graphs[0], map[string]store.Ref{}, map[string]object{}
-	fresh := p.packages(packages[0])
+	fresh, held := p.packages(packages[0])
+	if held {
+		return p.refs[packages[0].ID]
+	}
 	p.refs[p.graph.ID] = p.record(p.graph)
 	for _, n := range p.graph.Content["nodes"].([]any) {
 		p.say(p.graph.ID, n.(object))
@@ -126,6 +172,9 @@ func (p *plan) run() (imported store.Ref) {
 		for _, o := range f.Content["obligations"].([]any) {
 			p.say(f.ID, o.(object))
 		}
+	}
+	for _, f := range p.of("ValidationTarget/v1") {
+		p.target(f)
 	}
 	for _, f := range delivery {
 		p.delivery(f, packages[0])
