@@ -116,6 +116,11 @@ func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool
 	return v.of(ctx, "attempt_launch", attempt)
 }
 
+// Launches returns the IDs of the Worker Attempts that were claimed.
+func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
+}
+
 func (v *View) of(ctx context.Context, table, attempt string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
 		LEFT JOIN record_content c ON c.digest = r.content WHERE a.worker_attempt_id = ?`, attempt).Scan(&b)
