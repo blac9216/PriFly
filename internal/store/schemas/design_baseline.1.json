@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:design_baseline:1",
+ "description": "Design Baseline, immutable (schemas.md Baseline): the approved scope and obligations, and the exact files, package and release that they rest on.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "source", "scope", "obligations", "members", "source_package", "phase_release", "profiles", "policies", "constraints", "changes", "thresholds", "evidence"],
+ "properties": {
+  "kind": {"const": "design_baseline"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^dsb_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "source": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "obligations": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["key", "statement"], "properties": {"key": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "statement": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}},
+  "members": {"type": "array", "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}},
+  "source_package": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "phase_release": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "profiles": {"type": "array", "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "policies": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "constraints": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "changes": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "thresholds": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["name", "value", "unit"], "properties": {"name": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "value": {"type": "integer"}, "unit": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}},
+  "evidence": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}},
+  "predecessor": {"$ref": "urn:prifly:schema:common:1#/$defs/source"}
+ }
+}
