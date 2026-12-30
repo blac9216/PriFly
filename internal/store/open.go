@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"modernc.org/sqlite"
@@ -213,16 +215,7 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB, factory *string)
 	if n := len(recorded); n < len(p.lineage) {
 		return fmt.Errorf("migration %s is pending, and opening never upgrades", p.lineage[n].ID)
 	}
-	fresh, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		return err
-	}
-	defer fresh.Close()
-	fresh.SetMaxOpenConns(1)
-	if _, err := ApplyDisposable(ctx, fresh, p.lineage, "reference", time.Now); err != nil {
-		return err
-	}
-	want, err := objects(ctx, fresh)
+	want, err := layoutOf(ctx, p.lineage)
 	if err != nil {
 		return err
 	}
@@ -249,6 +242,37 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB, factory *string)
 		return errors.New("it names no Factory")
 	}
 	return err
+}
+
+// layout is the last lineage that a database was checked against, and its objects. Every publication opens a copy, and
+// applying the whole lineage again takes most of that.
+var layout struct {
+	sync.Mutex
+	lineage []Migration
+	objects map[string]string // never changed
+}
+
+// layoutOf is what a fresh database has after the whole lineage. A failure is not kept.
+func layoutOf(ctx context.Context, lineage []Migration) (map[string]string, error) {
+	layout.Lock()
+	defer layout.Unlock()
+	if layout.objects != nil && slices.Equal(layout.lineage, lineage) {
+		return layout.objects, nil
+	}
+	fresh, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer fresh.Close()
+	fresh.SetMaxOpenConns(1)
+	if _, err := ApplyDisposable(ctx, fresh, lineage, "reference", time.Now); err != nil {
+		return nil, err
+	}
+	out, err := objects(ctx, fresh)
+	if err == nil {
+		layout.lineage, layout.objects = slices.Clone(lineage), out
+	}
+	return out, err
 }
 
 // objects is every schema object's exact text, by type and name.
