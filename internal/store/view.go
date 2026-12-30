@@ -280,6 +280,21 @@ func (v *View) Attempts(ctx context.Context, item string) ([][]byte, error) {
 	return v.records(ctx, "SELECT a.id FROM worker_attempt a JOIN record_revision r ON r.record_id = a.id AND r.revision = 1 WHERE a.work_item_id = ? ORDER BY r.application_sequence, a.id", item)
 }
 
+// Unreviewed returns the IDs of the Worker Attempts that completed for a Work Item in review, and whose result became no review,
+// complete or not.
+func (v *View) Unreviewed(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, `SELECT a.id FROM worker_attempt a JOIN work_item w ON w.id = a.work_item_id WHERE a.terminal_result = 'COMPLETED' AND w.state = 'IN_REVIEW'
+		AND a.id NOT IN (SELECT review_attempt_id FROM review_result UNION ALL SELECT worker_attempt_id FROM incomplete_review) ORDER BY a.id`)
+}
+
+// Review returns the bytes of what a Worker Attempt's review became, a Review Result or an incomplete one, and whether it is judged.
+func (v *View) Review(ctx context.Context, attempt string) (b []byte, found bool, err error) {
+	if b, found, err = v.of(ctx, "review_result", "a.review_attempt_id = ?", attempt); err != nil || found {
+		return b, found, err
+	}
+	return v.of(ctx, "incomplete_review", "a.worker_attempt_id = ?", attempt)
+}
+
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)

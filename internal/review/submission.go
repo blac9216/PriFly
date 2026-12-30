@@ -59,7 +59,8 @@ func (j Judged) name() string {
 	return fmt.Sprintf("criterion %q of %q %q", j.Criterion.Criterion, j.Profile, j.Version)
 }
 
-// Support is what an answer rests on: evidence of the Reviewer's own, stored evidence that it accepted, and its Findings.
+// Support is what an answer rests on: evidence of the Reviewer's own, stored evidence that it accepted, and Findings, which are
+// its own or earlier ones that are still open.
 type Support struct{ Evidence, Accepted, Findings []string }
 
 // Check is something that the Reviewer ran.
@@ -179,12 +180,17 @@ func (s Submission) missing(g Given, b results.Body) []string {
 			say("%s rests on nothing that the Reviewer ran or read", name)
 		}
 	}
+	for _, f := range s.Prior { // a defect that is still there needs no second Finding
+		if f.Disposition == "UNRESOLVED" {
+			proposal[f.Finding] = "CURRENT_CORRECTION"
+		}
+	}
 	// shown says whether something that was seen or accepted is in on, and names what can't be there.
 	shown := func(name string, on Support) bool {
 		names(name, "is no evidence", on.Evidence, func(id string) bool { return basis[id] != "" })
 		names(name, "is only assumed or supplied", on.Evidence, func(id string) bool { return basis[id] != "ASSUMED" && basis[id] != "SUPPLIED" })
 		names(name, "it didn't accept", on.Accepted, func(id string) bool { return accepted[id] })
-		names(name, "is no Finding", on.Findings, func(id string) bool { return proposal[id] != "" })
+		names(name, "is no Finding of its own, and no open one", on.Findings, func(id string) bool { return proposal[id] != "" })
 		return slices.ContainsFunc(on.Evidence, func(id string) bool { return seen[id] }) || slices.ContainsFunc(on.Accepted, func(id string) bool { return accepted[id] })
 	}
 	for _, c := range s.Checks {

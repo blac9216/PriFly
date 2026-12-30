@@ -106,14 +106,20 @@ func (r *rig) accept(n int) {
 		object{"work_item": reviewed, "review": exact("review_result", tid("rvr", n), 1)}))
 }
 
-// begin has Work Item 1 accepted, with candidate 1, which came back to review once before.
-func begin(t *testing.T) *rig {
-	r := &rig{T: t, DB: attempttest.Begin(t, map[string]publication.Type{})}
+// submit has candidate 1 of Work Item 1 in review.
+func (r *rig) submit() {
+	r.Helper()
 	evidence := r.first("verification_evidence", 0, tid("evd", 1), nil)
 	of, scope := evidence["subject"].(object), evidence["scope"].(object)
 	of["work_item"], of["verification_plan"], of["baselines"], scope["requirements"] = exact("work_item", wi, 1), exact("verification_plan", tid("vpl", 1), 1), list{exact("delivery_baseline", tid("dbl", 1), 1)}, list{exact("requirement", tid("req", 1), 1)}
 	r.put(r.first("verification_plan", 0, tid("vpl", 1), nil), evidence, r.with(wi, object{"state": "IN_REVIEW"}))
 	r.put(r.admitted(1))
+}
+
+// begin has Work Item 1 accepted, with candidate 1, which came back to review once before.
+func begin(t *testing.T) *rig {
+	r := &rig{T: t, DB: attempttest.Begin(t, map[string]publication.Type{})}
+	r.submit()
 	r.accept(3)
 	r.put(r.with(wi, object{"state": "IN_REVIEW", "returned": object{"certificate": exact("acceptance_certificate", tid("crt", 3), 1), "reason": "a test"}}))
 	r.accept(1)

@@ -59,7 +59,7 @@ func TestResultsAreJudged(t *testing.T) {
 			120: func() { j.waiting["b"] = bad }}
 		ctx, stop := context.WithTimeout(t.Context(), 200*time.Minute+time.Second)
 		defer stop()
-		(&Candidates{By: j, Every: time.Minute, Log: func(s string) { log = append(log, s) }}).Run(ctx)
+		(&Results[candidate.Candidate]{By: j, Every: time.Minute, Log: func(s string) { log = append(log, s) }}).Run(ctx)
 		up := "give up b: no disk"
 		if want := []string{"a0", "b0", "b10", "b70", up, "b71", up, "b72", up, "b100", "b110", "b120", "b130", "b190", up}; !slices.Equal(j.asked, want) {
 			t.Errorf("%q, want %q", j.asked, want)

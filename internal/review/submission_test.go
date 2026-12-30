@@ -136,7 +136,7 @@ func kinds() map[string]kind {
 	code, count := kind{list{-1 << 63, -1, 0, 1, 255, 1<<63 - 1}, list{"0"}}, kind{list{1, 709, 1<<63 - 1}, list{0, -1, "1"}}
 	all := map[string]kind{"candidate": id("cnd_"), "commit": git, "tree": git, "base": git, "pull_request": count, "revision": count, "started_at": at, "ended_at": at, "exit_code": code, "expected_exit": code,
 		"verdict": one("APPROVED", "CHANGES_REQUESTED"), "result": one("PASS", "FAIL", "NOT_APPLICABLE", "UNKNOWN"), "outcome": one("FOUND", "FOUND_NOTHING", "NOT_APPLICABLE", "NOT_PROBED"), "disposition": one("RESOLVED", "UNRESOLVED"),
-		"evidence": some(local, "e%d"), "findings": some(local, "f%d"), "accepted": some(id("evd_"), "evd_%032x"), "contents/accepted/evidence": id("evd_"), "contents/checks/evidence": local, "finding": id("fnd_")}
+		"evidence": some(local, "e%d"), "findings": some(kind{list{"z", "fnd_" + strings.Repeat("0f", 16)}, list{"", "F1", "9a", "f_1", "evd_" + strings.Repeat("0", 32), "fnd_" + strings.Repeat("0", 31), "fnd_" + strings.Repeat("0", 33), "fnd_" + strings.Repeat("F", 32)}}, "f%d"), "accepted": some(id("evd_"), "evd_%032x"), "contents/accepted/evidence": id("evd_"), "contents/checks/evidence": local, "finding": id("fnd_")}
 	for _, name := range strings.Fields("platform profile version criterion obligation condition reason command expected observed probe probe_version coverage") {
 		all[name] = text
 	}
@@ -283,6 +283,10 @@ func TestWhatIsMissing(t *testing.T) {
 		{object{verdict: changes, "contents/prior/0/disposition": "UNRESOLVED", p + "0/outcome": "NOT_PROBED", p + "0/reason": "Example: no time."}, nil, ""},
 		{object{q + "reason": strings.Repeat("long ", 400), "contents/checks": none, q + "accepted": list{evd + "1"}, "contents/accepted/0/revision": 3, "contents/accepted/0/evidence": evd + "2", "contents/conformance/1/accepted": list{evd + "2"}, q + "evidence": none}, nil, im3 + ` names what it didn't accept: ["` + evd + `1"]` + "\nnothing shows that " + im3 + " is PASS"},
 		{object{verdict: changes, "findings/0/proposal": "CURRENT_CORRECTION", w + "result": "FAIL"}, nil, only + uncorrected},
+		// a defect that has a Finding already
+		{object{verdict: changes, "contents/prior/0/disposition": "UNRESOLVED", o + "result": "FAIL", o + "findings": list{fnd + "1"}, p + "0/outcome": "FOUND", p + "0/findings": list{fnd + "1"}}, nil, ""},
+		{object{verdict: changes, "findings/0/proposal": "CURRENT_CORRECTION", o + "result": "FAIL", o + "findings": list{fnd + "1"}}, nil, `obligation "O1" names what is no Finding of its own, and no open one: ["` + fnd + `1"]` + "\n" + `obligation "O1"` + uncorrected},
+		{object{verdict: changes, "contents/prior/0/disposition": "UNRESOLVED", o + "result": "FAIL", o + "findings": list{fnd + "2"}}, nil, `obligation "O1" names what is no Finding of its own, and no open one: ["` + fnd + `2"]` + "\n" + `obligation "O1"` + uncorrected},
 		{object{"contents/checks/0/evidence": "f1"}, nil, `a check names "f1", which is no evidence`},
 		{object{"findings/0/severity/reason": "-"}, nil, `the severity of Finding "f1" gives no reason: "-"`},
 		{object{"evidence/1/observed_at": nil}, nil, `Finding "f1" names what doesn't say when it was seen: ["e2"]`},
@@ -314,8 +318,8 @@ func TestWhatIsMissing(t *testing.T) {
 			"contents/prior":  list{stored("finding", fnd+"1", "disposition", "RESOLVED", "x"), stored("finding", fnd+"2", "disposition", "UNRESOLVED", "none"), stored("finding", fnd+"1", "disposition", "UNRESOLVED", "x")}}, nil,
 			strings.Join([]string{"accepting " + evd + `1 gives no reason: "LGTM"`, "accepting " + evd + `3 gives no reason: "-"`, `Finding "f2" names what doesn't say when it was seen: ["e4" "e5"]`, `Finding "f2" rests on nothing that the Reviewer ran or read`,
 				`Finding "f4" names what doesn't say when it was seen: ["e2"]`, `a check names "e8", which is no evidence`, `a check names "e7", which is no evidence`, `nothing shows that obligation "O4" is PASS`, `obligation "O5" gives no reason: "yes"`, `obligation "O5" names what is no evidence: ["e9" "e8"]`,
-				`obligation "O5" names what is only assumed or supplied: ["e5" "e3"]`, `obligation "O5" names what it didn't accept: ["` + evd + `4" "` + evd + `6"]`, `obligation "O5" names what is no Finding: ["e1" "f9"]`, `obligation "O5"` + uncorrected,
-				`obligation "O6" names what is no evidence: ["f1"]`, `obligation "O6" names what is no Finding: ["f8"]`, `obligation "O7" names what is only assumed or supplied: ["e3"]`, `obligation "O7" names what it didn't accept: ["` + evd + `5"]`, `nothing shows that obligation "O7" is FAIL`,
+				`obligation "O5" names what is only assumed or supplied: ["e5" "e3"]`, `obligation "O5" names what it didn't accept: ["` + evd + `4" "` + evd + `6"]`, `obligation "O5" names what is no Finding of its own, and no open one: ["e1" "f9"]`, `obligation "O5"` + uncorrected,
+				`obligation "O6" names what is no evidence: ["f1"]`, `obligation "O6" names what is no Finding of its own, and no open one: ["f8"]`, `obligation "O7" names what is only assumed or supplied: ["e3"]`, `obligation "O7" names what it didn't accept: ["` + evd + `5"]`, `nothing shows that obligation "O7" is FAIL`,
 				aa1 + ` gives no reason: "tbd"`, "Finding " + fnd + `2 of revision 1 gives no reason: "none"`, "evidence " + evd + "2 of revision 1 was not given", "evidence " + evd + "3 of revision 1 was not given", "evidence " + evd + "1 of revision 1 is there twice",
 				`obligation "O3" was not given`, `obligation "O1" is there twice`, `obligation "O4" was not given`, `obligation "O5" was not given`, `obligation "O6" was not given`, `obligation "O7" was not given`, `probe "AA-02" "v1" of "ai-code-traps" "v1" was not given`, aa6 + " is there twice",
 				"Finding " + fnd + "2 of revision 1 was not given", "Finding " + fnd + "1 of revision 1 is there twice", "nothing is said of " + aa8}, "\n")},
@@ -331,7 +335,7 @@ func TestWhatIsMissing(t *testing.T) {
 	for outcome, want := range map[string][]string{"FOUND": {aa1 + " doesn't say what was inspected"}, "FOUND_NOTHING": {aa1 + " doesn't say what was inspected", aa1 + " is FOUND_NOTHING, and names 1 Findings", "the coverage of " + aa1 + ` gives no reason: ""`},
 		"NOT_APPLICABLE": {aa1 + ` gives no reason: ""`}, "NOT_PROBED": {aa1 + ` gives no reason: ""`, not + aa1 + " is NOT_PROBED"}} {
 		wrong(object{p + "0/outcome": outcome, p + "0/evidence": list{"e9"}, p + "0/accepted": list{evd + "2"}, p + "0/findings": list{"f9"}, p + "0/inspected": nil, p + "0/coverage": nil}, nil,
-			lines(aa1+` names what is no evidence: ["e9"]`+"\n"+aa1+` names what it didn't accept: ["`+evd+`2"]`+"\n"+aa1+` names what is no Finding: ["f9"]`, want...))
+			lines(aa1+` names what is no evidence: ["e9"]`+"\n"+aa1+` names what it didn't accept: ["`+evd+`2"]`+"\n"+aa1+` names what is no Finding of its own, and no open one: ["f9"]`, want...))
 	}
 	for proposal, want := range map[string][]string{"FOLLOW_UP": nil, "CURRENT_CORRECTION": {not + `Finding "f1" is a CURRENT_CORRECTION`}, "PLANNING_CHANGE": {not + `Finding "f1" is a PLANNING_CHANGE`}} {
 		wrong(object{"evidence/1/basis": "INFERRED", w + "evidence": list{"e1"}, "findings/0/proposal": proposal}, nil, lines(`Finding "f1" rests on nothing that the Reviewer ran or read`, want...))
