@@ -27,8 +27,7 @@ func (r reservation) Release() {
 	r.m.Wake()
 }
 
-// Reserve waits until a live grant has the room: somebody gives some back, or a renewal comes. It fails if no grant can
-// have it.
+// Reserve waits until a live grant has the room, or fails if none can: somebody gives some back, or a renewal comes.
 func (u Uploads) Reserve(ctx context.Context, bytes int64, writes, reads int) (artifacts.Reservation, error) {
 	for {
 		more := u.More()

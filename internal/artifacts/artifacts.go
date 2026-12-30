@@ -167,8 +167,8 @@ func (u *Uploads) Put(ctx context.Context, mediaType string, body []byte, check 
 	}
 }
 
-// Ask gives a question 2 seconds, also one that never returns, and fails with ErrNoDecision then. What it says later counts for
-// nothing. It runs by itself, so a panic in it is an error: nobody else could catch it.
+// Ask gives a question 2 seconds, also one that never returns, and fails with ErrNoDecision then. What it says later
+// counts for nothing. It runs by itself, so a panic in it is an error: nobody else could catch it.
 func Ask(ctx context.Context, question func(context.Context) error) error {
 	limited, cancel := context.WithTimeout(ctx, askTime)
 	defer cancel()

@@ -50,12 +50,12 @@ func newWorld() (*world, *Uploads) {
 
 func (w *world) uploads() *Uploads { // as after a restart
 	return &Uploads{Prefix: "a/", Grants: w,
-		Named: func(context.Context, string) (bool, error) {
+		Named: func(_ context.Context, of string) (bool, error) {
 			if w.blind == ErrNoDecision { // it hangs, and then says something after all
 				time.Sleep(time.Hour)
 				return true, nil
 			}
-			return w.named, w.blind
+			return w.named && w.sends["a/"+of] > 0, w.blind
 		},
 		OnHold: func(h Hold) { w.holds = append(w.holds, h) },
 		OnPause: func(digest string, why error, until time.Time) {
@@ -478,6 +478,27 @@ func TestWhatEndsOrHoldsAnUpload(t *testing.T) {
 			t.Errorf("%v after %d sends, %d open", err, w.sends[key], w.open)
 		}
 	})
+}
+
+// Other bytes are found after 100 ms, and published state never says whether they matter. The owner is told in time.
+func TestAHoldWaitsTwoSecondsForPublishedState(t *testing.T) {
+	for leaves, after := range map[time.Duration]time.Duration{time.Hour: 2100 * time.Millisecond, time.Second: time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			w, u := newWorld()
+			name := digest([]byte("body"))
+			w.objects["a/"+name] = []byte("other")
+			u.Named = func(context.Context, string) (bool, error) { time.Sleep(time.Hour); return true, nil }
+			told := time.Duration(0)
+			u.OnHold = func(h Hold) { w.holds, told = append(w.holds, h), time.Since(w.start) }
+			ctx, cancel := context.WithTimeout(t.Context(), leaves)
+			defer cancel()
+			go func() { _, _ = u.Put(ctx, "x", []byte("body"), yes) }()
+			if later(after); told != after || w.holds[0].Damaged || w.holds[0].Unknown == nil || len(w.places)+w.open+len(u.of(name).turn) != 0 {
+				t.Errorf("a command that leaves after %v: told after %v of %+v, %d places taken, %d open", leaves, told, w.holds, len(w.places), w.open)
+			}
+			time.Sleep(time.Hour) // until the question ends
+		})
+	}
 }
 
 // Every write asks for a place, and one that waits to be sent again holds none.

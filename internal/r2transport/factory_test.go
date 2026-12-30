@@ -1,9 +1,11 @@
 package r2transport
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ func TestFactoryStoresAndReadsThroughTheTransport(t *testing.T) {
 			time.Sleep(20 * time.Millisecond) // so that its end comes later
 		case r.Header.Get("If-None-Match") != "*" || r.Header.Get("Content-Type") != "x/y" || stored != "":
 			rw.WriteHeader(412)
+			io.WriteString(rw, "<Code>PreconditionFailed</Code>")
 		default:
 			stored = w.bodies[len(w.bodies)-1]
 		}
@@ -31,8 +34,8 @@ func TestFactoryStoresAndReadsThroughTheTransport(t *testing.T) {
 			t.Fatalf("%v, stored %q", err, stored)
 		}
 	}
-	if err := storage.Create(t.Context(), f, "a/x", "x/y", []byte("bod"), 1); !errors.Is(err, storage.ErrOtherBytes) {
-		t.Errorf("a longer object is there: %v", err)
+	if err := storage.Create(t.Context(), f, "a/x", "x/y", []byte("bod"), 1); !errors.Is(err, storage.ErrOtherBytes) || slices.ContainsFunc(w.records, func(r Record) bool { return r.Err != nil }) {
+		t.Errorf("a longer object is there: %v, recorded %+v", err, w.records)
 	}
 	for limit, want := range map[int64]string{2: "bo", 4: "body", 9: "body"} {
 		a, err := f.Send(t.Context(), storage.Request{Key: "a/x", Limit: limit})
@@ -57,5 +60,12 @@ func TestFactoryStoresAndReadsThroughTheTransport(t *testing.T) {
 	}
 	if _, err := f.Place(t.Context()); err != nil || len(w.free) != 1 {
 		t.Errorf("%v, %d places taken", err, len(w.free))
+	}
+	_, err := f.Place(t.Context())
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err2 := f.Send(gone, storage.Request{Key: "a/x", Limit: 9})
+	if _, err3 := f.Place(gone); err != nil || !errors.Is(err2, context.Canceled) || !errors.Is(err3, context.Canceled) {
+		t.Errorf("for a caller who has left: %v, %v, %v", err, err2, err3)
 	}
 }

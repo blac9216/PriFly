@@ -59,6 +59,10 @@ func TestAnUploadWaitsForAGrant(t *testing.T) {
 		if _, err := u.Reserve(t.Context(), 1<<30, 1, 1); !errors.Is(err, ErrTooLarge) {
 			t.Errorf("more than a grant has beside its renewal: %v", err)
 		}
+		held, _ := big.Reserve(big.left, 0)
+		big.short = func(*Account, Room) bool { held.Release(); m.Wake(); return true } // after the refusal, before the wait
+		go wait(1)
+		<-got
 	})
 }
 
