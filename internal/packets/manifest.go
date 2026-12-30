@@ -13,12 +13,20 @@ import (
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/results"
+	"github.com/blac9216/PriFly/internal/store"
 	"github.com/blac9216/PriFly/prompts"
 	"github.com/blac9216/PriFly/schemas/worker"
 )
 
 // WrongSubject is a subject that the packet doesn't name.
 const WrongSubject Reason = "not_the_assigned_subject"
+
+// Pin names one exact revision of something that a manifest covers and doesn't hold.
+type Pin struct {
+	ID       string
+	Revision int64
+	Digest   string
+}
 
 // Assignment is what one attempt's manifest is built from.
 type Assignment struct {
@@ -29,11 +37,20 @@ type Assignment struct {
 	Given   map[string]Input
 	Readers map[string]Reader
 	Limit   int
+	// Harness is the harness configuration, and Fixtures the evidence from the test runs of
+	// these instructions. Nil is missing. The manifest says so.
+	Harness, Fixtures *Pin
 }
 
-// Manifest says what one attempt is given. So far it only has the instructions: the second part
-// of #534 adds what they are pinned by. Nothing may start a real Worker from it.
+// Manifest pins everything that one attempt is given. It doesn't say yet whether it may start a
+// real Worker, so nothing may use it for that.
 type Manifest struct {
+	// JSON is the canonical encoding, as schemas/worker/manifest.1.json defines it, and
+	// Digest its SHA-256. Only that digest covers the harness configuration and the fixtures.
+	JSON   []byte
+	Digest string
+	// Sections holds the digests that the attempt's secret is bound to.
+	Sections attempts.Manifests
 	// Instructions is the exact text that the Worker or Pilot is started with.
 	Instructions []byte
 }
@@ -42,9 +59,9 @@ type Manifest struct {
 var reports = map[string]string{"result": "result_body.1.json", "context_request": "context_request.1.json",
 	"blocker": "blocker.1.json", "contract_error": "contract_error.1.json"}
 
-// Build puts together the instructions of the job that planning bundles call name. The same
-// assignment always gives the same bytes. A job whose contents schema formats doesn't hold is
-// not refused.
+// Build puts together the instructions and the manifest of the job that planning bundles call
+// name. The same assignment always gives the same bytes. A job whose contents schema formats
+// doesn't hold gets a manifest that says so.
 func Build(ctx context.Context, name string, a Assignment, formats *results.Registry) (Manifest, error) {
 	j, err := prompts.ForJob(name)
 	if err != nil {
@@ -63,9 +80,12 @@ func Build(ctx context.Context, name string, a Assignment, formats *results.Regi
 		}
 		given[field] = Input{References: []Reference{format(raw, "the body of the message")}}
 	}
-	if raw, _ := formats.Contents(name); raw != nil {
+	var contents map[string]any // nil is missing
+	raw, test := formats.Contents(name)
+	if raw != nil {
 		r := format(raw, "the member contents of that body")
 		given["io.result.schema"] = Input{References: append(given["io.result.schema"].References, r)}
+		contents = map[string]any{"id": r.ID, "digest": r.Digest, "test": test}
 	}
 	p, err := ForJob(ctx, name, given, a.Readers, a.Limit)
 	if err != nil {
@@ -76,7 +96,7 @@ func Build(ctx context.Context, name string, a Assignment, formats *results.Regi
 	}) {
 		return Manifest{}, refuse("assignment.subject", WrongSubject)
 	}
-	return Manifest{render([]prompts.Text{j.Shared, j.Role, j.Module}, "job_context", p)}, nil
+	return pin(name, []prompts.Text{j.Shared, j.Role, j.Module}, "job_context", p, a, contents)
 }
 
 // BuildForPilot does the same for Pilot, which has no subject and returns no result. The
@@ -86,8 +106,10 @@ func BuildForPilot(ctx context.Context, a Assignment) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	return Manifest{render([]prompts.Text{prompts.ForPilot().Text}, "pilot_context", p)}, nil
+	return pin(pilotJob, []prompts.Text{prompts.ForPilot().Text}, "pilot_context", p, a, nil)
 }
+
+const pilotJob = "pilot"
 
 var schemaID = regexp.MustCompile(`^urn:prifly:schema:[a-z_]+:([1-9][0-9]*)$`)
 
@@ -111,12 +133,90 @@ func digestOf(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// render returns the instructions, which are the texts and then the packet under heading.
-func render(texts []prompts.Text, heading string, p Packet) []byte {
+// scope names the packet's fields that say what a job may use its tools for, and when it stops.
+var scope = words("authority.allowed_actions authority.protected_surfaces authority.permissions authority.execution_allowance " +
+	"authority.cancellation environment.restrictions assignment.stopping_conditions")
+
+// pin renders the instructions, which are the texts and then the packet under heading, and
+// pins them, the packet's references and tools, and the formats.
+func pin(job string, texts []prompts.Text, heading string, p Packet, a Assignment, contents map[string]any) (Manifest, error) {
+	if !a.Harness.right() {
+		return Manifest{}, refuse("harness", Malformed)
+	} else if !a.Fixtures.right() {
+		return Manifest{}, refuse("fixtures", Malformed)
+	}
 	var text strings.Builder
+	var modules []any
 	for _, t := range texts {
 		text.WriteString(t.Body + "\n")
+		modules = append(modules, map[string]any{"name": t.Name, "digest": digestOf(t.Body)})
 	}
 	text.WriteString("# " + heading + "\n\n" + string(p.JSON) + "\n")
-	return []byte(text.String())
+	m := Manifest{Instructions: []byte(text.String())}
+
+	artifacts, tools, readers, scopes, schemas := map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}
+	for name, field := range p.fields {
+		tool := strings.HasPrefix(name, "tools.")
+		switch {
+		case tool && field.Text != "":
+			tools[name] = field.Text
+		case tool && field.Empty != "":
+			tools[name] = field.Empty
+		case slices.Contains(scope, name) && field.Empty != "":
+			scopes[name+".empty"] = field.Empty // the reason isn't a rule
+		case slices.Contains(scope, name):
+			scopes[name] = field.Text
+		}
+		for i, r := range field.References {
+			name, pinned := name+"."+strconv.Itoa(i+1), r.encode()
+			if r.Reader != "" {
+				readers[name] = map[string]any{"tool": r.Reader, "arguments": pinned["arguments"]}
+			}
+			for _, member := range words("text reader arguments") {
+				delete(pinned, member)
+			}
+			artifacts[name] = pinned
+			switch {
+			case tool:
+				tools[name] = pinned
+			case strings.Contains(name, ".schema."): // only reports have one
+				schemas[name] = pinned
+			}
+		}
+	}
+	section := func(digest *string, v map[string]any) map[string]any {
+		b, err := store.Canonical(v)
+		if err != nil {
+			panic(err) // every value in it was encoded in the packet
+		}
+		*digest = digestOf(string(b))
+		return v
+	}
+	top := map[string]any{"schema_version": 1, "job": job, "subject": nil,
+		"harness": a.Harness.encode(), "fixtures": a.Fixtures.encode(),
+		"prompt": section(&m.Sections.Prompt, map[string]any{"instructions": digestOf(text.String()), "texts": modules, "artifacts": artifacts}),
+		"tool":   section(&m.Sections.Tool, map[string]any{"tools": tools, "readers": readers, "scope": scopes}),
+		"output": section(&m.Sections.Output, map[string]any{"schemas": schemas, "contents": contents})}
+	if job != pilotJob {
+		top["subject"] = map[string]any{"id": a.Subject.ID, "revision": a.Subject.Revision, "digest": a.Subject.Digest}
+	}
+	b, err := store.Canonical(top)
+	if err != nil {
+		return Manifest{}, err
+	}
+	m.JSON, m.Digest = b, digestOf(string(b))
+	return m, nil
+}
+
+// right reports whether p is missing or names something exact.
+func (p *Pin) right() bool {
+	return p == nil || flaw(p.ID) == "" && p.Revision > 0 && digestForm.MatchString(p.Digest)
+}
+
+// encode returns p's members, or nil if p is missing.
+func (p *Pin) encode() any {
+	if p == nil {
+		return nil
+	}
+	return map[string]any{"id": p.ID, "revision": p.Revision, "digest": p.Digest}
 }

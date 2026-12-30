@@ -1,10 +1,18 @@
 package packets
 
 import (
+	"bytes"
+	"encoding/json"
+	"flag"
 	"maps"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/results"
@@ -13,9 +21,12 @@ import (
 )
 
 const (
+	snapshots = "testdata/manifests.jsonl" // one line for each job in the table's order, then Pilot's
 	contentsA = `{"$id": "urn:prifly:schema:contents_a:1", "type": "object", "additionalProperties": false, "properties": {"example": {"type": "boolean"}}}`
 	contentsB = `{"$id": "urn:prifly:schema:contents_b:12", "type": "object", "additionalProperties": false, "properties": {"example": {"type": "boolean"}}}`
 )
+
+var update = flag.Bool("update", false, "write "+snapshots+" instead of comparing it")
 
 // formats registers schema as the contents schema of every job.
 func formats(t *testing.T, schema string, test bool) *results.Registry {
@@ -32,9 +43,16 @@ func formats(t *testing.T, schema string, test bool) *results.Registry {
 // assigned returns an assignment for who that lacks nothing.
 func assigned(t *testing.T, who string) Assignment {
 	t.Helper()
-	a := Assignment{Given: complete(t, who), Readers: records, Limit: plenty}
+	a := Assignment{Given: complete(t, who), Readers: records, Limit: plenty,
+		Harness: &Pin{"hc_1", 2, digestOf("harness")}, Fixtures: &Pin{"ev_1", 1, digestOf("fixtures")}}
+	for name, in := range a.Given { // once is enough for a snapshot
+		if short := " <" + name + "> "; strings.Count(in.Text, short) > 1 {
+			a.Given[name] = Input{Text: "/" + name} // a destination is a path
+		}
+	}
 	lack(a.Given, "extra", map[bool]string{true: "query", false: "ContextRead"}[who == pilot])
 	if who != pilot {
+		a.Given["authority.protected_surfaces"] = Input{Empty: "none is named"} // the only part of scope that may be empty
 		for report := range reports {
 			delete(a.Given, "io."+report+".schema")
 		}
@@ -50,16 +68,65 @@ func build(who string, a Assignment, r *results.Registry) (Manifest, error) {
 	return Build(inAttempt, who, a, r)
 }
 
+var manifestSchema = sync.OnceValue(func() *jsonschema.Schema {
+	c := jsonschema.NewCompiler()
+	file, _ := worker.Files.ReadFile("manifest.1.json")
+	doc, _ := jsonschema.UnmarshalJSON(bytes.NewReader(file))
+	_ = c.AddResource("m.json", doc)
+	return c.MustCompile("m.json")
+})
+
+// built returns the manifest, which must fit its schema.
 func built(t *testing.T, who string, a Assignment, r *results.Registry) Manifest {
 	t.Helper()
 	m, err := build(who, a, r)
 	if err != nil {
 		t.Fatalf("%s: %v", who, err)
 	}
+	value, _ := jsonschema.UnmarshalJSON(bytes.NewReader(m.JSON))
+	if err := manifestSchema().Validate(value); err != nil {
+		t.Errorf("%s: %v", who, err)
+	}
 	return m
 }
 
 func everyone() []string { return append(prompts.Jobs(), pilot) }
+
+func TestSnapshots(t *testing.T) {
+	var lines []byte
+	for _, who := range everyone() {
+		a := assigned(t, who)
+		m := built(t, who, a, formats(t, contentsA, true))
+		again := a
+		again.Given = map[string]Input{}
+		for _, name := range slices.Backward(slices.Sorted(maps.Keys(a.Given))) {
+			again.Given[name] = a.Given[name]
+		}
+		if n := built(t, who, again, formats(t, contentsA, true)); !bytes.Equal(n.JSON, m.JSON) || !bytes.Equal(n.Instructions, m.Instructions) ||
+			n.Digest != m.Digest || n.Sections != m.Sections {
+			t.Errorf("%s: a second run gives another manifest", who)
+		}
+		lines = append(append(lines, m.JSON...), '\n')
+		// The digests are of what they say.
+		var top struct {
+			Prompt, Tool, Output json.RawMessage
+		}
+		_ = json.Unmarshal(m.JSON, &top)
+		if m.Digest != digestOf(string(m.JSON)) || m.Sections != (attempts.Manifests{Prompt: digestOf(string(top.Prompt)),
+			Tool: digestOf(string(top.Tool)), Output: digestOf(string(top.Output))}) ||
+			!strings.Contains(string(top.Prompt), `"instructions":"`+digestOf(string(m.Instructions))+`"`) {
+			t.Errorf("%s: a digest is not of what it names", who)
+		}
+	}
+	if *update {
+		if err := os.WriteFile(snapshots, lines, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want, err := os.ReadFile(snapshots); err != nil || !bytes.Equal(want, lines) {
+		t.Errorf("a manifest is not its snapshot (%v). If that is meant, run this test with -update", err)
+	}
+}
 
 // The instructions are the job's own texts, in reading order, and then the packet, which holds
 // the exact formats and otherwise only what was given.
@@ -110,12 +177,129 @@ func TestInstructions(t *testing.T) {
 	}
 }
 
+// Every change moves the digest of the whole, and of the sections given: p, t and o.
+func TestOneChange(t *testing.T) {
+	text := func(name string) func(*Assignment) {
+		return func(a *Assignment) { a.Given[name] = Input{Text: a.Given[name].Text + "."} }
+	}
+	other := func(name string, n int) func(*Assignment) { // another content, attached if n is odd
+		return func(a *Assignment) { a.Given[name] = Input{References: []Reference{about(name+" 3", n)}} }
+	}
+	type change struct {
+		name, moves string
+		do          func(*Assignment)
+	}
+	changes := []change{
+		{"harness.id", "", func(a *Assignment) { a.Harness.ID += "." }},
+		{"harness.revision", "", func(a *Assignment) { a.Harness.Revision++ }},
+		{"harness.digest", "", func(a *Assignment) { a.Harness.Digest = digestOf("x") }},
+		{"no harness", "", func(a *Assignment) { a.Harness = nil }},
+		{"fixtures.id", "", func(a *Assignment) { a.Fixtures.ID += "." }},
+		{"fixtures.revision", "", func(a *Assignment) { a.Fixtures.Revision++ }},
+		{"fixtures.digest", "", func(a *Assignment) { a.Fixtures.Digest = digestOf("x") }},
+		{"no fixtures", "", func(a *Assignment) { a.Fixtures = nil }},
+		{"tools.records.input", "pt", other("tools.records.input", 1)},
+		{"tools.records.output", "pt", other("tools.records.output", 1)},
+		{"why a tool is unavailable", "pt", func(a *Assignment) { a.Given["tools.extra.unavailable"] = Input{Empty: "x"} }},
+		{"a reader's arguments", "pt", func(a *Assignment) {
+			for name, in := range a.Given {
+				for i, r := range in.References {
+					if r.Reader != "" {
+						in = Input{References: slices.Clone(in.References)}
+						in.References[i].Args = map[string]string{"first": r.ID[:2], "rest": r.ID[2:]}
+						a.Given[name] = in
+						return
+					}
+				}
+			}
+		}},
+	}
+	for _, name := range words("exposed_name purpose effects invocation errors") {
+		changes = append(changes, change{"tools.records." + name, "pt", text("tools.records." + name)})
+	}
+	for _, who := range everyone() {
+		a := assigned(t, who)
+		mine := slices.Clone(changes)
+		for name, in := range a.Given {
+			switch {
+			case strings.HasPrefix(name, "tools."):
+			case slices.Contains(scope, name):
+				mine = append(mine, change{name, "pt", text(name)})
+				if in.Empty != "" {
+					mine = append(mine, change{"another reason", "pt", func(a *Assignment) { a.Given[name] = Input{Empty: in.Empty + "."} }},
+						change{"the same words as a rule", "pt", func(a *Assignment) { a.Given[name] = Input{Text: in.Empty} }})
+				}
+			case in.Text != "":
+				mine = append(mine, change{name, "p", text(name)})
+			case name != "assignment.subject":
+				in := Input{References: slices.Clone(in.References)}
+				i := slices.IndexFunc(in.References, func(r Reference) bool { return r.Attached != nil })
+				if i < 0 {
+					t.Fatalf("%s: nothing is attached", name)
+				}
+				in.References[i] = about(name+" 3", 1)
+				moves := "p"
+				if strings.HasPrefix(name, "io.") && strings.HasSuffix(name, ".schema") {
+					moves = "po"
+				}
+				mine = append(mine, change{name, moves, func(a *Assignment) { a.Given[name] = in }})
+			}
+		}
+		r := formats(t, contentsA, true)
+		before := built(t, who, a, r)
+		compare := func(name, moves string, after Manifest) {
+			got := ""
+			for _, s := range [][3]string{{"p", before.Sections.Prompt, after.Sections.Prompt}, {"t", before.Sections.Tool, after.Sections.Tool},
+				{"o", before.Sections.Output, after.Sections.Output}} {
+				if s[1] != s[2] {
+					got += s[0]
+				}
+			}
+			if got != moves || after.Digest == before.Digest || bytes.Equal(after.Instructions, before.Instructions) == strings.Contains(moves, "p") {
+				t.Errorf("%s: %s moves %q, want %q", who, name, got, moves)
+			}
+		}
+		for _, c := range mine {
+			a := assigned(t, who)
+			c.do(&a)
+			compare(c.name, c.moves, built(t, who, a, r))
+		}
+		if who != pilot {
+			compare("the contents schema", "po", built(t, who, a, formats(t, contentsB, true)))
+			compare("the test mark", "o", built(t, who, a, formats(t, contentsA, false)))
+			compare("no contents schema", "po", built(t, who, a, new(results.Registry)))
+		}
+	}
+}
+
+// A contents schema may have the name of one of this repository's formats. Each is still pinned as what it is.
+func TestAContentsSchemaWithAFormatsName(t *testing.T) {
+	same := strings.Replace(contentsA, "contents_a", "worker_result_body", 1)
+	for _, who := range prompts.Jobs() {
+		var top struct {
+			Output struct {
+				Schemas  map[string]struct{ ID, Digest string }
+				Contents struct{ ID, Digest string }
+			}
+		}
+		if err := json.Unmarshal(built(t, who, assigned(t, who), formats(t, same, false)).JSON, &top); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := worker.Files.ReadFile("result_body.1.json")
+		o, id := top.Output, "urn:prifly:schema:worker_result_body:1"
+		if first, second := o.Schemas["io.result.schema.1"], o.Schemas["io.result.schema.2"]; first.ID != id || first.Digest != digestOf(string(body)) ||
+			second.ID != id || second.Digest != digestOf(same) || o.Contents != second {
+			t.Errorf("%s: %+v", who, o)
+		}
+	}
+}
+
 // What can't be resolved builds nothing at all.
 func TestNothingIsBuilt(t *testing.T) {
 	r := formats(t, contentsA, false)
 	refused := func(who, name string, a Assignment, r *results.Registry, want string) {
 		t.Helper()
-		if m, err := build(who, a, r); err == nil || err.Error() != "packets: "+want || m.Instructions != nil {
+		if m, err := build(who, a, r); err == nil || err.Error() != "packets: "+want || m.JSON != nil || m.Instructions != nil {
 			t.Errorf("%s: %s: %v, want %s", who, name, err, want)
 		}
 	}
@@ -131,6 +315,20 @@ func TestNothingIsBuilt(t *testing.T) {
 		a = assigned(t, who)
 		delete(a.Given, "tools.records.input")
 		refused(who, "a tool with no schema", a, r, "tools.records.input: missing")
+		for name, p := range map[string]*Pin{"no ID": {"", 1, digestOf("x")}, "no revision": {"x", 0, digestOf("x")}, "a negative one": {"x", -1, digestOf("x")}, "no digest": {"x", 1, ""}} {
+			a = assigned(t, who)
+			a.Harness = p
+			refused(who, name, a, r, "harness: malformed")
+			a = assigned(t, who)
+			a.Fixtures = p
+			refused(who, name, a, r, "fixtures: malformed")
+		}
+		a = assigned(t, who)
+		text := string(built(t, who, a, r).Instructions)
+		a.Limit = len(text) - strings.LastIndex(text, "\n\n") - len("\n\n\n") // the packet's own length
+		built(t, who, a, r)
+		a.Limit--
+		refused(who, "a packet over the limit", a, r, "limit: over_the_size_limit")
 		if who == pilot {
 			continue
 		}
