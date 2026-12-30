@@ -604,7 +604,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory Launch Launches List Named OpenGrants Proved Record Result Sequence Size Storage UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory GrantPrefixes Launch Launches List Named OpenGrants Proved Record Result Sequence Size Storage UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "
@@ -629,11 +629,11 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 }
 
 func grant(t *testing.T, n int, bytes int64) map[string]any {
-	return fixtureRecord(t, "storage_grant", 0, tid("stg", n), 1, map[string]any{"bytes": bytes})
+	return fixtureRecord(t, "storage_grant", 0, tid("stg", n), 1, map[string]any{"bytes": bytes, "prefixes": []any{"all/", fmt.Sprint(n, "/")}})
 }
 
 func retired(t *testing.T, n int, bytes int64, by string, counts int64) map[string]any {
-	return fixtureRecord(t, "storage_grant", 1, tid("stg", n), 2, map[string]any{"bytes": bytes, "retired": map[string]any{"by": by, "bytes": counts}})
+	return fixtureRecord(t, "storage_grant", 1, tid("stg", n), 2, map[string]any{"bytes": bytes, "prefixes": []any{"all/", fmt.Sprint(n, "/")}, "retired": map[string]any{"by": by, "bytes": counts}})
 }
 
 // TestWhatCountsAgainstTheStorage covers P12b's sum: a grant counts in full until it is retired.
@@ -677,6 +677,9 @@ func TestWhatCountsAgainstTheStorage(t *testing.T) {
 		}
 		if got := short(strings.Join(ids, " ")); err != nil || got != step.grants {
 			t.Errorf("step %d: open are %s, %v", i, got, err)
+		}
+		if got, err := v.GrantPrefixes(ctx); err != nil || i == 0 && got != nil || i == 8 && strings.Join(got, " ") != "1/ 2/ 3/ 4/ 5/ 6/ 7/ 8/ all/" {
+			t.Errorf("step %d: grants were for %q, %v", i, got, err)
 		}
 		v.Discard()
 	}

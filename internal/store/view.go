@@ -229,3 +229,13 @@ func (v *View) List(ctx context.Context, kind, state, after string, limit int) (
 		WHERE ?1 IN ('', l.state) AND (?2 = '' OR (l.at, l.id) < (SELECT min(application_sequence), ?2 FROM record_revision WHERE record_id = ?2))
 		ORDER BY l.at DESC, l.id DESC LIMIT ?3`, state, after, max(limit, 0))
 }
+
+// GrantPrefixes returns every prefix that a storage grant was ever for.
+func (v *View) GrantPrefixes(ctx context.Context) (out []string, err error) {
+	b, err := v.records(ctx, `SELECT DISTINCT p.value FROM storage_grant s JOIN record_revision r ON r.record_id = s.id AND r.revision = s.revision
+		JOIN record_content c ON c.digest = r.content, json_each(c.bytes, '$.prefixes') p ORDER BY 1`)
+	for _, p := range b {
+		out = append(out, string(p))
+	}
+	return out, err
+}
