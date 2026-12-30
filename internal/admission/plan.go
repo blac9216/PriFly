@@ -150,15 +150,22 @@ var prefixes = map[string]string{"review_package": "pkg", "phase_release": "phr"
 
 // place names the record that a file becomes, and gives that record if an earlier import brought the same file. id is of
 // a record that the plan itself names, which later revisions of the file revise. An older revision of such a file is
-// refused, and one of a delivery baseline, whose obligations are such records.
+// refused, and one of a delivery baseline, whose obligations are such records. Both files stay with the Planning Record of the
+// plan that brought them, because another one's plan would take them over.
 func (p *plan) place(f bundle.File, kind, id string) object {
 	if _, err := store.Canonical(f.Content); err != nil {
 		p.add(f.ID, "unsaved-record", "Factory can't save what it says: %v", err)
 	}
 	n, newest := p.newest(name("file", f.ID), f.Revision)
-	held := n.ID != ""
-	if newest > f.Revision && (id != "" || kind == "delivery_baseline") {
+	held, revised := n.ID != "", id != "" || kind == "delivery_baseline"
+	if newest > f.Revision && revised {
 		p.add(f.ID, "older-file", "Factory holds revision %d of it", newest)
+	}
+	if of, _ := p.newest(name("plan", f.ID), 1); revised && of.ID == "" {
+		of.ID = p.refs[p.graph.ID].ID
+		p.names = append(p.names, of)
+	} else if revised && of.ID != p.refs[p.graph.ID].ID {
+		p.add(f.ID, "other-record", "Factory holds it for the Planning Record %s", of.ID)
 	}
 	if !held {
 		n.Digest, n.ID = f.Digest, cmp.Or(id, newID(prefixes[kind]))

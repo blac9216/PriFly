@@ -421,7 +421,7 @@ func TestALaterPlan(t *testing.T) {
 			change(d)
 		}
 		a := r.run(t, n, d)
-		if got := fmt.Sprint(kinds(a)); a.Disposition != want || want == saved && got != "["+what+"review_package 1]" || want != saved && !strings.Contains(a.Rejection.Detail, what) {
+		if got := fmt.Sprint(kinds(a)); a.Disposition != want || want == saved && got != "["+what+"review_package 1]" || want != saved && (len(a.Changed) > 1 || !strings.Contains(a.Rejection.Detail, what)) {
 			t.Fatalf("plan %d changed %s: %+v", n, got, a)
 		}
 		return a
@@ -489,11 +489,15 @@ func TestALaterPlan(t *testing.T) {
 		set("pgr3", "need", "m")(d)
 		set("pgr3", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": 5})(d)
 	}, second, without, more, set("bsl1", bundletest.Revision, 3))
-	run(saved, "planning_record 1 phase_release 1 design_baseline 1 requirement 1 constraint 1 constraint 1 delivery_baseline 1 review_package 1 ", func(d bundletest.Draft) {
+	another := func(d bundletest.Draft) {
 		clear(d)
 		maps.Copy(d, changed(t, "rpk1", "rpk6", "rel1", "rel3", "pgr1", "pgr2", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", "rpk2", "rpk3", bundletest.ID("plr", 1), bundletest.ID("plr", 2)))
-		without(d)
-	})
+	}
+	target[0] = another // and the target's file as Factory holds it
+	run(publication.Rejected, "other-record "+vt, target...)
+	run(publication.Rejected, "other-record "+vt, append(target, set("vt1", bundletest.Revision, at+2))...)
+	run(publication.Rejected, "other-record "+bundletest.Name("bsl1"), another, without, func(d bundletest.Draft) { d["bsl1"] = d["bsl4"]; delete(d, "bsl4") }, set("bsl1", bundletest.Revision, 9), set("rpk3", "inputs", []any{"@bsl1", "@bsl5"}))
+	run(saved, "planning_record 1 phase_release 1 design_baseline 1 requirement 1 constraint 1 constraint 1 delivery_baseline 1 review_package 1 ", another, without)
 	release, graph, wrong := ref("rel1"), ref("pgr1"), ref("rel1")
 	wrong["sha256"] = "x"
 	r.read(t, func(p *plan) {
@@ -503,8 +507,10 @@ func TestALaterPlan(t *testing.T) {
 		}
 		p.refer("", "delivery_baseline", release)
 		p.refer("", "phase_release", wrong)
-		if r, _ := p.find(graph); len(p.found) != 2 || r.ID != "" {
-			t.Errorf("found as another kind, by other bytes, or a Planning Record that can change: %v", p.found)
+		p.refs = map[string]store.Ref{p.graph.ID: {ID: bundletest.ID("plr", 2)}} // which can't have the first plan's baseline, unchanged
+		p.place(bundle.File{ID: bundletest.Name("bsl1"), Revision: 3}, "delivery_baseline", "")
+		if r, _ := p.find(graph); len(p.found) != 3 || p.found[2].Code != "other-record" || r.ID != "" {
+			t.Errorf("found as another kind, by other bytes, by another plan, or a Planning Record that can change: %v", p.found)
 		}
 	})
 }
@@ -515,7 +521,7 @@ func TestAPolicyIsTheProjects(t *testing.T) {
 		db, v := begin(t)
 		r, with := importer(t, db, v), []string{`"policies":["no paid API"]`, `"policies":["C1","no paid API"]`}
 		a := r.run(t, 1, changed(t, with...))
-		b := r.run(t, 2, changed(t, append(with, "One host", says, "rpk1", "rpk6", "rel1", "rel3", "pgr1", "pgr2", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", "rpk2", "rpk3", bundletest.ID("plr", 1), bundletest.ID("plr", 2))...))
+		b := r.run(t, 2, changed(t, append(with, "One host", says, "rpk1", "rpk6", "rel1", "rel3", "pgr1", "pgr2", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6", "rpk2", "rpk3", "vt1", "vt2", bundletest.ID("plr", 1), bundletest.ID("plr", 2))...))
 		r.read(t, func(p *plan) {
 			first, _ := p.newest(name("pol", bundletest.ID("prj", 1), "One host"), 1)
 			second, _ := p.newest(name("pol", bundletest.ID("prj", 1), says), 1)
@@ -646,8 +652,15 @@ func TestAPackageKeepsItsEvaluations(t *testing.T) {
 	r, d := importer(t, db, v), small(t)
 	d["qev1"], d["qev2"], d["qev3"] = bundletest.Evaluation(t, "@bsl2", "another"), bundletest.Evaluation(t, "@rpk2", "planner"), bundletest.Evaluation(t, "@rpk2", "planner")
 	a := r.run(t, 1, d)
+	dir, _ := d.Put(t)
 	r.read(t, func(p *plan) {
 		pack, _ := p.stored(a.Package)
+		p.b, _, _ = bundle.Read(dir, r.Trusted)
+		for i, f := range p.of("QualityEvaluation/v1") {
+			if raw, err := p.v.Body(ctx, text(pack["evaluations"].([]any)[i].(object)["artifact"].(object)["digest"])); !bytes.Equal(raw, f.Raw) {
+				t.Errorf("%s is saved as %s, %v", f.ID, raw, err)
+			}
+		}
 		n, _ := p.newest(name("file", bundletest.Name("rpk1")), 1)
 		earlier, _ := p.stored(n.ID)
 		if all := pack["evaluations"].([]any); a.Producer != "planner" || len(all) != 3 || all[0].(object)["reviewer"] != "reviewer" || len(earlier["evaluations"].([]any)) != 0 {
