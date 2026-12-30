@@ -593,6 +593,29 @@ func (v *View) ReleaseOf(ctx context.Context, item string, at int64) (r Release,
 	return r, err
 }
 
+// Proposal is a Work Item that a Review Package proposes.
+type Proposal struct{ Package, Item string }
+
+// Proposed returns the Work Items that the packages of an Initiative propose, in the order in which the packages came.
+func (v *View) Proposed(ctx context.Context, initiative string) (out []Proposal, err error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT p.id, i.value ->> 'id' FROM review_package p JOIN record_revision r ON r.record_id = p.id AND r.revision = p.revision
+			JOIN record_revision f ON f.record_id = p.id AND f.revision = 1 JOIN record_content c ON c.digest = r.content
+			JOIN artifact_blob m ON m.digest = CAST(c.bytes AS TEXT) ->> '$.manifest.digest' JOIN json_each(CAST(c.bytes AS TEXT), '$.files') own
+			JOIN artifact_blob b ON b.digest = own.value ->> '$.artifact.digest' JOIN json_each(CAST(b.bytes AS TEXT), '$.inputs') i
+		WHERE CAST(m.bytes AS TEXT) ->> '$.scope.initiative' = ? AND own.value ->> '$.source.id' = CAST(c.bytes AS TEXT) ->> '$.source.id'
+			AND i.value ->> 'id' IN (SELECT id FROM work_item) ORDER BY f.application_sequence, p.id, i.key`, initiative)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var one Proposal
+		err = errors.Join(err, rows.Scan(&one.Package, &one.Item))
+		out = append(out, one)
+	}
+	return out, errors.Join(err, rows.Err())
+}
+
 // Owned returns the current records of a kind that belong to a project, or to a Work Item, in the order of their IDs.
 func (v *View) Owned(ctx context.Context, kind, by string) ([][]byte, error) {
 	column := map[string]string{"work_item": "project_id", "validation_target": "project_id", "worker_attempt": "work_item_id",
