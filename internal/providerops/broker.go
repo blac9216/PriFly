@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,16 +86,27 @@ func (b *Broker) Reconcile(ctx context.Context) (err error) {
 		} else if _, busy := b.sending.LoadOrStore(o.ID, true); busy {
 			continue
 		}
-		p, got := b.Profiles[o.Profile], Outcome{Why: ErrProfile.Error()}
-		if p != nil {
-			got = p.Look(ctx, o)
-		}
-		if failed := b.settle(ctx, o.ID, got); failed != nil {
+		if failed := b.look(ctx, o.ID); failed != nil {
 			err = errors.Join(err, fmt.Errorf("%s: %w", o.ID, failed))
 		}
 		b.sending.Delete(o.ID)
 	}
 	return err
+}
+
+// look asks about one. It may have been proved since the list was read. Then nobody asks any more: a profile that sends
+// the same request again could send it into a scope that belongs to the next one by now.
+func (b *Broker) look(ctx context.Context, id string) error {
+	all, err := b.Open(ctx)
+	i := slices.IndexFunc(all, func(o Obligation) bool { return o.ID == id })
+	if err != nil || i < 0 {
+		return err
+	}
+	p, got := b.Profiles[all[i].Profile], Outcome{Why: ErrProfile.Error()}
+	if p != nil {
+		got = p.Look(ctx, all[i])
+	}
+	return b.settle(ctx, id, got)
 }
 
 // settled says that there is nothing to save.

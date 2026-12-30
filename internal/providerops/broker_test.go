@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -32,6 +33,7 @@ type provider struct {
 	hidden string   // why a look finds nothing
 	stale  error    // why it may not be sent any more
 	during func()
+	looks  func() // during a look
 }
 
 func (p *provider) Allowed(ctx context.Context, v *store.View, o Obligation) error {
@@ -65,7 +67,9 @@ func (p *provider) Send(ctx context.Context, o Obligation) Outcome {
 func (p *provider) Look(_ context.Context, o Obligation) Outcome {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.asked = append(p.asked, o.ID)
+	if p.asked = append(p.asked, o.ID); p.looks != nil {
+		p.looks()
+	}
 	if now := saved(p.t, p.b.Book, o.ID); now != o || o.Step == Prepared {
 		p.t.Errorf("asked about %+v, and %+v is published", o, now)
 	}
@@ -329,6 +333,38 @@ func TestOneThatFails(t *testing.T) {
 			t.Error(err)
 		}
 		p.b.Generation = 7
+	}
+}
+
+func TestOneThatIsProvedMeanwhile(t *testing.T) {
+	p := on(t, attempttest.Begin(t, Types()))
+	p.lose, p.hidden = true, "not found"
+	scopes := map[string]string{p.prepared(10, "a"): "a", p.prepared(11, "b"): "b"}
+	ids := slices.Sorted(maps.Keys(scopes)) // they are asked about in this order
+	unsent := errors.Join(p.b.Send(ctx, ids[0]), p.b.Send(ctx, ids[1]))
+	var saved error
+	var next string
+	p.looks = func() { // while the first is asked about, the second is proved, and the next one gets its scope
+		saved = p.b.settle(ctx, ids[1], Outcome{Done: true, Evidence: "made"})
+		next = p.prepared(14, scopes[ids[1]])
+	}
+	if err := errors.Join(unsent, p.b.Reconcile(ctx), saved); err != nil || !slices.Equal(p.asked, ids[:1]) {
+		t.Errorf("asked about %q, not %q alone: %v", p.asked, ids[0], err)
+	}
+	p.want(ids[0], Unknown, 2)
+	p.want(ids[1], Succeeded, 2)
+	p.want(next, Prepared, 2)
+	if err := p.b.Send(ctx, next); err != nil {
+		t.Error(err)
+	}
+	p.want(next, Unknown, 3)
+
+	ids = []string{p.prepared(12, "c"), p.prepared(13, "d")}
+	unsent = errors.Join(p.b.Send(ctx, ids[0]), p.b.Send(ctx, ids[1]))
+	gone, cancel := context.WithCancel(ctx)
+	p.looks = cancel
+	if err := p.b.Reconcile(gone); unsent != nil || err == nil || !strings.Contains(err.Error(), ids[0]) || !strings.Contains(err.Error(), ids[1]) {
+		t.Errorf("nobody hears that these can't be read any more, %q: %v", ids, err)
 	}
 }
 
