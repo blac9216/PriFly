@@ -194,6 +194,15 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+func TestOnlyAReadOfNothingSaysThatItIsMissing(t *testing.T) {
+	for _, status := range []string{"ok", "404", "403", "410"} { // "ok" finds nothing either
+		_, err := Read(context.Background(), &fake{script: []string{status}}, "k", 4)
+		if !errors.Is(err, ErrFinal) || errors.Is(err, ErrMissing) != (status == "ok" || status == "404") {
+			t.Errorf("%s: %v", status, err)
+		}
+	}
+}
+
 func TestARoundKeepsItsTimes(t *testing.T) {
 	var seen [3][]time.Duration
 	for range 50 {

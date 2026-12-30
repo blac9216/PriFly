@@ -128,9 +128,10 @@ func decode(b []byte) (*ltxFile, error) {
 	}
 }
 
-// openImage opens the image immutable, so that nothing is written in it or beside it.
+// openImage opens the image so that nothing is written in it. It isn't opened read-only, because SQLite's integrity check
+// then leaves out the CHECK rules.
 func openImage(path string) (*sql.DB, error) {
-	return sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+	return sql.Open("sqlite", "file:"+path+"?mode=rw&_pragma=query_only(1)")
 }
 
 // checkImage reads the image: SQLite integrity, foreign keys, the migration lineage, the replica lineage, its last
