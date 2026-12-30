@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,14 +19,16 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// provider is a stand-in that makes a thing for each request, and can lose its reply.
+// provider is a stand-in that makes a thing for each request, and can lose its reply, hide it or refuse to be read.
 type provider struct {
 	t      *testing.T
 	b      *Broker
 	mu     sync.Mutex
+	things []string // the markers of what it made
 	sent   int
 	lose   bool
 	says   *Outcome // instead of what is true
+	hidden string   // why a look finds nothing
 	stale  error    // why it may not be sent any more
 	during func()
 }
@@ -50,10 +54,28 @@ func (p *provider) Send(ctx context.Context, o Obligation) Outcome {
 	if p.says != nil {
 		return *p.says
 	}
+	p.things = append(p.things, o.ID)
 	if p.lose {
 		return Outcome{Done: true, Why: "no reply\xff"} // done, it says, and doesn't prove it
 	}
 	return Outcome{Done: true, Evidence: "made as \xff" + o.ID}
+}
+
+func (p *provider) Look(_ context.Context, o Obligation) Outcome {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if now := saved(p.t, p.b.Book, o.ID); now != o || o.Step == Prepared {
+		p.t.Errorf("asked about %+v, and %+v is published", o, now)
+	}
+	if p.says != nil {
+		return *p.says
+	}
+	for _, id := range p.things {
+		if id == o.ID && p.hidden == "" {
+			return Outcome{Done: true, Evidence: "found " + id}
+		}
+	}
+	return Outcome{Why: p.hidden}
 }
 
 func (p *provider) at(id string) string { return at(p.t, p.b.Book, id) }
@@ -100,7 +122,7 @@ func TestSentOnceAndOnlyWhenArmed(t *testing.T) {
 	}
 	p.stale = nil
 	p.during = func() {
-		if err := p.b.Send(ctx, id); !errors.Is(err, ErrSending) || p.at(id) != Armed {
+		if err := errors.Join(p.b.Send(ctx, id), p.b.Reconcile(ctx)); !errors.Is(err, ErrSending) || p.at(id) != Armed {
 			t.Error("while it is sent:", err, p.at(id))
 		}
 	}
@@ -233,23 +255,83 @@ func TestTheClientSendsOnce(t *testing.T) {
 func TestALostReply(t *testing.T) {
 	d := attempttest.Begin(t, Types())
 	p := on(t, d)
+	p.lose, p.hidden = true, "not found"
 	gone, cancel := context.WithCancel(ctx)
-	p.lose, p.during = true, cancel // the caller goes while it is sent
+	p.during = cancel // the caller goes while it is sent
 	id := p.prepared(10, "a")
 	if err := p.b.Send(gone, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.b.Send(ctx, id); !errors.Is(err, store.ErrStep) {
-		t.Error("sent again:", err)
-	}
-	if err := p.b.Withdraw(ctx, id, "why"); !errors.Is(err, store.ErrStep) {
-		t.Error("withdrawn:", err)
-	}
-	if _, err := p.b.Prepare(ctx, command(11), operation("a")); !errors.Is(err, ErrConflict) {
-		t.Error("another one for the same scope:", err)
-	}
-	if err := p.b.settle(ctx, id, Outcome{Why: "still nothing"}); err != nil {
-		t.Error("nothing new is an error:", err)
-	}
 	p.want(id, Unknown, 1)
+	for _, why := range []string{"not found", "permission denied"} {
+		p.hidden = why
+		if err := p.b.Reconcile(ctx); err != nil {
+			t.Error(err)
+		}
+		if err := p.b.Send(ctx, id); !errors.Is(err, store.ErrStep) {
+			t.Error("sent again:", err)
+		}
+		if err := p.b.Withdraw(ctx, id, "why"); !errors.Is(err, store.ErrStep) {
+			t.Error("withdrawn:", err)
+		}
+		if _, err := p.b.Prepare(ctx, command(11), operation("a")); !errors.Is(err, ErrConflict) {
+			t.Error("another one for the same scope:", err)
+		}
+		p.want(id, Unknown, 1)
+	}
+	if p.hidden = ""; p.b.Reconcile(ctx) != nil {
+		t.Error("not reconciled")
+	}
+	p.want(id, Succeeded, 1)
+	refused := p.prepared(12, "b")
+	if err := p.b.Send(ctx, refused); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.b.Reconcile(gone); !errors.Is(err, context.Canceled) {
+		t.Error("nobody could be asked, and nobody hears of it:", err)
+	}
+	p.says = &Outcome{Evidence: "it was refused"} // a look can prove that too
+	if err, o := p.b.Reconcile(ctx), saved(t, p.b.Book, refused); err != nil || o.Step != Failed || o.Evidence != "it was refused" {
+		t.Error(err, o)
+	}
+}
+
+// A later generation takes over what may have been sent, and never sends it.
+func TestARestart(t *testing.T) {
+	d := attempttest.Begin(t, Types())
+	p := on(t, d)
+	id, waits := p.prepared(10, "a"), p.prepared(11, "b")
+	arm := func(_ *store.View, o *Obligation) error { o.Step, o.ArmedBy = Armed, 7; return nil }
+	if err := errors.Join(p.b.step(ctx, id, arm), d.Store.Copy(ctx, filepath.Join(d.Dir, "later")), d.Store.Close()); err != nil {
+		t.Fatal(err)
+	}
+	q := on(t, attempttest.Open(t, d.Dir, "later", Types()))
+	q.b.Generation, q.hidden, q.b.Profiles = 8, "not found", nil
+	if err := q.b.Reconcile(ctx); err != nil || !strings.HasSuffix(saved(t, q.b.Book, id).Unknown, ErrProfile.Error()) {
+		t.Error("without its profile:", err, saved(t, q.b.Book, id))
+	}
+	q.want(id, Unknown, 0)
+	q.b.Profiles, q.lose = map[ProfileID]Profile{one: q}, true
+	if err := errors.Join(q.b.Reconcile(ctx), q.b.Send(ctx, waits)); err != nil {
+		t.Error("what was only prepared can still be sent:", err)
+	}
+	q.want(waits, Unknown, 1)
+	if err := q.b.Send(ctx, id); !errors.Is(err, store.ErrStep) {
+		t.Error("a restart sent it:", err)
+	}
+	if _, err := q.b.Prepare(ctx, command(12), operation("a")); !errors.Is(err, ErrConflict) {
+		t.Error("a restart freed it:", err)
+	}
+	q.b.Generation = 7
+	if err := q.b.Reconcile(ctx); !errors.Is(err, ErrGeneration) {
+		t.Error("the generation before the one that armed it:", err)
+	}
+	q.want(id, Unknown, 1)
+	q.want(waits, Unknown, 1)
+	q.b.Generation, q.hidden, q.things = 8, "", []string{id, waits}
+	if err := q.b.Reconcile(ctx); err != nil {
+		t.Error(err)
+	}
+	q.want(id, Succeeded, 1)
+	q.want(waits, Succeeded, 1)
 }
