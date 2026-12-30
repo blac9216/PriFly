@@ -100,7 +100,7 @@ read live 2026-09-17) is `active` on the default branch with: required status ch
 `design-docs` and `go` (strict/up-to-date; `go` added by owner authorization on
 [#143](https://github.com/blac9216/PriFly/issues/143#issuecomment-5715010070)), linear
 history, no deletion, no non-fast-forward pushes, and a pull-request rule with
-`required_approving_review_count: 0`. The `go` check waits for the three long jobs of
+`required_approving_review_count: 0`. The `go` check waits for the five long jobs of
 `go-checks.yml` and passes only if each succeeded ([testing.md](testing.md#required-checks)). Its
 `bypass_actors` list is `RepositoryRole` id 5 (Admin) with `bypass_mode: always`, so an
 admin account can bypass every one of those rules. See "Known identity limitation" below
