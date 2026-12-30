@@ -22,6 +22,7 @@ import (
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -38,7 +39,12 @@ type port struct {
 
 var errDown = errors.New("the storage fails")
 
-func (p *port) Publish(context.Context, publication.Group) error {
+func (*port) Take(context.Context, *store.View) (*r2transport.Ticket, <-chan struct{}, error) {
+	return &r2transport.Ticket{}, nil, nil
+}
+func (*port) Give(*r2transport.Ticket) {}
+
+func (p *port) Publish(context.Context, publication.Group, *r2transport.Ticket) error {
 	if f := p.fail.Load(); f != nil {
 		(*f)()
 		return errDown
@@ -69,7 +75,7 @@ func open(t *testing.T, dir, from string) *rig {
 	}
 	r := &rig{db: db, port: &port{}, dir: dir, now: start}
 	r.Keeper = &Keeper{Published: query.New(v), Generation: 7, Actor: tid("act", 1), Now: func() time.Time { return r.now }}
-	if r.Lane, err = publication.New(ctx, db, r.port, r.Published, Types(), 7, dir); err != nil {
+	if r.Lane, err = publication.New(ctx, db, r.port, r.Published, Types(), 7, dir, r.port); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -121,6 +127,30 @@ func begin(t *testing.T) *rig {
 		fixture(t, "work_item", 0, tid("wi", 1), map[string]any{"project": at("project", "prj"), "repository": at("repository", "repo"),
 			"delivery_baseline": exact("delivery_baseline", "dbl"), "requirements": []any{exact("requirement", "req")}, "enables": []any{at("work_item", "wi")}}),
 		fixture(t, "worker_attempt", 1, tid("att", 1), attempt), fixture(t, "worker_attempt", 1, tid("att", 2), attempt)}}
+	plan := map[string]string{"policy": "pol", "planning_record": "plr"}
+	for kind, prefix := range plan {
+		w.Records = append(w.Records, fixture(t, kind, 0, tid(prefix, 1), nil))
+	}
+	var first func(any)
+	first = func(v any) { // names each plan record's revision 1, and the project
+		switch v := v.(type) {
+		case []any:
+			for _, one := range v {
+				first(one)
+			}
+		case map[string]any:
+			kind, _ := v["kind"].(string)
+			if prefix := plan[kind]; prefix != "" {
+				v["id"], v["revision"] = tid(prefix, 1), 1
+			}
+			for _, one := range v {
+				first(one)
+			}
+		}
+	}
+	for _, r := range w.Records {
+		first(r)
+	}
 	w.Command.Type, w.Command.TypeVersion = "test.import", 1
 	w.Proofs = w.Needs()
 	for i, r := range w.Records {
@@ -428,6 +458,9 @@ func TestAResultThatWaitsForTheLaneIsNotLate(t *testing.T) {
 	}
 	is(t, r.send(t, secret, raw), notSaved)
 	is(t, r.send(t, []byte("wrong"), raw), refused)
+	if r.waits(tid("att", 1)) {
+		t.Error("a message that got its answer, though not a receipt, still holds the end up")
+	}
 	r.now = start.Add(time.Minute)
 	is(t, r.send(t, secret, raw), notSaved)
 	r.now = start.Add(2 * time.Hour)

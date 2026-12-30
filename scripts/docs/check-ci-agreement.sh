@@ -9,10 +9,13 @@
 # tables in docs/process/testing.md, in document order:
 #   docs-checks.yml, job design-docs  <->  the documentation suite table
 #   go-checks.yml,   job go-suite     <->  the Go suite table, then the qualification table
+#   go-checks.yml,   job publication  <->  the publication job table
 #   go-checks.yml,   job q13-probe    <->  the Q13 probe job table
-# Those two were one job, go, until #494; what is recorded below as measured on job go was
+#   go-checks.yml,   job q13-accept   <->  the Q13 accept job table
+#   go-checks.yml,   job docker       <->  the Docker job table
+# Those five were one job, go, until #494, #743 and #753; what is recorded below as measured on job go was
 # measured on that job. The job go is now the last job of go-checks.yml: it waits for the
-# other two and runs no documented command, so it is not paired but compared whole with
+# other five and runs no documented command, so it is not paired but compared whole with
 # the text declared in the last job section below. A job of either file that is neither
 # paired nor that one is a failure.
 # Both sides are order-bearing, so reordering two adjacent rows is a failure, and the
@@ -445,11 +448,15 @@ GO = ".github/workflows/go-checks.yml"
 DOCS = ".github/workflows/docs-checks.yml"
 TESTING = "docs/process/testing.md"
 MANIFEST = "docs/doc-manifest.md"
+PROBE_PROOF = "tests/qualification/early_publication/test-probe.sh"
 # The jobs whose steps pair with documentation rows. The written lists below are keyed by
-# these, not by file, because go-checks.yml holds two of them (#494).
+# these, not by file, because go-checks.yml holds five of them (#494, #743, #753).
 DOCS_JOB = DOCS + " job design-docs"
 SUITE_JOB = GO + " job go-suite"
+PUBLICATION_JOB = GO + " job publication"
 PROBE_JOB = GO + " job q13-probe"
+ACCEPT_JOB = GO + " job q13-accept"
+DOCKER_JOB = GO + " job docker"
 
 # --- the exemption list -------------------------------------------------------------
 # Every entry is a step or row that is deliberately unpaired, with the reason it is.
@@ -554,7 +561,7 @@ WORKFLOW_PERMITTED = ["name", "on", "permissions", "jobs"]
 # Load-bearing in both directions like the exemption list, so a live block cannot
 # become a way to wave a job through: an entry naming a job with no env: block, or without
 # that variable, or setting another value, is an error, and a variable no entry names is an
-# error too. The two below are what both long jobs of go-checks.yml set today, and testing.md's local Go
+# error too. The two below are what the five long jobs of go-checks.yml set today, and testing.md's local Go
 # recipe exports exactly them, so the documented commands and the CI commands run under the
 # same environment.
 DECLARED_JOB_ENV = {
@@ -699,6 +706,12 @@ DECLARED_EXEMPT_POSITION: dict[str, dict[str, int]] = {
         "Restore Go module cache (keyed by go.sum)": 4,
     },
 }
+# These three jobs are set up exactly as q13-probe is, so what is declared for it holds for
+# all four, and an entry deleted above is missing for all four.
+for declared in (EXEMPT_STEPS, DECLARED_JOB_ENV, DECLARED_EXEMPT_CONTENT, DECLARED_EXEMPT_POSITION):
+    if PROBE_JOB in declared:
+        for job in (ACCEPT_JOB, PUBLICATION_JOB, DOCKER_JOB):
+            declared[job] = declared[PROBE_JOB]
 # --- end of the declared exempt position list ----------------------------------------
 
 # --- the documented placeholder list (#347) -----------------------------------------
@@ -734,17 +747,30 @@ TABLE_FIRST_STEP = {
         "Go suite": "File-mode enforcement probe (a run that bypasses modes fails here)",
         "qualification local proofs": "Allow unprivileged user namespaces (hosted runner AppArmor)",
     },
+    PUBLICATION_JOB: {
+        "publication job": "File-mode enforcement probe (a run that bypasses modes fails here)",
+    },
     PROBE_JOB: {
         "Q13 probe job": "File-mode enforcement probe (a run that bypasses modes fails here)",
+    },
+    ACCEPT_JOB: {
+        "Q13 accept job": "File-mode enforcement probe (a run that bypasses modes fails here)",
+    },
+    DOCKER_JOB: {
+        "Docker job": "File-mode enforcement probe (a run that bypasses modes fails here)",
     },
 }
 # --- end of the table boundary list --------------------------------------------------
 
-TABLES = ["documentation suite", "Go suite", "qualification local proofs", "Q13 probe job"]
+TABLES = ["documentation suite", "Go suite", "qualification local proofs", "Q13 probe job", "Q13 accept job",
+          "publication job", "Docker job"]
 PAIRINGS = [
     (DOCS, "design-docs", ["documentation suite"]),
     (GO, "go-suite", ["Go suite", "qualification local proofs"]),
     (GO, "q13-probe", ["Q13 probe job"]),
+    (GO, "q13-accept", ["Q13 accept job"]),
+    (GO, "publication", ["publication job"]),
+    (GO, "docker", ["Docker job"]),
 ]
 
 # --- the last job (#494) ------------------------------------------------------------
@@ -1567,6 +1593,34 @@ for relative, declared_steps in TABLE_FIRST_STEP.items():
         if table_name not in known:
             unparsable("table boundary entry names the %s table, which %s is not paired against" % (table_name, relative))
 
+# --- the groups of the Q13 probe proof (#753) ----------------------------------------
+# test-probe.sh is divided between jobs by ONLY, so a group that no job names would not run
+# and nothing else would say so. Its groups are read from the script itself.
+GROUP_RE = re.compile(r"^if group ([a-z][a-z0-9-]*); then$", re.M)
+ONLY_RE = re.compile(r'^(?:ONLY=(?:"([a-z0-9 -]*)"|([a-z0-9-]+)) )?bash ' + re.escape(PROBE_PROOF) + "$")
+groups = GROUP_RE.findall(read(PROBE_PROOF))
+if not groups:
+    unparsable("%s holds no line of the form 'if group NAME; then'" % PROBE_PROOF)
+named: dict[str, list[str]] = {group: [] for group in groups}
+for relative in PAIRED_JOBS:
+    for name, run in kept_steps[relative]:
+        if PROBE_PROOF not in run:
+            continue
+        match = ONLY_RE.match(run)
+        if not match:
+            unparsable("%s step %r runs %s in a way this checker cannot read the groups of: %r" % (relative, name, PROBE_PROOF, run))
+        only = (match.group(1) or match.group(2) or "").split()
+        if not only:
+            disagree("%s step %r runs %s without naming groups in ONLY, so it runs every group" % (relative, name, PROBE_PROOF))
+        for group in only or groups:
+            if group in named:
+                named[group].append(relative.split()[-1])
+            else:
+                disagree("%s step %r names group %r in ONLY, which %s does not have" % (relative, name, group, PROBE_PROOF))
+for group, jobs in named.items():
+    if len(jobs) != 1:
+        disagree("group %r of %s must be named in exactly one job, but is named in %s" % (group, PROBE_PROOF, ", ".join(jobs) or "none"))
+
 # --- doc-manifest.md's "## CI" list --------------------------------------------------
 COUNT_RE = re.compile(r"^After checkout, the `design-docs` job runs these ([a-z-]+) steps, in this order, in:$")
 # The list separates an entry from its gloss with an em dash, built here by code point
@@ -1642,6 +1696,7 @@ print("check-ci-agreement: %d workflow steps agree with their documented command
       "%s and %s are declared and in use, "
       "%s hold, %s and %s carry no unaccounted-for key and %s are declared and in use, "
       "%s job %s waits for the other %d and is the one declared, "
+      "each of %s of the Q13 probe proof is named in one job, "
       "and %s's CI list of %s matches"
       % (paired_total, ", ".join("%s %d" % (name, step_counts[name]) for name in PAIRED_JOBS),
          sum(len(v) for v in EXEMPT_STEPS.values()) + sum(len(v) for v in EXEMPT_ROWS.values()),
@@ -1658,5 +1713,6 @@ print("check-ci-agreement: %d workflow steps agree with their documented command
          plural(sum(len(variables) for variables in DECLARED_JOB_ENV.values()),
                 "job environment variable", "job environment variables"),
          LAST_JOB[0], LAST_JOB[1], len(LAST_JOB_NEEDS),
+         plural(len(groups), "group", "groups"),
          MANIFEST, count_word))
 PY

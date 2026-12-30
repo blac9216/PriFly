@@ -60,6 +60,11 @@ holds too many values by itself. An artifact file that is missing or too large b
 checked further. Correcting the listed findings may therefore bring out others, whatever `complete`
 says.
 
+## Paths
+
+A Work Item's `implementation_envelope` lists files and folders in the repository, relative to its top.
+One that is empty, absolute, the top itself, or has a `..`, `.`, `//` or `\` in it is `invalid-path`.
+
 ## Predicted sizes
 
 These checks run once a Review Package in the bundle proposes `EXECUTION`, with or without a release

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -24,14 +25,15 @@ type remote struct {
 	mu     sync.Mutex
 	groups []Group
 	answer func(Group) error
+	paid   []*r2transport.Ticket
 }
 
-func (r *remote) Publish(ctx context.Context, g Group) error {
+func (r *remote) Publish(ctx context.Context, g Group, k *r2transport.Ticket) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	r.mu.Lock()
-	r.groups = append(r.groups, g)
+	r.groups, r.paid = append(r.groups, g), append(r.paid, k)
 	answer := r.answer
 	r.mu.Unlock()
 	if answer == nil {
@@ -46,12 +48,50 @@ func (r *remote) set(answer func(Group) error) {
 	r.answer = answer
 }
 
+// purse has a new ticket for everyone, or answers with take.
+type purse struct {
+	mu   sync.Mutex
+	take func() (*r2transport.Ticket, <-chan struct{}, error)
+	out  map[*r2transport.Ticket]int // how often each was given back
+}
+
+func (p *purse) Take(context.Context, *store.View) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if t = (&r2transport.Ticket{}); p.take != nil {
+		t, wait, err = p.take()
+	}
+	if t != nil {
+		p.out[t] = 0
+	}
+	return t, wait, err
+}
+
+func (p *purse) Give(t *r2transport.Ticket) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.out[t]++
+}
+
+// back checks that n tickets were taken, and each was given back once.
+func (p *purse) back(t *testing.T, n int) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, times := range p.out {
+		if times != 1 || len(p.out) != n {
+			t.Fatalf("tickets given back: %v, want each of %d once", p.out, n)
+		}
+	}
+}
+
 type rig struct {
 	db   *store.DB
 	snap *query.Snapshot
 	port *remote
 	pub  *publisher
 	dir  string
+	*purse
 }
 
 // open opens a publisher on dir, which holds the database and a copy of its published position.
@@ -66,7 +106,7 @@ func open(t *testing.T, dir string, port *remote) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{db: db, snap: query.New(view), port: port, dir: dir}
+	r := &rig{db: db, snap: query.New(view), port: port, dir: dir, purse: &purse{out: map[*r2transport.Ticket]int{}}}
 	if r.pub, err = newPublisher(ctx, db, port, r.snap, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +140,11 @@ func project(n int, revision int64) store.Write {
 	rec := map[string]any{"kind": "project", "schema_version": 1, "id": tid("prj", 1), "revision": revision, "name": "p", "system_boundary": "b",
 		"owner": map[string]any{"kind": "actor", "id": tid("act", 1)}, "baseline_policy": map[string]any{"kind": "policy", "id": tid("pol", 1), "revision": 1},
 		"allowed_routes": []any{}, "documentation_locations": []any{}, "validation_environments": []any{}, "standards_profiles": []any{}}
-	return store.Write{Command: command(n, "project.change", "a"), Records: []map[string]any{rec}, Events: []store.Event{{ID: tid("evt", n), Type: "project.changed", TypeVersion: 1,
+	records := []map[string]any{rec}
+	if revision == 1 { // it names a policy
+		records = append(records, map[string]any{"kind": "policy", "schema_version": 1, "id": tid("pol", 1), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "statement": "no paid API"})
+	}
+	return store.Write{Command: command(n, "project.change", "a"), Records: records, Events: []store.Event{{ID: tid("evt", n), Type: "project.changed", TypeVersion: 1,
 		Subject: store.Ref{Kind: "project", ID: tid("prj", 1), Revision: revision}}}}
 }
 
@@ -150,7 +194,7 @@ func TestShowsOnlyWhatIsPublished(t *testing.T) {
 		before := r.shows(t)
 		r.port.set(func(Group) error { return lost })
 		for range 2 {
-			if err := r.pub.publish(ctx, g); !errors.Is(err, lost) || r.shows(t) != before {
+			if err := r.pub.publish(ctx, g, nil); !errors.Is(err, lost) || r.shows(t) != before {
 				t.Fatalf("not published: %v, readers see %s", err, r.shows(t))
 			}
 		}
@@ -158,12 +202,12 @@ func TestShowsOnlyWhatIsPublished(t *testing.T) {
 		// Published, but the copy can't be made. It is not published twice.
 		r.pub.dir = filepath.Join(r.dir, "missing")
 		for range 2 {
-			if err := r.pub.publish(ctx, g); !errors.Is(err, os.ErrNotExist) || r.shows(t) != before {
+			if err := r.pub.publish(ctx, g, nil); !errors.Is(err, os.ErrNotExist) || r.shows(t) != before {
 				t.Fatalf("not shown: %v, readers see %s", err, r.shows(t))
 			}
 		}
 		r.pub.dir = r.dir
-		if err := r.pub.publish(ctx, g); err != nil || r.shows(t) != fmt.Sprintf("sequence %d, project %d, %d events", n, n, n) {
+		if err := r.pub.publish(ctx, g, nil); err != nil || r.shows(t) != fmt.Sprintf("sequence %d, project %d, %d events", n, n, n) {
 			t.Fatalf("%v, readers see %s", err, r.shows(t))
 		}
 		if len(r.port.groups) != 3*n || !reflect.DeepEqual(r.port.groups[3*n-1], g) {
@@ -173,7 +217,7 @@ func TestShowsOnlyWhatIsPublished(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(r.dir, "published-*")); len(left) != 1 {
 		t.Errorf("copies left: %v", left)
 	}
-	if err := r.pub.publish(ctx, Group{First: 3, Last: 3}); err != nil || len(r.port.groups) != 9 {
+	if err := r.pub.publish(ctx, Group{First: 3, Last: 3}, nil); err != nil || len(r.port.groups) != 9 {
 		t.Errorf("a group that is shown already: %v", err)
 	}
 	if _, err := newPublisher(ctx, r.db, r.port, r.snap, r.dir); err != nil {
@@ -202,7 +246,7 @@ func (o odd) Copy(_ context.Context, path string) error { return o.copy(path) }
 
 func TestABadCopyIsNotShown(t *testing.T) {
 	r, ctx := start(t), context.Background()
-	if err := r.pub.publish(ctx, r.commit(t, 1)); err != nil {
+	if err := r.pub.publish(ctx, r.commit(t, 1), nil); err != nil {
 		t.Fatal(err)
 	}
 	old, before, g := filepath.Join(r.dir, "published-1.db"), r.shows(t), r.commit(t, 2)
@@ -215,13 +259,13 @@ func TestABadCopyIsNotShown(t *testing.T) {
 		"at sequence 1, not 2": stale,
 	} {
 		r.pub.db = odd{r.db, copy}
-		if err := r.pub.publish(ctx, g); err == nil || !strings.Contains(err.Error(), want) || r.shows(t) != before {
+		if err := r.pub.publish(ctx, g, nil); err == nil || !strings.Contains(err.Error(), want) || r.shows(t) != before {
 			t.Errorf("a copy that must fail with %q: %v, readers see %s", want, err, r.shows(t))
 		}
 	}
 	r.pub.db = r.db
 	both := r.commit(t, 3) // against the rule: something is committed meanwhile
-	if err := r.pub.publish(ctx, g); err == nil || !strings.Contains(err.Error(), "at sequence 3, not 2") || r.shows(t) != before {
+	if err := r.pub.publish(ctx, g, nil); err == nil || !strings.Contains(err.Error(), "at sequence 3, not 2") || r.shows(t) != before {
 		t.Errorf("a command that is not published is copied: %v, readers see %s", err, r.shows(t))
 	}
 	if left, _ := filepath.Glob(filepath.Join(r.dir, "published-*")); len(left) != 1 || left[0] != old || len(r.port.groups) != 2 {
@@ -229,7 +273,7 @@ func TestABadCopyIsNotShown(t *testing.T) {
 	}
 	two, three := tid("cmd", 2), tid("cmd", 3)
 	for _, g := range []Group{{3, 3, []string{three}}, {3, 3, []string{two, three}}, {2, 3, []string{three}}, {1, 3, []string{two, three}}, {2, 3, []string{two, three, three}}} {
-		if err := r.pub.publish(ctx, g); err == nil || len(r.port.groups) != 2 || r.shows(t) != before {
+		if err := r.pub.publish(ctx, g, nil); err == nil || len(r.port.groups) != 2 || r.shows(t) != before {
 			t.Errorf("group %+v, where %+v is committed: %v, readers see %s", g, both, err, r.shows(t))
 		}
 	}
@@ -244,7 +288,7 @@ func TestABadCopyIsNotShown(t *testing.T) {
 		v, e := store.OpenView(ctx, first)
 		return errors.Join(err, e, r.snap.Swap(v))
 	}}
-	if err := r.pub.publish(ctx, both); err == nil || !reflect.DeepEqual(both, Group{2, 3, []string{two, three}}) || !strings.Contains(err.Error(), "not a later one") {
+	if err := r.pub.publish(ctx, both, nil); err == nil || !reflect.DeepEqual(both, Group{2, 3, []string{two, three}}) || !strings.Contains(err.Error(), "not a later one") {
 		t.Errorf("a refused change: %v", err)
 	}
 	if _, err := os.Stat(next); !errors.Is(err, os.ErrNotExist) {
