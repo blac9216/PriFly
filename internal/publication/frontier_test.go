@@ -160,7 +160,7 @@ func TestAGroupIsPublishedByOneUpdate(t *testing.T) {
 	})
 }
 
-// Each commit stores the receipt that its publication replaces, and nothing is shown before it is published.
+// Each commit stores the receipt that its publication replaces, a refused command's too, and its ticket counts it.
 func TestTheNextCommitStoresTheReceipt(t *testing.T) {
 	r, o, g := start(t), &one{}, begun().Receipt
 	f := frontier(t, o)
@@ -170,9 +170,18 @@ func TestTheNextCommitStoresTheReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var updates []string
-	for n := 1; n <= 3; n++ {
-		if a, err := l.Submit(t.Context(), command(n, "project.change", "a"), change(n, int64(n))); err != nil || a.Disposition != Released {
-			t.Fatalf("%+v, %v", a, err)
+	for i, decide := range []Decide{change(1, 1), reject(2, "STALE_REVISION"), change(3, 2)} {
+		c := command(i+1, "project.change", "a")
+		w, _ := decide(nil)
+		if w.Command = c; l.Replaced != nil {
+			w.Receipt, _ = l.Replaced()
+		}
+		most, err := w.Most()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a, err := l.Submit(t.Context(), c, decide); err != nil || a.Disposition != []Disposition{Released, Rejected, Released}[i] || r.size != most {
+			t.Fatalf("%+v, %v, with a ticket for %+v, not %+v", a, err, r.size, most)
 		}
 		updates, l.Replaced = append(updates, f.Now().Update), f.Replaced
 	}
@@ -182,8 +191,8 @@ func TestTheNextCommitStoresTheReceipt(t *testing.T) {
 	}
 	defer db.Close()
 	var stored string
-	err = db.QueryRow("SELECT group_concat(update_id || ' ' || generation || ' ' || application_sequence || ' ' || (body ->> 'image_sha256')) FROM (SELECT * FROM publication_receipt ORDER BY application_sequence)").Scan(&stored)
-	if want := updates[0] + " 7 2 " + digest("1") + "," + updates[1] + " 7 3 " + digest("2"); err != nil || stored != want {
+	err = db.QueryRow("SELECT group_concat(update_id || ' ' || generation || ' ' || published_sequence || ' ' || application_sequence || ' ' || (body ->> 'image_sha256')) FROM (SELECT * FROM publication_receipt ORDER BY application_sequence)").Scan(&stored)
+	if want := updates[0] + " 7 1 2 " + digest("1") + "," + updates[1] + " 7 2 3 " + digest("2"); err != nil || stored != want {
 		t.Errorf("stored %s, not %s, %v", stored, want, err)
 	}
 	f.now = &Coordination{Predecessor: &Predecessor{Update: "u", Generation: 3, Sequence: 9, Receipt: g}}
@@ -241,6 +250,10 @@ func TestARoundOfThePublicationGoesOn(t *testing.T) {
 		if before := time.Now(); !errors.Is(f.Publish(gone, members(7, 7), o.t), context.Canceled) || time.Since(before) != 0 || len(o.sent) != 0 {
 			t.Errorf("a caller who gave up waits, or sent %v", o.sent)
 		}
+		o.do = []string{"403"} // a key that is refused is no stop
+		if err := f.Publish(t.Context(), members(7, 7), o.t); !errors.Is(err, storage.ErrFinal) {
+			t.Error(err)
+		}
 		if err := f.Publish(t.Context(), members(7, 7), o.t); err != nil || o.proofs != 2 {
 			t.Errorf("the next one after that: %d proofs, %v", o.proofs, err)
 		}
@@ -295,6 +308,10 @@ func TestAnotherRecordStopsThisGeneration(t *testing.T) {
 					}
 					take()
 					err = f.Publish(t.Context(), g, o.t)
+				}
+				o.do = []string{"403"} // a key that is refused settles nothing
+				if refused := f.Publish(t.Context(), g, o.t); !errors.Is(refused, storage.ErrFinal) || errors.Is(refused, ErrStopped) {
+					t.Fatal(refused)
 				}
 				o.do = strings.Fields("503 503 503 503") // no read of the other record works in the next round
 				if unread := f.Publish(t.Context(), g, o.t); errors.Is(err, ErrStopped) || !errors.Is(unread, storage.ErrRanOut) || !strings.HasSuffix(strings.Join(o.sent, " "), " read-later") {
