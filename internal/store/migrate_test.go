@@ -18,7 +18,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "6f58f1386786309ac58bc45e9118902c27e1433cbd20be3e584b93b8ec5a5010"
+const wantFingerprint = "a8f380dc5eedfe83e92847a5e893a8bfb22eff6f316e70557a400085bb7f38c7"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -166,14 +166,14 @@ func TestMigrationsKeepTheRows(t *testing.T) {
 		for _, c := range all {
 			old[c.table] = append(old[c.table], c.name)
 		}
-		stmts := strings.Split(baseData()+revision(id("wi", 1), 2, 1), ";\n")
+		stmts := strings.Split(baseData()+lateData()+revision(id("wi", 1), 2, 1), ";\n")
 		stmts = slices.DeleteFunc(stmts, func(s string) bool {
 			_, table, _ := strings.Cut(s, "INSERT INTO ")
 			table, _, _ = strings.Cut(table, " ")
 			return table != "" && old[table] == nil
 		})
 		for p, k := range kinds {
-			if old[k] == nil {
+			if old[strings.Replace(k, "constraint", "plan_constraint", 1)] == nil {
 				stmts = slices.DeleteFunc(stmts, func(s string) bool { return strings.Contains(s, "('"+p+"_") })
 			}
 		}

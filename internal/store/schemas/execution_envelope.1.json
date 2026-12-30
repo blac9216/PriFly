@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:execution_envelope:1",
+ "description": "Execution Envelope (P9): the cumulative bounds of the work under it, what is held in reserve, and what happens when they are used up. What was used is Factory's own account.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "scope", "bounds", "reserves", "usage", "storage", "exhaustion", "extension_authority"],
+ "properties": {
+  "kind": {"const": "execution_envelope"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^xen_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "bounds": {"type": "object", "additionalProperties": false, "required": ["attempts", "repairs_per_attempt", "attempt_minutes", "worker_minutes"], "properties": {"attempts": {"type": "integer", "minimum": 1}, "repairs_per_attempt": {"type": "integer", "minimum": 0}, "attempt_minutes": {"type": "integer", "minimum": 1}, "worker_minutes": {"type": "integer", "minimum": 1}}},
+  "reserves": {"type": "object", "additionalProperties": false, "required": ["attempts", "worker_minutes"], "properties": {"attempts": {"type": "integer", "minimum": 0}, "worker_minutes": {"type": "integer", "minimum": 0}}},
+  "usage": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "storage": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "exhaustion": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "extension_authority": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}

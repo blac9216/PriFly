@@ -138,7 +138,8 @@ func Command(n int) store.Command {
 }
 
 // plan is the kinds of record that a project's and a Work Item's planning names, each with its prefix.
-var plan = map[string]string{"policy": "pol", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg"}
+var plan = map[string]string{"policy": "pol", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg",
+	"constraint": "cst", "implementation_envelope": "ien", "execution_envelope": "xen"}
 
 // planned is what each file of the plan holds.
 var planned = []byte("a planned file")
@@ -197,6 +198,7 @@ func Begin(t *testing.T, types map[string]publication.Type) *DB {
 		Fixture(t, "requirement", 0, ID("req", 1), map[string]any{"project": project, "edges": none}),
 		Fixture(t, "delivery_baseline", 0, ID("dbl", 1), map[string]any{"project": project, "members": []any{exact("requirement", "req")}, "predecessor": nil, "evidence": none}),
 		Fixture(t, "policy", 0, ID("pol", 1), nil), Fixture(t, "planning_record", 0, ID("plr", 1), nil), Fixture(t, "phase_release", 0, ID("phr", 1), nil), Fixture(t, "review_package", 0, ID("pkg", 1), nil),
+		Fixture(t, "constraint", 0, ID("cst", 1), nil), Fixture(t, "implementation_envelope", 0, ID("ien", 1), nil), Fixture(t, "execution_envelope", 0, ID("xen", 1), nil),
 		item(t, 1), item(t, 2), attempt(t, 1, "RUNNING"), attempt(t, 2, "RUNNING"))
 	w.Bodies = [][]byte{planned}
 	_, err = db.Write(ctx, w)

@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:implementation_envelope:1",
+ "description": "Implementation Envelope of one Work Item (PRD glossary): the files and folders that may change, in which repository and from which commit, for which target branch, and the design sections that govern it. A folder ends in a slash.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "repository", "base", "target", "paths", "design"],
+ "properties": {
+  "kind": {"const": "implementation_envelope"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^ien_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "repository": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "repository"}}},
+  "base": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"},
+  "target": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "paths": {"type": "array", "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "design": {"type": "array", "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}
+ }
+}

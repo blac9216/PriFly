@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,7 +20,7 @@ var kinds = map[string]string{
 	"fnd": "finding", "rvr": "review_result", "vt": "validation_target", "ann": "package_annotation",
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "plr": "planning_record", "pol": "policy",
-	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline",
+	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -39,7 +40,9 @@ var blob = []byte("padding")
 func baseData() string {
 	var b strings.Builder
 	for p := range kinds {
-		b.WriteString(revision(id(p, 1), 1, 1))
+		if !slices.Contains(late, p) {
+			b.WriteString(revision(id(p, 1), 1, 1))
+		}
 	}
 	b.WriteString(revision(id("wi", 2), 1, 1))
 	b.WriteString("INSERT INTO factory_identity VALUES (1, '" + id("fac", 1) + "');")
@@ -83,13 +86,25 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 	return b.String()
 }
 
+// late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
+var late = []string{"cst", "ien", "xen", "vpl"}
+
+// lateData is a record of each late kind, beside baseData.
+func lateData() string {
+	s := ""
+	for i, table := range []string{"plan_constraint", "implementation_envelope", "execution_envelope", "verification_plan"} {
+		s += revision(id(late[i], 1), 1, 1) + fmt.Sprintf("INSERT INTO %s VALUES ('%s', 1, '%s'%s);\n", table, id(late[i], 1), id("prj", 1), map[bool]string{true: ", '" + id("wi", 1) + "'"}[i == 3])
+	}
+	return s
+}
+
 func layoutDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db := openDB(t)
 	if _, err := ApplyDisposable(context.Background(), db, lineage(t), "v-test", fixedNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("BEGIN; " + baseData() + " COMMIT;"); err != nil {
+	if _, err := db.Exec("BEGIN; " + baseData() + lateData() + " COMMIT;"); err != nil {
 		t.Fatalf("the valid base data is refused: %v", err)
 	}
 	return db
@@ -251,10 +266,22 @@ func TestLayoutRefuses(t *testing.T) {
 		"release revision missing":    "UPDATE phase_release SET revision = 2",
 		"design project missing":      fmt.Sprintf("UPDATE design_baseline SET project_id = '%s'", id("prj", 9)),
 		"design revision missing":     "UPDATE design_baseline SET revision = 2",
-		"name empty":                  "UPDATE record_name SET name = ''",
-		"name revision 0":             "UPDATE record_name SET revision = 0",
-		"name of no record":           "UPDATE record_name SET record_id = 'x'",
-		"name sequence missing":       "UPDATE record_name SET application_sequence = 9",
+
+		"constraint project missing":     fmt.Sprintf("UPDATE plan_constraint SET project_id = '%s'", id("prj", 9)),
+		"constraint revision missing":    "UPDATE plan_constraint SET revision = 2",
+		"verification project missing":   fmt.Sprintf("UPDATE verification_plan SET project_id = '%s'", id("prj", 9)),
+		"verification revision missing":  "UPDATE verification_plan SET revision = 2",
+		"changes project missing":        fmt.Sprintf("UPDATE implementation_envelope SET project_id = '%s'", id("prj", 9)),
+		"changes revision missing":       "UPDATE implementation_envelope SET revision = 2",
+		"bounds project missing":         fmt.Sprintf("UPDATE execution_envelope SET project_id = '%s'", id("prj", 9)),
+		"bounds revision missing":        "UPDATE execution_envelope SET revision = 2",
+		"verification of no item":        fmt.Sprintf("UPDATE verification_plan SET work_item_id = '%s'", id("wi", 9)),
+		"second verification of an item": revision(id("vpl", 2), 1, 1) + fmt.Sprintf("INSERT INTO verification_plan SELECT '%s', 1, project_id, work_item_id FROM verification_plan", id("vpl", 2)),
+
+		"name empty":            "UPDATE record_name SET name = ''",
+		"name revision 0":       "UPDATE record_name SET revision = 0",
+		"name of no record":     "UPDATE record_name SET record_id = 'x'",
+		"name sequence missing": "UPDATE record_name SET application_sequence = 9",
 
 		"attention source unknown":           "UPDATE attention_item SET source = 'RUMOUR'",
 		"attention urgency unknown":          "UPDATE attention_item SET urgency = 'URGENT'",
@@ -338,25 +365,31 @@ func TestLayoutRefuses(t *testing.T) {
 	}
 	wi2, repo, dbl, job := id("wi", 2), id("repo", 1), id("dbl", 1), id("job", 1)
 	for table, values := range map[string]string{
-		"command_result":        "'%[1]s', 1, 'x', 1, 'RELEASED'",
-		"ledger_event":          "'%[1]s', 1, 1, 5, 't', 1, '%[2]s', 1, 'factory', '%[6]s'",
-		"project":               "'%[1]s', 1",
-		"repository":            "'%[1]s', 1, '%[3]s'",
-		"delivery_baseline":     "'%[1]s', 1, '%[3]s', NULL",
-		"requirement":           "'%[1]s', 1, '%[3]s'",
-		"work_item":             "'%[1]s', 1, '%[3]s', '%[4]s', '%[5]s', 'READY'",
-		"work_item_dependency":  "'%[1]s', 1, '%[2]s', '%[2]s', 1",
-		"work_item_blocker":     "'%[1]s', 1, '%[2]s', 'ACTIVE'",
-		"worker_attempt":        "'%[1]s', 1, '%[7]s', '%[2]s', NULL, 'RUNNING', NULL, NULL, NULL",
-		"review_result":         "'%[1]s', 1, '%[2]s', '%[8]s', 2, 'APPROVED'",
-		"finding":               "'%[1]s', 1, '%[3]s', '%[2]s', 1, '%[8]s', NULL, 'FOLLOW_UP', 'HELD', NULL, NULL",
-		"validation_target":     "'%[1]s', 1, '%[3]s', 'VALIDATED'",
-		"package_annotation":    "'%[1]s', 1, '%[3]s'",
-		"policy":                "'%[1]s', 1, '%[3]s'",
-		"planning_record":       "'%[1]s', 1, '%[3]s'",
-		"review_package":        "'%[1]s', 1, '%[3]s'",
-		"phase_release":         "'%[1]s', 1, '%[3]s'",
-		"design_baseline":       "'%[1]s', 1, '%[3]s'",
+		"command_result":       "'%[1]s', 1, 'x', 1, 'RELEASED'",
+		"ledger_event":         "'%[1]s', 1, 1, 5, 't', 1, '%[2]s', 1, 'factory', '%[6]s'",
+		"project":              "'%[1]s', 1",
+		"repository":           "'%[1]s', 1, '%[3]s'",
+		"delivery_baseline":    "'%[1]s', 1, '%[3]s', NULL",
+		"requirement":          "'%[1]s', 1, '%[3]s'",
+		"work_item":            "'%[1]s', 1, '%[3]s', '%[4]s', '%[5]s', 'READY'",
+		"work_item_dependency": "'%[1]s', 1, '%[2]s', '%[2]s', 1",
+		"work_item_blocker":    "'%[1]s', 1, '%[2]s', 'ACTIVE'",
+		"worker_attempt":       "'%[1]s', 1, '%[7]s', '%[2]s', NULL, 'RUNNING', NULL, NULL, NULL",
+		"review_result":        "'%[1]s', 1, '%[2]s', '%[8]s', 2, 'APPROVED'",
+		"finding":              "'%[1]s', 1, '%[3]s', '%[2]s', 1, '%[8]s', NULL, 'FOLLOW_UP', 'HELD', NULL, NULL",
+		"validation_target":    "'%[1]s', 1, '%[3]s', 'VALIDATED'",
+		"package_annotation":   "'%[1]s', 1, '%[3]s'",
+		"policy":               "'%[1]s', 1, '%[3]s'",
+		"planning_record":      "'%[1]s', 1, '%[3]s'",
+		"review_package":       "'%[1]s', 1, '%[3]s'",
+		"phase_release":        "'%[1]s', 1, '%[3]s'",
+		"design_baseline":      "'%[1]s', 1, '%[3]s'",
+
+		"plan_constraint":         "'%[1]s', 1, '%[3]s'",
+		"implementation_envelope": "'%[1]s', 1, '%[3]s'",
+		"execution_envelope":      "'%[1]s', 1, '%[3]s'",
+		"verification_plan":       "'%[1]s', 1, '%[3]s', '%[1]s'",
+
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
 		"attention_item":        "'%[1]s', 1, 'OBSERVATION', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', NULL, NULL",
 		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
@@ -498,8 +531,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 43 {
-		t.Errorf("%d primary key columns, want 43", len(keys))
+	if len(keys) != 47 {
+		t.Errorf("%d primary key columns, want 47", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

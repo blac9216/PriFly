@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 )
@@ -18,6 +19,7 @@ type link struct {
 // recordKind is where one kind of record goes, besides its bytes and history. Every value comes
 // from the record's own bytes. An immutable kind's schema admits revision 1 only.
 type recordKind struct {
+	table   string // its table, where the kind's name is a word of SQL
 	columns []field
 	links   []link
 	exempt  bool   // needs no event of its own
@@ -66,9 +68,11 @@ var recordKinds = map[string]recordKind{
 	// The parts of an imported plan are announced by the event of their package.
 	"review_package": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
 	"design_baseline": {exempt: true, columns: []field{inProject}},
-	"planning_record": {exempt: true, columns: []field{inProject}},
-	"policy":          {exempt: true, columns: []field{inProject}},
-	"command_result":  {own: true, columns: []field{{"command_type", "command_type"}, {"command_type_version", "command_type_version"}, {"disposition", "disposition"}}},
+	"planning_record": {exempt: true, columns: []field{inProject}}, "constraint": {exempt: true, table: "plan_constraint", columns: []field{inProject}},
+	"implementation_envelope": {exempt: true, columns: []field{inProject}}, "execution_envelope": {exempt: true, columns: []field{inProject}},
+	"verification_plan": {exempt: true, columns: []field{inProject, {"work_item_id", "work_item/id"}}},
+	"policy":            {exempt: true, columns: []field{inProject}},
+	"command_result":    {own: true, columns: []field{{"command_type", "command_type"}, {"command_type_version", "command_type_version"}, {"disposition", "disposition"}}},
 	"ledger_event": {own: true, columns: []field{{"application_sequence", "provenance/application_sequence"}, {"event_index", "event_index"},
 		{"event_type", "event_type"}, {"event_type_version", "event_type_version"}, {"subject_id", "subject/id"}, {"subject_revision", "subject/revision"},
 		{"actor", "provenance/actor/id"}, {"causation_id", "provenance/causation/id"}}},
@@ -142,7 +146,7 @@ func (r row) current(exec func(string, ...any) error) error {
 	if d, ok := r.inline(); ok {
 		add("inline_digest", d)
 	}
-	if err := exec(insert(r.Kind, names)+" ON CONFLICT (id) DO UPDATE SET "+strings.Join(set, ", "), values...); err != nil {
+	if err := exec(insert(cmp.Or(k.table, r.Kind), names)+" ON CONFLICT (id) DO UPDATE SET "+strings.Join(set, ", "), values...); err != nil {
 		return err
 	}
 	for _, l := range k.links {
