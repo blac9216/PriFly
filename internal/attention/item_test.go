@@ -28,9 +28,10 @@ var planner = Author{Producer: "planner"}
 
 // whole is a question with every part, by one author.
 func whole(by Author) Parts {
-	return Parts{"needed": {Author: by, Text: "n"}, "background": {Author: by, Text: "b"}, "what_happened": {Author: by, Facts: "h", Evidence: seen}, "why_it_matters": {Author: by, Text: "w"},
-		"options": {Author: by, Offered: []Option{{Option: "go", Consequence: "c"}, {Option: "wait", Consequence: "c"}}, Recommendation: Option{Option: "go", Reason: "r"}},
-		"cost":    {Author: by, Options: []Option{{Option: "go", Cost: "1", Undo: "u"}, {Option: "wait", Cost: "0", Undo: "u"}}}}
+	w := by.Sender.ID // whatever a sender writes differs from what the item's author did
+	return Parts{"needed": {Author: by, Text: "n" + w}, "background": {Author: by, Text: "b" + w}, "what_happened": {Author: by, Facts: "h" + w, Evidence: seen}, "why_it_matters": {Author: by, Text: "w" + w},
+		"options": {Author: by, Offered: []Option{{Option: "go", Consequence: "c" + w}, {Option: "wait", Consequence: "c" + w}}, Recommendation: Option{Option: "go", Reason: "r" + w}},
+		"cost":    {Author: by, Options: []Option{{Option: "go", Cost: "1" + w, Undo: "u" + w}, {Option: "wait", Cost: "0" + w, Undo: "u" + w}}}}
 }
 
 // open is an item that asks the whole question.
@@ -62,7 +63,7 @@ func TestTheStoresExamplesReadBack(t *testing.T) {
 	who, fixed := Author{Sender: Ref{Kind: "actor", ID: tid("act", 2)}}, Author{Template: "worker-blocker", Version: 1}
 	equal(t, i, Item{Kind: "attention_item", SchemaVersion: 1, ID: tid("atn", 1), Revision: 2, Source: "WORKER_RESULT", Author: fixed, Scope: []Ref{{Kind: "work_item", ID: tid("wi", 1)}, {"validation_target", tid("vt", 1), 2}},
 		Urgency: "BLOCKING", Condition: "blocker of wi 1", FirstRaisedAt: at, NextAction: "Choose an option", Deferral: i.Deferral, State: "OPEN", Answer: "NEEDED",
-		OwnerAction: &Action{Ref{Kind: "owner_action", ID: tid("oac", 1)}, strings.Repeat("d", 64), "Give access"}, Parts: Parts{
+		Unclear: &Unclear{Ref{Kind: "actor", ID: tid("act", 3)}, at.Add(25*time.Minute + 55*time.Second), "Which archive?"}, OwnerAction: &Action{Ref{Kind: "owner_action", ID: tid("oac", 1)}, strings.Repeat("d", 64), "Give access"}, Parts: Parts{
 			"needed":         {Author: who, Text: "Decide whether the worker may read the archive"},
 			"background":     {Author: Author{Producer: "planner session 7"}, Text: "The archive holds last year's orders"},
 			"what_happened":  {Author: fixed, Facts: "The worker reported that it has no access", Evidence: []Ref{{"attempt_report", tid("rpt", 2), 1}}},

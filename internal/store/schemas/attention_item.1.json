@@ -25,6 +25,7 @@
   "deferral": {"type": "object", "additionalProperties": false, "required": ["reason", "until"], "properties": {"reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "until": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}}},
   "state": {"enum": ["OPEN", "CLOSED"]},
   "closed": {"type": "object", "additionalProperties": false, "required": ["at", "reason"], "properties": {"at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}, "reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
+  "unclear": {"type": "object", "additionalProperties": false, "required": ["by", "at", "reply"], "properties": {"by": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "actor"}}}, "at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}, "reply": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
   "answer": {"enum": ["NEEDED", "NONE"]},
   "owner_action": {"type": "object", "additionalProperties": false, "required": ["action", "digest", "option"], "properties": {"action": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "owner_action"}}}, "digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"}, "option": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
   "parts": {"type": "object", "additionalProperties": false, "properties": {

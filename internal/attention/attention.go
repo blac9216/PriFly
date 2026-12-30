@@ -16,14 +16,16 @@ import (
 
 // The command types, for the lane.
 const (
-	RaiseType = "attention.raise"
-	CloseType = "attention.close"
+	RaiseType    = "attention.raise"
+	CloseType    = "attention.close"
+	NotClearType = "attention.not_clear"
+	RewordType   = "attention.reword"
 )
 
 // Types is what the lane must know of them. Each decides on the published items, so it needs every earlier one of
 // them published.
 func Types() map[string]publication.Type {
-	all := []string{RaiseType, CloseType}
+	all := []string{RaiseType, CloseType, NotClearType, RewordType}
 	types := map[string]publication.Type{}
 	for _, name := range all {
 		types[name] = publication.Type{Needs: all}
@@ -80,7 +82,8 @@ func (d *Desk) raise(ctx context.Context, c store.Command, p Problem, request []
 		case i.Source != source || source == "OBSERVATION" && i.Author != by:
 			return i, "", ErrSource
 		}
-		i.Scope, i.Urgency, i.NextAction, i.Answer, i.OwnerAction, i.Parts = p.Scope, p.Urgency, p.NextAction, p.Answer, p.Action, parts
+		i.Scope, i.Urgency, i.NextAction, i.Answer, i.OwnerAction = p.Scope, p.Urgency, p.NextAction, p.Answer, p.Action
+		i.keep(parts, by)
 		return i, event, nil
 	})
 }
