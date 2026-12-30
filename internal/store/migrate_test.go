@@ -18,7 +18,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "50b8f1c7d884fed49f6c680bf58db41122573529d18dbc4fa7bae6d9e94a4354"
+const wantFingerprint = "0781c7731ab7e29d45257a2556336f9e785a35a687b71ee3d0625ade6b2cc6f8"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 

@@ -68,6 +68,7 @@ var recordKinds = map[string]recordKind{
 	"storage_grant":       {adds: "retired", columns: []field{{"bytes", "bytes"}, {"retired_by", "retired/by"}, {"retired_bytes", "retired/bytes"}}},
 	"validation_run": {steps: runSteps, columns: []field{inProject, {"step", "step"}},
 		links: []link{{"validation_run_target", "validation_run_id", "targets", []field{{"target_id", "id"}, {"target_revision", "revision"}}}}},
+	"worker_container": {steps: containerSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"container", "container"}}},
 	// The parts of an imported plan are announced by the event of their package.
 	"review_package": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
 	"design_baseline": {exempt: true, columns: []field{inProject}},
@@ -79,6 +80,14 @@ var recordKinds = map[string]recordKind{
 	"ledger_event": {own: true, columns: []field{{"application_sequence", "provenance/application_sequence"}, {"event_index", "event_index"},
 		{"event_type", "event_type"}, {"event_type_version", "event_type_version"}, {"subject_id", "subject/id"}, {"subject_revision", "subject/revision"},
 		{"actor", "provenance/actor/id"}, {"causation_id", "provenance/causation/id"}}},
+}
+
+// containerSteps is how one container in the Workers' own engine is made and started (C4). It may be started again.
+var containerSteps = map[string]step{
+	"CREATE_ARMED":    {},
+	"CREATE_OBSERVED": {[]string{"CREATE_ARMED"}, []string{"container"}},
+	"START_ARMED":     {[]string{"CREATE_OBSERVED", "START_ARMED"}, nil},
+	"RETIRED":         {[]string{"CREATE_ARMED", "CREATE_OBSERVED", "START_ARMED"}, nil},
 }
 
 // launchSteps is how one Worker Attempt is launched (C4). Its schema says what each step has to have.
