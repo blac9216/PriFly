@@ -23,7 +23,7 @@ func (d *Door) add(w http.ResponseWriter, r *http.Request, kind string, body []b
 		return err
 	}
 	var got json.RawMessage
-	err = d.alone(func() error {
+	err = d.alone(r.Context(), func() error {
 		all, err := d.engine.list(r.Context(), "/"+kind, d.Attempt)
 		if err := errors.Join(err, d.keep.May(r.Context(), d.Attempt)); err != nil {
 			return err

@@ -106,11 +106,20 @@ func TestRetireLeavesNothing(t *testing.T) {
 	}
 }
 
-// While something may be left, retiring fails, and the records say what.
+// begins tries all that begins something new for attempt n, and wants it refused. Its container a is there.
+func (s *Doors) begins(t *testing.T, n int, says string) {
+	t.Helper()
+	for call, body := range map[string]object{"/containers/create": image, "/containers/a/start": nil, "/networks/create": {"Name": "x"}, "/volumes/create": {"Name": "x"}} {
+		s.want(t, n, "POST "+call, body, 503, says)
+	}
+}
+
+// While something may be left, retiring fails, the records say what, and nothing new begins there for anyone.
 func TestWhatIsNotProvedGone(t *testing.T) {
 	r := begin(t)
 	s, e := doors(t, r.Keeper)
 	s.fill(t, 3)
+	s.fill(t, 4)
 	for i, fault := range []func(){
 		func() { e.refuse, e.boxes[0].Labels = map[string]int{"DELETE /containers": 204}, nil }, // it stays, and only its ID says whose it is
 		func() { e.stays = true },
@@ -124,24 +133,39 @@ func TestWhatIsNotProvedGone(t *testing.T) {
 		if err := s.Retire(ctx, att(3)); err == nil || !strings.Contains(r.steps(t), "a:START_ARMED") {
 			t.Error(i, err, r.steps(t))
 		}
+		s.begins(t, 4, "new Docker work waits")
+		if err := s.begin(&Door{Access: Access{Attempt: att(6)}}); !errors.Is(err, ErrDirty) {
+			t.Error(i, err)
+		}
 		e.change(func() { e.stays, e.refuse, e.lose = false, nil, "" })
-	}
-	late := &box{ID: "x", Name: "late", Labels: map[string]string{label: att(3)}}
-	e.before = func(call string) {
-		if strings.HasPrefix(call, "GET /containers/json") {
-			e.change(func() { e.boxes = []*box{late} })
+		s.want(t, 4, "GET /containers/json", nil, 200, `"/a"`) // what only looks goes on
+		if got, err := s.Affected(ctx); len(got) != 0 || err != nil || s.Dirty() != "" {
+			t.Error("it isn't DIRTY yet: ", got, err, s.Dirty())
 		}
 	}
+	late := func(call string) {
+		if strings.HasPrefix(call, "GET /containers/json") {
+			e.change(func() {
+				e.boxes = append(e.boxes, &box{ID: "x", Name: "late", Labels: map[string]string{label: att(3)}})
+			})
+		}
+	}
+	e.change(func() { e.before = late })
 	if err := s.Retire(ctx, att(3)); err == nil || !strings.Contains(err.Error(), "still has containers/x") {
 		t.Error("each time there is one more: ", err)
 	}
-	e.before = nil
-	// Now only the storage is away.
+	e.change(func() { e.before = nil })
+	// Now only the storage is away. That is nothing to anyone else, however long it is.
+	defer func() { now = time.Now }()
 	r.db.Port.Fail.Store(new(context.CancelFunc(func() {})))
-	for range 2 {
+	for late := range 3 {
+		now = func() time.Time { return time.Now().Add(time.Duration(late) * Patience) }
 		short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
-		if err := s.Retire(short, att(3)); err == nil || !strings.Contains(err.Error(), "only saving that is missing") || e.has() != "" || !strings.Contains(r.steps(t), "a:START_ARMED") {
+		if err := s.Retire(short, att(3)); err == nil || !strings.Contains(err.Error(), "only saving that is missing") || strings.Contains(e.has(), att(3)) || !strings.Contains(r.steps(t), "a:START_ARMED") {
 			t.Error(err, e.has(), r.steps(t))
+		}
+		if got, err := s.Affected(ctx); len(got) != 0 || errors.Join(err, s.Clean()) != nil || s.Dirty() != "" {
+			t.Error(got, err, s.Clean(), s.Dirty())
 		}
 		stop()
 	}
@@ -185,5 +209,35 @@ func TestSettle(t *testing.T) {
 	must(t, s.Settle(ctx, held))
 	if want := fmt.Sprintf("%s.a %[1]s.n %[1]s.v", att(4)); e.has() != want || !maps.Equal(e.images, map[string]string{img: img}) {
 		t.Error(e.has(), e.images)
+	}
+}
+
+// What an attempt makes while Settle looks stays. An image that one loads meanwhile is there afterwards.
+func TestSettleBesideANewAttempt(t *testing.T) {
+	s, e := doors(t, begin(t).Keeper)
+	for _, list := range []string{"GET /containers/json?", "GET /networks?", "GET /volumes?", "GET /images/json?"} {
+		held, has, its := map[string][]string{}, map[string]string{img: img}, []*box{{ID: "new", Name: "new", Labels: map[string]string{label: att(5)}}}
+		begins := func(call string) {
+			if strings.HasPrefix(call, list) && len(held) == 0 {
+				held[att(5)] = []string{Image + img}
+				e.change(func() { e.boxes, e.nets, e.volumes, e.images = its, slices.Clone(its), slices.Clone(its), has })
+			}
+		}
+		e.change(func() { e.before = begins })
+		if err := s.Settle(ctx, func() (map[string][]string, error) { return maps.Clone(held), nil }); err != nil || e.has() != "new new new" || len(e.images) != 1 {
+			t.Fatal(err, list, e.has(), e.images)
+		}
+	}
+	loaded, open := make(chan error, 1), func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(img)), nil }
+	loads := func(call string) {
+		if strings.HasPrefix(call, "DELETE /images") {
+			go func() { loaded <- s.Load(ctx, img, open) }()
+			time.Sleep(200 * time.Millisecond) // enough for one that doesn't wait
+		}
+	}
+	e.change(func() { e.before = loads })
+	must(t, s.Settle(ctx, func() (map[string][]string, error) { return nil, nil }))
+	if must(t, <-loaded); len(e.images) != 1 {
+		t.Error("the image went after it was loaded")
 	}
 }

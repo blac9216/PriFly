@@ -41,6 +41,7 @@ type Door struct {
 	engine Engine
 	keep   *Keeper
 	id     string // the engine's
+	clean  func() error
 
 	making sync.Mutex // held while a container is made or started
 	closed atomic.Bool
@@ -116,12 +117,18 @@ func (d *Door) shut() {
 	d.server.Close()
 }
 
-// alone runs f, which makes or starts a container, unless the attempt is over.
-func (d *Door) alone(f func() error) error {
+// alone runs f, which makes or starts something, unless the attempt is over, or new work waits, or the engine is another one.
+func (d *Door) alone(ctx context.Context, f func() error) error {
 	d.making.Lock()
 	defer d.making.Unlock()
 	if d.closed.Load() {
 		return ErrClosed
+	} else if err := d.clean(); err != nil {
+		return err
+	} else if is, err := d.engine.ID(ctx); err != nil {
+		return err
+	} else if is != d.id {
+		return ErrReplaced
 	}
 	return f()
 }
@@ -147,6 +154,8 @@ func (d *Door) fail(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case errors.Is(err, ErrName), errors.Is(err, ErrMost):
 		status = http.StatusConflict
+	case errors.Is(err, ErrDirty), errors.Is(err, ErrReplaced):
+		status = http.StatusServiceUnavailable
 	}
 	say(w, status, object{"message": text})
 }
@@ -250,7 +259,7 @@ func (d *Door) make(w http.ResponseWriter, r *http.Request, body []byte) error {
 		return err
 	}
 	ctx := r.Context()
-	return d.alone(func() error {
+	return d.alone(ctx, func() error {
 		if err := d.fits(ctx, settings); err != nil {
 			return err
 		}
@@ -293,7 +302,7 @@ func (d *Door) tidy(ctx context.Context) error {
 
 // start has it started. Each start is armed anew.
 func (d *Door) start(r *http.Request, c Container, action string, query url.Values) error {
-	return d.alone(func() error {
+	return d.alone(r.Context(), func() error {
 		if _, err := d.keep.Step(r.Context(), c, "START_ARMED", ""); err != nil {
 			return err
 		}
