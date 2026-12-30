@@ -68,6 +68,11 @@ const requestLimit = 1 << 20 // bytes
 
 // Receive reads the request, if one of these users runs the other side. An error is a reason to refuse.
 func Receive(conn net.Conn, limit time.Duration, request any, users ...uint32) (user uint32, err error) {
+	return ReceiveUpTo(requestLimit, conn, limit, request, users...)
+}
+
+// ReceiveUpTo is Receive for a request of at most size bytes.
+func ReceiveUpTo(size int64, conn net.Conn, limit time.Duration, request any, users ...uint32) (user uint32, err error) {
 	if user, err = peerUser(conn); err != nil {
 		return user, err
 	}
@@ -75,7 +80,7 @@ func Receive(conn net.Conn, limit time.Duration, request any, users ...uint32) (
 		return user, fmt.Errorf("user %d may ask nothing here", user)
 	}
 	conn.SetReadDeadline(time.Now().Add(limit))
-	from := json.NewDecoder(io.LimitReader(conn, requestLimit))
+	from := json.NewDecoder(io.LimitReader(conn, size))
 	from.DisallowUnknownFields()
 	if err := from.Decode(request); err != nil {
 		return user, fmt.Errorf("not a request: %w", err)

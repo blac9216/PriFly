@@ -1135,3 +1135,43 @@ func TestSharedContentStays(t *testing.T) {
 		t.Errorf("the other file with these bytes became %v", graphs[1])
 	}
 }
+
+// A second project's plan with the first one's files is refused, each record once, and changes nothing of the first.
+func TestAnotherProjectsRecords(t *testing.T) {
+	db, v := begin(t)
+	r := importer(t, db, v)
+	first := r.run(t, 1, bundletest.Plan(t))
+	var before, after []object
+	records := func(into *[]object) {
+		for _, ref := range first.Changed {
+			if ref.Kind != "ledger_event" {
+				*into = append(*into, r.published(t, ref.ID))
+			}
+		}
+	}
+	records(&before)
+	second := func(b []byte) []byte {
+		return bytes.ReplaceAll(b, []byte(bundletest.ID("prj", 1)), []byte(bundletest.ID("prj", 2)))
+	}
+	var d bundletest.Draft
+	b, _ := json.Marshal(next(bundletest.Plan(t)))
+	_ = json.Unmarshal(second(b), &d)
+	for _, name := range []string{"wi1", "wi2", "est1"} { // which say their project, so their bytes are others
+		bundletest.Set(name, bundletest.Revision, 2)(d)
+	}
+	dir, _ := d.Put(t)
+	raw, _ := os.ReadFile(filepath.Join(dir, "bundle.json"))
+	_ = os.WriteFile(filepath.Join(dir, "bundle.json"), second(raw), 0o600)
+	a, err := r.Import(ctx, command(2), dir)
+	if err != nil || a.Disposition != publication.Rejected {
+		t.Fatalf("%+v %v", a, err)
+	}
+	for _, name := range []string{"plr", "xen", "wi", "vt"} { // the plan names these records itself
+		if n := strings.Count(fmt.Sprint(a.Findings), "other-project "+bundletest.ID(name, 1)+":"); n != 1 {
+			t.Errorf("%s is said %d times: %v", name, n, a.Findings)
+		}
+	}
+	if records(&after); fmt.Sprint(before) != fmt.Sprint(after) {
+		t.Error("a record of the first project changed")
+	}
+}
