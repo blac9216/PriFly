@@ -14,7 +14,7 @@ import (
 var unsaved = map[string]string{"Baseline/v1 PRODUCT": "a product baseline", "Estimate/v1": "an estimate", "EstimateCorrection/v1": "an estimate correction"}
 
 // kept are the files that become records, or part of their package's. A plan with any other is refused, and none is dropped in silence.
-var kept = []string{"PlanningGraph/v1", "ReviewPackage/v1", "PhaseRelease/v1", "Baseline/v1 DESIGN", "Baseline/v1 DELIVERY", "ValidationTarget/v1", "QualityEvaluation/v1"}
+var kept = []string{"PlanningGraph/v1", "ReviewPackage/v1", "PhaseRelease/v1", "Baseline/v1 DESIGN", "Baseline/v1 DELIVERY", "ValidationTarget/v1", "QualityEvaluation/v1", "WorkItem/v1", "ExecutionEnvelope/v1"}
 
 func typeOf(f bundle.File) string {
 	return strings.TrimSpace(f.Type + " " + text(f.Content["baseline_kind"]))
@@ -119,8 +119,8 @@ func (p *plan) target(f bundle.File) {
 
 // delivery saves the delivery baseline. Its members are its obligations, as requirements, and the records of its
 // files. A file that is no record is one of its artifacts, and so is its own.
-func (p *plan) delivery(f, imported bundle.File) {
-	c, held, thresholds := f.Content, p.place(f, "delivery_baseline", ""), slices.Clone(f.Content["thresholds"].([]any))
+func (p *plan) delivery(f, imported bundle.File, held object) {
+	c, thresholds := f.Content, slices.Clone(f.Content["thresholds"].([]any))
 	if limit, ok := imported.Content["change_size_limit"].(object); ok {
 		thresholds = append(thresholds, object{"name": "change size limit", "value": limit["net_lines"], "unit": "net lines"}, object{"name": "change size limit", "value": limit["files"], "unit": "files"})
 	}

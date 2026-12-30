@@ -28,7 +28,7 @@ import (
 
 var ctx = context.Background()
 
-// begin is a database with a project and its policy.
+// begin is a database with a project, its policy and its repository.
 func begin(t *testing.T) (*store.DB, *store.View) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "factory.db")
@@ -42,7 +42,9 @@ func begin(t *testing.T) (*store.DB, *store.View) {
 	return db, keep(t, db, &plan{records: []map[string]any{
 		{"kind": "project", "schema_version": 1, "id": prj, "revision": 1, "name": "p", "system_boundary": "b", "owner": named("actor", bundletest.ID("act", 1)), "allowed_routes": none,
 			"baseline_policy": object{"kind": "policy", "id": bundletest.ID("pol", 1), "revision": 1}, "documentation_locations": none, "validation_environments": none, "standards_profiles": none},
-		{"kind": "policy", "schema_version": 1, "id": bundletest.ID("pol", 1), "revision": 1, "project": named("project", prj), "statement": "s"}}}, store.Ref{Kind: "project", ID: prj, Revision: 1})
+		{"kind": "policy", "schema_version": 1, "id": bundletest.ID("pol", 1), "revision": 1, "project": named("project", prj), "statement": "s"},
+		{"kind": "repository", "schema_version": 1, "id": bundletest.ID("repo", 1), "revision": 1, "project": named("project", prj), "provider": "github", "owner_name": "owner", "repository_name": "name",
+			"observed_provider_id": 1, "default_target_branch": "main", "capabilities": none}}}, store.Ref{Kind: "project", ID: prj, Revision: 1}, store.Ref{Kind: "repository", ID: bundletest.ID("repo", 1), Revision: 1})
 }
 
 // small is a plan without Work Items and evaluations.
@@ -78,11 +80,15 @@ func converted(t *testing.T, v *store.View, d bundletest.Draft, revision int64) 
 }
 
 // keep writes what p made, with an event about a record, and is a copy of what db holds then.
-func keep(t *testing.T, db *store.DB, p *plan, about store.Ref) *store.View {
+func keep(t *testing.T, db *store.DB, p *plan, about ...store.Ref) *store.View {
 	t.Helper()
+	var events []store.Event
+	for _, ref := range about {
+		events = append(events, store.Event{ID: newID("evt"), Type: "t", TypeVersion: 1, Subject: ref})
+	}
 	n, path := int(time.Now().UnixNano()), filepath.Join(t.TempDir(), "copy")
 	_, err := db.Write(ctx, store.Write{Command: store.Command{ID: bundletest.ID("cmd", n), Type: "test", TypeVersion: 1, Actor: bundletest.ID("act", 1), Correlation: "test", RequestDigest: strings.Repeat("b", 64)},
-		Records: p.records, Names: p.names, Events: []store.Event{{ID: bundletest.ID("evt", n), Type: "t", TypeVersion: 1, Subject: about}}})
+		Records: p.records, Names: p.names, Events: events})
 	err = errors.Join(err, db.Copy(ctx, path))
 	v, unopened := store.OpenView(ctx, path)
 	if err = errors.Join(err, unopened); err != nil {
@@ -210,7 +216,7 @@ func changed(t *testing.T, words ...string) (d bundletest.Draft) {
 func TestAPlanIsSaved(t *testing.T) {
 	db, v := begin(t)
 	r := importer(t, db, v)
-	dir, digests := small(t).Put(t)
+	dir, digests := bundletest.Plan(t).Put(t)
 	a, err := r.Import(ctx, command(1), dir)
 	if err != nil || a.Disposition != publication.Released || len(a.Findings)+len(a.Notices) != 0 {
 		t.Fatalf("%+v %v", a, err)
@@ -240,15 +246,9 @@ func TestAPlanIsSaved(t *testing.T) {
 	if want, _ := os.ReadFile("testdata/saved.txt"); got != string(want) {
 		t.Errorf("other records than in testdata/saved.txt:\n%s", got)
 	}
-	// An estimate is of Work Items, which no import can save yet.
-	dir, _ = bundletest.Plan(t).Put(t)
 	b, _, _ := bundle.Read(dir, r.Trusted)
 	r.read(t, func(p *plan) {
 		p.b = b
-		p.pack(p.of("ReviewPackage/v1")[0], slices.Concat(p.of("Estimate/v1"), p.of("Baseline/v1 PRODUCT"), p.of("Baseline/v1 PRODUCT")), []any{"l", "l"})
-		if without := fmt.Sprint(p.records[0]["unsaved"]); without != "[l an estimate a product baseline]" {
-			t.Errorf("the package says that it lacks a record of %s", without)
-		}
 		for _, other := range []object{{"revision": json.Number("2")}, {"sha256": strings.Repeat("9", 64)}} {
 			ref := object{"id": bundletest.Name("ecr1"), "revision": json.Number("1"), "sha256": digests["ecr1"]}
 			_, raw := p.find(ref)
@@ -258,6 +258,9 @@ func TestAPlanIsSaved(t *testing.T) {
 			}
 		}
 	})
+	db, v = begin(t)
+	r = importer(t, db, v)
+	r.run(t, 1, small(t))
 	if a := r.run(t, 2, small(t)); a.Disposition != publication.Released || len(a.Changed) != 1 {
 		t.Errorf("the same bundle again: %+v", a)
 	}
@@ -301,26 +304,46 @@ func TestARefusedPlanSavesNothing(t *testing.T) {
 			bundletest.Set("bsl2", "members", []any{"@ecr1"})(d)
 			bundletest.Set("bsl3", "members", []any{"@ecr1"})(d)
 		},
-		"came from, got 2":                  func(d bundletest.Draft) { d["rpk4"] = d["rpk2"] },
-		"came from, got 0":                  bundletest.Without("rpk2"),
-		"revision-too-large":                bundletest.Set("pgr1", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": json.Number("9223372036854775808")}),
-		"1.blockers: a blocker":             bundletest.Set("vt1", "blockers", []any{"a blocker"}),
-		"most one delivery baseline, got 2": func(d bundletest.Draft) { d["bsl4"] = d["bsl1"] },
-		"1.changes: it names":               bundletest.Set("bsl1", "changes", []any{"a change"}),
-		"1.evidence: it names":              bundletest.Set("bsl1", "evidence", []any{"@pgr1"}),
-		"1: it releases a Planning Record":  bundletest.Set("rel1", "planning_record", object{"id": bundletest.ID("plr", 2), "revision": 4}),
-		"a revision of one, that":           bundletest.Set("rel1", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": 3}),
-		"1.predecessor: neither":            bundletest.Set("bsl1", "predecessor", object{"id": bundletest.ID("bsl", 9), "revision": 1, "sha256": strings.Repeat("9", 64)}),
-		"no checklist \"another/v1\"":       bundletest.Set("bsl1", "profiles", []any{"another/v1"}),
-		"under the key \"R1\"":              func(d bundletest.Draft) { d["bsl1"]["obligations"].([]any)[0].(object)["key"] = "R1" },
-		"does not fit 64 bits":              bundletest.Set("rel1", "budget", object{"attempts": json.Number("9223372036854775808"), "worker_minutes": 1}),
+		"came from, got 2":                 func(d bundletest.Draft) { d["rpk4"] = d["rpk2"] },
+		"came from, got 0":                 bundletest.Without("rpk2"),
+		"revision-too-large":               bundletest.Set("pgr1", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": json.Number("9223372036854775808")}),
+		"1.blockers: a blocker":            bundletest.Set("vt1", "blockers", []any{"a blocker"}),
+		"Work Items need one, got 2":       func(d bundletest.Draft) { d["bsl4"] = d["bsl1"] },
+		"1.changes: it names":              bundletest.Set("bsl1", "changes", []any{"a change"}),
+		"1.evidence: it names":             bundletest.Set("bsl1", "evidence", []any{"@pgr1"}),
+		"1: it releases a Planning Record": bundletest.Set("rel1", "planning_record", object{"id": bundletest.ID("plr", 2), "revision": 4}),
+		"a revision of one, that":          bundletest.Set("rel1", "planning_record", object{"id": bundletest.ID("plr", 1), "revision": 3}),
+		"1.predecessor: neither":           bundletest.Set("bsl1", "predecessor", object{"id": bundletest.ID("bsl", 9), "revision": 1, "sha256": strings.Repeat("9", 64)}),
+		"no checklist \"another/v1\"":      bundletest.Set("bsl1", "profiles", []any{"another/v1"}),
+		"under the key \"R1\"":             func(d bundletest.Draft) { d["bsl1"]["obligations"].([]any)[0].(object)["key"] = "R1" },
+		"does not fit 64 bits":             bundletest.Set("rel1", "budget", object{"attempts": json.Number("9223372036854775808"), "worker_minutes": 1}),
 	} {
 		d := small(t)
 		change(d)
 		refused(want, d)
 	}
-	for _, kind := range []string{"WorkItem/v1", "ExecutionEnvelope/v1"} {
-		refused("type "+kind, bundletest.Plan(t))
+	wait := func(condition string) func(bundletest.Draft) {
+		return bundletest.Set("wi1", "dependencies", []any{object{"work_item": "#wi2", "condition": condition}})
+	}
+	for want, change := range map[string]func(bundletest.Draft){
+		"1.repository: the project has no repository": bundletest.Set("wi1", "repository", "owner/other"),
+		"Work Items need one, got 0":                  bundletest.Set("bsl1", "baseline_kind", "DESIGN"),
+		"1: neither this bundle nor Factory has":      bundletest.Set("wi1", "consumers", []any{bundletest.ID("wi", 9)}),
+		"1.dependencies[1]: it waits for": func(d bundletest.Draft) {
+			wait("PR integrated")(d)
+			l := d["wi1"]["dependencies"].([]any)
+			d["wi1"]["dependencies"] = append(l, l[0])
+		},
+		`"merged" can never be met`:            wait("PR integrated; merged"),
+		`"profile qualified" can never be met`: wait("profile qualified"),
+		`"target validated" can never be met`: func(d bundletest.Draft) {
+			wait("target validated")(d)
+			bundletest.Set("wi2", "validation_targets", []any{})(d)
+		},
+	} {
+		d := bundletest.Plan(t)
+		change(d)
+		refused(want, d)
 	}
 	d := bundletest.Plan(t)
 	d["wi1"]["predicted_size"].(object)["exception"] = "one table"
@@ -687,6 +710,123 @@ func TestAFileStaysItsRecords(t *testing.T) {
 	if a, b := r.run(t, 1, first), r.run(t, 2, other); a.Disposition != publication.Released || !strings.Contains(fmt.Sprint(b.Findings), "other-record") {
 		t.Errorf("%+v %+v", a, b)
 	}
+}
+
+func TestAWorkItemKeepsItsParts(t *testing.T) {
+	five, six := strings.Repeat("5", 40), strings.Repeat("6", 64)
+	code, two := object{"path": "a", "commit": five, "draft": six}, object{"kind": "work_item", "id": bundletest.ID("wi", 2)}
+	draft := object{"sha256": six, "commit": five, "lines_added": 3, "lines_removed": 1, "files": 1}
+	for name, basis := range map[string][2]object{
+		"a trial":           {{"rests_on": "TRIAL", "code": []any{code, code}, "draft": draft}, {"rests_on": "TRIAL", "code": []any{code}, "draft": draft}},
+		"read code":         {{"rests_on": "READ", "code": []any{code}}, {"rests_on": "READ", "code": []any{code}}},
+		"a planned":         {{"rests_on": "ASSUMED", "planned": []any{"#wi2", "#wi2"}}, {"rests_on": "ASSUMED", "planned": []any{two}}},
+		"read, and planned": {{"rests_on": "ASSUMED", "code": []any{code}, "planned": []any{"#wi2"}}, {"rests_on": "ASSUMED", "code": []any{code}, "planned": []any{two}}},
+	} {
+		db, v := begin(t)
+		r, d := importer(t, db, v), bundletest.Plan(t)
+		size := func(basis object) object {
+			lines, files := object{"low": 1, "expected": 2, "high": 3}, object{"low": 1, "expected": 1, "high": 2}
+			return object{"net_lines": lines, "files": files, "basis": basis, "exception": "one table"}
+		}
+		for member, value := range map[string]any{"predicted_size": size(basis[0]), "divided_from": bundletest.ID("wi", 9), "consumers": []any{"#wi2", "#wi2"}, "validation_targets": []any{"#vt1", "#vt1"},
+			"predicted_footprint": []any{"a", "a"}, "collision_keys": []any{"b", "a", "b"}, "dependencies": []any{object{"work_item": "#wi2", "condition": "PR integrated; target validated"}}} {
+			bundletest.Set("wi1", member, value)(d)
+		}
+		bundletest.Set("wi2", "collision_keys", []any{"a", "b"})(d)
+		if a := r.run(t, 1, d); a.Disposition != publication.Released {
+			t.Fatalf("%s: %+v", name, a)
+		}
+		one, other := r.published(t, bundletest.ID("wi", 1)), r.published(t, bundletest.ID("wi", 2))
+		for member, want := range map[string]any{"state": "PROPOSED", "predicted_size": size(basis[1]), "divided_from": object{"kind": "work_item", "id": bundletest.ID("wi", 9)}, "enables": []any{two},
+			"validation_targets": []any{object{"kind": "validation_target", "id": bundletest.ID("vt", 1)}}, "predicted_footprint": []any{"a"}, "lane": other["lane"]} {
+			if !same(one[member], want) {
+				t.Errorf("%s: %s is %v, not %v", name, member, one[member], want)
+			}
+		}
+		if a := r.run(t, 2, next(d)); a.Disposition != publication.Rejected || !strings.Contains(fmt.Sprint(a.Findings), "can't revise one yet") {
+			t.Errorf("a saved Work Item in another plan: %+v", a)
+		}
+	}
+	db, v := begin(t)
+	r := importer(t, db, v)
+	d := bundletest.Plan(t)
+	d["wi1"]["predicted_size"].(object)["basis"] = object{"planned": []any{"#wi2"}}
+	dir, _ := d.Put(t)
+	b, _, _ := bundle.Read(dir, r.Trusted)
+	r.read(t, func(p *plan) { // a command may be tried again, so a try changes nothing in the bundle
+		for range 2 {
+			if p = (&plan{ctx: ctx, v: p.v, b: b}); p.run() == (store.Ref{}) || len(p.found) > 0 {
+				t.Errorf("another try: %v", p.found)
+			}
+		}
+		for _, other := range [][3]string{{bundletest.ID("prj", 2), "owner", "name"}, {bundletest.ID("prj", 1), "another", "name"}} {
+			if id, err := p.v.Repository(ctx, other[0], other[1], other[2]); id != "" || err != nil {
+				t.Errorf("the repository of %v: %s %v", other, id, err)
+			}
+		}
+	})
+	b.Files[slices.IndexFunc(b.Files, func(f bundle.File) bool { return f.ID == bundletest.ID("wi", 1) })].Content["to_divide"] = object{}
+	r.read(t, func(p *plan) { // the check of a bundle may refuse a mark by itself
+		if p.b = b; p.run() == (store.Ref{}) || len(p.found) != 1 || p.found[0].Code != "to-divide" {
+			t.Errorf("a marked item: %v", p.found)
+		}
+	})
+}
+
+func TestALaterPlanAddsAWorkItem(t *testing.T) {
+	db, v := begin(t)
+	r, d := importer(t, db, v), bundletest.Plan(t)
+	bundletest.Set("rpk2", "proposed_release", "DELIVERY_PLANNING")(d) // before EXECUTION, an item needs no size
+	bundletest.Set("wi1", "collision_keys", []any{})(d)
+	bundletest.Set("wi2", "predicted_size", nil)(d)
+	bundletest.Set("xen1", bundletest.Revision, 2)(d)
+	if a := r.run(t, 1, d); a.Disposition != publication.Released {
+		t.Fatalf("%+v", a)
+	}
+	one, two := r.published(t, bundletest.ID("wi", 1)), r.published(t, bundletest.ID("wi", 2))
+	if same(one["lane"], two["lane"]) || two["predicted_size"] != nil {
+		t.Errorf("items that collide with nothing, one without a size: %v %v", one, two)
+	}
+	later := next(d)
+	later["wi3"] = later["wi1"]
+	bundletest.Without("wi1", "wi2", "xen2")(later)
+	bundletest.Set("est1", "work_items", []any{"@wi3"})(later)
+	bundletest.Set("est1", bundletest.Revision, 2)(later)
+	for member, value := range map[string]any{"consumers": []any{bundletest.ID("wi", 1)}, "dependencies": []any{}, "predicted_size": nil} {
+		bundletest.Set("wi3", member, value)(later)
+	}
+	bundletest.Set("rpk4", "inputs", []any{"@bsl1", "@bsl2", "@wi3"})(later)
+	for i, want := range []string{"older-file " + bundletest.ID("xen", 1) + ": Factory holds revision 2 of it", "changed-file " + bundletest.ID("xen", 1) + ": Factory holds other bytes under this ID and revision"} {
+		bundletest.Set("xen1", bundletest.Revision, i+1)(later)
+		bundletest.Set("xen1", "storage", "2 GiB")(later)
+		if a := r.run(t, i+2, later); fmt.Sprint(a.Findings) != "["+want+"]" {
+			t.Errorf("an envelope with other words: %+v", a)
+		}
+	}
+	bundletest.Set("xen1", "storage", "1 GiB")(later)
+	if a := r.run(t, 4, later); a.Disposition != publication.Released {
+		t.Fatalf("%+v", a)
+	}
+	three := r.published(t, bundletest.ID("wi", 3))
+	if want := []any{object{"kind": "work_item", "id": bundletest.ID("wi", 1)}}; !same(three["enables"], want) || !same(three["delivery_baseline"], one["delivery_baseline"]) ||
+		!same(three["execution_envelope"], one["execution_envelope"]) || !same(one, r.published(t, bundletest.ID("wi", 1))) {
+		t.Errorf("a new item for one that Factory holds: %v", three)
+	}
+	db, v = begin(t)
+	alone := small(t)
+	bundletest.Without("bsl1")(alone)
+	bundletest.Set("rpk2", "inputs", []any{"@bsl2"})(alone)
+	if a := importer(t, db, v).run(t, 1, alone); a.Disposition != publication.Released {
+		t.Errorf("a plan without a delivery baseline and Work Items: %+v", a)
+	}
+}
+
+// next is d with a package of its own.
+func next(d bundletest.Draft) bundletest.Draft {
+	d["rpk4"] = d["rpk2"]
+	delete(d, "rpk2")
+	delete(d, "qev1")
+	return d
 }
 
 // A database that can't be read is an error, and no reason against the plan.
