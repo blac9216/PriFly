@@ -146,3 +146,13 @@ func (w Terminals) List(context.Context) (all []herdr.Pane, _ error) {
 	w.Change(func() { all = slices.Clone(w.Panes) })
 	return all, err
 }
+
+func (w Terminals) Close(_ context.Context, p herdr.Program) error {
+	err := w.call("close", p.TerminalID)
+	w.Change(func() {
+		if w.Refuse != "close" {
+			w.Panes = slices.DeleteFunc(w.Panes, func(o herdr.Pane) bool { return fmt.Sprint(o.Program) == fmt.Sprint(p) })
+		}
+	})
+	return err
+}

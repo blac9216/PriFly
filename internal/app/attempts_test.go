@@ -3,7 +3,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -231,8 +230,18 @@ func TestASocketLastsAsLongAsItsAttempt(t *testing.T) {
 	if err := r.Launch(ctx, r.plan(t, 2)); err != nil {
 		t.Fatal(err)
 	}
-	r.end(t, 1)
-	until(t, "the socket is closed", func() bool { return !socket(1) })
+	if err := r.Cancel(ctx, att(1), "why"); err != nil {
+		t.Fatal(err)
+	}
+	left := func() bool { _, err := os.Stat(filepath.Join(r.given, att(1))); return !os.IsNotExist(err) }
+	until(t, "nothing of it is left", func() bool { return !left() })
+	// A controller that starts between the cleanup and the end opens the socket once more.
+	until(t, "it is open again", func() bool {
+		r.Attempts.mu.Lock()
+		defer r.Attempts.mu.Unlock()
+		return r.sockets[att(1)] == nil && r.listen(att(1)) == nil
+	})
+	until(t, "nothing of it is left again", func() bool { return !left() })
 	until(t, "it still holds its user", func() bool { return r.logged("1 of them have ended and wait for their cleanup") })
 	if got := r.send(t, 2, 2, 10, attempts.Progress); got != "released" {
 		t.Error("the other one:", got)
@@ -254,15 +263,7 @@ func TestAResultIsAnsweredInTime(t *testing.T) {
 	was := answerIn
 	defer func() { answerIn = was }()
 	answerIn = 200 * time.Millisecond
-	r := begin(t)
-	stop := r.run(t)
-	defer func() { stop() }()
-	for n := 1; n <= 2; n++ {
-		if err := r.Launch(ctx, r.plan(t, n)); err != nil {
-			t.Fatal(err)
-		}
-		until(t, "it is seen", func() bool { return r.send(t, n, n, n, attempts.Progress) == "released" })
-	}
+	r := two(t)
 	held := make(chan struct{})
 	hold := func() { <-held }
 	r.db.Port.Before.Store(&hold)
@@ -315,25 +316,61 @@ func TestARestartWhileTheLaneIsHeld(t *testing.T) {
 	}
 }
 
-// end is what a cleanup does at its end.
-func (r *rig) end(t *testing.T, n int) {
-	t.Helper()
-	c := store.Command{ID: attempttest.ID("cmd", 1000+n), Type: saved.StepType, TypeVersion: 1, Actor: r.Keeper.Actor, Correlation: "test", RequestDigest: strings.Repeat("a", 64)}
-	if _, err := r.db.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
-		b, _, err := v.Record(ctx, att(n))
-		var a map[string]any
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.UseNumber()
-		if err := errors.Join(err, d.Decode(&a)); err != nil {
-			return store.Write{}, err
+// two is a controller whose attempts 1 and 2 work.
+func two(t *testing.T) *rig {
+	r := begin(t)
+	t.Cleanup(r.run(t))
+	for n := 1; n <= 2; n++ {
+		if err := r.Launch(ctx, r.plan(t, n)); err != nil {
+			t.Fatal(err)
 		}
-		was, _ := a["revision"].(json.Number).Int64()
-		delete(a, "provenance")
-		a["revision"], a["state"], a["terminal_result"] = was+1, "TERMINATED", "CANCELLED"
-		return store.Write{Records: []map[string]any{a}, Events: []store.Event{{ID: attempttest.ID("evt", 1000+n), Type: "worker_attempt.ended", TypeVersion: 1,
-			Subject: store.Ref{Kind: "worker_attempt", ID: att(n), Revision: was + 1}}}}, nil
+		until(t, "it is seen", func() bool { return r.send(t, n, n, n, attempts.Progress) == "released" })
+	}
+	return r
+}
+
+// result is an attempt's terminal result, or "" while it has none.
+func (r *rig) result(t *testing.T, n int) string {
+	t.Helper()
+	var a struct {
+		Result string `json:"terminal_result"`
+	}
+	if err := r.db.Published.Read(func(v *store.View) error {
+		b, _, err := v.Record(ctx, att(n))
+		return errors.Join(err, json.Unmarshal(b, &a))
 	}); err != nil {
 		t.Fatal(err)
+	}
+	return a.Result
+}
+
+// A cancelled attempt is cleaned up while another one works. What that waits for is said once.
+func TestCancel(t *testing.T) {
+	r := two(t)
+	r.World.Change(func() { r.Refuse = "remove" })
+	if err := r.Cancel(ctx, att(1), "why"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.send(t, 1, 1, 10, attempts.Result); got != "rejected not_running" {
+		t.Error("a result after the cancel:", got)
+	}
+	waits := "the cleanup of " + att(1) + " waits: "
+	until(t, "the cleanup waits", func() bool { return r.logged(waits) })
+	if got := r.send(t, 2, 2, 11, attempts.Result); got != "released" {
+		t.Error("another attempt's result:", got)
+	}
+	if time.Sleep(20 * r.Every); r.result(t, 1) != "" {
+		t.Error("ended without a proof")
+	}
+	r.World.Change(func() { r.Refuse = "" })
+	if err := r.Cancel(ctx, att(2), "it is done"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "both are ended", func() bool { return r.result(t, 1) == "CANCELLED" && r.result(t, 2) == "COMPLETED" })
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := strings.Count(strings.Join(r.log, "\n"), waits); n != 1 || slices.Contains(r.log, "") {
+		t.Errorf("it says %d times what it waits for: %q", n, r.log)
 	}
 }
 

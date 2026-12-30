@@ -18,7 +18,7 @@ import (
 )
 
 // Attempts runs Worker Attempts: it launches them, looks after them, and answers their messages. It starts neither
-// service, ends no attempt, and leaves containers and panes alone when it stops.
+// service, and leaves containers and panes alone when it stops.
 type Attempts struct {
 	Arms   *arms.Arms
 	Keeper *saved.Keeper
@@ -34,7 +34,6 @@ type Attempts struct {
 	busy      map[string]bool // attempts whose launch goes on now
 	sockets   map[string]net.Listener
 	serving   sync.WaitGroup
-	said      string
 }
 
 var (
@@ -105,9 +104,25 @@ func (a *Attempts) Launch(ctx context.Context, p arms.Plan) error {
 	return a.Arms.Launch(ctx, p)
 }
 
-// Run looks after the attempts until ctx ends: first the sockets, because a look may wait for the lane. After an error the next round comes.
+// Cancel cancels an attempt. Nothing starts for it any more, and its messages are refused. Run cleans up after it.
+func (a *Attempts) Cancel(ctx context.Context, attempt, reason string) error {
+	return a.Arms.Cancel(ctx, attempt, reason)
+}
+
+// Run looks after the attempts until ctx ends, and ends those that can't go on. The sockets come before the look, which may
+// wait for the lane. After an error the next round comes.
 func (a *Attempts) Run(ctx context.Context) {
-	for ctx.Err() == nil {
+	var retiring sync.WaitGroup
+	defer retiring.Wait()
+	retiring.Go(func() { // apart from the looks, because one container can take 40 seconds
+		a.repeat(ctx, func() string {
+			if err := a.Arms.Retire(ctx); err != nil {
+				return err.Error()
+			}
+			return ""
+		})
+	})
+	a.repeat(ctx, func() string {
 		err := errors.Join(a.serve(ctx), a.Arms.Look(ctx))
 		say := a.Missing(ctx)
 		if err != nil {
@@ -116,9 +131,17 @@ func (a *Attempts) Run(ctx context.Context) {
 		if len(say) == 0 {
 			say = []string{"attempts can start"}
 		}
-		if now := strings.Join(say, "\n"); now != a.said && ctx.Err() == nil {
-			a.said = now
-			a.Log(now)
+		return strings.Join(say, "\n")
+	})
+}
+
+// repeat does a work at intervals until ctx ends, and logs what it says, but not the same again.
+func (a *Attempts) repeat(ctx context.Context, work func() string) {
+	for said := ""; ctx.Err() == nil; {
+		if now := work(); now != said && ctx.Err() == nil {
+			if said = now; now != "" {
+				a.Log(now)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -171,6 +194,7 @@ func (a *Attempts) serve(ctx context.Context) error {
 		if !open[attempt] && !a.busy[attempt] {
 			l.Close()
 			delete(a.sockets, attempt)
+			err = errors.Join(err, channel.Forget(a.Arms.Given, attempt)) // the socket may be younger than the cleanup
 		}
 	}
 	return err

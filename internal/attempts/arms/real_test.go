@@ -39,13 +39,18 @@ func engine(t *testing.T, method, path string, want ...int) string {
 	return string(b)
 }
 
-// This runs as the controller, beside the services that tests/herdr/test-real.sh started.
-func TestStackAttempts(t *testing.T) {
-	db, n := attempttest.Admitted(t, saved.Types()), 2 // the last attempt
+var panes, away = herdr.Remote{Socket: "/run/prifly-herdr/s", User: 10001}, herdr.Remote{Socket: "/none", User: 10001}
+
+// stack is the controller, beside the services that tests/herdr/test-real.sh started.
+func stack(t *testing.T) *rig {
+	db := attempttest.Admitted(t, saved.Types())
 	k := &saved.Keeper{Lane: db.Lane, Published: db.Published, Generation: 7, Actor: attempttest.ID("act", 1), Now: func() time.Time { return start }}
-	panes, away := herdr.Remote{Socket: "/run/prifly-herdr/s", User: 10001}, herdr.Remote{Socket: "/none", User: 10001}
-	r := &rig{keeper: k, db: db, Arms: &Arms{Keeper: k, Launcher: launcher.Launcher{Socket: "/run/launcher/s", User: 10002}, Panes: panes,
+	return &rig{keeper: k, db: db, Arms: &Arms{Keeper: k, Launcher: launcher.Launcher{Socket: "/run/launcher/s", User: 10002}, Panes: panes,
 		Users: saved.Users{First: 64100, Last: 64109}, Actor: k.Actor, Given: "/given", Folders: workspaces.Folders{Root: os.Getenv("PRIFLY_HOME")}, Settle: 10 * time.Second, Now: time.Now}}
+}
+
+func TestStackAttempts(t *testing.T) {
+	r, n := stack(t), 2 // the last attempt
 	service := func(name string) string { return "/containers/" + os.Getenv("STACK") + "-" + name + "-1/" }
 	eventually := func(what string, is func() bool) {
 		t.Helper()
@@ -168,4 +173,71 @@ func TestStackAttempts(t *testing.T) {
 		t.Error(r.Stopped())
 	}
 	run()
+}
+
+// A cancelled Worker ignores the request to stop, and its detached child writes on. Both are gone before anything of
+// theirs is given back, and a start that comes later runs nothing.
+func TestStackRetire(t *testing.T) {
+	r := stack(t)
+	launch := func(n int, how string, through Panes) (string, error) {
+		for r.Look(ctx) != nil {
+			time.Sleep(200 * time.Millisecond)
+		}
+		p := r.plan(t, n)
+		p.Spec.Image, p.Spec.Argv, r.Panes = os.Getenv("IMAGE"), []string{"/standin", how}, through
+		err := r.Launch(ctx, p)
+		r.Panes = panes
+		h, _ := r.at(t, n)
+		t.Cleanup(func() { engine(t, "DELETE", "/containers/"+h.Container+"?force=true", 204, 404) })
+		return h.Container, err
+	}
+	c, err := launch(3, "write", panes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := func() string {
+		b, _ := os.ReadFile("/work/" + attempttest.ID("wi", 3) + "/tree/child")
+		return string(b)
+	}
+	for wrote() == "" {
+		time.Sleep(100 * time.Millisecond)
+	}
+	r.look(t)
+	r.cancel(t, 3)
+	service := "/containers/" + os.Getenv("STACK") + "-launcher-1/"
+	engine(t, "POST", service+"stop?t=1", 204)
+	if r.Retire(ctx) == nil {
+		t.Error("the launcher is away, and nothing is said")
+	}
+	r.want(t, "the launcher is away", 3, "SEEN_RUNNING DRAINING")
+	engine(t, "POST", service+"start", 204)
+	for _, err := r.Launcher.List(ctx); err != nil; _, err = r.Launcher.List(ctx) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	from := time.Now()
+	r.retire(t)
+	last, took := wrote(), time.Since(from)
+	if time.Sleep(time.Second); wrote() != last || took < 10*time.Second || took > 40*time.Second {
+		t.Errorf("after %v: it wrote %q, and then %q", took, last, wrote())
+	}
+	engine(t, "GET", "/containers/"+c+"/json", 404)
+	r.want(t, "a folder is its own", 3, "RETIRED TERMINATED")
+	// The start of attempt 25 is allowed, and comes after its end. Attempt 26 gets its user, and not that of attempt 3.
+	if c, err = launch(25, "tick", away); err == nil {
+		t.Error("launched without its pane")
+	}
+	r.cancel(t, 25)
+	r.retire(t)
+	r.want(t, "nothing lasts", 25, "RELEASED TERMINATED")
+	_, _ = panes.Start(ctx, attempttest.ID("att", 25), c) // no container is there to attach to
+	time.Sleep(time.Second)
+	if all, err := r.Launcher.List(ctx); err != nil || len(all) != 0 {
+		t.Errorf("%+v, %v", all, err)
+	}
+	if _, err := launch(26, "tick", panes); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := r.at(t, 26); h.User != 64101 {
+		t.Error(h.User)
+	}
 }
