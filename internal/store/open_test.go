@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -187,6 +189,46 @@ func TestOpenRefusesAnyOtherMigrationHistory(t *testing.T) {
 	} {
 		refuses(t, p, madeFrom(t, p, stmt), want)
 	}
+}
+
+// The layout to compare with is kept for the next opening, but only for the same migrations, whatever their IDs and checksums say.
+func TestAKeptLayoutIsOfItsOwnLineage(t *testing.T) {
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	of := func(ctx context.Context, l []Migration, tables int) {
+		t.Helper()
+		got, err := layoutOf(ctx, l)
+		_, first := got["table a"]
+		_, second := got["table b"]
+		if n := len(got); (err != nil) != (tables < 0) || err != nil && n > 0 || err == nil && (first != (tables > 0) || second != (tables > 1)) {
+			t.Errorf("the layout is %v (%v), want %d tables", got, err, tables)
+		}
+	}
+	l := synthetic(t)
+	real := l[1].SQL
+	for i, sql := range []string{"", "CREATE TABLE a (x)", "CREATE TABLE a (x); CREATE TABLE b (x)"} {
+		l[1].SQL = real + ";" + sql // in place, so what is kept must be a copy
+		of(stopped, l, -1)
+		of(ctx, l, i)
+		of(stopped, l, i) // kept: it isn't applied again
+	}
+	l[1].SQL += "; broken"
+	of(ctx, l, -1)
+	of(ctx, l, -1)
+	of(ctx, l[:1], 0)
+	l[1].SQL = real
+	var other sync.WaitGroup
+	var done atomic.Bool
+	other.Go(func() { // databases of two lineages, opened at once
+		for !done.Load() {
+			of(ctx, l[:1], 0)
+		}
+	})
+	for range 5 {
+		of(ctx, l, 0)
+	}
+	done.Store(true)
+	other.Wait()
 }
 
 func TestCreateRefusesAnExistingPath(t *testing.T) {

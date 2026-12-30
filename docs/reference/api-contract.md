@@ -152,6 +152,17 @@ Each of the three reports has its own body, and `internal/results` reads each on
 
 A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker was given none. [Examples](../../schemas/worker/examples/) show each.
 
+## Attention items
+
+`internal/attention` records what the owner has to know or decide, as [`attention_item.1.json`](../../internal/store/schemas/attention_item.1.json). A problem counts as reported only once its command is answered `RELEASED`. A refused command saves nothing. Each type needs the earlier ones of both published.
+
+| Command | What it does | Who may send it |
+|---|---|---|
+| `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template |
+| `attention.close` | Closes it, with a reason. The same condition later is a new item. | Factory |
+
+Every part names its author, here the template with its version. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing.
+
 ## Initial execution profile bindings
 
 Bundle inspection/import stages an immutable proposal, checks complete references/evaluations/authority and never directly launches work. The owner transport authenticates local peer identity and binds confirmation to exact package/source/rendered digest, permitted phase, scope and envelope. Pilot/Worker transports cannot confirm those operations. Attempt results bind current generation, run, role/job, subject/revisions, prompt/tool/schema manifests and immutable evidence; replay, wrong head and late results fail.

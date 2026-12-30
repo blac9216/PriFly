@@ -99,11 +99,12 @@ func (a *Adapter) Open(g Grant) (*Account, error) {
 		a.opened = map[string]bool{}
 	}
 	a.opened[g.ID] = true
-	return &Account{mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, out: new(int), short: a.Short, most: limit}, nil
+	return &Account{Class: g.Class, mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, out: new(int), short: a.Short, most: limit}, nil
 }
 
 // Account is what is left of a grant, or of a part that was reserved from it. A part shares its grant's lock.
 type Account struct {
+	Class    Class // of a grant itself. A part has none
 	mu       *sync.Mutex
 	from     *Account // nil: a grant itself
 	prefixes []string

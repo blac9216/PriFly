@@ -31,9 +31,9 @@ type Port interface {
 
 // Tickets sets aside what a publication may use, before anything is committed.
 type Tickets interface {
-	// Take returns a ticket for the next group, from the published state. If there is no room yet,
+	// Take returns a ticket for the next group, which writes at most so much, from the published state. If there is no room yet,
 	// it returns a channel that is closed when it is worth asking again. It must not wait itself.
-	Take(ctx context.Context, published *store.View) (t *r2transport.Ticket, wait <-chan struct{}, err error)
+	Take(ctx context.Context, published *store.View, writes store.Size) (t *r2transport.Ticket, wait <-chan struct{}, err error)
 	// Give takes a ticket back, for what it did not use.
 	Give(t *r2transport.Ticket)
 }
@@ -43,6 +43,7 @@ type Local interface {
 	Write(context.Context, store.Write) (store.Stored, error)
 	Result(ctx context.Context, command string) (store.Stored, bool, error)
 	After(ctx context.Context, sequence int64) ([]store.Pending, error)
+	Wrote(ctx context.Context, sequence int64) (store.Size, error)
 	Copy(ctx context.Context, path string) error
 }
 

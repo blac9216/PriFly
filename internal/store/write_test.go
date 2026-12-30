@@ -114,6 +114,7 @@ func dump(t *testing.T, db *sql.DB) string {
 		"SELECT sequence || ' ' || command_id FROM application_transaction ORDER BY 1",
 		"SELECT record_id || ' ' || revision || ' ' || kind || ' ' || content || ' ' || application_sequence FROM record_revision ORDER BY 1",
 		"SELECT digest || ' ' || kind || ' ' || schema_version || ' ' || bytes FROM record_content ORDER BY 1",
+		"SELECT 'receipt ' || update_id || ' ' || generation || ' ' || published_sequence || ' ' || body || ' ' || application_sequence FROM publication_receipt ORDER BY 1",
 		"SELECT 'name ' || name || ' ' || revision || ' ' || digest || ' ' || record_id || ' ' || application_sequence FROM record_name ORDER BY 1",
 		"SELECT 'project ' || id || ' ' || revision FROM project ORDER BY 1",
 		"SELECT 'repository ' || id || ' ' || revision || ' ' || project_id FROM repository ORDER BY 1",
@@ -505,6 +506,7 @@ func TestAnUnclearCommit(t *testing.T) {
 func TestAKilledWrite(t *testing.T) {
 	p := approvedProfile(t)
 	second := change(2, project(t, 2), repository(t, 1))
+	second.Receipt = &Receipt{tid("upd", 1), 7, 1, []byte("{}")}
 	if path := os.Getenv("STORE_KILLED_WRITE"); path != "" {
 		d, err := p.open(ctx, path)
 		if err != nil {
@@ -523,7 +525,7 @@ func TestAKilledWrite(t *testing.T) {
 	must(t, d, change(1, project(t, 1)))
 	d.at = func(point string) { points = append(points, point) }
 	must(t, d, second)
-	if len(points) != 14 || points[0] != "begin" || points[13] != "commit" {
+	if len(points) != 15 || points[0] != "begin" || points[14] != "commit" {
 		t.Fatalf("points %q", points)
 	}
 	killed := map[string]bool{}
@@ -552,7 +554,7 @@ func TestAKilledWrite(t *testing.T) {
 		if after := dump(t, d.read); !found && after != before {
 			t.Errorf("killed at %s, a part is left:\n%s", point, after)
 		} else if found {
-			holds(t, after, "ok", "project "+tid("prj", 1)+" 2", "repository "+tid("repo", 1)+" 1 "+tid("prj", 1))
+			holds(t, after, "ok", "receipt "+tid("upd", 1)+" 7 1 {} 2", "project "+tid("prj", 1)+" 2", "repository "+tid("repo", 1)+" 1 "+tid("prj", 1))
 		}
 		if !found {
 			must(t, d, second)
@@ -602,7 +604,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write ", reflect.TypeOf(v): "Binding Body Discard Events Launch Named OpenGrants Record Result Sequence Storage UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory Launch Launches Named OpenGrants Proved Record Result Sequence Size Storage UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "
@@ -707,4 +709,32 @@ func TestAGrantIsRetiredOnceAndNeverChanged(t *testing.T) {
 	third := retired(t, 1, 100, "FINAL_SUM", 100)
 	third["revision"] = int64(3)
 	refuse("a third revision", third, nil)
+}
+
+// The receipt of the publication before a command is stored with it, also if it is rejected, and once.
+func TestTheReceiptBefore(t *testing.T) {
+	d, _ := opened(t)
+	first, second := &Receipt{tid("upd", 1), 7, 4, []byte(`{"a":1}`)}, &Receipt{tid("upd", 2), 7, 6, []byte(`{"a":2}`)}
+	for i, r := range []*Receipt{nil, first, first, second} {
+		w := change(i+1, project(t, int64(i+1)))
+		if w.Receipt = r; i == 1 {
+			w = change(2)
+			w.Rejected, w.Receipt = &Rejection{"STALE_REVISION", "d", "n"}, r
+		} else if i > 1 {
+			w.Records[0]["revision"], w.Events[0].Subject.Revision = int64(i), int64(i)
+		}
+		if s := must(t, d, w); strings.Contains(string(s.Result), "upd_") {
+			t.Errorf("the result names it: %s", s.Result)
+		}
+	}
+	state := dump(t, d.read)
+	holds(t, state, "receipt "+tid("upd", 1)+` 7 4 {"a":1} 2`, "receipt "+tid("upd", 2)+` 7 6 {"a":2} 4`)
+	if n := strings.Count(state, "receipt upd_"); n != 2 {
+		t.Errorf("%d receipts", n)
+	}
+	w := change(5)
+	w.Receipt = &Receipt{tid("upd", 3), 7, 7, []byte("no JSON")}
+	if _, err := d.Write(ctx, w); err == nil {
+		t.Error("a receipt that is no JSON was stored")
+	}
 }

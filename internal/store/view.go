@@ -57,6 +57,7 @@ type View struct {
 	db       *sql.DB
 	path     string
 	sequence int64
+	factory  string
 }
 
 // OpenView opens the copy at path, after the checks that Open makes.
@@ -74,7 +75,7 @@ func (p profile) openView(ctx context.Context, path string) (*View, error) {
 		return nil, err
 	}
 	v := &View{db: db, path: path}
-	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, new(string))); err == nil {
+	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, &v.factory)); err == nil {
 		err = db.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence)
 	}
 	if err != nil {
@@ -89,6 +90,14 @@ func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.pa
 
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }
+
+// Factory is the ID of the Factory that the copy belongs to.
+func (v *View) Factory() string { return v.factory }
+
+// Size is the size of the published database, in bytes.
+func (v *View) Size() (n int64, err error) {
+	return n, v.db.QueryRow("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size").Scan(&n)
+}
 
 // Result returns the stored result of a command, and whether there is one.
 func (v *View) Result(ctx context.Context, command string) (Stored, bool, error) {
@@ -108,17 +117,27 @@ func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err
 // Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
 // whose record is missing is an error.
 func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
-	return v.of(ctx, "attempt_binding", attempt)
+	return v.of(ctx, "attempt_binding", "a.worker_attempt_id = ?", attempt)
 }
 
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
-	return v.of(ctx, "attempt_launch", attempt)
+	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
 }
 
-func (v *View) of(ctx context.Context, table, attempt string) (b []byte, found bool, err error) {
+// Launches returns the IDs of the Worker Attempts that were claimed.
+func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
+}
+
+// Attention returns the bytes of the open attention item of a condition, and whether there is one.
+func (v *View) Attention(ctx context.Context, condition string) (b []byte, found bool, err error) {
+	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)
+}
+
+func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
-		LEFT JOIN record_content c ON c.digest = r.content WHERE a.worker_attempt_id = ?`, attempt).Scan(&b)
+		LEFT JOIN record_content c ON c.digest = r.content WHERE `+where, key).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	} else if err == nil && b == nil {
@@ -130,6 +149,12 @@ func (v *View) of(ctx context.Context, table, attempt string) (b []byte, found b
 // UserHeld says whether an attempt's launch holds the Linux user.
 func (v *View) UserHeld(ctx context.Context, user int64) (held bool, err error) {
 	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ?)", user).Scan(&held)
+}
+
+// Proved says whether a record needs the external artifact at location already. A place holds one artifact for ever.
+func (v *View) Proved(ctx context.Context, location string) (proved bool, err error) {
+	err = v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM artifact WHERE location = ?)", location).Scan(&proved)
+	return proved, err
 }
 
 // Body returns the exact bytes that the database holds under digest.

@@ -118,6 +118,8 @@ func (f *failing) After(ctx context.Context, sequence int64) ([]store.Pending, e
 	return f.Local.After(ctx, sequence)
 }
 
+func (*failing) Wrote(context.Context, int64) (store.Size, error) { return store.Size{}, os.ErrClosed }
+
 func TestNewReadsWhatIsCommittedOrFails(t *testing.T) {
 	r := start(t)
 	r.commit(t, 1)
@@ -358,7 +360,40 @@ func TestARestartFinishesItsPendingGroup(t *testing.T) {
 	if err := r.lane.Retry(bg); err != nil {
 		t.Fatal(err)
 	}
-	want(t, r.submit(t, bg, command(1, "project.change", "a"), nil), Released, 1, 2)
+	db, err := r.db.Wrote(bg, 0)
+	if want(t, r.submit(t, bg, command(1, "project.change", "a"), nil), Released, 1, 2); err != nil || db == (store.Size{}) || r.size != db {
+		t.Fatalf("the ticket was asked for %+v, and the database says %+v, %v", r.size, db, err)
+	}
+}
+
+// The command is saved with its group, so the ticket has to cover it, although the decision leaves it out.
+func TestTheTicketCoversTheCommand(t *testing.T) {
+	r, w := begin(t, start(t)), project(1, 1)
+	w.Command.Correlation = strings.Repeat("c", 1<<20)
+	c := w.Command
+	most, err := w.Most()
+	w.Command = store.Command{}
+	want(t, r.submit(t, bg, c, func(*store.View) (store.Write, error) { return w, nil }), Released, 1, 2)
+	if err != nil || r.size != most {
+		t.Errorf("the ticket was asked for %+v, and the group with its command writes %+v: %v", r.size, most, err)
+	}
+}
+
+// What was published before a restart needs no ticket again.
+func TestARestartCountsOnlyThePendingGroup(t *testing.T) {
+	r := begin(t, start(t))
+	for n := 1; n <= 2; n++ {
+		want(t, r.submit(t, bg, command(n, "project.change", "a"), change(n, int64(n))), Released, int64(n), 2)
+	}
+	r.commit(t, 3)
+	if err := r.rig.lane(t).Retry(bg); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := r.db.Wrote(bg, 2)
+	more, err2 := r.db.Wrote(bg, 1)
+	if err := errors.Join(err, err2); err != nil || r.size != pending || pending == more {
+		t.Errorf("the ticket was asked for %+v, the pending group wrote %+v, and with the one before it %+v: %v", r.size, pending, more, err)
+	}
 }
 
 func TestAnUnclearCommitIsSettled(t *testing.T) {
@@ -443,6 +478,11 @@ func TestAGroupPaysWithItsOwnTicket(t *testing.T) {
 	r, lost := start(t), errors.New("no reply")
 	r.commit(t, 1)
 	l := r.lane(t)
+	l.db = &failing{r.db, 9}
+	if err := l.Retry(bg); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("nobody knows what the group writes: %v", err)
+	}
+	l.db = r.db
 	r.take = func() (*r2transport.Ticket, <-chan struct{}, error) { return nil, make(chan struct{}), nil }
 	var none noRoom
 	if err := l.Retry(bg); !errors.As(err, &none) || len(r.port.groups) != 0 || len(l.turn) != 1 {

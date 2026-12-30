@@ -1,7 +1,10 @@
 package publication
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,12 +21,20 @@ type Grants struct {
 	Adapter *r2transport.Adapter
 	Meter   *r2transport.Meter
 	Clients []string // who is charged to the grant itself
-	// Bound is the most that publishing one group uses, once later more groups are published.
-	Bound func(v *store.View, later int) (r2transport.Room, error)
+	Actor   string   // who renews
+	// Bound is the most that publishing the last of some groups uses, one after the other. writes has the most that each
+	// writes to the database.
+	Bound func(v *store.View, writes ...store.Size) (r2transport.Room, error)
+	// Measure plans a restore on a part of the first grant, if Bound says ErrNoPlan.
+	Measure func(ctx context.Context, part *r2transport.Account) error
+	// OnHold is told why a renewal did not go through, and when it is tried again.
+	OnHold func(error, time.Time)
 
 	mu      sync.Mutex
 	all     r2transport.Room // of the live grant, and of the one after it
 	renewal *r2transport.Ticket
+	begun   *grant   // the first one, while nothing is planned
+	old     []*grant // replaced, and not known to be retired
 
 	// These need no lock, because a grant that is asked while mu is held may lack room.
 	live   atomic.Pointer[grant]
@@ -34,51 +45,119 @@ type Grants struct {
 // grant is an open grant.
 type grant struct {
 	*r2transport.Account
-	lacks atomic.Bool // room that a new grant would have
+	r2transport.Grant
+	record []byte
+	first  *r2transport.Account // of the first one: for the first plan, and the first renewal
+	lacks  atomic.Bool          // room that a new grant would have
 }
 
-// Open opens a published grant for everyone, in place of the one before, and sets aside a ticket for its renewal.
+// renewalWrites is the most that a renewal writes to the database, if it retires mostRetired grants. At 1 GiB each, no more
+// can count against the storage.
+var renewalWrites = store.Size{New: 1 << 20, Old: 8 << 20}
+
+const mostRetired = 40
+
+// planRoom is for planning a restore once: up to 64 pages of lists of the replica's files. firstRoom is for up to 16
+// tries, and the largest ticket.
+var planRoom, firstRoom = r2transport.Room{Requests: 64}, r2transport.Room{Bytes: 256 << 20, Writes: 1024, Requests: 8192 + 16*64}
+
+// Open opens a published grant for everyone, in place of the one before, and sets aside a ticket for its renewal. If no
+// restore is planned yet, the grant pays for that first, and nobody else can use it. If that fails, call Open again: it
+// goes on with the same grant, also after its time, because what the plan and the first renewal need was set aside.
 func (g *Grants) Open(ctx context.Context, v *store.View, id string) error {
-	b, found, err := v.Record(ctx, id)
-	if err != nil || !found {
-		return errors.Join(err, fmt.Errorf("storage grant %s is not published", id))
+	bound, err := g.Bound(v, renewalWrites, renewalWrites)
+	if errors.Is(err, ErrNoPlan) && g.Measure != nil {
+		if err = g.plan(ctx, v, id); err == nil {
+			bound, err = g.Bound(v, renewalWrites, renewalWrites)
+		}
 	}
-	var s struct {
-		r2transport.Grant
-		Seconds int64
-		Retired any
-	}
-	if err := json.Unmarshal(b, &s); err != nil {
-		return err
-	} else if s.Retired != nil {
-		return fmt.Errorf("storage grant %s is retired", id)
-	}
-	bound, err := g.Bound(v, 1)
 	if err != nil {
 		return err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.asked == nil {
-		g.asked, g.Adapter.Short = make(chan struct{}, 1), g.short
-	}
-	s.Until = time.Now().Add(time.Duration(s.Seconds) * time.Second) // by Go's own clock, which nobody can set back
-	live, err := g.Adapter.Open(s.Grant)
+	live, err := g.begin(ctx, v, id)
 	if err != nil {
 		return err
 	}
 	if g.renewal != nil {
 		g.renewal.Release()
 	}
-	g.renewal, _ = live.Ticket(bound) // before anybody else can ask
-	g.all = s.Room
+	g.all = live.Room
 	g.keeps(bound)
-	g.live.Store(&grant{Account: live})
-	for _, c := range g.Clients {
-		g.Meter.Use(c, live)
+	from := live.Account
+	if live.first != nil {
+		from = live.first
+		defer from.Release()
 	}
+	g.renewal, _ = from.Ticket(bound) // before anybody else can ask
+	if before := g.live.Swap(live); before != nil {
+		g.old = append(g.old, before)
+	}
+	for _, c := range g.Clients {
+		g.Meter.Use(c, live.Account)
+	}
+	g.begun = nil
 	g.Meter.Wake()
 	return nil
+}
+
+// begin starts a published grant's time, or goes on with the one that has begun.
+func (g *Grants) begin(ctx context.Context, v *store.View, id string) (*grant, error) {
+	if g.begun != nil && g.begun.ID == id {
+		return g.begun, nil
+	}
+	record, retired, err := saved(ctx, v, id)
+	if err != nil {
+		return nil, err
+	} else if retired {
+		return nil, fmt.Errorf("storage grant %s is retired", id)
+	}
+	var s struct {
+		r2transport.Grant
+		Seconds int64
+	}
+	if err := json.Unmarshal(record, &s); err != nil {
+		return nil, err
+	}
+	if g.asked == nil {
+		g.asked, g.Adapter.Short = make(chan struct{}, 1), g.short
+	}
+	s.Until = time.Now().Add(time.Duration(s.Seconds) * time.Second) // by Go's own clock, which nobody can set back
+	a, err := g.Adapter.Open(s.Grant)
+	return &grant{Account: a, Grant: s.Grant, record: record}, err
+}
+
+// saved is a grant as it is published, and whether it is retired.
+func saved(ctx context.Context, v *store.View, id string) (record []byte, retired bool, err error) {
+	b, found, err := v.Record(ctx, id)
+	if err != nil || !found {
+		return nil, false, errors.Join(err, fmt.Errorf("storage grant %s is not published", id))
+	}
+	var s struct{ Retired any }
+	err = json.Unmarshal(b, &s)
+	return b, s.Retired != nil, err
+}
+
+// plan has a restore planned, on room that is set aside from the first grant and outlasts its time.
+func (g *Grants) plan(ctx context.Context, v *store.View, id string) error {
+	g.mu.Lock()
+	first, err := g.begin(ctx, v, id)
+	if err == nil && first.first == nil {
+		g.beside.CompareAndSwap(nil, &r2transport.Room{}) // nobody knows yet, and it can be asked for already
+		first.first, err = first.Reserve(firstRoom, 0)
+		g.begun = first
+	}
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	part, err := first.first.Reserve(planRoom, 0)
+	if err != nil {
+		return err
+	}
+	defer part.Release()
+	return g.Measure(ctx, part)
 }
 
 // keeps notes what a renewal needs that comes after the next group.
@@ -88,17 +167,18 @@ func (g *Grants) keeps(bound r2transport.Room) {
 }
 
 // short is the Adapter's. A new grant doesn't help if the room doesn't fit beside the ticket for its own renewal: each
-// would only bring the next. Of a grant that isn't live nothing is noted: whoever asked it can ask the live one.
+// would only bring the next. Only what the live grant is asked is noted. Whoever asks one before it is woken at once, to ask
+// the live one. Nobody renews a grant of another class, so it never helps to wait there.
 func (g *Grants) short(a *r2transport.Account, r r2transport.Room) bool {
-	live := g.live.Load()
-	if live == nil || live.Account != a {
-		return true
+	if a.Class != r2transport.Ordinary || !g.beside.Load().Holds(r) {
+		return false
 	}
-	helps := g.beside.Load().Holds(r)
-	if helps {
+	if live := g.live.Load(); live != nil && live.Account == a {
 		g.ask(live)
+	} else {
+		g.Meter.Wake()
 	}
-	return helps
+	return true
 }
 
 // ask asks for a renewal of live.
@@ -108,4 +188,168 @@ func (g *Grants) ask(live *grant) {
 	case g.asked <- struct{}{}:
 	default:
 	}
+}
+
+// Take implements Tickets. It also makes sure that the ticket which is held for the renewal is enough after this group.
+func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+	if err := Admit(ctx, v, 0); err != nil {
+		return nil, nil, err
+	}
+	now, err := g.Bound(v, writes)
+	if err != nil {
+		return nil, nil, err
+	}
+	next, err := g.Bound(v, writes, renewalWrites)
+	if err != nil {
+		return nil, nil, err
+	}
+	wait = g.Meter.More()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	live := g.live.Load()
+	if live == nil {
+		return nil, nil, r2transport.ErrNoGrant
+	}
+	g.keeps(next)
+	if !g.beside.Load().Holds(r2transport.Whole(now)) {
+		return nil, nil, fmt.Errorf("%w: %+v, and %+v for the renewal after it", r2transport.ErrTooLarge, now, next)
+	}
+	held := g.renewal
+	if held == nil || !held.Holds(next) {
+		held, err = live.Ticket(next)
+	}
+	if err == nil {
+		if t, err = live.Ticket(now); err != nil && held != g.renewal {
+			held.Release()
+		}
+	}
+	if errors.Is(err, r2transport.ErrNoRoom) { // both fit a new grant
+		g.ask(live)
+		return nil, wait, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	if held != g.renewal && g.renewal != nil {
+		g.renewal.Release()
+	}
+	g.renewal = held
+	return t, nil, nil
+}
+
+// Give implements Tickets. The renewal's ticket stays held, in case nothing was committed.
+func (g *Grants) Give(t *r2transport.Ticket) {
+	g.mu.Lock()
+	if t != g.renewal {
+		t.Release()
+	}
+	g.mu.Unlock()
+	g.Meter.Wake()
+}
+
+// Run renews the live grant each time that it lacks room which a new one has, until ctx ends. The first grant must be
+// open. A renewal keeps its IDs until it goes through, so it never saves two grants.
+func (g *Grants) Run(ctx context.Context, l *Lane) {
+	for {
+		select {
+		case <-g.asked:
+		case <-ctx.Done():
+			return
+		}
+		id, command, published := name("stg"), name("cmd"), false
+		for pause := 30 * time.Second; g.live.Load().lacks.Load(); pause = min(2*pause, 5*time.Minute) {
+			var err error
+			if !published {
+				err = g.renew(ctx, l, id, command)
+				published = err == nil
+			}
+			if published {
+				err = l.snapshot.Read(func(v *store.View) error { return g.Open(ctx, v, id) })
+			}
+			if err == nil {
+				break
+			}
+			g.OnHold(err, time.Now().Add(pause))
+			select {
+			case <-time.After(pause):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+// RenewType is the command that renews the storage grant. It is always published alone.
+const RenewType = "storage.renew"
+
+// renew publishes the next grant alone, on the ticket that is held for it.
+func (g *Grants) renew(ctx context.Context, l *Lane, id, command string) error {
+	c := store.Command{ID: command, Type: RenewType, TypeVersion: 1, Actor: g.Actor, Correlation: "storage grant", RequestDigest: command[4:] + id[4:]}
+	a, err := l.submit(ctx, c, func(v *store.View) (store.Write, error) { return g.next(ctx, v, id) }, g.held)
+	if err == nil && a.Disposition != Released {
+		err = fmt.Errorf("the renewal ended as %s", a.Disposition)
+	}
+	return err
+}
+
+// held hands out the renewal's ticket, if it is still enough.
+func (g *Grants) held(_ context.Context, v *store.View, writes store.Size) (*r2transport.Ticket, <-chan struct{}, error) {
+	bound, err := g.Bound(v, writes)
+	if err != nil {
+		return nil, nil, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.renewal == nil || !g.renewal.Holds(bound) {
+		return nil, nil, fmt.Errorf("%w: the ticket held for the renewal", r2transport.ErrNoRoom)
+	}
+	return g.renewal, nil, nil
+}
+
+// next issues a grant like the live one, if the storage has room for it. In the same command it retires each old grant
+// whose charges can't change any more, and that makes room at once.
+func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Write, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	add := func(o *grant, id string, revision int64, event string, retired any) error {
+		var rec map[string]any
+		d := json.NewDecoder(bytes.NewReader(o.record))
+		d.UseNumber()
+		err := d.Decode(&rec)
+		delete(rec, "provenance")
+		rec["id"], rec["revision"] = id, revision
+		if retired != nil {
+			rec["retired"] = retired
+		}
+		w.Records = append(w.Records, rec)
+		w.Events = append(w.Events, store.Event{ID: name("evt"), Type: event, TypeVersion: 1, Subject: store.Ref{Kind: "storage_grant", ID: id, Revision: revision}})
+		return err
+	}
+	freed, old := int64(0), g.old[:0:0]
+	for _, o := range g.old {
+		_, retired, err := saved(ctx, v, o.ID)
+		if err != nil {
+			return w, err
+		} else if retired {
+			continue // only now is that known, whatever came of the renewal that did it
+		}
+		old = append(old, o)
+		if used, final := o.Spent(); final && len(w.Records) < mostRetired {
+			if err := add(o, o.ID, 2, "storage_grant.retired", map[string]any{"by": "FINAL_SUM", "bytes": used.Bytes}); err != nil {
+				return w, err
+			}
+			freed += o.Bytes - used.Bytes
+		}
+	}
+	g.old = old
+	if err := admit(ctx, v, g.all.Bytes, freed); err != nil {
+		return w, err
+	}
+	return w, add(g.live.Load(), id, 1, "storage_grant.issued", nil)
+}
+
+// name is a new ID.
+func name(prefix string) string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return prefix + "_" + hex.EncodeToString(b)
 }
