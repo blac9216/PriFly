@@ -17,10 +17,16 @@ var ErrStorageFull = errors.New("the storage limit leaves no room")
 
 // Admit refuses to store more bytes when they do not fit beside what counts already.
 func Admit(ctx context.Context, published *store.View, more int64) error {
+	return admit(ctx, published, more, 0)
+}
+
+// admit is Admit for a renewal, whose own command frees some of what is open.
+func admit(ctx context.Context, published *store.View, more, freed int64) error {
 	stored, open, err := published.Storage(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrStorageFull, err)
 	}
+	open -= freed
 	left := int64(storageMost - keptBack)
 	for _, n := range []int64{stored, open, more} { // one by one, because their sum may pass an int64
 		if n < 0 || n > left {

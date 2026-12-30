@@ -73,7 +73,7 @@ func (l *Lane) Submit(ctx context.Context, c store.Command, decide Decide) (Answ
 }
 
 // take is the Take of Tickets, or a renewal's way to its own ticket.
-type take func(context.Context, *store.View) (*r2transport.Ticket, <-chan struct{}, error)
+type take func(context.Context, *store.View, store.Size) (*r2transport.Ticket, <-chan struct{}, error)
 
 func (l *Lane) submit(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
 	for {
@@ -126,7 +126,11 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take t
 		if w, err = decide(v); err != nil || w.Rejected != nil && t.ForgetsRejections {
 			return err
 		}
-		ticket, err = take.ticket(ctx, v)
+		w.Command = c
+		writes, err := w.Most()
+		if err == nil {
+			ticket, err = take.ticket(ctx, v, writes)
+		}
 		return err
 	})
 	if err != nil {
@@ -135,7 +139,6 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take t
 	if w.Rejected != nil && t.ForgetsRejections {
 		return Answer{Command: c.ID, Disposition: Declined, Rejection: w.Rejected, Sequence: l.published(), Generation: l.generation}, nil
 	}
-	w.Command = c
 	_, err = l.db.Write(ctx, w)
 	if w.Rejected != nil && errors.Is(err, store.ErrReference) { // perhaps because its target isn't stored
 		w.Command.Target = nil
@@ -155,8 +158,8 @@ func (l *Lane) enter(ctx context.Context, c store.Command, decide Decide, take t
 }
 
 // ticket returns a ticket, or an error. That is a noRoom if it is worth asking again later.
-func (take take) ticket(ctx context.Context, v *store.View) (*r2transport.Ticket, error) {
-	t, wait, err := take(ctx, v)
+func (take take) ticket(ctx context.Context, v *store.View, writes store.Size) (*r2transport.Ticket, error) {
+	t, wait, err := take(ctx, v, writes)
 	if err == nil && t == nil {
 		return nil, noRoom(wait)
 	}
@@ -284,7 +287,13 @@ func (l *Lane) Retry(ctx context.Context) (err error) {
 		l.mu.Unlock()
 	}
 	if p.ticket == nil {
-		if err := l.snapshot.Read(func(v *store.View) (err error) { p.ticket, err = take(l.tickets.Take).ticket(ctx, v); return err }); err != nil {
+		if err := l.snapshot.Read(func(v *store.View) error {
+			writes, err := l.db.Wrote(ctx, v.Sequence())
+			if err == nil {
+				p.ticket, err = take(l.tickets.Take).ticket(ctx, v, writes)
+			}
+			return err
+		}); err != nil {
 			return err
 		}
 	}

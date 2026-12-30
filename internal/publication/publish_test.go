@@ -53,11 +53,13 @@ type purse struct {
 	mu   sync.Mutex
 	take func() (*r2transport.Ticket, <-chan struct{}, error)
 	out  map[*r2transport.Ticket]int // how often each was given back
+	size store.Size                  // of the last group that asked
 }
 
-func (p *purse) Take(context.Context, *store.View) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+func (p *purse) Take(_ context.Context, _ *store.View, writes store.Size) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.size = writes
 	if t = (&r2transport.Ticket{}); p.take != nil {
 		t, wait, err = p.take()
 	}
