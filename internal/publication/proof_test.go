@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -158,12 +160,13 @@ func TestAGroupIsProvedByWhatTheStorageHolds(t *testing.T) {
 }
 
 func TestAnotherDatabaseProvesNothing(t *testing.T) {
-	for what, damage := range map[string]func(p *proving, c *copier){
-		"missing":             func(p *proving, c *copier) { delete(p.s3.Objects, "db/1/"+replicatest.Name(c.at)) },
-		"an earlier position": func(p *proving, c *copier) { c.at = 0 },
-		"a later command":     func(p *proving, c *copier) { p.next(t) },
-		"another Factory":     func(p *proving, c *copier) { p.Factory = tid("fac", 2) },
-		"another result":      func(p *proving, c *copier) { p.Local = other{p.Local} },
+	for what, damage := range map[string]func(p *proving, c *copier, g Group){
+		"missing":             func(p *proving, c *copier, _ Group) { delete(p.s3.Objects, "db/1/"+replicatest.Name(c.at)) },
+		"an earlier position": func(p *proving, c *copier, _ Group) { c.at = 0 },
+		"a later command":     func(p *proving, c *copier, _ Group) { p.next(t) },
+		"another Factory":     func(p *proving, c *copier, _ Group) { p.Factory = tid("fac", 2) },
+		"another result":      func(p *proving, _ *copier, g Group) { p.Local = other{p.Local, g, " "} }, // the first one's is right
+		"another order":       func(p *proving, _ *copier, g Group) { slices.Reverse(g.Commands); p.Local = other{p.Local, g, ""} },
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
@@ -173,18 +176,18 @@ func TestAnotherDatabaseProvesNothing(t *testing.T) {
 			}
 			published := p.Image.At
 			p.s3.Answer = func(*http.Request) int { return 403 }
-			g, _, err := p.group(t, 1)
+			g, _, err := p.group(t, 2)
 			if err == nil || errors.Is(err, replica.ErrDoubt) || p.Image.At != published {
 				t.Fatal("a refused read is no doubt:", err)
 			}
 			seen := len(p.s3.Seen)
-			for _, wrong := range []Group{{g.First - 1, g.Last, g.Commands}, {g.First, g.Last, []string{tid("cmd", 99)}}} {
+			for _, wrong := range []Group{{g.First - 1, g.Last - 1, g.Commands}, {g.First, g.Last, []string{g.Commands[0], tid("cmd", 99)}}} {
 				if _, err := p.round(t, wrong); err == nil || len(p.s3.Seen) != seen {
 					t.Errorf("%+v is not what was committed: %v", wrong, err)
 				}
 			}
 			p.s3.Answer = nil
-			damage(p, c)
+			damage(p, c, g)
 			if r, err := p.round(t, g); !errors.Is(err, replica.ErrDoubt) || r != nil {
 				t.Fatalf("%+v, %v", r, err)
 			}
@@ -196,10 +199,45 @@ func TestAnotherDatabaseProvesNothing(t *testing.T) {
 }
 
 // other is a database whose results are not what the storage holds.
-type other struct{ Local }
+type other struct {
+	Local
+	g     Group // has its commands in this order
+	space string
+}
 
 func (o other) Result(ctx context.Context, c string) (store.Stored, bool, error) {
 	s, found, err := o.Local.Result(ctx, c)
-	s.Result = append(s.Result, ' ')
+	i := slices.Index(o.g.Commands, c)
+	s.Sequence, s.Result = o.g.First+int64(i), append(s.Result, strings.Repeat(o.space, i)...)
 	return s, found, err
+}
+
+// leaving is a context that ends once the image is written.
+type leaving struct {
+	context.Context
+	*replica.Image
+}
+
+func (l leaving) Err() error {
+	if b, _ := os.ReadFile(l.Path); digest(string(b)) != l.SHA256 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func (l leaving) Done() <-chan struct{} {
+	done := make(chan struct{})
+	if l.Err() != nil {
+		close(done)
+	}
+	return done
+}
+
+func TestACallerWhoGivesUpIsNoDoubt(t *testing.T) {
+	p, c := copied(t)
+	p.next(t)
+	ctx := leaving{t.Context(), &replica.Image{Path: p.Image.Path, SHA256: p.Image.SHA256}}
+	if r, err := p.Prove(ctx, Group{1, 1, []string{tid("cmd", 1)}}, p.grant); ctx.Err() == nil || err != nil || r.Last != 1 || p.Image.At != c.at {
+		t.Errorf("%+v, %v; the image is at %d", r, err, p.Image.At)
+	}
 }

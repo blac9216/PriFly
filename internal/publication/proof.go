@@ -64,8 +64,8 @@ func (p *Prover) Prove(ctx context.Context, g Group, round *r2transport.Account)
 		if v.Factory() != p.Factory || v.Sequence() != g.Last {
 			return fmt.Errorf("it is Factory %s at sequence %d, not %s at %d", v.Factory(), v.Sequence(), p.Factory, g.Last)
 		}
-		for i, c := range g.Commands {
-			if s, _, err := v.Result(ctx, c); err != nil || s.Sequence != g.First+int64(i) || !bytes.Equal(s.Result, want[i]) {
+		for i, c := range g.Commands { // a caller who gives up now is no doubt about the image
+			if s, _, err := v.Result(context.WithoutCancel(ctx), c); err != nil || s.Sequence != g.First+int64(i) || !bytes.Equal(s.Result, want[i]) {
 				return fmt.Errorf("the result of command %s is not the committed one (%v)", c, err)
 			}
 		}
