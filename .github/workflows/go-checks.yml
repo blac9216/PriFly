@@ -2,9 +2,11 @@
 # identical to docs/process/testing.md's Go suite.
 #
 # Dispositions:
-# - Three jobs (#494). go-suite runs the Go suite and every qualification local proof but one;
-#   q13-probe runs that one, the Q13 probe proof, at the same time, because it is about half
-#   of the work; go, the required check, waits for both and passes only if each succeeded.
+# - Six jobs (#494, #743, #753). go-suite runs the Go suite and some qualification local proofs.
+#   At the same time q13-accept runs the longest group of the Q13 probe proof, q13-probe its
+#   other groups, publication the three early publication proofs, and docker the four proofs
+#   that use an engine: together they are most of the work. go, the required check, waits for
+#   all five and passes only if each succeeded.
 #   GitHub reports a skipped job as a success, and a job whose needs: failed is skipped, so
 #   go carries if: always(): without it a failed proof would leave the required check green.
 #   A new job goes in go's needs: list and in check-ci-agreement.sh, which fails until it does.
@@ -30,21 +32,21 @@
 #   deployment parameter pins a CI runner image, so no pin is applied here.
 #   Revisit only if a documented deployment parameter targets CI runners.
 # - Qualification local proofs run with the pinned Go, which builds their
-#   //go:build ignore evaluators: in go-suite after go build, and in q13-probe.
-#   GO_ARCHIVE and GO_ARCHIVE_SHA256 are written once, in go-suite; q13-probe
-#   installs from them through scripts/live/go-toolchain.sh, because
+#   //go:build ignore evaluators: in go-suite after go build, and in the other four long jobs.
+#   GO_ARCHIVE and GO_ARCHIVE_SHA256 are written once, in go-suite; the other four
+#   install from them through scripts/live/go-toolchain.sh, because
 #   check-go-digest.sh refuses a second copy. Add a later proof as one more step
-#   at the end of go-suite, with its testing.md row. The early harness proof
+#   at the end of go-suite, or of docker if it needs an engine, with its testing.md row. The early harness proof
 #   needs unprivileged user+mount namespaces (unshare -rm).
 #   ubuntu-latest denies them through AppArmor (unshare: write failed
 #   /proc/self/uid_map: Operation not permitted), so one step sets
-#   kernel.apparmor_restrict_unprivileged_userns=0 on go-suite's disposable VM. The
+#   kernel.apparmor_restrict_unprivileged_userns=0 on the disposable VMs of go-suite and docker. The
 #   job already has passwordless sudo, so this grants PR code nothing new; token
 #   permissions are unchanged. The step fails if the sysctl is gone, and the
 #   probe step then fails the job if namespaces are still denied; nothing is
 #   skipped. TMPDIR stays unset (/tmp): the harness proof exits 1 on an
 #   upper-case TMPDIR.
-# - go-suite, q13-probe and docs-checks.yml's job run scripts/ci/check-mode-enforcement.sh
+# - Every job but go, docs-checks.yml's too, runs scripts/ci/check-mode-enforcement.sh
 #   as their first step after checkout (#341). Seven verification cases across five
 #   sites self-disable when the running process can bypass file modes, and every one of them leaves its job green;
 #   two of them are dropped by a bare continue that records no skip at all. The probe
@@ -54,18 +56,19 @@
 #   holding CAP_DAC_OVERRIDE without being uid 0 is caught too. It runs before the
 #   toolchain install so a container or root runner fails naming the precondition rather
 #   than on an unrelated later step, and it costs well under a second.
-# - The three early publication proofs (#228) need no namespaces, no locale and
+# - The three early publication proofs (#228) are the job publication. They need no namespaces, no locale and
 #   no network: they build fixture.go with the pinned Go and drive publication.sh
 #   against the fake probe and placeholder manifest in the same test directory,
 #   most groups on a virtual clock (PATH shims for date and sleep). The runner proof takes
-#   about 5 minutes and the other two well under a minute between them.
-# - The live-probe proof (#387) runs after them: scripts/live/test-live.sh checks the live-probe
+#   about 10 minutes and the other two about one between them.
+# - The live-probe proof (#387) runs in go-suite after the harness proof: scripts/live/test-live.sh checks the live-probe
 #   workflow's scripts on local files and runs one whole rehearsal (rehearse.sh) through
 #   harness.sh with the fake launcher and publication.sh with the fake probe, so it needs the
 #   pinned Go and the namespace setting above. The step before it installs age, pinned by
 #   digest in scripts/live/age-install.sh, for the bundle cases. It adds about 75 s, measured
 #   locally; no network, provider or credential is used by the proof itself.
-# - The Q13 probe proof (#229) runs in q13-probe: test-probe.sh drives publication.sh over the
+# - The Q13 probe proof (#229) runs in q13-accept and q13-probe, each with its own ONLY list.
+#   check-ci-agreement.sh fails unless the lists together name every group once. test-probe.sh drives publication.sh over the
 #   fixed three-run procedure with the real probe (scripts/qualification/early/probe.sh), the
 #   Litestream 0.5.20 daemon and a local S3 stand-in that checks SigV4, on the virtual clock,
 #   and calls the probe and its gateway directly for the refusal cases. It uses the network:
@@ -73,11 +76,11 @@
 #   and checks it against the SHA-256 pinned there before extracting it. Each command
 #   restores the 50 MiB fixture database and checks it, and since #415 the proof also builds
 #   that fixture through the record schemas and runs the probe's fixture tests, so it takes
-#   about 20 minutes. It needs neither the namespace setting nor age. Before it, test-check-stored.sh
-#   runs check-stored.sh against the same stand-in, with the same download, in under a minute.
-# - timeout-minutes is 45 on both long jobs: each takes about 20 minutes, and runs of nearly
+#   about 20 minutes in all, half of them in q13-accept. It needs neither the namespace setting nor age. In q13-probe, test-check-stored.sh
+#   first runs check-stored.sh against the same stand-in, with the same download, in under a minute.
+# - timeout-minutes is 45 on the five long jobs: each takes about 8 to 16 minutes, and runs of nearly
 #   the same tree have differed by a third. The bound is a backstop against a hang, not a budget.
-# - The Q12 launcher proof (#221) runs in go-suite after those: test-launcher.sh runs the real launcher
+# - The Q12 launcher proof (#221) runs in docker: test-launcher.sh runs the real launcher
 #   (scripts/qualification/early/launcher/) on this runner's Docker, a second dockerd it starts
 #   through sudo as Worker Docker, and a HerdR 0.9.5 server, after host.sh builds both real
 #   attempt images from the pinned lockfiles. It checks the real images' versions,
@@ -86,11 +89,11 @@
 #   stand-in images, so no provider is contacted. It uses the network for HerdR's release
 #   asset (checked against env.sh's SHA-256), npm and Docker Hub, and took about 5 minutes
 #   locally with the images cached.
-# - The HerdR client proof (#536) runs in go-suite after that: tests/herdr/test-real.sh downloads the same HerdR
+# - The HerdR client proof (#536) runs in docker after that: tests/herdr/test-real.sh downloads the same HerdR
 #   asset, checks the same SHA-256, and runs internal/herdr's real-server tests, one of them through sudo.
 # - The attempt folders proof (#593) runs next: tests/workspaces/test-real.sh, as root through sudo, on folders that it
 #   makes below this runner's /. No network.
-# - The container client proof (#579) runs last in go-suite: tests/launcher/test-real.sh runs internal/launcher on
+# - The container client proof (#579) runs last in docker: tests/launcher/test-real.sh runs internal/launcher on
 #   this runner's Docker, and then the stack from its Compose file (#597). The launcher's image holds only
 #   a program built from this repository; the herdr image is built as in the proof before.
 # - The migration immutability check (ADR-0020 §5 and §12) runs after go build. It fetches
@@ -110,14 +113,14 @@ permissions:
 jobs:
   go:
     if: ${{ always() }}
-    needs: [go-suite, q13-probe]
+    needs: [go-suite, q13-probe, q13-accept, publication, docker]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every other job succeeded (failed, cancelled or skipped is red)
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = "success success"
+        run: test "$RESULTS" = "success success success success success"
   q13-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -144,7 +147,94 @@ jobs:
       - name: Stored-files check local proof (S3 stand-in, pinned Litestream)
         run: bash scripts/live/test-check-stored.sh
       - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)
-        run: bash tests/qualification/early_publication/test-probe.sh
+        run: ONLY="refusals group fixture image damage" bash tests/qualification/early_publication/test-probe.sh
+  q13-accept:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Check out the PR head commit (not the synthetic merge ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: File-mode enforcement probe (a run that bypasses modes fails here)
+        run: bash scripts/ci/check-mode-enforcement.sh
+      - name: Install pinned Go toolchain (go-suite's pin, read by the script)
+        run: bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"
+      - name: Restore Go module cache (keyed by go.sum)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      - name: go mod verify (cached modules match go.sum)
+        run: go mod verify
+      - name: Q13 probe local proof, group accept (S3 stand-in, pinned Litestream, virtual clock)
+        run: ONLY=accept bash tests/qualification/early_publication/test-probe.sh
+  publication:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Check out the PR head commit (not the synthetic merge ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: File-mode enforcement probe (a run that bypasses modes fails here)
+        run: bash scripts/ci/check-mode-enforcement.sh
+      - name: Install pinned Go toolchain (go-suite's pin, read by the script)
+        run: bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"
+      - name: Restore Go module cache (keyed by go.sum)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      - name: go mod verify (cached modules match go.sum)
+        run: go mod verify
+      - name: Early publication input proof (trace and procedure grammar)
+        run: bash tests/qualification/early_publication/test-input.sh
+      - name: Early publication evaluator proof (crafted traces)
+        run: bash tests/qualification/early_publication/test-fixture.sh
+      - name: Early publication runner local proof (fake probe, virtual clock)
+        run: bash tests/qualification/early_publication/test-publication.sh
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Check out the PR head commit (not the synthetic merge ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: File-mode enforcement probe (a run that bypasses modes fails here)
+        run: bash scripts/ci/check-mode-enforcement.sh
+      - name: Install pinned Go toolchain (go-suite's pin, read by the script)
+        run: bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"
+      - name: Restore Go module cache (keyed by go.sum)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      - name: go mod verify (cached modules match go.sum)
+        run: go mod verify
+      - name: Allow unprivileged user namespaces (hosted runner AppArmor)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Q12 launcher local proof (real Docker and HerdR, stand-in harness)
+        run: bash tests/qualification/early_harness/test-launcher.sh
+      - name: HerdR client proof (pinned real server)
+        run: bash tests/herdr/test-real.sh
+      - name: Attempt folders proof (real folders)
+        run: bash tests/workspaces/test-real.sh
+      - name: Container client proof (real Docker)
+        run: bash tests/launcher/test-real.sh
   go-suite:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -204,21 +294,7 @@ jobs:
         run: bash tests/qualification/early_harness/test-result.sh
       - name: Early harness local proof (fake launcher)
         run: bash tests/qualification/early_harness/test-harness.sh
-      - name: Early publication input proof (trace and procedure grammar)
-        run: bash tests/qualification/early_publication/test-input.sh
-      - name: Early publication evaluator proof (crafted traces)
-        run: bash tests/qualification/early_publication/test-fixture.sh
-      - name: Early publication runner local proof (fake probe, virtual clock)
-        run: bash tests/qualification/early_publication/test-publication.sh
       - name: Install pinned age (live-probe proof)
         run: bash scripts/live/age-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/age"
       - name: Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)
         run: bash scripts/live/test-live.sh
-      - name: Q12 launcher local proof (real Docker and HerdR, stand-in harness)
-        run: bash tests/qualification/early_harness/test-launcher.sh
-      - name: HerdR client proof (pinned real server)
-        run: bash tests/herdr/test-real.sh
-      - name: Attempt folders proof (real folders)
-        run: bash tests/workspaces/test-real.sh
-      - name: Container client proof (real Docker)
-        run: bash tests/launcher/test-real.sh

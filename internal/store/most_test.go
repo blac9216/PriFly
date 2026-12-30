@@ -127,6 +127,13 @@ func TestMostCountsEveryCopyOfAText(t *testing.T) {
 		write("a long condition", change(1030+i, fixtureRecord(t, "attention_item", 0, tid("atn", 1030+i), 1, map[string]any{"condition": strings.Repeat("c", l)})), 0)
 	}
 	write("a binding", change(1040, binding(t, d, 1, nil)), 0)
+	for i, l := range [][2]int{{20000, 200}, {200, 60}, {200, 120}, {400, 250}, {1000, 860}, {400, 880}, {1, 60}, {300, 1200}, {1, 1 << 20}} { // a name is stored once, anywhere in its table
+		called := change(1050 + i)
+		for range l[0] {
+			called.Names = append(called.Names, Name{fmt.Sprintf("%016x%0*d", rand.Uint64(), l[1], 0), 1, digest(body), tid("pol", rand.Int())})
+		}
+		write("names", called, int64(l[0]))
+	}
 	message := bytes.Repeat([]byte("m"), 3<<20)
 	bound := change(1041, accepted(t, d, 1, 1041, message, nil))
 	bound.Bodies = [][]byte{message}
@@ -176,14 +183,16 @@ func TestWhatEachPartOfARecordCounts(t *testing.T) {
 		b, _ := Canonical(r)
 		s, _ := sized(b, 1024)
 		if want.add(s); i == 0 {
-			want.New += 2 * 4 * 160 // two events and two records
+			want.New += 2 * 5 * 160 // two events, two records and the policy
 		}
 	}
 	if err != nil || most != want {
 		t.Errorf("a write: %+v, not %+v, %v", most, want, err)
 	}
+	w.Names = []Name{{strings.Repeat("n", 898), 1, "d", "i"}, {strings.Repeat("n", 899), 1, "d", "i"}}
+	want.add(Size{2 * (900 + 901 + 2048 + 2*256), 2 * 4 * 4096})
 	w.Receipt = &Receipt{Body: make([]byte, 100)}
 	if most, err := w.Most(); err != nil || most != (Size{want.New + 2*1124, want.Old + 6*4096}) {
-		t.Errorf("with a receipt: %+v, not beside %+v, %v", most, want, err)
+		t.Errorf("with names and a receipt: %+v, not beside %+v, %v", most, want, err)
 	}
 }

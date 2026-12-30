@@ -1,0 +1,21 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:planning_record:1",
+ "description": "Planning Record (schemas.md Planning graph): the phase, the owner's need and scope, and the graph of what was decided from it, with the concerns that were looked at.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "phase", "need", "scope", "nodes", "edges", "concerns"],
+ "properties": {
+  "kind": {"const": "planning_record"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^plr_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "phase": {"enum": ["INTAKE", "ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION_RELEASED", "CLOSED", "CANCELLED"]},
+  "need": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "nodes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "object", "additionalProperties": false, "required": ["key", "kind", "statement", "applicability", "provenance"], "properties": {"key": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "kind": {"enum": ["GOAL", "REQUIREMENT", "CONSTRAINT", "QUESTION", "CLAIM", "OPTION", "DECISION", "RISK"]}, "statement": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "applicability": {"enum": ["APPLICABLE", "NOT_APPLICABLE", "UNKNOWN"]}, "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "responsible": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}},
+  "edges": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["upstream", "downstream", "relation"], "properties": {"upstream": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "downstream": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "relation": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}},
+  "concerns": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["concern", "applicability", "disposition"], "properties": {"concern": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "applicability": {"enum": ["APPLICABLE", "NOT_APPLICABLE", "UNKNOWN"]}, "disposition": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "responsible": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}}
+ }
+}

@@ -45,6 +45,22 @@ func repository(t *testing.T, revision int64) map[string]any {
 	return fixtureRecord(t, "repository", 0, tid("repo", 1), revision, map[string]any{"capabilities": []any{}, "protection_evidence": nil})
 }
 
+// basis is what a first write needs besides record r: the policy that a project names, or the Planning Record that a requirement does.
+func basis(r map[string]any) []map[string]any {
+	rec := map[string]any{"schema_version": 1, "revision": int64(1), "project": named("project", tid("prj", 1))}
+	switch r["id"] {
+	case tid("prj", 1):
+		rec["kind"], rec["id"], rec["statement"] = "policy", tid("pol", 1), "no paid API"
+	case tid("req", 1):
+		rec["kind"], rec["id"], rec["phase"], rec["need"], rec["scope"], rec["edges"] = "planning_record", tid("plr", 1), "INTAKE", "n", "s", []any{}
+		rec["nodes"] = []any{map[string]any{"key": "G1", "kind": "GOAL", "statement": "s", "applicability": "UNKNOWN", "provenance": "p"}}
+		rec["concerns"] = []any{map[string]any{"concern": "c", "applicability": "UNKNOWN", "disposition": "d"}}
+	default:
+		return nil
+	}
+	return []map[string]any{rec}
+}
+
 // change is a write by command n of the records, with one event for each. With no record, its
 // event is about its own result.
 func change(n int, records ...map[string]any) Write {
@@ -52,6 +68,12 @@ func change(n int, records ...map[string]any) Write {
 		Correlation: "test", RequestDigest: strings.Repeat("a", 64)}, Records: records}
 	about := []Ref{}
 	for _, r := range records {
+		if n == 1 {
+			w.Records = append(w.Records, basis(r)...)
+		}
+		if recordKinds[r["kind"].(string)].exempt && r["kind"] != "verification_evidence" {
+			continue
+		}
 		about = append(about, Ref{r["kind"].(string), r["id"].(string), r["revision"].(int64)})
 	}
 	if len(about) == 0 {
@@ -93,6 +115,7 @@ func dump(t *testing.T, db *sql.DB) string {
 		"SELECT record_id || ' ' || revision || ' ' || kind || ' ' || content || ' ' || application_sequence FROM record_revision ORDER BY 1",
 		"SELECT digest || ' ' || kind || ' ' || schema_version || ' ' || bytes FROM record_content ORDER BY 1",
 		"SELECT 'receipt ' || update_id || ' ' || generation || ' ' || published_sequence || ' ' || body || ' ' || application_sequence FROM publication_receipt ORDER BY 1",
+		"SELECT 'name ' || name || ' ' || revision || ' ' || digest || ' ' || record_id || ' ' || application_sequence FROM record_name ORDER BY 1",
 		"SELECT 'project ' || id || ' ' || revision FROM project ORDER BY 1",
 		"SELECT 'repository ' || id || ' ' || revision || ' ' || project_id FROM repository ORDER BY 1",
 		"SELECT id || ' ' || revision || ' ' || command_type || ' ' || command_type_version || ' ' || disposition FROM command_result ORDER BY 1",
@@ -146,7 +169,7 @@ func TestWriteReadsBack(t *testing.T) {
 		tid("evt", 100)+" 1 1 0 record.changed 2 "+tid("prj", 1)+" 1 "+tid("act", 1)+" "+tid("cmd", 1),
 		tid("evt", 101)+" 1 1 1 record.changed 2 "+tid("repo", 1)+" 1 "+tid("act", 1)+" "+tid("cmd", 1),
 		tid("evt", 300)+" 1 3 0 record.changed 2 "+tid("cmd", 3)+" 1 "+tid("act", 1)+" "+tid("cmd", 3))
-	if n := strings.Count(state, "\n"); n != 1+3+14+14+2+1+3+6 {
+	if n := strings.Count(state, "\n"); n != 1+3+15+15+2+1+3+6 {
 		t.Errorf("%d rows:\n%s", n, state)
 	}
 	// Every stored record is valid, is under its own digest, and has this command's provenance.
@@ -240,20 +263,23 @@ func TestWriteRefuses(t *testing.T) {
 		"an event as a record":           {event, ErrKind},
 		"a result as a record":           {change(3, sample(t, "command_result", tid("cmd", 9), 1)), ErrKind},
 		"no record":                      {with(change(3), func(w *Write) { w.Records = []map[string]any{nil} }), ErrUnknownSchema},
-		"a rejection with a change":      {with(change(3, project(t, 3)), func(w *Write) { w.Rejected = &Rejection{"STALE_REVISION", "d", "n"} }), ErrRejected},
-		"a reference to nothing":         {change(3, orphan), ErrReference},
-		"a cause that is not stored":     {with(change(3), func(w *Write) { w.Command.Cause = &Ref{Kind: "command_result", ID: tid("cmd", 9)} }), ErrReference},
-		"a target at another revision":   {with(change(3), func(w *Write) { w.Command.Target = &Ref{"project", tid("prj", 1), 3} }), ErrReference},
-		"a Worker Attempt not stored":    {with(change(3), func(w *Write) { w.Command.Attempt = tid("att", 1) }), ErrReference},
-		"a documentation repository":     {change(3, sample(t, "project", tid("prj", 1), 3)), ErrReference},
-		"evidence deep in a list":        {change(3, fixtureRecord(t, "repository", 0, tid("repo", 1), 1, map[string]any{"protection_evidence": nil})), ErrReference},
-		"an event about nothing":         {with(change(3), other(Ref{"project", tid("prj", 7), 1})), ErrReference},
-		"an unknown field":               {change(3, extra), nil},
-		"damaged text":                   {change(3, damaged), ErrNotCanonical},
-		"a fraction":                     {change(3, fraction), nil},
-		"a bad actor":                    {with(change(3), func(w *Write) { w.Command.Actor = "" }), nil},
-		"a bad event":                    {with(change(3), func(w *Write) { w.Events[0].Type = "" }), nil},
-		"a bad command":                  {with(change(3), func(w *Write) { w.Command.RequestDigest = "" }), nil},
+		"a rejection with a name": {with(change(3), func(w *Write) {
+			w.Rejected, w.Names = &Rejection{"STALE_REVISION", "d", "n"}, []Name{{"file x", 1, "", tid("pol", 1)}}
+		}), ErrRejected},
+		"a rejection with a change":    {with(change(3, project(t, 3)), func(w *Write) { w.Rejected = &Rejection{"STALE_REVISION", "d", "n"} }), ErrRejected},
+		"a reference to nothing":       {change(3, orphan), ErrReference},
+		"a cause that is not stored":   {with(change(3), func(w *Write) { w.Command.Cause = &Ref{Kind: "command_result", ID: tid("cmd", 9)} }), ErrReference},
+		"a target at another revision": {with(change(3), func(w *Write) { w.Command.Target = &Ref{"project", tid("prj", 1), 3} }), ErrReference},
+		"a Worker Attempt not stored":  {with(change(3), func(w *Write) { w.Command.Attempt = tid("att", 1) }), ErrReference},
+		"a documentation repository":   {change(3, sample(t, "project", tid("prj", 1), 3)), ErrReference},
+		"evidence deep in a list":      {change(3, fixtureRecord(t, "repository", 0, tid("repo", 1), 1, map[string]any{"protection_evidence": nil})), ErrReference},
+		"an event about nothing":       {with(change(3), other(Ref{"project", tid("prj", 7), 1})), ErrReference},
+		"an unknown field":             {change(3, extra), nil},
+		"damaged text":                 {change(3, damaged), ErrNotCanonical},
+		"a fraction":                   {change(3, fraction), nil},
+		"a bad actor":                  {with(change(3), func(w *Write) { w.Command.Actor = "" }), nil},
+		"a bad event":                  {with(change(3), func(w *Write) { w.Events[0].Type = "" }), nil},
+		"a bad command":                {with(change(3), func(w *Write) { w.Command.RequestDigest = "" }), nil},
 	} {
 		_, err := d.Write(ctx, c.w)
 		if err == nil || c.want != nil && !errors.Is(err, c.want) || c.want == nil && !strings.Contains(err.Error(), "jsonschema") && !errors.Is(err, ErrNotCanonical) {
@@ -268,6 +294,82 @@ func TestWriteRefuses(t *testing.T) {
 	each.Command.Target = &Ref{"project", tid("prj", 1), 1}
 	if s := must(t, d, each); s.Sequence != 3 {
 		t.Errorf("the next write has sequence %d", s.Sequence)
+	}
+}
+
+// A policy and a Planning Record need no event, and a project can't be saved before the policy that it names.
+func TestAPlansBasisReadsBack(t *testing.T) {
+	d, _ := opened(t)
+	alone := change(1, project(t, 1))
+	alone.Records = alone.Records[:1]
+	if _, err := d.Write(ctx, alone); !errors.Is(err, ErrReference) {
+		t.Errorf("a project whose policy isn't stored: %v", err)
+	}
+	first, second := change(1, project(t, 1), sample(t, "planning_record", tid("plr", 1), 1)), change(2, sample(t, "planning_record", tid("plr", 1), 2))
+	for _, w := range []Write{first, second} {
+		w.Records[len(w.Records)-1]["project"] = named("project", tid("prj", 1))
+		must(t, d, w)
+		asSent(t, d, w)
+	}
+	if got := short(each(t, d, "id, revision, project_id", "planning_record") + "\n" + each(t, d, "id, revision, project_id", "policy")); got != "plr1 2 prj1\npol1 1 prj1" {
+		t.Errorf("the rows are\n%s", got)
+	}
+}
+
+// An attempt, a Finding or an event about a record of a kind that has no table is refused with that reason, each
+// time. Elsewhere such a kind may be named.
+func TestASubjectNeedsATable(t *testing.T) {
+	d, _ := opened(t)
+	must(t, d, everyKind(t))
+	about := exact("review_package", tid("pkg", 1), 1)
+	attempt := func(subject any) map[string]any {
+		return fixtureRecord(t, "worker_attempt", 5, tid("att", 3), 1, map[string]any{"subject": subject, "inputs": []any{about}})
+	}
+	event := change(2)
+	event.Events[0].Subject = Ref{"review_package", tid("pkg", 1), 1}
+	before := dump(t, d.read)
+	for name, w := range map[string]Write{"attempt": change(2, attempt(about)), "event": event,
+		"finding": change(2, fixtureRecord(t, "finding", 1, tid("fnd", 4), 1, map[string]any{"subject": about, "producer/worker_attempt": named("worker_attempt", tid("att", 1))}))} {
+		for range 2 {
+			if _, err := d.Write(ctx, w); !errors.Is(err, ErrReference) || errors.Is(err, ErrUnclear) || !strings.Contains(err.Error(), "a review_package, a kind that has no table") {
+				t.Errorf("an %s about a Review Package: %v", name, err)
+			}
+		}
+	}
+	if dump(t, d.read) != before {
+		t.Error("a refused subject left a trace")
+	}
+	bound := binding(t, d, 1, map[string]any{"subject": map[string]any{"kind": "review_package", "id": tid("pkg", 1), "revision": 1, "digest": digest(body)}})
+	must(t, d, change(2, attempt(exact("validation_target", tid("vt", 1), 1)), bound))
+}
+
+func TestANameIsSavedOnce(t *testing.T) {
+	d, _ := opened(t)
+	must(t, d, change(1))
+	w := change(2)
+	w.Names = []Name{{"file x", 1, "d1", tid("pol", 1)}, {"file x", 3, "d3", tid("pol", 3)}, {"file y", 9, "d9", tid("pol", 9)}}
+	must(t, d, w)
+	if got := each(t, d, "application_sequence", "record_name"); got != "2\n2\n2" {
+		t.Errorf("the names were saved at %s", got)
+	}
+	again := change(3)
+	again.Names = []Name{{"file z", 1, "", tid("pol", 4)}, {"file x", 3, "d3", tid("pol", 4)}}
+	if _, err := d.Write(ctx, again); err == nil || !strings.Contains(err.Error(), "file x") {
+		t.Errorf("a second record under one name: %v", err)
+	}
+	at := filepath.Join(t.TempDir(), "copy")
+	if err := d.Copy(ctx, at); err != nil {
+		t.Fatal(err)
+	}
+	v, err := OpenView(ctx, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Discard()
+	for want, newest := range map[Name]int64{w.Names[0]: 3, w.Names[1]: 3, {"file x", 2, "", ""}: 3, {"file z", 1, "", ""}: 0} {
+		if n, last, err := v.Named(ctx, want.Name, want.Revision); err != nil || n != want || last != newest {
+			t.Errorf("%+v, newest %d, %v; want %+v and %d", n, last, err, want, newest)
+		}
 	}
 }
 
@@ -502,7 +604,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write Wrote ", reflect.TypeOf(v): "Binding Body Discard Events Launch OpenGrants Record Result Sequence Storage UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Result Write Wrote ", reflect.TypeOf(v): "Binding Body Discard Events Launch Named OpenGrants Record Result Sequence Storage UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "

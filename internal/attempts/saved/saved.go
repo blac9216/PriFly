@@ -49,8 +49,9 @@ type Keeper struct {
 	Actor      string
 	Now        func() time.Time
 
-	mu      sync.Mutex
-	arrived map[string][]note // by attempt
+	mu       sync.Mutex
+	arrived  map[string][]note // by attempt
+	received map[string]int    // by attempt, how many messages wait for their answer
 }
 
 // note is when the message with this digest first came.
@@ -302,6 +303,7 @@ func (k *Keeper) since(attempt string, digest [sha256.Size]byte) time.Time {
 // saved, and ErrNotSaved if it isn't. A storage failure never rejects a result: it is judged by
 // the moment it first arrived. why is the controller's own reason for a rejection.
 func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (reply attempts.Reply, why attempts.Reason, err error) {
+	defer k.Received(attempt)()
 	by, d, err := k.arrive(ctx, attempt, presented, raw)
 	if err != nil {
 		return attempts.Reply{}, "", err

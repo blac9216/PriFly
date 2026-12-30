@@ -83,10 +83,17 @@ func (w Write) Most() (all Size, err error) {
 		}
 		all.add(s)
 	}
+	for _, n := range w.Names {
+		all.add(n.most())
+	}
 	if w.Receipt != nil {
 		all.add(receipts(1, int64(len(w.Receipt.Body))))
 	}
 	return all, nil
+}
+
+func (n Name) most() Size {
+	return Size{2 * (copies(n.Name+n.Digest+n.ID, 1) + 256), 4 * 4096} // each has its place anywhere in the table
 }
 
 func receipts(n, bytes int64) Size { return Size{2 * (bytes + n*1024), n * partPages} }
@@ -98,6 +105,18 @@ func (d *DB) Wrote(ctx context.Context, sequence int64) (all Size, err error) {
 		return Size{}, err
 	}
 	defer rows.Close()
+	names, err := d.read.QueryContext(ctx, `SELECT name, digest, record_id FROM record_name WHERE application_sequence > ?`, sequence)
+	if err != nil {
+		return Size{}, err
+	}
+	defer names.Close()
+	for names.Next() {
+		var n Name
+		if err := names.Scan(&n.Name, &n.Digest, &n.ID); err != nil {
+			return Size{}, err
+		}
+		all.add(n.most())
+	}
 	for rows.Next() {
 		var b []byte
 		if err := rows.Scan(&b); err != nil {
@@ -112,5 +131,5 @@ func (d *DB) Wrote(ctx context.Context, sequence int64) (all Size, err error) {
 	var n, bytes int64
 	err = d.read.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(octet_length(body)), 0) FROM publication_receipt WHERE application_sequence > ?`, sequence).Scan(&n, &bytes)
 	all.add(receipts(n, bytes))
-	return all, errors.Join(err, rows.Err())
+	return all, errors.Join(err, rows.Err(), names.Err())
 }

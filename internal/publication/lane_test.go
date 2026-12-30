@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -159,9 +160,11 @@ func reject(n int, reason string) Decide {
 	}
 }
 
+// want counts the changed records without a policy, which only comes along with the project that names it.
 func want(t *testing.T, a Answer, d Disposition, seq int64, changed int) {
 	t.Helper()
-	if a.Disposition != d || a.Sequence != seq || a.Generation != 7 || len(a.Changed) != changed || (a.Rejection != nil) != (d == Rejected || d == Declined) {
+	counted := slices.DeleteFunc(slices.Clone(a.Changed), func(r store.Ref) bool { return r.Kind == "policy" })
+	if a.Disposition != d || a.Sequence != seq || a.Generation != 7 || len(counted) != changed || (a.Rejection != nil) != (d == Rejected || d == Declined) {
 		t.Fatalf("answer %+v, want %s at %d with %d changed", a, d, seq, changed)
 	}
 }
