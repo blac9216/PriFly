@@ -2,6 +2,7 @@ package admission
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,22 +105,27 @@ func TestThePlansBasisIsMadeOnce(t *testing.T) {
 	}
 	other := small(t)
 	bundletest.Set("pgr1", "need", "another")(other)
+	numbered := func(d bundletest.Draft, id string, revision int) bundletest.Draft {
+		bundletest.Set("pgr1", "planning_record", object{"id": id, "revision": revision})(d)
+		return d
+	}
 	refused := func(name, want string, d bundletest.Draft, revision int64) {
 		if p := converted(t, v, d, revision); p.found[len(p.found)-1].Code != want || len(p.names) != 0 {
 			t.Errorf("%s: %v %v", name, p.found, p.names)
 		}
 	}
 	refused("other bytes", "changed-file", other, 1)
-	p = converted(t, v, other, 3)
+	refused("another need under the same revision", "changed-record", other, 2)
+	refused("a new revision that says the same", "unchanged-record", numbered(small(t), plr, 5), 2)
+	refused("a file of another record", "other-record", numbered(other, bundletest.ID("plr", 2), 5), 2)
+	p = converted(t, v, numbered(other, plr, 5), 3)
 	file.Revision, file.Digest = 3, p.of("PlanningGraph/v1")[0].Digest
-	if len(p.records) != 1 || !same(p.records[0]["revision"], 2) || p.records[0]["need"] != "another" || !slices.Equal(p.names, []store.Name{file}) {
+	if len(p.records) != 1 || !same(p.records[0]["revision"], 2) || p.records[0]["need"] != "another" || !slices.Equal(p.names, []store.Name{file, {Name: name("planning_record", plr), Revision: 5, ID: plr}}) {
 		t.Errorf("a changed record: %v %v", p.records, p.names)
 	}
 	v = keep(t, db, p, store.Ref{Kind: "planning_record", ID: plr, Revision: 2})
-	refused("an earlier file", "older-file", d, 1)
-	refused("an earlier one that never came", "older-file", d, 2)
-	bundletest.Set("pgr1", "planning_record", object{"id": plr, "revision": 3})(other)
-	refused("an earlier Planning Record", "older-file", other, 4)
+	refused("an earlier file", "older-file", numbered(small(t), plr, 6), 2)
+	refused("an earlier Planning Record", "older-file", numbered(other, plr, 3), 4)
 	if n, newest, err := v.Named(ctx, file.Name, 3); n != file || newest != 3 || err != nil {
 		t.Errorf("its name gives %v %d %v", n, newest, err)
 	}
@@ -139,8 +145,8 @@ func TestWhatFactoryCannotSaveYet(t *testing.T) {
 	} {
 		d := small(t)
 		change(d)
-		if p := converted(t, v, d, 1); !slices.ContainsFunc(p.found, func(f bundle.Diagnostic) bool { return strings.Contains(f.String(), want) }) {
-			t.Errorf("%s: %v", want, p.found)
+		if p := converted(t, v, d, 1); !slices.ContainsFunc(p.found, func(f bundle.Diagnostic) bool { return f.Code == want }) || len(p.records) != 0 {
+			t.Errorf("%s: %v %v", want, p.found, p.records)
 		}
 	}
 	p := converted(t, v, small(t), 1)
@@ -154,6 +160,30 @@ func TestWhatFactoryCannotSaveYet(t *testing.T) {
 	for _, kind := range later {
 		if !strings.Contains(whole, kind) {
 			t.Errorf("%s is not refused: %s", kind, whole)
+		}
+	}
+}
+
+// A database that can't be read is an error, and no reason against the plan.
+func TestAFailedReadIsAnError(t *testing.T) {
+	db, v := begin(t)
+	p, path := converted(t, v, small(t), 1), filepath.Join(t.TempDir(), "damaged")
+	err := db.Copy(ctx, path)
+	raw, _ := sql.Open("sqlite", path)
+	_, undamaged := raw.Exec("UPDATE record_content SET bytes = x'7b' WHERE kind = 'project'")
+	damaged, unopened := store.OpenView(ctx, path)
+	if err = errors.Join(err, undamaged, raw.Close(), unopened); err != nil {
+		t.Fatal(err)
+	}
+	q := &plan{ctx: ctx, v: damaged, b: p.b}
+	if q.run(); q.err == nil || len(q.found)+len(q.records) != 0 {
+		t.Errorf("a damaged record: %v %v %v", q.err, q.found, q.records)
+	}
+	damaged.Discard() // and now it is closed
+	for name, read := range map[string]func(p *plan){"all": (*plan).run, "a name": func(p *plan) { p.newest("n", 1) }, "a record": func(p *plan) { p.stored(p.b.Project) }} {
+		q = &plan{ctx: ctx, v: damaged, b: p.b}
+		if read(q); q.err == nil || len(q.found)+len(q.records) != 0 {
+			t.Errorf("%s: %v %v %v", name, q.err, q.found, q.records)
 		}
 	}
 }

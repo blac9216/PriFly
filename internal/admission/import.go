@@ -1,6 +1,10 @@
 package admission
 
-import "github.com/blac9216/PriFly/internal/bundle"
+import (
+	"slices"
+
+	"github.com/blac9216/PriFly/internal/bundle"
+)
 
 // brought lists the packages that b brings: those that none of its baselines came from.
 func brought(b bundle.Bundle) (out []bundle.File) {
@@ -20,7 +24,7 @@ func brought(b bundle.Bundle) (out []bundle.File) {
 
 // run makes the bundle's records.
 func (p *plan) run() {
-	if rec, _ := p.stored(p.b.Project); rec == nil {
+	if rec, _ := p.stored(p.b.Project); rec == nil && p.err == nil {
 		p.add("$.scope.project", "unknown-project", "Factory has no project %s", bundle.Quote(p.b.Project))
 	}
 	if packages := brought(p.b); len(packages) != 1 {
@@ -29,5 +33,14 @@ func (p *plan) run() {
 	if len(p.found) > 0 || p.err != nil {
 		return
 	}
-	p.convert()
+	for _, f := range p.b.Files {
+		if slices.Contains(later, f.Type) {
+			p.add(f.ID, "unsaved-record", "Factory can't save a file of the type %s yet", f.Type)
+		}
+	}
+	if graphs := p.of("PlanningGraph/v1"); len(graphs) != 1 {
+		p.add("$.artifacts", "want-one-graph", "a plan is saved with exactly one planning graph, got %d", len(graphs))
+	} else {
+		p.record(graphs[0])
+	}
 }
