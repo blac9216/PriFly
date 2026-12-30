@@ -91,7 +91,8 @@ type Probe struct {
 	Inspected, Limitations []string
 }
 
-// Given is what a review has to answer, all of it and only that. Evidence is what it may accept.
+// Given is what a review has to answer, all of it and only that. Evidence is what it may accept, and Again names what the Reviewer
+// has to run itself, whoever ran it before.
 type Given struct {
 	// Contents is the SHA-256 of its result's contents schema, in hex, as its manifest names it.
 	Contents                string
@@ -101,6 +102,7 @@ type Given struct {
 	Attacks                 []Attack
 	Evidence, Prior         []store.Ref
 	Branch                  string // of the pull request
+	Again                   []string
 }
 
 // Register adds the Reviewer's contents schema to r, for job.
@@ -128,7 +130,9 @@ func Complete(r *results.Registry, p results.Promise, m attempts.Message, g Give
 	if err != nil {
 		return s, b, []string{"the result can't be read: " + err.Error()}
 	}
-	return s, b, s.missing(g, b)
+	missing = s.missing(g, b)
+	b.Limitations = s.limits(b.Limitations)
+	return s, b, missing
 }
 
 // empty is a text that gives no reason.
@@ -196,17 +200,16 @@ func (s Submission) missing(g Given, b results.Body) []string {
 		names(name, "is no Finding of its own, and no open one", on.Findings, func(id string) bool { return proposal[id] != "" })
 		return slices.ContainsFunc(on.Evidence, func(id string) bool { return seen[id] }) || slices.ContainsFunc(on.Accepted, func(id string) bool { return accepted[id] })
 	}
-	for _, c := range s.Checks {
-		if basis[c.Evidence] == "" {
-			say("a check names %q, which is no evidence", c.Evidence)
-		}
-	}
+	failed, bad := s.checks(g, b, say, explained)
+	against = append(against, failed...)
 	for _, j := range slices.Concat(s.Quality, s.Conformance, s.Workflow) {
 		name := j.name()
 		answers = append(answers, name)
 		explained(name, j.Reason)
 		if !shown(name, j.Support) && (j.Result == "PASS" || j.Result == "FAIL") {
 			say("nothing shows that %s is %s", name, j.Result)
+		} else if j.Result == "PASS" && !slices.ContainsFunc(j.Evidence, func(id string) bool { return seen[id] && !bad[id] }) && !slices.ContainsFunc(j.Accepted, func(id string) bool { return accepted[id] }) {
+			say("only a check that failed shows that %s is PASS", name)
 		}
 		if j.Result == "FAIL" && !slices.ContainsFunc(j.Findings, func(id string) bool { return blocks(proposal[id]) }) {
 			say("%s is FAIL, and no Finding asks for its correction", name)

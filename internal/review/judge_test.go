@@ -256,6 +256,7 @@ func TestWhatDoesNotCount(t *testing.T) {
 			second := maps.Clone(r.body["findings"].(list)[0].(object))
 			second["id"] = "f2"
 			r.body["findings"] = append(r.body["findings"].(list), second)
+			set(r.body, "contents/checks/0/commit", strings.Repeat("9", 40))
 			another("commit", strings.Repeat("9", 40), func(s *Subject) *string { return &s.Commit })(r)
 			r.set["job"], r.set["predecessor"] = r.with(att(1), nil)["job"], at("worker_attempt", "att", 1)
 			r.put(r.admitted(3))
