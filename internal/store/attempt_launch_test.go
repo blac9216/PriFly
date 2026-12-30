@@ -9,6 +9,30 @@ import (
 	"testing"
 )
 
+// A launch at any step that there was before the two last ones is kept.
+func TestTheEndsMigrationKeepsEveryLaunch(t *testing.T) {
+	l := lineage(t)
+	last := slices.IndexFunc(l, func(m Migration) bool { return strings.HasSuffix(m.ID, "_attempt-end") })
+	for step := range launchSteps {
+		db := openDB(t)
+		row := func() (s string) {
+			db.QueryRow("SELECT concat_ws(' ', id, revision, worker_attempt_id, step, user, container) FROM attempt_launch").Scan(&s)
+			return s
+		}
+		_, err := ApplyDisposable(ctx, db, l[:last], "v-test", fixedNow)
+		data := baseData()
+		if step != "CLAIMED" {
+			data += revision(id("lch", 1), 2, 1) + "UPDATE attempt_launch SET revision = 2, step = '" + step + "', container = " + map[bool]string{true: "NULL", false: "'c'"}[step == "CREATE_ARMED"] + ";"
+		}
+		saved := commit(db, data)
+		before := row()
+		_, err2 := ApplyDisposable(ctx, db, l, "v-test", fixedNow)
+		if late := step == "RETIRED" || step == "RELEASED"; errors.Join(err, err2) != nil || (saved == nil) == late || row() != before || !late && !strings.Contains(before, step) {
+			t.Errorf("%s: %v, %q became %q", step, errors.Join(err, saved, err2), before, row())
+		}
+	}
+}
+
 // wayTo is one allowed way to a step.
 func wayTo(step string) []string {
 	way := []string{"CLAIMED", "CREATE_ARMED", "CREATE_OBSERVED", "START_ARMED"}
@@ -17,6 +41,8 @@ func wayTo(step string) []string {
 		return way[:i+1]
 	case strings.HasPrefix(step, "PANE"):
 		way = append(way, "SEEN_RUNNING")
+	case step == "RELEASED":
+		way = append(way, "RETIRED")
 	}
 	return append(way, step)
 }
@@ -25,7 +51,8 @@ func wayTo(step string) []string {
 var followed = map[string]string{
 	"CREATE_ARMED": "CLAIMED", "CREATE_OBSERVED": "CREATE_ARMED", "START_ARMED": "CREATE_OBSERVED", "LAUNCH_UNKNOWN": "START_ARMED",
 	"SEEN_RUNNING": "START_ARMED LAUNCH_UNKNOWN", "PANE_KNOWN": "SEEN_RUNNING", "PANE_LOST": "SEEN_RUNNING PANE_KNOWN",
-	"ENDED": "START_ARMED LAUNCH_UNKNOWN SEEN_RUNNING PANE_KNOWN PANE_LOST",
+	"ENDED":   "START_ARMED LAUNCH_UNKNOWN SEEN_RUNNING PANE_KNOWN PANE_LOST",
+	"RETIRED": "CLAIMED CREATE_OBSERVED START_ARMED LAUNCH_UNKNOWN SEEN_RUNNING PANE_KNOWN PANE_LOST ENDED", "RELEASED": "RETIRED",
 }
 
 // next is the launch rec with one more step, and what that step has to say if nothing has yet.
@@ -85,8 +112,8 @@ func TestStepsFollowEachOtherOnce(t *testing.T) {
 			saved++
 		}
 	}
-	if saved != 14 {
-		t.Errorf("%d pairs were saved, want 14", saved)
+	if saved != 23 {
+		t.Errorf("%d pairs were saved, want 23", saved)
 	}
 }
 
@@ -94,8 +121,8 @@ func TestStepsFollowEachOtherOnce(t *testing.T) {
 func TestAStepOnlyAddsItsOwn(t *testing.T) {
 	other := map[string]any{"attempt": named("worker_attempt", tid("att", 2)), "generation": 8, "user": 20002, "container": strings.Repeat("3", 64),
 		"create":  map[string]any{"name": "another", "labels": []any{"a=b"}, "settings": strings.Repeat("1", 64)},
-		"unknown": "why", "started": "2026-12-28T11:00:00Z", "pane": "NONE", "pane_lost": "ENDED", "exit": "GONE"}
-	own := map[string]string{"CREATE_ARMED": "create", "CREATE_OBSERVED": "container", "LAUNCH_UNKNOWN": "unknown", "SEEN_RUNNING": "started pane",
+		"unknown": "why", "started": "2026-12-28T11:00:00Z", "pane": "NONE", "pane_lost": "ENDED", "exit": "GONE", "keeps": []any{"a folder"}}
+	own := map[string]string{"CREATE_ARMED": "create keeps", "CREATE_OBSERVED": "container", "LAUNCH_UNKNOWN": "unknown", "SEEN_RUNNING": "started pane",
 		"PANE_KNOWN": "pane", "PANE_LOST": "pane_lost", "ENDED": "exit started"}
 	for step, after := range followed {
 		for _, from := range strings.Fields(after) { // a member that one of them has said is missing after another
@@ -116,7 +143,11 @@ func TestAStepOnlyAddsItsOwn(t *testing.T) {
 					}
 				}
 			}
-			must(t, d, change(20, next(t, rec, step)))
+			good := next(t, rec, step)
+			if step == "CREATE_ARMED" {
+				good["keeps"] = other["keeps"]
+			}
+			must(t, d, change(20, good))
 		}
 	}
 }
@@ -143,6 +174,32 @@ func TestAStepThatSaysNothingNewIsRefused(t *testing.T) {
 	must(t, d, change(20, known))
 	if _, err := d.Write(ctx, change(21, next(t, known, "PANE_KNOWN"))); !errors.Is(err, ErrStep) {
 		t.Error("a pane that was known already:", err)
+	}
+}
+
+// A released launch holds nothing, and no other does so little.
+func TestAUserIsFreeOnceReleased(t *testing.T) {
+	for step, free := range map[string]bool{"ENDED": false, "RETIRED": false, "RELEASED": true} {
+		d, _ := launched(t, step)
+		at := filepath.Join(t.TempDir(), "copy.db")
+		if err := d.Copy(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		v, err := OpenView(ctx, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Discard()
+		held, err := v.UserHeld(ctx, 20001)
+		all, err2 := v.Launches(ctx)
+		if err := errors.Join(err, err2); err != nil || held == free || (len(all) == 0) != free {
+			t.Errorf("%s: held %t, %q, %v", step, held, all, err)
+		}
+		two := next(t, nil, "CLAIMED")
+		two["id"], two["attempt"] = tid("lch", 2), named("worker_attempt", tid("att", 2))
+		if _, err := d.Write(ctx, change(20, two)); (err == nil) != free {
+			t.Errorf("claimed again after %s: %v", step, err)
+		}
 	}
 }
 

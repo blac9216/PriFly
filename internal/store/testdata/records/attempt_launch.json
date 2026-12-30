@@ -18,6 +18,7 @@
   {"name": "a secret", "set": "/secret", "value": "s", "at": ""},
   {"name": "running with no start time", "delete": "/started", "at": ""},
   {"name": "a guess about the pane", "set": "/pane_lost", "value": "UNKNOWN", "at": "/pane_lost"},
+  {"name": "it keeps nothing", "set": "/keeps", "value": [], "at": "/keeps"},
   {"name": "no labels", "set": "/create/labels", "value": [], "at": "/create/labels"},
   {"name": "ended nobody knows how", "delete": "/exit", "at": ""},
   {"name": "another word for gone", "set": "/exit", "value": "LOST", "at": "/exit"},

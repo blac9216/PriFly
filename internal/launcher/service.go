@@ -62,6 +62,8 @@ func (s *Service) answer(conn net.Conn) reply {
 		done.Containers, err = s.Engine.List(context.Background())
 	case r.Do == "permit":
 		err = s.Permits.Grant(r.Attempt, r.ID)
+	case r.Do == "remove":
+		err = s.remove(context.Background(), r.Attempt, r.ID)
 	case r.Do == "attach":
 		return s.attach(conn, r.Attempt, r.ID)
 	default:

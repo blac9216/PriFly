@@ -44,7 +44,7 @@ const (
 
 // Error is every error that a call returns.
 type Error struct {
-	Call    string // "create", "inspect", "list", "attach", "start" or "permit"
+	Call    string // "create", "inspect", "list", "attach", "start", "permit" or "remove"
 	Outcome Outcome
 	ID      string // the container the call was about. From Create: one that was made.
 	Setting string // the first setting that may not be asked for, or that Create did not read back as asked for
@@ -63,6 +63,7 @@ type Client struct {
 	engine string
 	seen   Sockets
 	limit  time.Duration // for each call
+	proof  time.Duration // to see that a container is gone
 }
 
 // Sockets are the paths of the sockets that no attempt may reach, as the engine sees them.
@@ -76,7 +77,7 @@ func New(engine string, seen Sockets) (*Client, error) {
 			return nil, fmt.Errorf("launcher: the socket %q is not an absolute path", socket)
 		}
 	}
-	return &Client{engine, seen, callLimit}, nil
+	return &Client{engine, seen, callLimit, proof}, nil
 }
 
 // send makes one request, once, and returns the body of a reply with the status want. If that is 101, it returns
