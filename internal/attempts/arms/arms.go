@@ -1,6 +1,7 @@
 //go:build linux
 
-// Package arms launches a Worker Attempt, one published step after the other (C4): its claim, and its secret.
+// Package arms launches a Worker Attempt, one published step after the other (C4): from its claim to its start. It sends nothing
+// twice, so what became of a launch after a lost reply or a restart is not known here.
 package arms
 
 import (
@@ -9,26 +10,46 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/attempts/channel"
 	"github.com/blac9216/PriFly/internal/attempts/saved"
+	"github.com/blac9216/PriFly/internal/herdr"
+	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
 // Keeper is what this package needs of saved.Keeper.
 type Keeper interface {
 	Claim(ctx context.Context, c store.Command, kind string, b attempts.Binding, users saved.Users) (publication.Answer, error)
+	Launches(ctx context.Context) ([]saved.Held, error)
+	Step(ctx context.Context, c store.Command, attempt, step string, said saved.Said) (publication.Answer, error)
+}
+
+// Launcher is what it needs of launcher.Launcher.
+type Launcher interface {
+	Create(ctx context.Context, spec launcher.Spec, item, view string) (launcher.Container, error)
+	Permit(ctx context.Context, attempt, id string) error
+}
+
+// Panes is what it needs of herdr.Remote.
+type Panes interface {
+	Start(ctx context.Context, attempt, id string) (herdr.Pane, error)
 }
 
 // Arms launches attempts.
 type Arms struct {
-	Keeper Keeper
-	Users  saved.Users
-	Actor  string
-	Given  string // the private folder that holds one folder for each attempt
+	Keeper   Keeper
+	Launcher Launcher
+	Panes    Panes
+	Users    saved.Users
+	Actor    string
+	Given    string             // the private folder that holds one folder for each attempt
+	Folders  workspaces.Folders // its Root alone: the folder that holds Given, as the engine sees it
 }
 
 // Plan is one attempt to launch.
@@ -37,25 +58,68 @@ type Plan struct {
 	Kind    string // what kind of record its subject is
 	Expires time.Time
 	Allowed []attempts.Kind
+	Spec    launcher.Spec // without the container's name, labels, user and mounts
+	View    bool          // it gets clean folders of its own, and not those of its Work Item
 }
 
-// Launch claims an attempt, and then writes the secret that only it gets. Its error names the step where it stopped.
+// Launch takes an attempt from its claim to the start of its pane. Its error names the step where it stopped.
 // A launch that stopped is never continued, also not by a new controller: its secret was only in memory, or is in a
 // file that may be incomplete.
 func (a *Arms) Launch(ctx context.Context, p Plan) error {
 	secret, b := attempts.Bind(p.Identity, p.Expires, p.Allowed...)
+	spec, item, view, settings, made := p.Spec, "", "", "", launcher.Container{}
+	save := func(step string, said saved.Said) error {
+		return released(a.Keeper.Step(ctx, a.command(p.Attempt), p.Attempt, step, said))
+	}
 	for _, step := range []struct {
 		name string
 		take func() error
 	}{
 		{"CLAIMED", func() error { return released(a.Keeper.Claim(ctx, a.command(p.Attempt), p.Kind, b, a.Users)) }},
 		{"the secret's file", func() error { return channel.WriteCredentials(a.Given, p.Attempt, secret, p.Identity) }},
+		{"CREATE_ARMED", func() (err error) {
+			if spec, item, view, settings, err = a.asked(ctx, p); err != nil {
+				return err
+			}
+			return save("CREATE_ARMED", saved.Said{Create: &saved.Create{Name: spec.Name, Labels: []string{launcher.AttemptLabel + "=" + p.Attempt}, Settings: settings}})
+		}},
+		{"the create", func() (err error) {
+			if made, err = a.Launcher.Create(ctx, spec, item, view); err == nil && made.Digest() != settings {
+				err = fmt.Errorf("container %s is not the one that was asked for", made.ID)
+			}
+			return err
+		}},
+		{"CREATE_OBSERVED", func() error { return save("CREATE_OBSERVED", saved.Said{Container: made.ID}) }},
+		{"START_ARMED", func() error { return save("START_ARMED", saved.Said{}) }},
+		{"the permit", func() error { return a.Launcher.Permit(ctx, p.Attempt, made.ID) }},
+		{"the pane", func() error { _, err := a.Panes.Start(ctx, p.Attempt, made.ID); return err }},
 	} {
 		if err := step.take(); err != nil {
 			return fmt.Errorf("the launch of %s stopped at %s: %w", p.Attempt, step.name, err)
 		}
 	}
 	return nil
+}
+
+// asked is what to ask the launcher for, under the user of the published claim, and the digest of the container that it
+// makes. The launcher adds the mounts, so they are only in the digest.
+func (a *Arms) asked(ctx context.Context, p Plan) (spec launcher.Spec, item, view, settings string, err error) {
+	all, err := a.Keeper.Launches(ctx)
+	i := slices.IndexFunc(all, func(h saved.Held) bool { return h.Attempt.ID == p.Attempt })
+	if i < 0 {
+		return spec, "", "", "", errors.Join(err, errors.New("its claim was not read"))
+	}
+	place := workspaces.Place{}
+	if p.View {
+		view, place = p.Attempt, workspaces.View(p.Attempt)
+	} else if item = all[i].WorkItem; item != "" {
+		place = workspaces.Work(item)
+	}
+	spec = p.Spec
+	spec.Name, spec.User, spec.Labels = "prifly-"+p.Attempt, fmt.Sprintf("%d:%[1]d", all[i].User), map[string]string{launcher.AttemptLabel: p.Attempt}
+	whole := spec
+	whole.Mounts, err = a.Folders.List(place, p.Attempt)
+	return spec, item, view, whole.Made().Digest(), err
 }
 
 // released makes an error of a step that is not published: the next one may not be taken then.
