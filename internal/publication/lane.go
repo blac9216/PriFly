@@ -22,6 +22,8 @@ type Lane struct {
 	tickets    Tickets
 	// Replaced is what the next commit stores of the publication before it: a Frontier's. It may be nil.
 	Replaced func() (*store.Receipt, error)
+	// Audited is the last audit, which the next commit stores: an Auditor's. It may be nil.
+	Audited func() *store.Audit
 	// Helpless are errors of the port that no later round can help.
 	Helpless []error
 	// OnStop is told once why the pending group stops, and has to return soon. A Prover has to be silent then.
@@ -277,6 +279,9 @@ func (l *Lane) run(ctx context.Context, e *caller, decide Decide, take take) (a 
 			if w.Receipt, err = l.Replaced(); err != nil {
 				return err
 			}
+		}
+		if l.Audited != nil {
+			w.Audit = l.Audited()
 		}
 		writes, err = w.Most()
 		return err

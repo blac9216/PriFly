@@ -83,8 +83,9 @@ func (p *Prover) Start(ctx context.Context, part *r2transport.Account, writer, s
 		return nil, err
 	}
 	stock := p.Image.Path + ".new"
-	os.Remove(stock)
-	defer os.Remove(stock)
+	clear := func() { os.Remove(stock); os.Remove(stock + ".tmp") } // as Image.Seed does
+	clear()
+	defer clear()
 	if err := p.restore(part)(ctx, at, stock); err != nil {
 		return nil, err
 	}
