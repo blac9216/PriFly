@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -39,7 +40,9 @@ var blob = []byte("padding")
 func baseData() string {
 	var b strings.Builder
 	for p := range kinds {
-		b.WriteString(revision(id(p, 1), 1, 1))
+		if !slices.Contains(late, p) {
+			b.WriteString(revision(id(p, 1), 1, 1))
+		}
 	}
 	b.WriteString(revision(id("wi", 2), 1, 1))
 	b.WriteString("INSERT INTO factory_identity VALUES (1, '" + id("fac", 1) + "');")
@@ -66,7 +69,6 @@ INSERT INTO validation_target VALUES ('%[15]s', 1, '%[2]s', 'PENDING_VALIDATION'
 INSERT INTO package_annotation VALUES ('%[16]s', 1, '%[2]s');
 INSERT INTO artifact_blob VALUES ('%[17]s', %[18]d, CAST('%[19]s' AS BLOB));
 INSERT INTO verification_evidence VALUES ('%[20]s', 1, '%[2]s', '%[6]s', '%[10]s', '%[17]s', %[18]d, '%[17]s');
-INSERT INTO verification_plan VALUES ('%[28]s', 1, '%[2]s', '%[6]s');
 INSERT INTO attention_item VALUES ('%[23]s', 1, 'OWNER_GATE', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', '%[24]s', '%[17]s');
 INSERT INTO attempt_report VALUES ('%[25]s', 1, 'SIZE_STATEMENT', '%[10]s', '%[6]s', '%[17]s', %[18]d);
 INSERT INTO storage_grant VALUES ('%[26]s', 1, 10, NULL, NULL);
@@ -77,11 +79,23 @@ INSERT INTO record_name VALUES ('a file', 1, '%[17]s', '%[2]s', 1);
 INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 `, id("cmd", 1), id("prj", 1), id("repo", 1), id("dbl", 1), id("req", 1), id("wi", 1), id("wi", 2),
 		id("dep", 1), id("blk", 1), id("att", 1), id("job", 1), id("rvr", 1), id("evt", 1), id("fnd", 1),
-		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1), id("atn", 1), id("oac", 1), id("rpt", 1), id("stg", 1), id("upd", 1), id("vpl", 1))
-	for _, p := range []string{"plr", "pol", "pkg", "phr", "dsb", "cst", "ien", "xen"} {
-		fmt.Fprintf(&b, "INSERT INTO %s VALUES ('%s', 1, '%s');\n", strings.Replace(kinds[p], "constraint", "plan_constraint", 1), id(p, 1), id("prj", 1))
+		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1), id("atn", 1), id("oac", 1), id("rpt", 1), id("stg", 1), id("upd", 1))
+	for _, p := range []string{"plr", "pol", "pkg", "phr", "dsb"} {
+		fmt.Fprintf(&b, "INSERT INTO %s VALUES ('%s', 1, '%s');\n", kinds[p], id(p, 1), id("prj", 1))
 	}
 	return b.String()
+}
+
+// late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
+var late = []string{"cst", "ien", "xen", "vpl"}
+
+// lateData is a record of each late kind, beside baseData.
+func lateData() string {
+	s := ""
+	for i, table := range []string{"plan_constraint", "implementation_envelope", "execution_envelope", "verification_plan"} {
+		s += revision(id(late[i], 1), 1, 1) + fmt.Sprintf("INSERT INTO %s VALUES ('%s', 1, '%s'%s);\n", table, id(late[i], 1), id("prj", 1), map[bool]string{true: ", '" + id("wi", 1) + "'"}[i == 3])
+	}
+	return s
 }
 
 func layoutDB(t *testing.T) *sql.DB {
@@ -90,7 +104,7 @@ func layoutDB(t *testing.T) *sql.DB {
 	if _, err := ApplyDisposable(context.Background(), db, lineage(t), "v-test", fixedNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("BEGIN; " + baseData() + " COMMIT;"); err != nil {
+	if _, err := db.Exec("BEGIN; " + baseData() + lateData() + " COMMIT;"); err != nil {
 		t.Fatalf("the valid base data is refused: %v", err)
 	}
 	return db

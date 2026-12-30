@@ -166,7 +166,7 @@ func TestMigrationsKeepTheRows(t *testing.T) {
 		for _, c := range all {
 			old[c.table] = append(old[c.table], c.name)
 		}
-		stmts := strings.Split(baseData()+revision(id("wi", 1), 2, 1), ";\n")
+		stmts := strings.Split(baseData()+lateData()+revision(id("wi", 1), 2, 1), ";\n")
 		stmts = slices.DeleteFunc(stmts, func(s string) bool {
 			_, table, _ := strings.Cut(s, "INSERT INTO ")
 			table, _, _ = strings.Cut(table, " ")
