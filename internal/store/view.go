@@ -190,6 +190,14 @@ func (v *View) Releases(ctx context.Context, initiative string) (out [][]byte, r
 	return out, replaced, rows.Err()
 }
 
+// Packages returns the IDs of the Review Packages, in the order in which they were saved.
+func (v *View) Packages(ctx context.Context) (out []string, err error) {
+	var ids string
+	err = v.db.QueryRowContext(ctx, `SELECT coalesce(group_concat(id, ' '), '') FROM (SELECT p.id FROM review_package p
+		JOIN record_revision r ON r.record_id = p.id AND r.revision = 1 ORDER BY r.application_sequence, p.id)`).Scan(&ids)
+	return strings.Fields(ids), err
+}
+
 // Blocking returns the IDs, joined by spaces, of the unresolved Findings that block one of these records, or that are
 // about one and ask for more than a later improvement. A plan's records bring those that only they name: requirements,
 // constraints and implementation envelopes, and each Work Item's verification plan and dependencies.

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -36,6 +37,7 @@ func releasable(t *testing.T, d bundletest.Draft) (r *releases, pkg string) {
 	db, v := begin(t)
 	r = &releases{rig: importer(t, db, v), n: 200, now: time.Date(2026, 12, 29, 14, 0, 0, 0, time.FixedZone("x", 7200))}
 	r.Releaser = &Releaser{Lane: r.rig.Lane, Published: r.rig.Published, Trusted: r.rig.Trusted, Folder: t.TempDir(), Now: func() time.Time { return r.now },
+		Desk: &attention.Desk{Lane: r.rig.Lane, Now: func() time.Time { return r.now }}, Actor: bundletest.ID("act", 7),
 		Spent: func(_ context.Context, _ *store.View, initiative string) (Budget, error) {
 			if initiative != bundletest.ID("ini", 1) {
 				return Budget{}, errors.New("spent in " + initiative)

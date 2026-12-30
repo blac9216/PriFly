@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -188,6 +189,7 @@ func importer(t *testing.T, db *store.DB, v *store.View) *rig {
 	down := new(atomic.Bool)
 	r := &rig{&Importer{Published: seen, Trusted: bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}, {Producer: "another", Reviewer: "reviewer"}}}, db, seen, down}
 	types, err := Types(), error(nil)
+	maps.Copy(types, attention.Types())
 	types["test"] = publication.Type{}
 	if r.Lane, err = publication.New(ctx, db, disk{down}, r.seen, types, 7, t.TempDir(), disk{}); err != nil {
 		t.Fatal(err)

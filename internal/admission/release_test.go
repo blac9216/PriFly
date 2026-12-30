@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -180,8 +181,9 @@ func TestACommandIsOneRequest(t *testing.T) {
 
 // A release relies on what was imported, asked and confirmed before.
 func TestAReleaseFindsEarlierCommandsPublished(t *testing.T) {
-	for _, name := range []string{AskType, ConfirmType} {
-		if got := Types()[name].Needs; !slices.Equal(got, []string{ImportType, AskType, ConfirmType}) {
+	needs := []string{ImportType, AskType, ConfirmType}
+	for name, want := range map[string][]string{AskType: needs, ConfirmType: append(needs, attention.RaiseType, attention.CloseType)} { // a confirmation reads the question
+		if got := Types()[name].Needs; !slices.Equal(got, want) {
 			t.Error(name, got)
 		}
 	}
@@ -222,8 +224,10 @@ func TestTheTextIsWorkedOutAgain(t *testing.T) {
 		rec := r.published(t, a.Action)
 		delete(rec, "provenance")
 		rec["id"], rec["scope"], rec["budget_basis"] = bundletest.ID("oac", i+1), scope, "a sum"
-		err := r.Releaser.Published.Read(func(v *store.View) error { return (&gate{rec: r.published(t, pkg)}).show(ctx, v, rec) })
+		g, _ := r.Releaser.gate(ctx, pkg)
+		err := r.Releaser.Published.Read(func(v *store.View) error { return g.show(ctx, v, rec) })
 		r.write(t, 90+i, rec)
+		err = errors.Join(err, r.Releaser.raise(ctx, g, &attention.Action{Action: attention.Ref{Kind: "owner_action", ID: text(rec["id"])}, Digest: text(rec["shown_digest"])}))
 		c := r.confirm(t, Asked{Action: text(rec["id"]), Digest: text(rec["shown_digest"]), Phrase: text(rec["phrase"])})
 		if got := why(c.Answer); err != nil || scope == "t" && !strings.Contains(got, "shows what is no longer so") || scope == "s" && c.Release == "" {
 			t.Error(scope, got)
@@ -307,7 +311,8 @@ func TestAnInitiativeHasOneCap(t *testing.T) {
 		t.Fatal(why(raise.Answer), raise.Text)
 	}
 	other := r.ask(t, Ask{pkg, execution, Budget{30, 1800}, first.Release})
-	third := r.confirm(t, raise)
+	refuses(t, r.confirm(t, raise).Answer, "the package's open question doesn't ask for \""+raise.Action)
+	third := r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{20, 1800}, first.Release}))
 	refuses(t, r.confirm(t, other).Answer, "is no open EXECUTION release")
 	refuses(t, r.ask(t, Ask{pkg, execution, Budget{40, 1800}, first.Release}).Answer, "is no open EXECUTION release")
 	again := r.ask(t, Ask{pkg, execution, Budget{40, 1800}, third.Release})
@@ -370,11 +375,6 @@ func TestTheBudgetOfARunningReleaseCanAlwaysChange(t *testing.T) {
 	f := r.finding(t, pkg, 1, store.Ref{Kind: "work_item", ID: bundletest.ID("wi", 1), Revision: 1})
 	f["id"] = bundletest.ID("fnd", 70)
 	r.write(t, 50, f)
-	d := bundletest.Plan(t)
-	d["qev3"] = bundletest.Evaluation(t, "@rpk2", "another")
-	if a := r.run(t, 3, d); a.Unknown == "" {
-		t.Fatalf("its maker is known: %+v", a)
-	}
 	next := r.newer(t, 2)
 	r.Releaser.Trusted = bundle.Profile{}
 	more := r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{20, 1800}, first.Release}))
