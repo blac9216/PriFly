@@ -36,12 +36,7 @@ type Image struct {
 func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string, to uint64, check func(*store.View) error) (err error) {
 	defer func() {
 		if errors.Is(err, ErrDoubt) {
-			for _, name := range []string{"", "-wal", "-shm", "-journal"} { // nothing may stay for the next image
-				if e := os.Remove(im.Path + name); !errors.Is(e, os.ErrNotExist) {
-					err = errors.Join(err, e)
-				}
-			}
-			*im = Image{Path: im.Path}
+			err = errors.Join(err, im.Discard())
 		}
 	}()
 	if got, err := plain(im.Path); err != nil || got != im.SHA256 {
@@ -84,6 +79,17 @@ func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string
 	}
 	im.At, im.SHA256, im.files = to, sum, nil
 	return nil
+}
+
+// Discard takes the image away, and what SQLite may have left beside it. The next use needs a Seed.
+func (im *Image) Discard() (err error) {
+	for _, name := range []string{"", "-wal", "-shm", "-journal"} { // nothing may stay for the next image
+		if e := os.Remove(im.Path + name); !errors.Is(e, os.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
+	}
+	*im = Image{Path: im.Path}
+	return err
 }
 
 // set writes the files' pages and looks at the image then. Once it has begun, only its end leaves an image.

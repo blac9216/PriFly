@@ -54,6 +54,8 @@ func processes(t *testing.T, p *proving) func() (*Lane, *Frontier) {
 			t.Fatal(err)
 		}
 		l.Replaced = f.Replaced
+		p.Published = f.Proven
+		p.Discard() // as a restart does
 		return l, f
 	}
 }

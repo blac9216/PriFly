@@ -18,16 +18,17 @@ import (
 // one is a storage that holds the coordination record, and proves every group. do is what happens to the next requests,
 // "" or "ok" after its end: a status, or "lost", which is applied and not answered.
 type one struct {
-	body   []byte
-	tag    int
-	do     []string
-	sent   []string // with the account that was charged
-	at     []time.Time
-	proofs int
-	paid   *r2transport.Account // for the last proof
-	fails  error
-	image  string
-	t      *r2transport.Ticket
+	body     []byte
+	tag      int
+	do       []string
+	sent     []string // with the account that was charged
+	at       []time.Time
+	proofs   int
+	discards int
+	paid     *r2transport.Account // for the last proof
+	fails    error
+	image    string
+	t        *r2transport.Ticket
 }
 
 func (o *one) on(a *r2transport.Account) storage.Transport { return charged{o, a} }
@@ -86,6 +87,8 @@ func (o *one) Prove(_ context.Context, g Group, a *r2transport.Account) (*Receip
 	}
 	return r, nil
 }
+
+func (o *one) Discard() { o.discards++ }
 
 func (o *one) record(t *testing.T) *Coordination {
 	t.Helper()
