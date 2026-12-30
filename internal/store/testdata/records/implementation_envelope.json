@@ -1,0 +1,16 @@
+{
+ "valid": [
+  {"kind": "implementation_envelope", "schema_version": 1, "id": "ien_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "project": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "repository": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "base": "5555555555555555555555555555555555555555", "target": "main", "paths": ["internal/store/", "go.mod"], "design": ["C3"]}
+ ],
+ "optional": [],
+ "zero": [],
+ "accepted": {},
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "wi_00000000000000000000000000000001", "at": "/id"},
+  {"name": "project that is not one", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "at": "/project"},
+  {"name": "repository that is not one", "set": "/repository", "value": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "at": "/repository"},
+  {"name": "base that is a branch", "set": "/base", "value": "main", "at": "/base"},
+  {"name": "nothing may change", "set": "/paths", "value": [], "at": "/paths"},
+  {"name": "no design", "set": "/design", "value": [], "at": "/design"}
+ ]
+}

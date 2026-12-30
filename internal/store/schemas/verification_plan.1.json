@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:verification_plan:1",
+ "description": "Verification plan of one Work Item (PF-PLAN-06): how each outcome is verified and what shows it, the checklists and probes that a review applies, and what the validation rests on.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "work_item", "outcomes", "evaluations", "probes", "validation_basis"],
+ "properties": {
+  "kind": {"const": "verification_plan"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^vpl_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "work_item"}}},
+  "outcomes": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["key", "method", "evidence"], "properties": {"key": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "method": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "evidence": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}},
+  "evaluations": {"type": "array", "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "probes": {"type": "array", "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
+  "validation_basis": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}

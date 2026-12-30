@@ -1,0 +1,17 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:constraint:1",
+ "description": "Constraint, a planning graph node (schemas.md): what every piece of work that names it must keep to.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "planning_record", "statement"],
+ "properties": {
+  "kind": {"const": "constraint"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^cst_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "planning_record": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "planning_record"}}},
+  "statement": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}
