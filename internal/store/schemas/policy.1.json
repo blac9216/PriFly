@@ -1,0 +1,16 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:policy:1",
+ "description": "Policy that a baseline names: its text.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "statement"],
+ "properties": {
+  "kind": {"const": "policy"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^pol_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "statement": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}

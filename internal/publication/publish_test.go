@@ -140,7 +140,11 @@ func project(n int, revision int64) store.Write {
 	rec := map[string]any{"kind": "project", "schema_version": 1, "id": tid("prj", 1), "revision": revision, "name": "p", "system_boundary": "b",
 		"owner": map[string]any{"kind": "actor", "id": tid("act", 1)}, "baseline_policy": map[string]any{"kind": "policy", "id": tid("pol", 1), "revision": 1},
 		"allowed_routes": []any{}, "documentation_locations": []any{}, "validation_environments": []any{}, "standards_profiles": []any{}}
-	return store.Write{Command: command(n, "project.change", "a"), Records: []map[string]any{rec}, Events: []store.Event{{ID: tid("evt", n), Type: "project.changed", TypeVersion: 1,
+	records := []map[string]any{rec}
+	if revision == 1 { // it names a policy
+		records = append(records, map[string]any{"kind": "policy", "schema_version": 1, "id": tid("pol", 1), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "statement": "no paid API"})
+	}
+	return store.Write{Command: command(n, "project.change", "a"), Records: records, Events: []store.Event{{ID: tid("evt", n), Type: "project.changed", TypeVersion: 1,
 		Subject: store.Ref{Kind: "project", ID: tid("prj", 1), Revision: revision}}}}
 }
 

@@ -127,6 +127,30 @@ func begin(t *testing.T) *rig {
 		fixture(t, "work_item", 0, tid("wi", 1), map[string]any{"project": at("project", "prj"), "repository": at("repository", "repo"),
 			"delivery_baseline": exact("delivery_baseline", "dbl"), "requirements": []any{exact("requirement", "req")}, "enables": []any{at("work_item", "wi")}}),
 		fixture(t, "worker_attempt", 1, tid("att", 1), attempt), fixture(t, "worker_attempt", 1, tid("att", 2), attempt)}}
+	plan := map[string]string{"policy": "pol", "planning_record": "plr"}
+	for kind, prefix := range plan {
+		w.Records = append(w.Records, fixture(t, kind, 0, tid(prefix, 1), nil))
+	}
+	var first func(any)
+	first = func(v any) { // names each plan record's revision 1, and the project
+		switch v := v.(type) {
+		case []any:
+			for _, one := range v {
+				first(one)
+			}
+		case map[string]any:
+			kind, _ := v["kind"].(string)
+			if prefix := plan[kind]; prefix != "" {
+				v["id"], v["revision"] = tid(prefix, 1), 1
+			}
+			for _, one := range v {
+				first(one)
+			}
+		}
+	}
+	for _, r := range w.Records {
+		first(r)
+	}
 	w.Command.Type, w.Command.TypeVersion = "test.import", 1
 	w.Proofs = w.Needs()
 	for i, r := range w.Records {

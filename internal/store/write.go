@@ -42,7 +42,8 @@ var (
 	// ErrStep is returned for a step that may not follow the stored one.
 	ErrStep = errors.New("this step does not follow the stored one")
 	// ErrReference is returned when a record or the command names a record, or a revision of
-	// one, that is not stored, or states another digest for it. A kind that has no table yet, such as an actor, is not checked.
+	// one, that is not stored, or states another digest for it. A kind that has no table yet, such as an actor, is
+	// not checked, but no attempt, Finding or event can be about one.
 	ErrReference = errors.New("a reference names nothing")
 	// ErrUnclear is returned when the commit itself fails: the write may or may not have
 	// taken effect. Result with the command's ID settles it.
@@ -90,6 +91,23 @@ type Write struct {
 	Bodies   [][]byte
 	Proofs   []Artifact // of each external artifact that a record needs, unless an earlier write had it
 	Events   []Event
+	Names    []Name
+}
+
+// Name says which record a revision of something outside Factory became, such as a file. A name and
+// revision are saved once, so two records can't stand for the same thing.
+type Name struct {
+	Name     string
+	Revision int64
+	Digest   string // of a file, "" for words
+	ID       string
+}
+
+// Named returns what a revision of a name became, without an ID if nothing did, and the name's newest revision.
+func (v *View) Named(ctx context.Context, name string, revision int64) (n Name, newest int64, err error) {
+	n.Name, n.Revision = name, revision
+	return n, newest, v.db.QueryRowContext(ctx, `SELECT coalesce(max(revision), 0), coalesce(max(digest) FILTER (WHERE revision = ?1), ''),
+		coalesce(max(record_id) FILTER (WHERE revision = ?1), '') FROM record_name WHERE name = ?2`, revision, name).Scan(&newest, &n.Digest, &n.ID)
 }
 
 // Stored is a command's stored result.
@@ -162,8 +180,15 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 		if err := json.Unmarshal(b, &r.Ref); err != nil {
 			return row{}, err
 		}
-		r.value, err = decodeRecord(b)
-		return r, err
+		if r.value, err = decodeRecord(b); err != nil {
+			return row{}, err
+		}
+		// These tables take only a stored subject, so without this check the commit would fail, each time.
+		kind, _ := at(r.value, "subject/kind").(string)
+		if _, tabled := recordKinds[kind]; kind != "" && !tabled && slices.Contains(recordKinds[r.Kind].columns, field{"subject_id", "subject/id"}) {
+			return row{}, fmt.Errorf("%s is about a %s, a kind that has no table: %w", r.ID, kind, ErrReference)
+		}
+		return r, nil
 	}
 	handed, claimed := map[string]int{}, map[string]bool{}
 	for _, b := range w.Bodies {
@@ -357,6 +382,11 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 	d.at("begin")
 	if err := d.save(ctx, conn, w.Command.ID, seq, rows, w.Bodies); err != nil {
 		return Stored{}, err
+	}
+	for _, n := range w.Names {
+		if _, err := conn.ExecContext(ctx, "INSERT INTO record_name VALUES (?, ?, ?, ?, ?)", n.Name, n.Revision, n.Digest, n.ID, seq); err != nil {
+			return Stored{}, fmt.Errorf("name %q: %w", n.Name, err)
+		}
 	}
 	for _, r := range rows {
 		if err := refers(ctx, conn, r.value); err != nil {
