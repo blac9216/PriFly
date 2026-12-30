@@ -57,6 +57,7 @@ type View struct {
 	db       *sql.DB
 	path     string
 	sequence int64
+	factory  string
 }
 
 // OpenView opens the copy at path, after the checks that Open makes.
@@ -74,7 +75,7 @@ func (p profile) openView(ctx context.Context, path string) (*View, error) {
 		return nil, err
 	}
 	v := &View{db: db, path: path}
-	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, new(string))); err == nil {
+	if err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, &v.factory)); err == nil {
 		err = db.QueryRowContext(ctx, "SELECT coalesce(max(sequence), 0) FROM application_transaction").Scan(&v.sequence)
 	}
 	if err != nil {
@@ -89,6 +90,9 @@ func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.pa
 
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }
+
+// Factory is the ID of the Factory that the copy belongs to.
+func (v *View) Factory() string { return v.factory }
 
 // Size is the size of the published database, in bytes.
 func (v *View) Size() (n int64, err error) {

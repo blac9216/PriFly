@@ -196,6 +196,7 @@ func refusesDamage(t *testing.T, c *chain) {
 		{"no new position", nil, seed, at, testLineage, nil, "is not after", ""},
 		{"integrity", remote{k: c.broken(t, to, `PRAGMA writable_schema = ON; UPDATE sqlite_schema SET rootpage =
 			(SELECT rootpage FROM sqlite_schema WHERE name = 'project') WHERE name = 'requirement'`)}, seed, to, testLineage, results, "", "integrity check"},
+		{"a row's own rule", remote{k: c.broken(t, to, `PRAGMA ignore_check_constraints = ON; UPDATE schema_migration SET factory_version = ''`)}, seed, to, testLineage, results, "", "integrity check"},
 		{"foreign key", remote{k: c.broken(t, to, `PRAGMA foreign_keys = OFF; UPDATE requirement SET project_id = 'none'
 			WHERE id = (SELECT min(id) FROM requirement)`)}, seed, to, testLineage, results, "", "1 foreign-key violations"},
 		{"migration lineage", remote{k: c.broken(t, to, "UPDATE schema_migration SET checksum = '"+strings.Repeat("0", 64)+"'")},
