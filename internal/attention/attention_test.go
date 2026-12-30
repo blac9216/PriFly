@@ -21,7 +21,7 @@ var ctx = context.Background()
 // port has a ticket for everyone, and publishes unless it has an error.
 type port struct{ fails error }
 
-func (*port) Take(context.Context, *store.View, store.Size) (*r2transport.Ticket, <-chan struct{}, error) {
+func (*port) Take(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
 	return &r2transport.Ticket{}, nil, nil
 }
 func (*port) Give(*r2transport.Ticket)                                                {}

@@ -191,7 +191,7 @@ func (g *Grants) ask(live *grant) {
 }
 
 // Take implements Tickets. It also makes sure that the ticket which is held for the renewal is enough after this group.
-func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
 	if err := Admit(ctx, v, 0); err != nil {
 		return nil, nil, err
 	}
@@ -219,12 +219,19 @@ func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size) (t 
 		held, err = live.Ticket(next)
 	}
 	if err == nil {
-		if t, err = live.Ticket(now); err != nil && held != g.renewal {
+		if t = had; had != nil {
+			err = had.Grow(now)
+		} else {
+			t, err = live.Ticket(now)
+		}
+		if err != nil && held != g.renewal {
 			held.Release()
 		}
 	}
 	if errors.Is(err, r2transport.ErrNoRoom) { // both fit a new grant
-		g.ask(live)
+		if t == nil || t.From(live.Account) { // else live may have room
+			g.ask(live)
+		}
 		return nil, wait, nil
 	} else if err != nil {
 		return nil, nil, err
@@ -292,7 +299,7 @@ func (g *Grants) renew(ctx context.Context, l *Lane, id, command string) error {
 }
 
 // held hands out the renewal's ticket, if it is still enough.
-func (g *Grants) held(_ context.Context, v *store.View, writes store.Size) (*r2transport.Ticket, <-chan struct{}, error) {
+func (g *Grants) held(_ context.Context, v *store.View, writes store.Size, _ *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
 	bound, err := g.Bound(v, writes)
 	if err != nil {
 		return nil, nil, err
