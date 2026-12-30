@@ -70,7 +70,8 @@ func (r *rig) restart(given string) {
 func (r *rig) plan(t *testing.T, n int) Plan {
 	r.attempt = attempttest.ID("att", n)
 	return Plan{Identity: r.db.Who(t, n), Kind: "work_item", Repo: "/repo", Commit: commit, Expires: start.Add(time.Hour), Allowed: []attempts.Kind{attempts.Result, attempts.Progress},
-		Spec: launcher.Spec{Image: "sha256:" + strings.Repeat("b", 64), Argv: []string{"/worker"}, Env: []string{"HOME=/tmp"}}}
+		Spec: launcher.Spec{Image: "sha256:" + strings.Repeat("b", 64), Argv: []string{"/worker"}, Env: []string{"HOME=/tmp"}},
+		Give: map[string][]byte{"instructions.md": []byte("do it"), "sign-in": []byte("mine")}}
 }
 
 func TestALaunchInOrder(t *testing.T) {
@@ -94,6 +95,11 @@ func TestALaunchInOrder(t *testing.T) {
 			t.Errorf("%q\nwant %q", r.world.Calls, want)
 		}
 		got, err := channel.ReadCredentials(filepath.Join(r.Given, of, "credentials"))
+		for name, want := range p.Give {
+			if b, err := os.ReadFile(filepath.Join(r.Given, of, name)); !slices.Equal(b, want) {
+				t.Errorf("%s: %q %v", name, b, err)
+			}
+		}
 		b, _, err2 := r.keeper.Load(ctx, of)
 		l, _, err3 := r.keeper.Launch(ctx, of)
 		if err := errors.Join(err, err2, err3); err != nil || got.Identity != p.Identity || got.Identity != b.Identity || sha256.Sum256(got.Secret) != b.SecretDigest || !b.Expires.Equal(p.Expires) || len(b.Allowed) != 2 {
@@ -106,6 +112,12 @@ func TestALaunchInOrder(t *testing.T) {
 		if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) || len(r.world.Calls) != 3+len(c.made) {
 			t.Error("the same attempt again:", err)
 		}
+	}
+	p := r.plan(t, 5)
+	p.Give["../x"] = nil
+	r.world.Calls = nil
+	if err := r.Launch(ctx, p); err == nil || !strings.Contains(err.Error(), "what it reads") || len(r.world.Calls) != 0 {
+		t.Error("a file that can't be given:", err, r.world.Calls)
 	}
 }
 

@@ -135,6 +135,16 @@ func (v *View) Result(ctx context.Context, command string) (Stored, bool, error)
 	return stored(ctx, v.db, command)
 }
 
+// LiveRoutes returns the Route of each Worker Attempt that isn't over.
+func (v *View) LiveRoutes(ctx context.Context) (out []string, err error) {
+	all, err := v.records(ctx, `SELECT CAST(json_extract(CAST(c.bytes AS TEXT), '$.route.id') AS BLOB) FROM worker_attempt a JOIN record_revision r
+		ON r.record_id = a.id AND r.revision = a.revision JOIN record_content c ON c.digest = r.content WHERE a.state <> 'TERMINATED'`)
+	for _, b := range all {
+		out = append(out, string(b))
+	}
+	return out, err
+}
+
 // Record returns the bytes of a record's current revision, and whether there is one.
 func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM record_revision r JOIN record_content c ON c.digest = r.content
