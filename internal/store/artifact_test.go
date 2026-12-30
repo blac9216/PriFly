@@ -69,6 +69,10 @@ func TestARecordNeedsProvedArtifacts(t *testing.T) {
 	must(t, d, need(ref("b", "REQUIRED"), ref("c", "OPTIONAL"), held(len(body), digest(body)), with(ref("c", "OPTIONAL"), "location", blobs+"none")))
 	must(t, d, proofs(change(3, finding(12, 1, ref("b", "REQUIRED"), with(ref("b", "REQUIRED"), "access", "another")), finding(11, 2, ref("c", "OPTIONAL"))))) // proved before
 	must(t, d, change(4, finding(11, 3, ref("b", "REQUIRED"))))                                                                                                // proved again
+	file := []byte("a new file")
+	brought := change(6, finding(14, 1, with(with(with(ref("b", "REQUIRED"), "digest", digest(file)), "size", len(file)), "location", blobs+digest(file))))
+	brought.Bodies = [][]byte{file}
+	must(t, d, brought) // it names its body, which comes with it
 	now := strings.Split(kept(t, d), "|")
 	if want := old[0] + "\n" + place("b") + " b 5 2"; now[0] != want {
 		t.Errorf("the artifacts are\n%s\nnot\n%s", now[0], want)

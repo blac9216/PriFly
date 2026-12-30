@@ -73,39 +73,44 @@ func (f Folders) For(item, view, attempt string, user int) ([]launcher.Mount, er
 // who could change it by then: every folder above belongs to root or to PriFly, and only its owner may write there.
 // The place that names nothing gives only what is at GivenAt.
 func (f Folders) Mounts(p Place, attempt string, user int) ([]launcher.Mount, error) {
-	given, err := f.path(Place{"given", attempt})
-	at := given
-	if p != (Place{}) && err == nil {
-		at, err = f.path(p)
-	}
+	mounts, err := f.List(p, attempt)
 	if err != nil {
 		return nil, err
-	}
-	if p.kind == "view" && p.name != attempt {
-		return nil, fmt.Errorf("the view of attempt %s is not for %s", p.name, attempt)
 	}
 	if user <= 0 || slices.Contains(f.Trusted, user) {
 		return nil, fmt.Errorf("%d is not an attempt's user", user)
 	}
-	if err := cmp.Or(f.above(at), f.above(given)); err != nil {
+	if err := f.above(mounts[0].Source); err != nil {
 		return nil, err
 	}
-	mounts := []launcher.Mount{{Source: given, Target: GivenAt, ReadOnly: true}}
-	if p == (Place{}) {
-		return mounts, nil
-	}
-	for _, m := range [][2]string{{"tree", TreeAt}, {"cache", CacheAt}} {
-		source := filepath.Join(at, m[0])
-		owner, _, err := f.folder(source)
+	for _, m := range mounts[1:] {
+		if err := f.above(filepath.Dir(m.Source)); err != nil {
+			return nil, err
+		}
+		owner, _, err := f.folder(m.Source)
 		if err != nil {
 			return nil, err
 		}
 		if owner != user {
-			return nil, fmt.Errorf("%s belongs to user %d, not to %d", source, owner, user)
+			return nil, fmt.Errorf("%s belongs to user %d, not to %d", m.Source, owner, user)
 		}
-		mounts = append(mounts, launcher.Mount{Source: source, Target: m[1]})
 	}
 	return mounts, nil
+}
+
+// List is what Mounts returns if it refuses nothing. It looks at no folder: the controller, which can't see the host's,
+// recognises the attempt's container by it.
+func (f Folders) List(p Place, attempt string) ([]launcher.Mount, error) {
+	given, err := f.path(Place{"given", attempt})
+	mounts := []launcher.Mount{{Source: given, Target: GivenAt, ReadOnly: true}}
+	if p == (Place{}) || err != nil {
+		return mounts, err
+	}
+	if p.kind == "view" && p.name != attempt {
+		return nil, fmt.Errorf("the view of attempt %s is not for %s", p.name, attempt)
+	}
+	at, err := f.path(p)
+	return append(mounts, launcher.Mount{Source: filepath.Join(at, "tree"), Target: TreeAt}, launcher.Mount{Source: filepath.Join(at, "cache"), Target: CacheAt}), err
 }
 
 // above checks path and every folder above it, from "/" down.

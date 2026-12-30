@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +234,35 @@ func TestRealStart(t *testing.T) {
 	docker(t, "wait", none.ID)
 	if got, err := c.Inspect(ctx, none.ID); err != nil || got.State != launcher.Ended {
 		t.Errorf("a program that does not exist: %+v, %v", got, err)
+	}
+}
+
+// A launch saves the digest of what it asks for, and finds its container by it whatever that has done since.
+func TestRealDigest(t *testing.T) {
+	c, s := client(t, socket), spec(t, "digest", "stay")
+	made, err := c.Create(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { docker(t, "rm", "--force", made.ID) })
+	check := func(state launcher.State) {
+		t.Helper()
+		all, err := c.List(ctx)
+		i := slices.IndexFunc(all, func(got launcher.Container) bool { return got.ID == made.ID })
+		if err != nil || i < 0 || all[i].State != state || all[i].Digest() != s.Made().Digest() {
+			t.Errorf("%s: %v, differs in %q, %+v", state, err, all[max(i, 0)].Differs(s), all)
+		}
+	}
+	check(launcher.NeverStarted)
+	if err := c.Start(ctx, made.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(launcher.Running)
+	docker(t, "kill", made.ID)
+	docker(t, "wait", made.ID)
+	check(launcher.Ended)
+	s.User = "65533:65533"
+	if made.Digest() == s.Made().Digest() {
+		t.Error("another user has the same digest")
 	}
 }
