@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,6 +42,7 @@ type world struct {
 	named    bool
 	blind    error            // published state can't be read
 	during   []artifacts.Wait // the waiting commands at the last send
+	failed   []error          // of holds that were not saved
 	stop     func()
 	commands int
 }
@@ -111,7 +114,7 @@ func (w *world) start(t *testing.T) {
 		t.Fatal(err)
 	}
 	running, stop := context.WithCancel(ctx)
-	go w.Run(running)
+	go w.Run(running, func(err error) { w.failed = append(w.failed, err) })
 	w.stop = func() { stop(); synctest.Wait(); w.db.Published.Read((*store.View).Discard) }
 }
 
@@ -475,8 +478,9 @@ func TestAClosedDatabase(t *testing.T) {
 		w.db = attempttest.Open(t, w.db.Dir, "again", attention.Types())
 		w.Desk.Lane = w.db.Lane
 		w.mu.Unlock()
-		if got := w.items(t); len(got) != 0 {
-			t.Fatal("told in a closed database", got)
+		synctest.Wait()
+		if got := w.items(t); len(got) != 0 || len(w.failed) != 3 { // one try of the first, then one of each
+			t.Fatal("told in a closed database, or not every try is reported", got, w.failed)
 		}
 		time.Sleep(25 * time.Second)
 		if got := w.items(t); len(got) != 2 {
@@ -605,6 +609,155 @@ func TestAWaitingCommandIsCancelled(t *testing.T) {
 		}
 		if _, err := w.Cancel(ctx, attempttest.ID("cmd", 102)); err == nil || err == ErrNotWaiting {
 			t.Error("what can't be read:", err)
+		}
+	})
+}
+
+// A stop is recorded by the first publication after it, once, also after a restart in between.
+func TestAStopIsRecordedAfterwards(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		path := filepath.Join(t.TempDir(), "stops")
+		var failed []error
+		run := func() (*Stops, func()) {
+			s := &Stops{Path: path, Desk: w.Desk, Actor: w.Actor}
+			ctx, end := context.WithCancel(ctx)
+			go s.Run(ctx, func(err error) { failed = append(failed, err) })
+			synctest.Wait()
+			return s, func() { end(); synctest.Wait() }
+		}
+		list := func() (closed []string) {
+			t.Helper()
+			for state := range map[string]bool{"OPEN": true, "CLOSED": true} {
+				if err := w.db.Published.Read(func(v *store.View) error {
+					items, err := v.List(ctx, "attention_item", state, "", 100)
+					for _, b := range items {
+						var i attention.Item
+						if err := json.Unmarshal(b, &i); err != nil {
+							return err
+						}
+						if state == "OPEN" || i.Urgency != "INFORMATIONAL" || i.Answer != "NONE" {
+							t.Errorf("%+v", i)
+						}
+						closed = append(closed, i.Parts["what_happened"].Facts)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			slices.Sort(closed)
+			return closed
+		}
+		s, end := run()
+		w.published(t)
+		at := time.Now().UTC().Format(time.RFC3339)
+		w.db.Port.Fail.Store(&away)
+		if err := s.Note(errors.New("the storage refuses PriFly's key")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Hour)
+		if len(list()) != 0 {
+			t.Error("recorded while nothing can be published")
+		}
+		end()
+		b, err := os.ReadFile(path)
+		if err := errors.Join(err, os.WriteFile(path, append(b, `{"At":"2000`...), 0o600)); err != nil { // a crash cut a note short
+			t.Fatal(err)
+		}
+		if err := s.Note(errors.New("a")); err != nil {
+			t.Fatal(err)
+		}
+		w.restart(t)
+		s, end = run()
+		one := "At " + at + " saving stopped, and didn't go on by itself: the storage refuses PriFly's key"
+		if got := list(); len(got) != 2 || got[0] != one || !strings.HasSuffix(got[1], ": a") {
+			t.Fatal(got, failed)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Error("kept", err)
+		}
+		// The program ended after the record and before it forgot the note.
+		end()
+		if err := os.Mkdir(path, 0o700); err != nil { // it can't be read
+			t.Fatal(err)
+		}
+		s, end = run()
+		defer end()
+		if err := errors.Join(os.Remove(path), os.WriteFile(path, b, 0o600)); err != nil || len(failed) != 1 {
+			t.Fatal(err, failed)
+		}
+		time.Sleep(again + time.Second)
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || len(list()) != 2 {
+			t.Error("not tried again, or recorded twice:", list())
+		}
+		w.db.Port.Fail.Store(&away)
+		for _, why := range []string{"b", "c"} { // the second while the first waits to be recorded
+			time.Sleep(time.Second)
+			if err := s.Note(errors.New(why)); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		w.db.Port.Fail.Store(nil)
+		if err := w.Desk.Lane.Retry(ctx); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(again + time.Second)
+		if got := list(); len(got) != 4 || !strings.HasSuffix(got[2], ": b") || !strings.HasSuffix(got[3], ": c") {
+			t.Error(got)
+		}
+		if err := (&Stops{Path: filepath.Join(path, "no", "folder")}).Note(errors.New("x")); err == nil {
+			t.Error("a note that can't be kept")
+		}
+		// One note is blank, and the words of another have changed since its item was raised. Neither holds up the last one.
+		failed = nil
+		if _, err := s.Desk.Raise(ctx, store.Command{ID: attempttest.ID("cmd", 700), Actor: w.Actor, Correlation: "test"}, "saving_stopped", map[string]string{"at": "then", "why": "d"}, nil, attention.Problem{
+			Condition: stopped + attempttest.ID("cmd", 700), Scope: []attention.Ref{{Kind: "actor", ID: w.Actor}}, Urgency: "INFORMATIONAL", NextAction: "Old words.", Answer: "NONE"}); err != nil {
+			t.Fatal(err)
+		}
+		changed := fmt.Sprintf(`{"At":"2026-12-30T12:00:00Z","Why":"d","Raise":%q,"Done":%q}`+"\n", attempttest.ID("cmd", 700), attempttest.ID("cmd", 701))
+		if err := errors.Join(os.WriteFile(path, []byte(changed), 0o600), s.Note(errors.New(" ")), s.Note(errors.New("e"))); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := list(); len(got) != 6 || !strings.HasSuffix(got[4], ": e") || !strings.HasSuffix(got[5], "At then saving stopped, and didn't go on by itself: d") || len(failed) != 2 || !errors.Is(failed[0], publication.ErrConflict) || !errors.Is(failed[1], attention.ErrBlank) {
+			t.Error(got, failed)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Error("kept", err)
+		}
+	})
+}
+
+// Two stops are noted while the database is closed. Neither is forgotten, and both are recorded once it is open again.
+func TestStopsWaitForAClosedDatabase(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		if err := errors.Join(w.db.Store.Copy(ctx, filepath.Join(w.db.Dir, "again")), w.db.Published.Read((*store.View).Discard), w.db.Store.Close()); err != nil {
+			t.Fatal(err)
+		}
+		failed := 0
+		s := &Stops{Path: filepath.Join(t.TempDir(), "stops"), Desk: w.Desk, Actor: w.Actor}
+		if err := errors.Join(s.Note(errors.New("a")), s.Note(errors.New("b"))); err != nil {
+			t.Fatal(err)
+		}
+		go s.Run(ctx, func(error) { failed++ })
+		synctest.Wait()
+		if _, err := os.Stat(s.Path); err != nil || failed == 0 {
+			t.Fatal("forgotten, or nobody heard:", err, failed)
+		}
+		s.mu.Lock() // which Run takes before it reads them
+		w.db = attempttest.Open(t, w.db.Dir, "again", attention.Types())
+		w.Desk.Lane = w.db.Lane
+		s.mu.Unlock()
+		time.Sleep(again + time.Second)
+		if err := w.db.Published.Read(func(v *store.View) error {
+			items, err := v.List(ctx, "attention_item", "CLOSED", "", 100)
+			if len(items) != 2 {
+				t.Errorf("%d are recorded", len(items))
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

@@ -275,16 +275,27 @@ func TestOnlyOnePlaceMakesProofs(t *testing.T) {
 	}
 }
 
+// cancels is a storage where the owner cancels a command, after a write that reaches the storage limit.
+type cancels struct{ *bucket }
+
+func (c cancels) Put(context.Context, string, []byte, func(context.Context) error) (artifacts.Proof, error) {
+	c.writes = 1
+	return artifacts.Proof{}, &artifacts.Cancelled{Over: func() {}}
+}
+
 func TestNothingIsUploadedForWhatTheLimitRefuses(t *testing.T) {
 	storing(t, func(t *testing.T, r *line, b *bucket) {
 		r.lane.types["test.cancel"] = Type{Control: true}
 		decide, held := packaged(1, "one", "two")
 		for writes := range 2 { // it may be reached between two uploads
-			b.writes = 0
 			r.lane.admit = func(context.Context, *store.View) error { return []error{nil, ErrStorageFull}[(b.writes+1)/(writes+1)] }
 			if _, err := r.lane.SubmitStored(bg, command(1, "project.change", "a"), held, b.up, decide); !errors.Is(err, ErrStorageFull) || b.writes != writes || r.shows(t) != nothing {
 				t.Errorf("%v, %d writes, not %d", err, b.writes, writes)
 			}
+			b.writes = 0
+		}
+		if a, err := r.lane.SubmitStored(bg, command(2, "project.change", "b"), held, cancels{b}, decide); err != nil || a.Rejection == nil || a.Rejection.Reason != Cancelled {
+			t.Errorf("the rejection of a cancelled command: %+v, %v", a, err)
 		}
 		if a, err := r.lane.SubmitStored(bg, command(1, "test.cancel", "a"), held, b.up, decide); err != nil || a.Disposition != Released {
 			t.Errorf("control work: %+v, %v", a, err)

@@ -124,4 +124,8 @@ func TestTheOwnersDoor(t *testing.T) {
 			t.Errorf("another user: %s", got)
 		}
 	}
+	err := releaser.Published.Read((*store.View).Close)
+	if got, r := send(t, socket, list); err != nil || r.Error == "" || r.Releases != nil {
+		t.Errorf("a list that can't be read: %s, %v", got, err)
+	}
 }

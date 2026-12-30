@@ -167,7 +167,7 @@ func (g *gate) wanted(ctx context.Context, v *store.View) (Ask, string, error) {
 // which one it is, and what the work comes to.
 func (g *gate) proposes() (b Budget, of, work string) {
 	var own, cap Budget
-	n := map[string]int{}
+	n, twice := map[string]int{}, ""
 	for _, f := range g.b.Files {
 		one := map[string]Budget{"ExecutionEnvelope/v1": budgetOf(f.Content["bounds"]), "ValidationTarget/v1": test}[f.Type]
 		own = Budget{own.Attempts + one.Attempts, own.Minutes + one.Minutes}
@@ -177,16 +177,18 @@ func (g *gate) proposes() (b Budget, of, work string) {
 		thresholds, _ := f.Content["thresholds"].([]any)
 		for _, one := range thresholds {
 			value, _ := at(one, "value").(json.Number) // a package that no longer passes its checks can hold anything
-			switch n, _ := value.Int64(); text(at(one, "name")) + ", " + text(at(one, "unit")) {
-			case "Initiative cap, attempts":
-				cap.Attempts = n
-			case "Initiative cap, Worker minutes":
-				cap.Minutes = n
+			n, _ := value.Int64()
+			half := map[string]*int64{"Initiative cap, attempts": &cap.Attempts, "Initiative cap, Worker minutes": &cap.Minutes}[text(at(one, "name"))+", "+text(at(one, "unit"))]
+			if half == nil {
+				continue
+			} else if *half > 0 && *half != n {
+				twice += fmt.Sprintf(". It states the cap with %d and with %d %s, and the later number is the one that counts", *half, n, text(at(one, "unit")))
 			}
+			*half = n
 		}
 	}
-	work = fmt.Sprintf(". The package's own work comes to %s: what its %d Execution Envelopes allow, and %s for each of its %d tests of integrated work. A test that has to be repeated after a correction needs more",
-		own, n["ExecutionEnvelope/v1"], test, n["ValidationTarget/v1"])
+	work = fmt.Sprintf(". The package's own work comes to %s: what its %d Execution Envelopes allow, and %s for each of its %d tests of integrated work. A test that has to be repeated after a correction needs more%s",
+		own, n["ExecutionEnvelope/v1"], test, n["ValidationTarget/v1"], twice)
 	switch {
 	case cap.Attempts > 0 && cap.Minutes > 0:
 		if own.Attempts > cap.Attempts || own.Minutes > cap.Minutes {

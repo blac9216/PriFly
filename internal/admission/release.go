@@ -343,7 +343,11 @@ func (g *gate) show(ctx context.Context, v *store.View, rec object) error {
 	line("Package", "%s revision %v", at(rec, "package", "id"), at(rec, "package", "revision"))
 	line("Its file", "%s revision %v, SHA-256 %s", src["id"], src["revision"], src["digest"])
 	line("Its bundle", "%s revision %v, SHA-256 %s", bnd["id"], bnd["revision"], bnd["digest"])
-	line("Made by", "%s", strconv.Quote(text(g.rec["producer"]))) // whole, and on one line
+	if g.rec["producer"] != nil {
+		line("Made by", "%s", strconv.Quote(text(g.rec["producer"]))) // whole, and on one line
+	} else {
+		line("Made by", "not known: %s", strconv.Quote(text(g.rec["unknown_producer"])))
+	}
 	line("Scope", "%s", strconv.Quote(text(rec["scope"])))
 	line("Budget", "%s", now)
 	if of := text(rec["budget_basis"]); of != "" {
