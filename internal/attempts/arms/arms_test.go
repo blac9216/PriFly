@@ -38,6 +38,7 @@ type rig struct {
 	world   *attempttest.World
 	attempt string
 	now     time.Time
+	heard   []string // see hears
 }
 
 func begin(t *testing.T) *rig {

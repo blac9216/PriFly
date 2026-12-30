@@ -16,6 +16,7 @@ import (
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/attempts/channel"
+	"github.com/blac9216/PriFly/internal/attempts/saved"
 	"github.com/blac9216/PriFly/internal/herdr"
 	"github.com/blac9216/PriFly/internal/launcher"
 )
@@ -32,7 +33,7 @@ func (r *rig) send(t *testing.T, kind attempts.Kind, n int, secret ...byte) stri
 		secret = c.Secret
 	}
 	raw, err2 := json.Marshal(m)
-	s := &channel.Server{Attempt: r.attempt, Generation: 7, Keeper: r.keeper, Now: r.keeper.Now, Deliver: func(attempts.Message) {},
+	s := &channel.Server{Attempt: r.attempt, Generation: 7, Keeper: hears{r.keeper, r}, Now: r.keeper.Now, Deliver: func(attempts.Message) {},
 		Running: func(ctx context.Context) (bool, bool) { return r.Running(ctx, r.attempt) }}
 	got, ok := s.Answer(ctx, channel.Request{Secret: secret, Message: raw})
 	if err := errors.Join(err, err2); err != nil || !ok {
@@ -41,6 +42,17 @@ func (r *rig) send(t *testing.T, kind attempts.Kind, n int, secret ...byte) stri
 		return "not known"
 	}
 	return strings.TrimSpace(string(got.Outcome) + " " + string(got.Reason))
+}
+
+// hears notes the attempts of which a message was received.
+type hears struct {
+	*saved.Keeper
+	r *rig
+}
+
+func (k hears) Received(attempt string) func() {
+	k.r.heard = append(k.r.heard, attempt)
+	return k.Keeper.Received(attempt)
 }
 
 // A message can come before anybody saw the container run. It is looked for only if it is authentic.
@@ -56,6 +68,9 @@ func TestAnEarlyMessage(t *testing.T) {
 	r.launch(t, 3)
 	r.world.Calls = nil
 	check("a wrong secret", r.send(t, attempts.Result, 50, 'x'), "rejected refused", 0)
+	if len(r.heard) != 0 {
+		t.Error("whoever has the wrong secret holds up the end of", r.heard)
+	}
 	r.world.Refuse = "list"
 	check("the engine can't be asked", r.send(t, attempts.Result, 50), "not known", 2)
 	r.want(t, "nothing was seen", 3, "START_ARMED ADMITTED")
@@ -122,15 +137,23 @@ func TestAMessageAndTheEnd(t *testing.T) {
 		t.Error("the same result, sent later:", got)
 	}
 	r.launch(t, 7)
+	r.ends()
+	if got := r.send(t, attempts.Progress, 70); got != "released" {
+		t.Error("a message that is not a result:", got)
+	}
+	r.want(t, "judged as from one that ran, too", 7, running)
+	r.look(t)
+	r.want(t, "after the progress", 7, "ENDED DRAINING")
+	r.launch(t, 8)
 	r.world.Refuse = "panes"
 	_ = r.Look(ctx)
 	r.world.Refuse = ""
 	r.look(t)
-	r.want(t, "its pane was found later", 7, "PANE_KNOWN RUNNING")
+	r.want(t, "its pane was found later", 8, "PANE_KNOWN RUNNING")
 	pane, _ := r.Running(ctx, r.attempt)
 	r.world.Is = herdr.StateLost
 	r.look(t)
-	r.want(t, "its pane was lost", 7, "PANE_LOST RUNNING")
+	r.want(t, "its pane was lost", 8, "PANE_LOST RUNNING")
 	if without, _ := r.Running(ctx, r.attempt); !pane || !without {
 		t.Error("it runs, whatever became of its pane:", pane, without)
 	}
