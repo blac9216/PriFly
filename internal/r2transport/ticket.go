@@ -42,6 +42,13 @@ func (a *Account) Ticket(bound Room) (*Ticket, error) {
 	return &Ticket{first, later, whole}, errors.Join(err, err2)
 }
 
+// Holds reports whether what is left is enough for a publication that needs bound, with the whole reserve beside it.
+func (t *Ticket) Holds(bound Room) bool {
+	t.First.mu.Lock()
+	defer t.First.mu.Unlock()
+	return t.First.left.Holds(bound) && t.Retry.left.Holds(retry)
+}
+
 // Release gives back what was not used.
 func (t *Ticket) Release() {
 	for _, a := range []*Account{t.First, t.Retry, t.whole} {
