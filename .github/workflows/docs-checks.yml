@@ -7,7 +7,7 @@
 #   running process can bypass file modes; the probe fails the job instead. It is a
 #   precondition probe, not a uid comparison. See scripts/ci/check-mode-enforcement.sh.
 # - The last two steps make the agreement rule in docs/process/testing.md mechanical
-#   (#337): every step of this job and of go-checks.yml's two long jobs pairs with its
+#   (#337): every step of this job and of go-checks.yml's three long jobs pairs with its
 #   Commands-table row, in order, or is on the checker's written exemption list, and doc-manifest.md's
 #   "## CI" list and its spelled-out count are checked against this job's steps. A step
 #   added here without its row, or a row without its step, is red.

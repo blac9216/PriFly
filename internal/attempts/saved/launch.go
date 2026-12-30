@@ -19,6 +19,8 @@ var (
 	ErrNoUser     = errors.New("an attempt holds every Linux user of the range")
 	ErrRange      = errors.New("the range of Linux users is empty, or reaches past what Linux can use")
 	ErrGeneration = errors.New("another generation than the one that launches the attempt")
+	ErrClosed     = errors.New("the attempt is closed: nothing is created or started for it any more")
+	ErrWaiting    = errors.New("a received message waits: save that the container was seen running, and end the attempt once the message was answered")
 )
 
 // Users is the range of Linux users that attempts get, both ends included.

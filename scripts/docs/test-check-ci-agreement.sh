@@ -158,8 +158,8 @@ set_declared_env() {
 
 # move_step_to_end FILE NAME: rewrite FILE with the step named NAME, and every line under
 # it, moved to the end of the file. design-docs and go-suite are each the last job of their
-# file, so the end of the file is the end of that job's step list; q13-probe, which sits
-# above go-suite and has steps of the same names, is left alone. The move
+# file, so the end of the file is the end of that job's step list; q13-probe and publication, which sit
+# above go-suite and have steps of the same names, are left alone. The move
 # copies the step's lines without touching them, which sorted_case below asserts.
 move_step_to_end() {
   awk -v target="      - name: $2" '
@@ -243,7 +243,7 @@ edits = [
     ('        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n',
      '        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n        "%s",\n' % name),
     ('then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n',
-     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 28,\n' % name),
+     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 25,\n' % name),
     ('    SUITE_JOB: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
      '    SUITE_JOB: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
      '        "Check out the PR head commit (not the synthetic merge ref)": {\n' % (name, uses)),
@@ -258,10 +258,10 @@ PY
 
 reset_fixture
 check_case 'unmodified copies agree' 0 'workflow steps agree with their documented commands'
-also_expect 'unmodified copies account for every key of both scopes' '3 job scopes and 2 workflow scopes carry no unaccounted-for key'
-also_expect 'unmodified copies use the live job environment declaration' '4 job environment variables are declared and in use'
+also_expect 'unmodified copies account for every key of both scopes' '4 job scopes and 2 workflow scopes carry no unaccounted-for key'
+also_expect 'unmodified copies use the live job environment declaration' '6 job environment variables are declared and in use'
 also_expect 'unmodified copies use every exemption' 'exemptions are all in use'
-also_expect 'unmodified copies hold every declared exempt position' '7 exempt step positions are declared and hold'
+also_expect 'unmodified copies hold every declared exempt position' '10 exempt step positions are declared and hold'
 also_expect 'unmodified copies match the manifest CI list' "CI list of fourteen matches"
 
 check_case 'empty root is a usage error' 2 '--root must name a directory' --root ''
@@ -364,7 +364,7 @@ printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' >>"$testing
 check_case 'a Commands table with no rows fails' 3 'Commands table with no rows'
 reset_fixture
 printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' '| Extra | `true` | Scratch. |' >>"$testing"
-check_case 'a fifth Commands table fails' 3 'tables, not the 4 this checker pairs'
+check_case 'a sixth Commands table fails' 3 'tables, not the 5 this checker pairs'
 reset_fixture
 sed -i 's@^| Vet | .*@| Vet | run go vet over the tree | Same. |@' "$testing"
 check_case 'a Command cell with no command fails' 3 'the Command cell holds no backtick-quoted command'
@@ -1335,14 +1335,14 @@ reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)'
 sorted_case 'moving the toolchain install changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 27"
+check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 24"
 also_expect 'the move says what an exempt step loses by moving' 'changes which documented steps it runs before'
 
 reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the go checkout changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 27"
+check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 24"
 
 reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
@@ -1434,10 +1434,12 @@ last_case() {
 }
 last_case 'the last job without its if: fails' 1 '/^    if:/d'
 last_case 'the last job with another if: fails' 1 's/always()/!cancelled()/'
-last_case 'the last job needing one job fewer fails' 2 's/, q13-probe\]/]/'
+for job in go-suite q13-probe publication; do
+  last_case "the last job not waiting for $job fails" 2 "/needs:/ { s/$job//; s/, ,/,/; s/\[, /[/; s/, \]/]/ }"
+done
 last_case 'continue-on-error on the last job fails' 3 's/^    runs-on:.*/    continue-on-error: true\n&/'
 last_case 'continue-on-error on the step of the last job fails' 9 's/^        run:.*/        continue-on-error: true\n&/'
-last_case 'a last job that reads fixed text instead of the results fails' 8 's/RESULTS: .*/RESULTS: success success/'
+last_case 'a last job that reads fixed text instead of the results fails' 8 's/RESULTS: .*/RESULTS: success success success/'
 last_case 'a last job with another command fails' 9 's/^        run:.*/        run: test -n "$RESULTS"/'
 last_case 'a second step in the last job fails' 10 's/^        run:.*/&\n      - name: More\n        run: true/'
 last_case 'a last job that stops at its env: fails' 9 '/^        run:/d'
@@ -1447,9 +1449,9 @@ for line in 1 2 3 4 5 6 7 8 9; do
 done
 reset_fixture
 in_job go 's/^    steps:$/# a comment\n\n&/'
-check_case 'a comment and a blank line in the last job change nothing' 0 'job go waits for the other 2 and is the one declared'
+check_case 'a comment and a blank line in the last job change nothing' 0 'job go waits for the other 3 and is the one declared'
 
-for job in go-suite q13-probe; do
+for job in go-suite q13-probe publication; do
   for key in 'if: ${{ success() }}' 'needs: go' 'continue-on-error: true'; do
     reset_fixture
     in_job "$job" "s/^    timeout-minutes: 45\$/&\\n    $key/"
@@ -1471,22 +1473,50 @@ reset_fixture
 sed -i "/^$probe\$/,+1d" "$wf_go"
 check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 4) has no step in .github/workflows/go-checks.yml job q13-probe"
 printf '%s\n' "$probe" '        run: bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
-check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 25) has no row"
+check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 22) has no row"
 also_expect 'the move names the row it left behind' "row 'Q13 probe proof' in the Q13 probe job table"
 
-# The last job's command, taken from the workflow and run on each pair of results GitHub
-# can report: it exits 0 only when both are success.
+# #743: the three publication proofs run in a job of their own. Losing one, or the job, is red.
+while IFS='|' read -r row step script; do
+  line="      - name: Early publication $step"
+  reset_fixture
+  sed -i "/^$line/,+1d" "$wf_go"
+  check_case "the $row dropped from the workflow fails" 1 "row 'Publication runner proof' in the publication job table (position 5) has no step in .github/workflows/go-checks.yml job publication"
+  printf '%s\n' "$line" "        run: bash tests/qualification/early_publication/$script" >>"$wf_go"
+  check_case "the $row moved back to go-suite fails" 1 "job go-suite step '${line#*: }' (position 22) has no row"
+  reset_fixture
+  sed -i "/^| $row |/d" "$testing"
+  check_case "the row of the $row deleted fails" 1 "job publication step 'Early publication $step"
+done <<'PROOFS'
+Publication input proof|input proof|test-input.sh
+Publication evaluator proof|evaluator proof|test-fixture.sh
+Publication runner proof|runner local proof|test-publication.sh
+PROOFS
+reset_fixture
+sed -i '/^  publication:$/,/^  go-suite:$/ { /^  go-suite:$/! d }' "$wf_go"
+check_case 'the whole job publication deleted fails' 3 'go-checks.yml has no job named publication'
+reset_fixture
+in_job publication 's/GOFLAGS: .*/GOFLAGS: -mod=mod/'
+check_case "a changed variable of publication's environment fails" 1 "go-checks.yml job 'publication' declares '-mod=readonly', but the job sets '-mod=mod'"
+reset_fixture
+in_job publication 's@--into "$RUNNER_TEMP/gotc"@--into /tmp/gotc@'
+check_case "publication's toolchain install changed fails" 1 "of .github/workflows/go-checks.yml job publication declares run:"
+
+# The last job's command, taken from the workflow and run on each three results GitHub
+# can report: it exits 0 only when all are success.
 reset_fixture
 gate="$(sed -n '/^  go:$/,/^  q13-probe:$/ s/^        run: //p' "$wf_go")"
 green=''
 for a in success failure cancelled skipped; do
   for b in success failure cancelled skipped; do
-    if RESULTS="$a $b" bash -e -c "$gate"; then green+="[$a $b]"; fi
+    for c in success failure cancelled skipped; do
+      if RESULTS="$a $b $c" bash -e -c "$gate"; then green+="[$a $b $c]"; fi
+    done
   done
 done
 echo "green: $green" >"$fixture_dir/output"
-also_expect 'the last job is green only when every other job succeeded' 'green: [success success]'
-also_reject 'and on no other of the 16 pairs of results' ']['
+also_expect 'the last job is green only when every other job succeeded' 'green: [success success success]'
+also_reject 'and on no other of the 64 sets of results' ']['
 
 reset_fixture
 echo "test-check-ci-agreement: $passed cases passed, $failed failed"
