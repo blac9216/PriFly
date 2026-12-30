@@ -1,7 +1,7 @@
 //go:build linux
 
-// Package arms launches a Worker Attempt, one published step after the other (C4): from its claim to its start. It sends nothing
-// twice, so what became of a launch after a lost reply or a restart is not known here.
+// Package arms launches a Worker Attempt, one published step after the other (C4), and says after a lost reply or a
+// restart what became of it. It sends nothing twice, removes no container and closes no pane.
 package arms
 
 import (
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts"
@@ -34,6 +35,7 @@ type Keeper interface {
 type Launcher interface {
 	Create(ctx context.Context, spec launcher.Spec, item, view string) (launcher.Container, error)
 	Permit(ctx context.Context, attempt, id string) error
+	List(ctx context.Context) ([]launcher.Container, error)
 }
 
 // Panes is what it needs of herdr.Remote.
@@ -41,7 +43,7 @@ type Panes interface {
 	Start(ctx context.Context, attempt, id string) (herdr.Pane, error)
 }
 
-// Arms launches attempts.
+// Arms launches attempts and settles what became of them.
 type Arms struct {
 	Keeper   Keeper
 	Launcher Launcher
@@ -50,6 +52,7 @@ type Arms struct {
 	Actor    string
 	Given    string             // the private folder that holds one folder for each attempt
 	Folders  workspaces.Folders // its Root alone: the folder that holds Given, as the engine sees it
+	looking  sync.Mutex         // held during a look
 }
 
 // Plan is one attempt to launch.
@@ -64,13 +67,11 @@ type Plan struct {
 
 // Launch takes an attempt from its claim to the start of its pane. Its error names the step where it stopped.
 // A launch that stopped is never continued, also not by a new controller: its secret was only in memory, or is in a
-// file that may be incomplete.
+// file that may be incomplete. What became of it, a Look says.
 func (a *Arms) Launch(ctx context.Context, p Plan) error {
 	secret, b := attempts.Bind(p.Identity, p.Expires, p.Allowed...)
 	spec, item, view, settings, made := p.Spec, "", "", "", launcher.Container{}
-	save := func(step string, said saved.Said) error {
-		return released(a.Keeper.Step(ctx, a.command(p.Attempt), p.Attempt, step, said))
-	}
+	save := func(step string, said saved.Said) error { return a.save(ctx, p.Attempt, step, said) }
 	for _, step := range []struct {
 		name string
 		take func() error
@@ -120,6 +121,10 @@ func (a *Arms) asked(ctx context.Context, p Plan) (spec launcher.Spec, item, vie
 	whole := spec
 	whole.Mounts, err = a.Folders.List(place, p.Attempt)
 	return spec, item, view, whole.Made().Digest(), err
+}
+
+func (a *Arms) save(ctx context.Context, attempt, step string, said saved.Said) error {
+	return released(a.Keeper.Step(ctx, a.command(attempt), attempt, step, said))
 }
 
 // released makes an error of a step that is not published: the next one may not be taken then.

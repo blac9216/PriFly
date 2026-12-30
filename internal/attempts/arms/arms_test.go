@@ -28,22 +28,28 @@ import (
 var (
 	ctx   = context.Background()
 	start = attempttest.Start
+	seen  = start.Add(time.Second + time.Nanosecond) // when a container started
 	lost  = errors.New("no reply")
 )
 
 // world is the launcher and the terminal server. It notes each call, with the step that is published by then. The reply
-// to the call named lose is lost, although it worked.
+// to the call named lose is lost, although it worked. The one named refuse does nothing.
 type world struct {
-	rig   *rig
-	calls []string
-	lose  string
-	user  string // whom it makes a container for, if not for the one that was asked for
+	rig          *rig
+	calls        []string
+	lose, refuse string
+	user         string // whom it makes a container for, if not for the one that was asked for
+	there        []launcher.Container
+	at           func() // runs before each call
 }
 
 func (w *world) call(t string, about ...string) error {
+	if w.at != nil {
+		w.at()
+	}
 	l, _, err := w.rig.keeper.Launch(ctx, w.rig.attempt)
 	w.calls = append(w.calls, strings.Join(append([]string{l.Step, t}, about...), " "))
-	if t == w.lose {
+	if t == w.lose || t == w.refuse {
 		err = lost
 	}
 	return err
@@ -67,7 +73,15 @@ func (w *world) Create(_ context.Context, spec launcher.Spec, item, view string)
 	}
 	made := spec.Made()
 	made.ID = container(w.rig.attempt)
+	if w.refuse != "create" {
+		w.there = append(w.there, made)
+	}
 	return made, err
+}
+
+func (w *world) List(context.Context) ([]launcher.Container, error) {
+	err := w.call("list")
+	return slices.Clone(w.there), err
 }
 
 func (w *world) Permit(_ context.Context, attempt, id string) error {
@@ -75,7 +89,13 @@ func (w *world) Permit(_ context.Context, attempt, id string) error {
 }
 
 func (w *world) Start(_ context.Context, attempt, id string) (herdr.Pane, error) {
-	return herdr.Pane{}, w.call("pane", attempt, id)
+	err := w.call("pane", attempt, id)
+	for i := range w.there {
+		if c := &w.there[i]; c.ID == id && w.refuse != "pane" {
+			c.State, c.Started = launcher.Running, seen
+		}
+	}
+	return herdr.Pane{}, err
 }
 
 type rig struct {
@@ -96,8 +116,14 @@ func begin(t *testing.T) *rig {
 	}
 	r := &rig{keeper: k, db: db, world: &world{}}
 	r.world.rig = r
-	r.Arms = &Arms{Keeper: k, Launcher: r.world, Panes: r.world, Users: saved.Users{First: 20001, Last: 20005}, Actor: k.Actor, Given: given, Folders: workspaces.Folders{Root: "/srv/pf"}}
+	r.restart(given)
 	return r
+}
+
+// restart is a new controller on what is published. The world goes on.
+func (r *rig) restart(given string) {
+	r.Arms = &Arms{Keeper: r.keeper, Launcher: r.world, Panes: r.world, Users: saved.Users{First: 20001, Last: 20030}, Actor: r.keeper.Actor, Given: given,
+		Folders: workspaces.Folders{Root: "/srv/pf"}}
 }
 
 func (r *rig) plan(t *testing.T, n int) Plan {
@@ -211,4 +237,9 @@ func TestAClaimThatCannotBeReadStops(t *testing.T) {
 	if err := r.Launch(ctx, r.plan(t, 3)); !errors.Is(err, lost) || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.calls) != 0 {
 		t.Errorf("%v after %q", err, r.world.calls)
 	}
+	r.Keeper, r.Folders.Root = r.keeper, "" // its mounts can't be listed
+	if err := r.Launch(ctx, r.plan(t, 4)); err == nil || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.calls) != 0 {
+		t.Errorf("%v after %q", err, r.world.calls)
+	}
+	r.want(t, "no mounts", 4, "CLAIMED ADMITTED")
 }

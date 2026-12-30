@@ -24,7 +24,7 @@ var id = strings.Repeat("1a", 32)
 
 // described is a part of what Docker Engine 29.10.2 says about a container.
 func described(running bool, started, finished string) string {
-	return fmt.Sprintf(`{"Id":%q,"Name":"/one","Image":"sha256:2b","State":{"Status":"x","Running":%t,"StartedAt":%q,"FinishedAt":%q},`+
+	return fmt.Sprintf(`{"Id":%q,"Name":"/one","Image":"sha256:2b","State":{"Status":"x","Running":%t,"StartedAt":%q,"FinishedAt":%q,"ExitCode":3},`+
 		`"Config":{"Labels":{"prifly.attempt":"a1"}},"HostConfig":{"PidsLimit":256},"Mounts":[{"Source":"/srv"}]}`, id, running, started, finished)
 }
 
@@ -87,7 +87,7 @@ func TestInspect(t *testing.T) {
 			t.Fatal(err)
 		}
 		times := got.Started.Format(time.RFC3339Nano) + got.Finished.Format(time.RFC3339Nano)
-		if got.State != c.want || times != c.started+c.finished || e.sent() != "GET /v1.52/containers/"+id+"/json\n" {
+		if got.State != c.want || got.Code != 3 || times != c.started+c.finished || e.sent() != "GET /v1.52/containers/"+id+"/json\n" {
 			t.Errorf("want %s, got %+v after %q", c.want, got, e.sent())
 		}
 		if got.ID != id || got.Name != "one" || got.Image != "sha256:2b" || got.Label("prifly.attempt") != "a1" || got.Label("x") != "" ||
@@ -127,7 +127,7 @@ func TestBadReplies(t *testing.T) {
 		{"endless headers", raw("HTTP/1.1 200 OK\r\n", "a: "+many+"\r\n"), Unknown, 0},
 		{"endless body", raw("HTTP/1.1 200 OK\r\n\r\n"+good, strings.ReplaceAll(many, "a", " ")), Unknown, 200},
 	}
-	for _, part := range []string{"Id", "Running", "StartedAt", "FinishedAt", "Config", "HostConfig", "Mounts"} {
+	for _, part := range []string{"Id", "Running", "StartedAt", "FinishedAt", "ExitCode", "Config", "HostConfig", "Mounts"} {
 		replies = append(replies, reply{"no " + part, without(part), Unknown, 200})
 	}
 	for code, want := range map[int]Outcome{300: Refused, 303: Refused, 304: Refused, 404: Refused, 409: Refused, 499: Refused, 500: Unknown, 501: Unknown, 599: Unknown} {
