@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,20 +18,72 @@ import (
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/attempts/channel"
 	"github.com/blac9216/PriFly/internal/attempts/saved"
+	"github.com/blac9216/PriFly/internal/herdr"
+	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
 var (
 	ctx   = context.Background()
-	att   = attempttest.ID("att", 3)
 	start = attempttest.Start
+	lost  = errors.New("no reply")
 )
+
+// world is the launcher and the terminal server. It notes each call, with the step that is published by then. The reply
+// to the call named lose is lost, although it worked.
+type world struct {
+	rig   *rig
+	calls []string
+	lose  string
+	user  string // whom it makes a container for, if not for the one that was asked for
+}
+
+func (w *world) call(t string, about ...string) error {
+	l, _, err := w.rig.keeper.Launch(ctx, w.rig.attempt)
+	w.calls = append(w.calls, strings.Join(append([]string{l.Step, t}, about...), " "))
+	if t == w.lose {
+		err = lost
+	}
+	return err
+}
+
+// container is the ID of an attempt's container.
+func container(attempt string) string { return strings.Repeat(attempt[len("att_"):], 2) }
+
+func (w *world) Create(_ context.Context, spec launcher.Spec, item, view string) (launcher.Container, error) {
+	err := w.call("create", spec.Name, spec.User, fmt.Sprint(spec.Labels, spec.Mounts), item+"/"+view)
+	spec.Mounts = []launcher.Mount{{Source: "/srv/pf/given/" + w.rig.attempt, Target: "/run/prifly/given", ReadOnly: true}}
+	at := "/srv/pf/work/" + item
+	if view != "" {
+		at = "/srv/pf/view/" + view
+	}
+	if item+view != "" {
+		spec.Mounts = append(spec.Mounts, launcher.Mount{Source: at + "/tree", Target: "/work/tree"}, launcher.Mount{Source: at + "/cache", Target: "/work/cache"})
+	}
+	if w.user != "" {
+		spec.User = w.user
+	}
+	made := spec.Made()
+	made.ID = container(w.rig.attempt)
+	return made, err
+}
+
+func (w *world) Permit(_ context.Context, attempt, id string) error {
+	return w.call("permit", attempt, id)
+}
+
+func (w *world) Start(_ context.Context, attempt, id string) (herdr.Pane, error) {
+	return herdr.Pane{}, w.call("pane", attempt, id)
+}
 
 type rig struct {
 	*Arms
-	keeper *saved.Keeper
-	db     *attempttest.DB
+	keeper  *saved.Keeper
+	db      *attempttest.DB
+	world   *world
+	attempt string
 }
 
 func begin(t *testing.T) *rig {
@@ -40,76 +94,121 @@ func begin(t *testing.T) *rig {
 	if err := os.Chmod(given, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return &rig{keeper: k, db: db, Arms: &Arms{Keeper: k, Users: saved.Users{First: 20001, Last: 20005}, Actor: k.Actor, Given: given}}
+	r := &rig{keeper: k, db: db, world: &world{}}
+	r.world.rig = r
+	r.Arms = &Arms{Keeper: k, Launcher: r.world, Panes: r.world, Users: saved.Users{First: 20001, Last: 20005}, Actor: k.Actor, Given: given, Folders: workspaces.Folders{Root: "/srv/pf"}}
+	return r
 }
 
-func (r *rig) plan(t *testing.T) Plan {
-	return Plan{Identity: r.db.Who(t, 3), Kind: "work_item", Expires: start.Add(time.Hour), Allowed: []attempts.Kind{attempts.Result, attempts.Progress}}
-}
-
-func (r *rig) launch(t *testing.T) saved.Launch {
-	t.Helper()
-	l, _, err := r.keeper.Launch(ctx, att)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return l
+func (r *rig) plan(t *testing.T, n int) Plan {
+	r.attempt = attempttest.ID("att", n)
+	return Plan{Identity: r.db.Who(t, n), Kind: "work_item", Expires: start.Add(time.Hour), Allowed: []attempts.Kind{attempts.Result, attempts.Progress},
+		Spec: launcher.Spec{Image: "sha256:" + strings.Repeat("b", 64), Argv: []string{"/worker"}, Env: []string{"HOME=/tmp"}}}
 }
 
 func TestALaunchInOrder(t *testing.T) {
 	r := begin(t)
-	p := r.plan(t)
-	if err := r.Launch(ctx, p); err != nil {
-		t.Fatal(err)
-	}
-	c, err := channel.ReadCredentials(filepath.Join(r.Given, att, "credentials"))
-	b, _, err2 := r.keeper.Load(ctx, att)
-	if err := errors.Join(err, err2); err != nil || c.Identity != p.Identity || c.Identity != b.Identity || sha256.Sum256(c.Secret) != b.SecretDigest || !b.Expires.Equal(p.Expires) || len(b.Allowed) != 2 {
-		t.Errorf("%+v, bound %+v, %v", c.Identity, b.Identity, err)
-	}
-	if l := r.launch(t); l.Step != "CLAIMED" || l.User != 20001 {
-		t.Errorf("%+v", l)
-	}
-	if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) {
-		t.Error("the same attempt again:", err)
+	for i, c := range []struct {
+		n      int
+		view   bool
+		places string
+	}{{3, false, attempttest.ID("wi", 3) + "/"}, {4, true, "/" + attempttest.ID("att", 4)}, {25, false, "/"}} {
+		p := r.plan(t, c.n)
+		p.View, r.world.calls = c.view, nil
+		if err := r.Launch(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		of, user := r.attempt, 20001+i
+		if want := []string{fmt.Sprintf("CREATE_ARMED create prifly-%s %d:%[2]d map[prifly.attempt:%[1]s] [] %[3]s", of, user, c.places),
+			"START_ARMED permit " + of + " " + container(of), "START_ARMED pane " + of + " " + container(of)}; !slices.Equal(r.world.calls, want) {
+			t.Errorf("%q\nwant %q", r.world.calls, want)
+		}
+		got, err := channel.ReadCredentials(filepath.Join(r.Given, of, "credentials"))
+		b, _, err2 := r.keeper.Load(ctx, of)
+		l, _, err3 := r.keeper.Launch(ctx, of)
+		if err := errors.Join(err, err2, err3); err != nil || got.Identity != p.Identity || got.Identity != b.Identity || sha256.Sum256(got.Secret) != b.SecretDigest || !b.Expires.Equal(p.Expires) || len(b.Allowed) != 2 {
+			t.Errorf("%+v, bound %+v, %v", got.Identity, b.Identity, err)
+		}
+		if l.Step != "START_ARMED" || l.User != int64(user) || l.Container != container(of) || l.Create.Name != "prifly-"+of || !slices.Equal(l.Create.Labels, []string{"prifly.attempt=" + of}) {
+			t.Errorf("%+v", l)
+		}
+		if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) || len(r.world.calls) != 3 {
+			t.Error("the same attempt again:", err)
+		}
 	}
 }
 
-// While a step is not published, the next is not taken. A refused one stops the launch, which says where.
+// While a step is not published, the next is not taken. A refused one, and a lost reply, stop the launch, which says
+// where. Nothing more is sent, and the last published step stays.
 func TestNoStepBeforeTheOneThatAllowsIt(t *testing.T) {
-	for _, step := range []string{"CLAIMED", "the secret's file"} {
+	for _, c := range []struct {
+		stop, last string
+		calls      int
+	}{{"CLAIMED", "", 0}, {"the secret's file", "CLAIMED", 0}, {"CREATE_ARMED", "CLAIMED", 0}, {"the create", "CREATE_ARMED", 1}, {"CREATE_OBSERVED", "CREATE_ARMED", 1},
+		{"START_ARMED", "CREATE_OBSERVED", 1}, {"the permit", "START_ARMED", 2}, {"the pane", "START_ARMED", 3}} {
 		for _, how := range []string{"held back", "refused"} {
 			r := begin(t)
-			if r.Keeper = (refusing{r.keeper, r.db, step, how}); step == "the secret's file" {
+			p := r.plan(t, 3)
+			_, r.world.lose, _ = strings.Cut(c.stop, "the ")
+			if r.Keeper = (stopping{r.keeper, r.db, c.stop, how}); c.stop == "the secret's file" {
 				r.Given = "/nonexistent"
 			}
-			err := r.Launch(ctx, r.plan(t))
-			_, missing := os.Stat(filepath.Join(r.Given, att))
-			if err == nil || !strings.Contains(err.Error(), att+" stopped at "+step+": ") || !os.IsNotExist(missing) {
-				t.Errorf("%s %s: %v, the secret's folder: %v", step, how, err, missing)
+			err := r.Launch(ctx, p)
+			_, missing := os.Stat(filepath.Join(r.Given, r.attempt))
+			if err == nil || !strings.Contains(err.Error(), r.attempt+" stopped at "+c.stop+": ") || len(r.world.calls) != c.calls || os.IsNotExist(missing) != (c.last == "" || r.Given == "/nonexistent") {
+				t.Errorf("%s %s: %v after %q, the secret's folder: %v", c.stop, how, err, r.world.calls, missing)
+			}
+			if l, _, err := r.keeper.Launch(ctx, r.attempt); err != nil || l.Step != c.last {
+				t.Errorf("%s %s: %+v %v", c.stop, how, l, err)
 			}
 		}
 	}
 }
 
-// refusing refuses one step, or lets the storage fail during it.
-type refusing struct {
-	Keeper
+// stopping refuses one step, or lets the storage fail during it.
+type stopping struct {
+	*saved.Keeper
 	db        *attempttest.DB
 	step, how string
 }
 
-func (k refusing) take(ctx context.Context, step string, save func(context.Context) (publication.Answer, error)) (publication.Answer, error) {
+func (k stopping) take(ctx context.Context, step string, save func(context.Context) (publication.Answer, error)) (publication.Answer, error) {
 	if k.step != step {
 		return save(ctx)
 	} else if k.how == "refused" {
-		return publication.Answer{}, saved.ErrClaimed
+		return publication.Answer{}, store.ErrStep
 	}
 	ctx, leave := context.WithCancel(ctx)
 	k.db.Port.Fail.Store(&leave)
 	return save(ctx)
 }
 
-func (k refusing) Claim(ctx context.Context, c store.Command, kind string, b attempts.Binding, u saved.Users) (publication.Answer, error) {
+func (k stopping) Claim(ctx context.Context, c store.Command, kind string, b attempts.Binding, u saved.Users) (publication.Answer, error) {
 	return k.take(ctx, "CLAIMED", func(ctx context.Context) (publication.Answer, error) { return k.Keeper.Claim(ctx, c, kind, b, u) })
+}
+
+func (k stopping) Step(ctx context.Context, c store.Command, attempt, step string, said saved.Said) (publication.Answer, error) {
+	return k.take(ctx, step, func(ctx context.Context) (publication.Answer, error) {
+		return k.Keeper.Step(ctx, c, attempt, step, said)
+	})
+}
+
+func TestAnotherContainerIsNotStarted(t *testing.T) {
+	r := begin(t)
+	r.world.user = "20002:20002"
+	if err := r.Launch(ctx, r.plan(t, 3)); err == nil || !strings.Contains(err.Error(), "stopped at the create: container "+container(r.attempt)+" is not") || len(r.world.calls) != 1 {
+		t.Errorf("%v after %q", err, r.world.calls)
+	}
+}
+
+type unread struct{ *saved.Keeper }
+
+func (unread) Launches(context.Context) ([]saved.Held, error) { return nil, lost }
+
+func TestAClaimThatCannotBeReadStops(t *testing.T) {
+	r := begin(t)
+	r.Keeper = unread{r.keeper}
+	if err := r.Launch(ctx, r.plan(t, 3)); !errors.Is(err, lost) || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.calls) != 0 {
+		t.Errorf("%v after %q", err, r.world.calls)
+	}
 }
