@@ -209,3 +209,24 @@ func TestStepsChangeWhileOthersSend(t *testing.T) {
 		t.Errorf("at the end: %+v, %t", used, final)
 	}
 }
+
+func TestEveryoneWhoWaitsForRoomHears(t *testing.T) {
+	var m Meter
+	var all sync.WaitGroup
+	for range 3 { // with nobody waiting, and again after somebody did
+		m.Wake()
+		first, second := m.More(), m.More()
+		select {
+		case <-first:
+			t.Fatal("woken before there is room")
+		default:
+		}
+		for range 4 {
+			all.Go(m.Wake)
+			all.Go(func() { m.More() })
+		}
+		all.Wait()
+		<-first
+		<-second
+	}
+}

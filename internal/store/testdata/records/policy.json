@@ -1,0 +1,12 @@
+{
+ "valid": [
+  {"kind": "policy", "schema_version": 1, "id": "pol_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "project": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "statement": "No paid API"}
+ ],
+ "optional": [],
+ "zero": [],
+ "accepted": {},
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "req_00000000000000000000000000000001", "at": "/id"},
+  {"name": "project that is not one", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000001"}, "at": "/project"}
+ ]
+}

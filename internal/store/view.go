@@ -90,6 +90,11 @@ func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.pa
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }
 
+// Size is the size of the published database, in bytes.
+func (v *View) Size() (n int64, err error) {
+	return n, v.db.QueryRow("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size").Scan(&n)
+}
+
 // Result returns the stored result of a command, and whether there is one.
 func (v *View) Result(ctx context.Context, command string) (Stored, bool, error) {
 	return stored(ctx, v.db, command)
@@ -108,12 +113,12 @@ func (v *View) Record(ctx context.Context, id string) (b []byte, found bool, err
 // Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
 // whose record is missing is an error.
 func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {
-	return v.of(ctx, "attempt_binding", attempt)
+	return v.of(ctx, "attempt_binding", "a.worker_attempt_id = ?", attempt)
 }
 
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
-	return v.of(ctx, "attempt_launch", attempt)
+	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
 }
 
 // Launches returns the IDs of the Worker Attempts that were claimed.
@@ -121,9 +126,14 @@ func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
 	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
 }
 
-func (v *View) of(ctx context.Context, table, attempt string) (b []byte, found bool, err error) {
+// Attention returns the bytes of the open attention item of a condition, and whether there is one.
+func (v *View) Attention(ctx context.Context, condition string) (b []byte, found bool, err error) {
+	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)
+}
+
+func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
-		LEFT JOIN record_content c ON c.digest = r.content WHERE a.worker_attempt_id = ?`, attempt).Scan(&b)
+		LEFT JOIN record_content c ON c.digest = r.content WHERE `+where, key).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	} else if err == nil && b == nil {

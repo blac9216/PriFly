@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,6 +29,9 @@ type world struct {
 	granting error
 	pauses   []time.Duration
 	told     []string // whose pause it was, and whether a round ran out
+	holds    []Hold
+	named    bool  // by published state
+	blind    error // published state can't be read
 	writing  int
 	most     int // creates at one time
 	places   chan struct{}
@@ -35,7 +39,6 @@ type world struct {
 	lost     int           // so many answers don't come, though the write arrived
 	takes    time.Duration // each write, or 100 ms
 	waits    time.Duration // for room
-	checks   time.Duration // each check of one command
 	asks     time.Duration // the accounting, about each send
 	tight    bool          // the first reservation has no room after all
 }
@@ -47,6 +50,14 @@ func newWorld() (*world, *Uploads) {
 
 func (w *world) uploads() *Uploads { // as after a restart
 	return &Uploads{Prefix: "a/", Grants: w,
+		Named: func(_ context.Context, of string) (bool, error) {
+			if w.blind == ErrNoDecision { // it hangs, and then says something after all
+				time.Sleep(time.Hour)
+				return true, nil
+			}
+			return w.named && w.sends["a/"+of] > 0, w.blind
+		},
+		OnHold: func(h Hold) { w.holds = append(w.holds, h) },
 		OnPause: func(digest string, why error, until time.Time) {
 			w.pauses = append(w.pauses, time.Until(until))
 			w.told = append(w.told, fmt.Sprint(digest, errors.Is(why, storage.ErrRanOut)))
@@ -149,6 +160,8 @@ func (r *room) Send(ctx context.Context, q storage.Request) (storage.Answer, err
 
 func yes(context.Context) error { return nil }
 
+func later(d time.Duration) { time.Sleep(d); synctest.Wait() }
+
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
 func TestPutProvesWhatItStored(t *testing.T) {
@@ -176,6 +189,9 @@ func TestPutProvesWhatItStored(t *testing.T) {
 				t.Errorf("a command that isn't allowed: %v, %v", err, w.asked)
 			}
 		}
+		if _, err := u.Put(t.Context(), "x", make([]byte, 128<<20+1), yes); err == nil || len(w.asked) != 3 {
+			t.Errorf("too large: %v, %v", err, w.asked)
+		}
 		w.granting = errors.New("the grant is over")
 		if _, err := u.Put(t.Context(), "x", []byte("other"), yes); !errors.Is(err, w.granting) || w.sends["a/"+digest([]byte("other"))] != 0 {
 			t.Errorf("without a grant: %v", err)
@@ -184,7 +200,7 @@ func TestPutProvesWhatItStored(t *testing.T) {
 }
 
 func TestAnOutagePausesOnlyItsOwnArtifact(t *testing.T) {
-	for _, outage := range []time.Duration{time.Minute, 5 * time.Minute, 20 * time.Minute, 4 * time.Hour} {
+	for _, outage := range []time.Duration{time.Minute, 5 * time.Minute, 20 * time.Minute} {
 		synctest.Test(t, func(t *testing.T) {
 			w, u := newWorld()
 			bad, checks := []byte("bad"), 0
@@ -231,17 +247,163 @@ func TestAnOutagePausesOnlyItsOwnArtifact(t *testing.T) {
 	}
 }
 
-func TestWhatEndsAnUpload(t *testing.T) {
-	body := []byte("evidence")
-	key := "a/" + digest(body)
-	for there, want := range map[string]error{"": storage.ErrFinal, "evidencf": storage.ErrOtherBytes} {
+func TestAnArtifactIsHeldAtItsTotal(t *testing.T) {
+	for mib, c := range map[int]struct{ first, rounds int }{0: {4, 13}, 1: {4, 13}, 33: {3, 14}, 64: {2, 15}, 128: {1, 16}} {
 		synctest.Test(t, func(t *testing.T) {
 			w, u := newWorld()
-			if w.fails = func(string, time.Duration) int { return 403 }; there != "" {
-				w.fails, w.objects[key] = func(string, time.Duration) int { return 0 }, []byte(there)
+			body := make([]byte, mib<<20)
+			name := digest(body)
+			key := "a/" + name
+			w.fails = func(string, time.Duration) int { return 503 }
+			var done sync.WaitGroup
+			var results [3]error
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			for i, c := range []context.Context{ctx, t.Context(), t.Context()} {
+				done.Go(func() { _, results[i] = u.Put(c, "x", body, yes) })
 			}
-			if _, err := u.Put(t.Context(), "x", body, yes); !errors.Is(err, want) || w.sends[key] != 1 || string(w.objects[key]) != there {
-				t.Errorf("%v after %d sends, stored %q", err, w.sends[key], w.objects[key])
+			for n := range 3 { // twice the owner allows another total in vain
+				later(3 * time.Hour)
+				if h := w.holds; w.sends[key] != 16*(n+1) || len(w.asked) != c.rounds+16*n || len(h) != n+1 || !errors.Is(h[n].Why, ErrTotal) ||
+					!errors.Is(h[n].Why, storage.ErrRanOut) || h[n].Sends != 16*(n+1) || h[n].Damaged || h[n].Digest != name {
+					t.Fatalf("%d MiB: %d sends, reserved %q, holds %+v", mib, w.sends[key], w.asked, h)
+				}
+				if n == 2 {
+					w.fails = func(string, time.Duration) int { return 0 }
+					cancel() // one command is cancelled: the others stay held
+					later(time.Hour)
+					if results != [3]error{context.Canceled} || w.sends[key] != 48 {
+						t.Errorf("%d MiB: %v after %d sends", mib, results, w.sends[key])
+					}
+				}
+				if err := u.Allow(name); err != nil || u.Allow(name) == nil {
+					t.Errorf("allowed what isn't held, or %v", err)
+				}
+			}
+			done.Wait()
+			if want := fmt.Sprint(c.first*mib<<20, " ", c.first, " 4"); w.asked[0] != want || w.asked[1] != fmt.Sprint(mib<<20, " 1 4") || w.pauses[len(w.pauses)-1] != 5*time.Minute {
+				t.Errorf("%d MiB: reserved %q, paused %v", mib, w.asked, w.pauses)
+			}
+			if results != [3]error{context.Canceled} || w.sends[key] != 49 || w.open != 0 {
+				t.Errorf("%d MiB: %v after %d sends, %d open", mib, results, w.sends[key], w.open)
+			}
+		})
+	}
+}
+
+// Sixteen commands with the same content leave, each in the middle of a send. The next one waits as usual, or for the owner.
+func TestCommandsThatLeaveDontResetTheTotal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, u := newWorld()
+		for i := range 16 {
+			pause := []time.Duration{0, 30, 60, 120, 240, 300}[min(i, 5)] * time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), pause+50*time.Millisecond)
+			if _, err := u.Put(ctx, "x", []byte("body"), yes); !errors.Is(err, context.DeadlineExceeded) || len(w.starts) != i+1 || i > 0 && w.starts[i]-w.starts[i-1] != pause+50*time.Millisecond {
+				t.Errorf("command %d: %v, rounds at %v", i+1, err, w.starts)
+			}
+			cancel()
+		}
+		if len(w.holds) != 1 || !errors.Is(w.holds[0].Why, ErrTotal) || w.holds[0].Sends != 16 {
+			t.Errorf("holds %+v", w.holds)
+		}
+	})
+}
+
+// The first send gets a final answer, and the owner says yes as soon as they are told. That is worth 16 sends, not more.
+func TestAnotherTotalAfterAnEarlyHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, u := newWorld()
+		w.fails = func(string, time.Duration) int { return []int{403, 503}[min(len(w.holds), 1)] }
+		u.OnHold = func(h Hold) {
+			if w.holds = append(w.holds, h); len(w.holds) == 1 {
+				if err := u.Allow(h.Digest); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Hour)
+		defer cancel()
+		_, err := u.Put(ctx, "x", []byte("body"), yes)
+		if h := w.holds; !errors.Is(err, context.DeadlineExceeded) || len(h) != 2 || h[0].Sends != 1 || h[1].Sends != 17 || !errors.Is(h[1].Why, ErrTotal) || w.sends["a/"+digest([]byte("body"))] != 17 {
+			t.Errorf("%v after %v, holds %+v", err, w.sends, h)
+		}
+	})
+}
+
+func TestARestartForgetsTheTotalAndKeepsAPublishedHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, u := newWorld()
+		body := []byte("evidence")
+		key := "a/" + digest(body)
+		w.fails = func(string, time.Duration) int { return 503 }
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+		defer cancel()
+		if _, err := u.Put(ctx, "x", body, yes); !errors.Is(err, context.DeadlineExceeded) || w.sends[key] != 9 || w.holds != nil {
+			t.Errorf("%v after %d sends, holds %v", err, w.sends[key], w.holds)
+		}
+		ctx, cancel = context.WithTimeout(t.Context(), 3*time.Hour)
+		defer cancel()
+		if _, err := w.uploads().Put(ctx, "x", body, yes); !errors.Is(err, context.DeadlineExceeded) || w.sends[key] != 9+16 || len(w.holds) != 1 {
+			t.Errorf("%v after %d sends, holds %v", err, w.sends[key], w.holds)
+		}
+		u = w.uploads()
+		u.KeepHeld(digest(body)) // its Attention was published
+		w.fails = func(string, time.Duration) int { return 0 }
+		var done sync.WaitGroup
+		for range 2 {
+			done.Go(func() {
+				if _, err := u.Put(t.Context(), "x", body, yes); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		later(time.Hour)
+		if w.sends[key] != 9+16 || len(w.holds) != 1 {
+			t.Errorf("a restart lifted a published hold, or told it again: %d sends, holds %v", w.sends[key], w.holds)
+		}
+		if err := u.Allow(digest(body)); err != nil {
+			t.Error(err)
+		}
+		done.Wait()
+	})
+}
+
+func TestWhatEndsOrHoldsAnUpload(t *testing.T) {
+	body := []byte("evidence")
+	key := "a/" + digest(body)
+	blind := errors.New("unreadable")
+	for name, c := range map[string]struct {
+		status  int
+		there   string
+		named   bool
+		blind   error
+		why     error
+		damaged bool
+	}{
+		"a refused credential":          {401, "", false, nil, storage.ErrFinal, false},
+		"refused, though it is named":   {403, "", true, blind, storage.ErrFinal, false},
+		"other bytes":                   {0, "evidencf", false, nil, storage.ErrOtherBytes, false},
+		"other bytes, and it is named":  {0, "evidencf", true, nil, storage.ErrOtherBytes, true},
+		"other bytes, and nobody knows": {0, "evidencf", false, blind, storage.ErrOtherBytes, false},
+		"other bytes, and no answer":    {0, "evidencf", false, ErrNoDecision, storage.ErrOtherBytes, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			w, u := newWorld()
+			w.named, w.blind, w.fails = c.named, c.blind, func(string, time.Duration) int { return c.status }
+			if c.there != "" {
+				w.objects[key] = []byte(c.there)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 24*time.Hour)
+			defer cancel()
+			if _, err := u.Put(ctx, "x", body, yes); !errors.Is(err, context.DeadlineExceeded) || w.sends[key] != 1 || string(w.objects[key]) != c.there || len(w.holds) != 1 {
+				t.Fatalf("%s: %v after %d sends, stored %q, holds %+v", name, err, w.sends[key], w.objects[key], w.holds)
+			}
+			h, unknown := w.holds[0], c.blind
+			if c.why == storage.ErrFinal { // then nobody asks
+				unknown = nil
+			}
+			if !errors.Is(h.Why, c.why) || errors.Is(h.Why, ErrTotal) || h.Sends != 1 || h.Damaged != c.damaged || h.Unknown != unknown {
+				t.Errorf("%s: %+v", name, h)
 			}
 		})
 	}
@@ -271,12 +433,11 @@ func TestWhatEndsAnUpload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) { // a send that its reservation refuses is tried in another round
 		w, u := newWorld()
 		w.tight = true
-		if _, err := u.Put(t.Context(), "x", body, yes); err != nil || w.sends[key] != 1 || len(w.asked) != 2 {
+		if _, err := u.Put(t.Context(), "x", body, yes); err != nil || w.sends[key] != 1 || len(w.asked) != 2 || w.holds != nil {
 			t.Errorf("%v, reserved %v", err, w.asked)
 		}
 	})
 	for name, set := range map[string]func(*world){
-		"for the check":      func(w *world) { w.checks = time.Hour },
 		"for room":           func(w *world) { w.waits = time.Hour },
 		"for the accounting": func(w *world) { w.asks = time.Hour },
 	} {
@@ -289,7 +450,7 @@ func TestWhatEndsAnUpload(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), time.Duration(20-10*i)*time.Second)
 					defer cancel()
 					time.Sleep(time.Duration(i))
-					if _, err := u.Put(ctx, "x", body, func(ctx context.Context) error { return pass(ctx, w.checks) }); !errors.Is(err, context.DeadlineExceeded) || time.Since(w.start) != time.Duration(20-10*i)*time.Second {
+					if _, err := u.Put(ctx, "x", body, yes); !errors.Is(err, context.DeadlineExceeded) || time.Since(w.start) != time.Duration(20-10*i)*time.Second {
 						t.Errorf("%s: %v after %v", name, err, time.Since(w.start))
 					}
 				})
@@ -317,6 +478,27 @@ func TestWhatEndsAnUpload(t *testing.T) {
 			t.Errorf("%v after %d sends, %d open", err, w.sends[key], w.open)
 		}
 	})
+}
+
+// Other bytes are found after 100 ms, and published state never says whether they matter. The owner is told in time.
+func TestAHoldWaitsTwoSecondsForPublishedState(t *testing.T) {
+	for leaves, after := range map[time.Duration]time.Duration{time.Hour: 2100 * time.Millisecond, time.Second: time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			w, u := newWorld()
+			name := digest([]byte("body"))
+			w.objects["a/"+name] = []byte("other")
+			u.Named = func(context.Context, string) (bool, error) { time.Sleep(time.Hour); return true, nil }
+			told := time.Duration(0)
+			u.OnHold = func(h Hold) { w.holds, told = append(w.holds, h), time.Since(w.start) }
+			ctx, cancel := context.WithTimeout(t.Context(), leaves)
+			defer cancel()
+			go func() { _, _ = u.Put(ctx, "x", []byte("body"), yes) }()
+			if later(after); told != after || w.holds[0].Damaged || w.holds[0].Unknown == nil || len(w.places)+w.open+len(u.of(name).turn) != 0 {
+				t.Errorf("a command that leaves after %v: told after %v of %+v, %d places taken, %d open", leaves, told, w.holds, len(w.places), w.open)
+			}
+			time.Sleep(time.Hour) // until the question ends
+		})
+	}
 }
 
 // Every write asks for a place, and one that waits to be sent again holds none.
@@ -398,13 +580,18 @@ func TestAnUploadWaitsForItsPlace(t *testing.T) {
 	}
 }
 
-func TestACheckWithoutAnAnswerRefusesNothing(t *testing.T) {
+// The third question comes late in its round, behind two other writes. The round's time ends before the question's.
+func TestARoundCanEndDuringAQuestion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w, u := newWorld()
 		w.fails = func(string, time.Duration) int { return []int{503, 0}[min(len(w.pauses), 1)] }
-		asked := 0
+		for range 2 {
+			time.AfterFunc(500*time.Millisecond, func() { w.places <- struct{}{} })
+			time.AfterFunc(9*time.Second, func() { <-w.places })
+		}
+		var asked atomic.Int32 // a question that was given up can still run at the next one
 		_, err := u.Put(t.Context(), "x", []byte("body"), func(ctx context.Context) error {
-			if asked++; asked == 3 { // before the second send, until the round's time is over
+			if asked.Add(1) == 3 {
 				<-ctx.Done()
 			}
 			return ctx.Err()
@@ -415,12 +602,72 @@ func TestACheckWithoutAnAnswerRefusesNothing(t *testing.T) {
 	})
 }
 
+// Two commands are asked whether they are still allowed, and don't say. Nobody else waits for them longer than 2 s.
+func TestAQuestionHasTwoSeconds(t *testing.T) {
+	for name, c := range map[string]struct {
+		hang func(context.Context) error
+		took time.Duration
+		want error
+	}{
+		"heeds its context": {func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, 2 * time.Second, ErrNoDecision},
+		"refuses too late":  {func(context.Context) error { time.Sleep(time.Hour); return errors.New("no") }, 2 * time.Second, ErrNoDecision},
+		"allows it late":    {func(context.Context) error { time.Sleep(3 * time.Second); return nil }, 2 * time.Second, ErrNoDecision},
+		"is left alone":     {func(context.Context) error { time.Sleep(time.Hour); return nil }, time.Second, context.Canceled},
+		"panics":            {func(context.Context) error { panic("x") }, 0, nil},
+	} {
+		for hangs := range 3 { // before the round, before the first send, and before the second
+			synctest.Test(t, func(t *testing.T) {
+				w, u := newWorld()
+				third, sends := []byte("third"), hangs/2
+				w.fails = func(key string, _ time.Duration) int { return map[bool]int{false: 503}[key == "a/"+digest(third)] }
+				var done sync.WaitGroup
+				for i := range 2 {
+					done.Go(func() {
+						ctx, leave := context.WithCancel(t.Context())
+						defer leave()
+						var asked, from atomic.Int64
+						_, err := u.Put(ctx, "x", fmt.Append(nil, i), func(ctx context.Context) error {
+							if _, limited := ctx.Deadline(); asked.Add(1) <= int64(hangs) || !limited {
+								return nil
+							}
+							if from.Store(int64(time.Since(w.start))); c.want == context.Canceled {
+								time.AfterFunc(c.took, leave)
+							}
+							return c.hang(ctx)
+						})
+						if took := time.Since(w.start) - time.Duration(from.Load()); err == nil || c.want != nil && !errors.Is(err, c.want) || took != c.took || asked.Load() != int64(hangs)+1 {
+							t.Errorf("%s at question %d: %v after %v", name, hangs+1, err, took)
+						}
+					})
+				}
+				synctest.Wait()
+				leave, err := (&room{world: w}).Place(t.Context()) // another client's write
+				leave()
+				if _, err2 := u.Put(t.Context(), "x", third, yes); err != nil || err2 != nil || time.Since(w.start) > c.took+200*time.Millisecond {
+					t.Errorf("%s at question %d: the others after %v: %v, %v", name, hangs+1, time.Since(w.start), err, err2)
+				}
+				if done.Wait(); len(w.places)+w.open+len(w.told) != 0 {
+					t.Errorf("%s at question %d: %d places taken, %d open, told %v", name, hangs+1, len(w.places), w.open, w.told)
+				}
+				w.fails = func(string, time.Duration) int { return 0 }
+				for i := range 2 {
+					key, at := "a/"+digest(fmt.Append(nil, i)), time.Now()
+					if _, err := u.Put(t.Context(), "x", fmt.Append(nil, i), yes); err != nil || w.sends[key] != sends+1 || i == 0 && (time.Since(at) < time.Second) != (sends == 0) || sends == 0 && w.asked[len(w.asked)-1] != "4 4 4" {
+						t.Errorf("%s at question %d: the next: %v after %v, reserved %q", name, hangs+1, err, time.Since(at), w.asked)
+					}
+				}
+				time.Sleep(time.Hour) // until the questions end
+			})
+		}
+	}
+}
+
 // The first send arrived, its answer was lost, and the second never starts. Nobody may take that for "not stored".
 func TestAnErrorBetweenTwoSendsSaysNothingOfTheFirst(t *testing.T) {
 	for _, place := range []bool{true, false} {
 		synctest.Test(t, func(t *testing.T) {
 			w, u := newWorld()
-			no, body, asked := fmt.Errorf("no: %w", storage.ErrRanOut), []byte("body"), 0 // also if it looks like the storage's
+			no, body, asked := fmt.Errorf("no: %w, %w", storage.ErrRanOut, storage.ErrFinal), []byte("body"), 0 // also if it looks like the storage's
 			w.lost = 1
 			if place {
 				w.noPlace = no
@@ -432,7 +679,7 @@ func TestAnErrorBetweenTwoSendsSaysNothingOfTheFirst(t *testing.T) {
 				return nil
 			})
 			key := "a/" + digest(body)
-			if err != no || w.sends[key] != 1 {
+			if err != no || w.sends[key] != 1 || w.holds != nil {
 				t.Errorf("%v after %d sends", err, w.sends[key])
 			}
 			w.noPlace = nil

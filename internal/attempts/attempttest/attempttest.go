@@ -47,7 +47,7 @@ type Port struct {
 // ErrDown is how it fails.
 var ErrDown = errors.New("the storage fails")
 
-func (*Port) Take(context.Context, *store.View) (*r2transport.Ticket, <-chan struct{}, error) {
+func (*Port) Take(context.Context, *store.View, store.Size) (*r2transport.Ticket, <-chan struct{}, error) {
 	return &r2transport.Ticket{}, nil, nil
 }
 func (*Port) Give(*r2transport.Ticket) {}
@@ -135,9 +135,33 @@ func Command(n int) store.Command {
 	return store.Command{ID: ID("cmd", n), Type: "test.import", TypeVersion: 1, Actor: ID("act", 1), Correlation: "test", RequestDigest: strings.Repeat("a", 64)}
 }
 
+// plan is the kinds of record that a project's and a Work Item's planning names, each with its prefix.
+var plan = map[string]string{"policy": "pol", "planning_record": "plr"}
+
+// first makes v name each plan record's revision 1.
+func first(v any) {
+	switch v := v.(type) {
+	case []any:
+		for _, one := range v {
+			first(one)
+		}
+	case map[string]any:
+		kind, _ := v["kind"].(string)
+		if prefix := plan[kind]; prefix != "" {
+			v["id"], v["revision"] = ID(prefix, 1), 1
+		}
+		for _, one := range v {
+			first(one)
+		}
+	}
+}
+
 // imported is a write of records as command n.
 func imported(n int, records ...map[string]any) store.Write {
 	w := store.Write{Command: Command(n), Records: records}
+	for _, r := range w.Records {
+		first(r)
+	}
 	w.Proofs = w.Needs()
 	for i, r := range w.Records {
 		w.Events = append(w.Events, store.Event{ID: ID("evt", 100*n+i), Type: "test.imported", TypeVersion: 1, Subject: store.Ref{Kind: r["kind"].(string), ID: r["id"].(string), Revision: 1}})
@@ -163,6 +187,7 @@ func Begin(t *testing.T, types map[string]publication.Type) *DB {
 		Fixture(t, "repository", 0, ID("repo", 1), map[string]any{"project": project, "capabilities": none, "protection_evidence": nil}),
 		Fixture(t, "requirement", 0, ID("req", 1), map[string]any{"project": project, "edges": none}),
 		Fixture(t, "delivery_baseline", 0, ID("dbl", 1), map[string]any{"project": project, "members": []any{exact("requirement", "req")}, "predecessor": nil, "evidence": none}),
+		Fixture(t, "policy", 0, ID("pol", 1), nil), Fixture(t, "planning_record", 0, ID("plr", 1), nil),
 		item(t, 1), item(t, 2), attempt(t, 1, "RUNNING"), attempt(t, 2, "RUNNING")))
 	if err := errors.Join(err, db.Copy(ctx, filepath.Join(dir, "seed")), db.Close()); err != nil {
 		t.Fatal(err)

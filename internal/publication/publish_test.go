@@ -53,11 +53,13 @@ type purse struct {
 	mu   sync.Mutex
 	take func() (*r2transport.Ticket, <-chan struct{}, error)
 	out  map[*r2transport.Ticket]int // how often each was given back
+	size store.Size                  // of the last group that asked
 }
 
-func (p *purse) Take(context.Context, *store.View) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+func (p *purse) Take(_ context.Context, _ *store.View, writes store.Size) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.size = writes
 	if t = (&r2transport.Ticket{}); p.take != nil {
 		t, wait, err = p.take()
 	}
@@ -140,7 +142,11 @@ func project(n int, revision int64) store.Write {
 	rec := map[string]any{"kind": "project", "schema_version": 1, "id": tid("prj", 1), "revision": revision, "name": "p", "system_boundary": "b",
 		"owner": map[string]any{"kind": "actor", "id": tid("act", 1)}, "baseline_policy": map[string]any{"kind": "policy", "id": tid("pol", 1), "revision": 1},
 		"allowed_routes": []any{}, "documentation_locations": []any{}, "validation_environments": []any{}, "standards_profiles": []any{}}
-	return store.Write{Command: command(n, "project.change", "a"), Records: []map[string]any{rec}, Events: []store.Event{{ID: tid("evt", n), Type: "project.changed", TypeVersion: 1,
+	records := []map[string]any{rec}
+	if revision == 1 { // it names a policy
+		records = append(records, map[string]any{"kind": "policy", "schema_version": 1, "id": tid("pol", 1), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "statement": "no paid API"})
+	}
+	return store.Write{Command: command(n, "project.change", "a"), Records: records, Events: []store.Event{{ID: tid("evt", n), Type: "project.changed", TypeVersion: 1,
 		Subject: store.Ref{Kind: "project", ID: tid("prj", 1), Revision: revision}}}}
 }
 
