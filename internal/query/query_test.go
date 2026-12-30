@@ -2,6 +2,8 @@ package query
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,6 +165,34 @@ func TestAFullListSaysIfThereIsMore(t *testing.T) {
 			t.Errorf("%d %v %v", len(a.Rows), a.More, err)
 		}
 		r.write(t, attention(t, tid("atn", 501+i), fmt.Sprint("more", i)))
+	}
+}
+
+// A read that fails is an error, and never an empty or a shorter list.
+func TestAFailedReadIsNoList(t *testing.T) {
+	r := begin(t)
+	path := filepath.Join(r.dir, "damaged")
+	must(t, r.db.Copy(ctx, path))
+	raw, err := sql.Open("sqlite", path)
+	must(t, err)
+	_, err = raw.Exec("UPDATE record_content SET bytes = x'7b' WHERE digest = (SELECT content FROM record_revision WHERE record_id = ?)", tid("wi", 1))
+	must(t, errors.Join(err, raw.Close()))
+	r.publish(t)
+	v, err := store.OpenView(ctx, path)
+	must(t, err)
+	damaged := &Reader{New(v), 4}
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	for name, ask := range map[string]func() (Answer, error){
+		"the list fails":           func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item"}) },
+		"one record can't be read": func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item"}) },
+	} {
+		if a, err := ask(); err == nil || errors.Is(err, ErrUnknown) || !reflect.DeepEqual(a, Answer{Sequence: 2, Generation: 4}) {
+			t.Errorf("%s: %+v %v", name, a, err)
+		}
+	}
+	if a, err := damaged.Ask(ctx, Ask{Kind: "attention_item"}); err != nil || len(a.Rows) != 1 { // the rest is still read
+		t.Errorf("%+v %v", a, err)
 	}
 }
 
