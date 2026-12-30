@@ -25,7 +25,7 @@ func TestTheReceiptsForm(t *testing.T) {
 // granted is a part of an open grant, with so much room.
 func granted(t *testing.T, room r2transport.Room) *r2transport.Account {
 	t.Helper()
-	a, err := (&r2transport.Adapter{Name: "x", Generation: 7}).Open(r2transport.Grant{ID: "g", Generation: 7, Adapter: "x", Class: r2transport.Ordinary, Prefixes: []string{"db/1/"}, Room: room, Until: time.Now().Add(time.Minute)})
+	a, err := (&r2transport.Adapter{Name: "x", Generation: 7}).Open(r2transport.Grant{ID: "g", Generation: 7, Adapter: "x", Class: r2transport.Ordinary, Prefixes: []string{"db/1/", "coordination.json"}, Room: room, Until: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}

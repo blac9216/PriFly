@@ -2,6 +2,7 @@ package publication
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/storage"
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 // CoordinationClient is the transport's client that reads and writes the coordination record.
@@ -43,6 +45,8 @@ type Frontier struct {
 	update  *storage.Update
 	proving bool // a round of the proof is over, and of the update
 	sending bool
+	refused error // another record is in place, and was not read yet
+	stopped bool
 	sure    bool // an update of this process was answered, so nothing of an earlier one is under way
 	wrote   time.Time
 }
@@ -67,6 +71,19 @@ func (f *Frontier) Now() Coordination {
 	return *f.now
 }
 
+// Replaced is the receipt that the next update replaces: the last one, or the predecessor's after a takeover.
+func (f *Frontier) Replaced() (*store.Receipt, error) {
+	c := f.Now()
+	p := &store.Receipt{Update: c.Update, Generation: c.Generation, Sequence: c.Sequence}
+	r := c.Receipt
+	if r == nil {
+		p.Update, p.Generation, p.Sequence, r = c.Predecessor.Update, c.Predecessor.Generation, c.Predecessor.Sequence, c.Predecessor.Receipt
+	}
+	var err error
+	p.Body, err = json.Marshal(r)
+	return p, err
+}
+
 // Publish implements Port. Its first call for a group is the first round of each step, and every later call is one more
 // round of the step that is not done. What is proved is not proved again.
 func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) (err error) {
@@ -80,7 +97,7 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 	if f.receipt != nil && (f.receipt.Last != g.Last || !slices.EqualFunc(f.receipt.Members, g.Commands, func(m Member, c string) bool { return m.Command == c })) {
 		return fmt.Errorf("sequences %d to %d are not published yet", f.receipt.First, f.receipt.Last)
 	}
-	if f.now.Sequence != g.First-1 {
+	if f.now.Sequence != g.First-1 && f.now.Sequence != g.Last {
 		return fmt.Errorf("sequence %d is published, and the group begins at %d", f.now.Sequence, g.First)
 	}
 	if f.receipt == nil {
@@ -88,6 +105,21 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 			f.receipt = nil
 			return err
 		}
+	}
+	if f.refused != nil {
+		if err := f.other(ctx, t.Retry); f.receipt == nil || err != nil {
+			return err
+		}
+	}
+	if f.stopped {
+		return ErrStopped
+	}
+	if f.now.Sequence == g.Last { // by an update of an earlier process
+		if !f.now.holds(f.now.Generation, f.receipt) {
+			return fmt.Errorf("%w: sequence %d is published with another group", ErrStopped, g.Last)
+		}
+		f.done(f.now, f.tag)
+		return nil
 	}
 	if f.update == nil {
 		next := f.now.after(f.receipt)
@@ -104,10 +136,28 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 	}
 	tag, err := f.update.Round(ctx, f.storage(round(&f.sending)))
 	f.wrote = time.Now()
-	if err != nil { // if another record is in place, every later round only reads (#72, part 2)
+	switch {
+	case errors.Is(err, storage.ErrLost) || errors.Is(err, storage.ErrOvertaken):
+		f.refused = err // the next round reads what is there, so that no round sends more than it may
+		return err
+	case err != nil:
 		return err
 	}
 	f.done(f.next, tag)
+	return nil
+}
+
+// other reads the record that is in place of an update. An update of an earlier process of this generation may have
+// published the same group.
+func (f *Frontier) other(ctx context.Context, a *r2transport.Account) error {
+	now, tag, err := ReadRecord(ctx, f.storage(a), f.key)
+	if err != nil && tag == "" {
+		return errors.Join(f.refused, err)
+	}
+	f.refused = nil
+	if f.stopped = err != nil || !now.holds(f.now.Generation, f.receipt); !f.stopped { // with a tag, the error is of what is there
+		f.done(now, tag)
+	}
 	return nil
 }
 

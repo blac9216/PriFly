@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+func tag(object []byte) string { return fmt.Sprintf("%q", fmt.Sprintf("%x", md5.Sum(object))) }
+
 // S3 is a stand-in for the storage: one bucket, b, that can be read, written and listed.
 type S3 struct {
 	sync.Mutex
@@ -30,11 +32,14 @@ func (s *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.Answer != nil {
 		status = s.Answer(r)
 	}
-	if r.Method == "PUT" && (status == 0 || status > 1000) {
-		s.Objects[key] = body
-		w.Header().Set("Etag", fmt.Sprintf("%q", fmt.Sprintf("%x", md5.Sum(body))))
-	}
 	object, there := s.Objects[key]
+	if on := r.Header.Get("If-Match"); status == 0 && (on != "" && on != tag(object) || r.Header.Get("If-None-Match") == "*" && there) {
+		status = 412
+	}
+	if r.Method == "PUT" && (status == 0 || status > 1000) {
+		s.Objects[key], object = body, body
+	}
+	w.Header().Set("Etag", tag(object))
 	switch {
 	case status != 0:
 		w.WriteHeader(status % 1000)
