@@ -19,9 +19,23 @@ type record struct {
 	at        []time.Duration
 	start     time.Time
 	stop      func()
+	busy      time.Duration // until there is a place for a write
+	late      bool          // the place comes even when nobody waits any more
+	taken     int
 }
 
-func (*record) Place(context.Context) (func(), error) { return nil, errors.New("not asked for yet") }
+func (f *record) Place(ctx context.Context) (func(), error) {
+	if f.late {
+		ctx = context.WithoutCancel(ctx)
+	}
+	select {
+	case <-time.After(f.busy):
+		f.taken++
+		return func() { f.taken-- }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 func (f *record) Send(_ context.Context, r Request) (Answer, error) {
 	if f.start.IsZero() {
@@ -40,6 +54,9 @@ func (f *record) Send(_ context.Context, r Request) (Answer, error) {
 	what := "read"
 	if r.On != "" {
 		what = "send"
+	}
+	if (r.On != "") != (f.taken == 1) {
+		what += " with the wrong places"
 	}
 	f.sent, f.at = append(f.sent, what), append(f.at, time.Since(f.start))
 	a := Answer{Status: 200, Tag: f.tag, Body: []byte(f.body[:min(len(f.body), int(r.Limit))])}
@@ -135,9 +152,9 @@ func TestAnUpdate(t *testing.T) {
 					t.Errorf("tag %q, %v; sent %v", tag, err, f.sent)
 				}
 				waited := time.Since(began)
-				if u.Sent != (c.later || strings.Contains(c.sent, "send")) || c.want == "cancelled" && len(f.sent) < 3 && waited > 2*time.Second ||
+				if u.Sent != (c.later || strings.Contains(c.sent, "send")) || f.taken != 0 || c.want == "cancelled" && len(f.sent) < 3 && waited > 2*time.Second ||
 					name == "the read fails, and takes the turn" && f.at[2]-f.at[1] < repeatAfter[1] {
-					t.Errorf("sent %t, after %s", u.Sent, waited)
+					t.Errorf("sent %t, %d places kept, after %s", u.Sent, f.taken, waited)
 				}
 			})
 		})
@@ -151,8 +168,18 @@ func TestWhenAnUpdateIsSentAgain(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		gaps := [3]map[time.Duration]bool{{}, {}, {}}
-		for range 200 {
-			f := &record{do: strings.Fields("gone ok gone ok gone ok gone ok"), body: "old", tag: "t1"}
+		for i := range 200 {
+			f := &record{do: strings.Fields("gone ok gone ok gone ok gone ok"), body: "old", tag: "t1", busy: 20 * time.Second, late: i%2 == 0}
+			(&Update{Body: []byte("new"), On: "t1"}).Round(t.Context(), f) // the wait for the first place isn't the round's
+			if len(f.at) != 3 || f.taken != 0 || !f.late && f.at[2] != repeatWindow {
+				t.Fatalf("sent %v", f.sent) // no second place within the time
+			}
+			f = &record{do: strings.Fields("gone lag gone lag gone ok"), body: "old", tag: "t1"}
+			(&Update{Body: []byte("new"), On: "t1"}).Round(t.Context(), f)
+			if len(f.at) != 6 || f.at[5] != f.at[4] {
+				t.Fatalf("sent %v at %v", f.sent, f.at) // the fourth would start too late, and nobody waits for it
+			}
+			f.do, f.at, f.start, f.busy, f.sent = strings.Fields("gone ok gone ok gone ok gone ok"), nil, time.Time{}, 0, nil
 			(&Update{Body: []byte("new"), On: "t1"}).Round(t.Context(), f)
 			for i, after := range repeatAfter {
 				if gap := f.at[2*i+2] - f.at[2*i]; gap < after || gap >= after+repeatJitter {
@@ -163,11 +190,6 @@ func TestWhenAnUpdateIsSentAgain(t *testing.T) {
 			}
 			if f.at[6] >= repeatWindow {
 				t.Fatalf("a send after %s", f.at[6])
-			}
-			f = &record{do: strings.Fields("gone lag gone lag gone ok"), body: "old", tag: "t1"}
-			(&Update{Body: []byte("new"), On: "t1"}).Round(t.Context(), f)
-			if len(f.at) != 6 || f.at[5] != f.at[4] {
-				t.Fatalf("sent %v at %v", f.sent, f.at) // the fourth would start too late, and nobody waits for it
 			}
 		}
 		if min(len(gaps[0]), len(gaps[1]), len(gaps[2])) < 100 {
