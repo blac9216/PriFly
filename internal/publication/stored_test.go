@@ -90,7 +90,7 @@ func baseline(n int, bodies ...string) (Decide, map[string]Body) {
 		parts = append(parts, map[string]any{"digest": digest(b), "size": len(b), "media_type": "text/plain", "location": "r2:a/" + digest(b), "access": "factory", "requirement": "REQUIRED", "retention": "recovery root"})
 	}
 	w.Records = append(w.Records, map[string]any{"kind": "delivery_baseline", "schema_version": 1, "id": tid("dbl", n), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)},
-		"members": []any{store.Ref{Kind: "project", ID: tid("prj", 1), Revision: int64(n)}}, "artifacts": parts, "source_package": store.Ref{Kind: "review_package", ID: tid("pkg", 1), Revision: 1}, "phase_release": store.Ref{Kind: "phase_release", ID: tid("phr", 1), Revision: 1}, "scope": "s",
+		"members": []any{map[string]any{"kind": "project", "id": tid("prj", 1), "revision": n}}, "artifacts": parts, "source_package": map[string]any{"kind": "review_package", "id": tid("pkg", 1), "revision": 1}, "phase_release": map[string]any{"kind": "phase_release", "id": tid("phr", 1), "revision": 1}, "scope": "s",
 		"policies": []any{}, "profiles": []any{}, "thresholds": []any{}, "constraints": []any{}, "evidence": []any{}, "change_requests": []any{}})
 	w.Events = append(w.Events, store.Event{ID: tid("evt", 100+n), Type: "changed", TypeVersion: 1, Subject: store.Ref{Kind: "delivery_baseline", ID: tid("dbl", n), Revision: 1}})
 	return func(*store.View) (store.Write, error) { return w, nil }, held
@@ -107,7 +107,7 @@ func TestACommandsArtifactsGoFirst(t *testing.T) {
 			if a, err := r.lane.SubmitStored(t.Context(), command(1, "project.change", "a"), held, b.up, first); err != nil || a.Disposition != Released || b.types != "image/png text/plain " || len(b.objects) != 2 {
 				t.Fatalf("%+v, %v, sent %s", a, err, b.types)
 			}
-			held, first = nil, func(*store.View) (store.Write, error) { return store.Write{}, errors.New("asked again") }
+			held, first = nil, func(*store.View) (store.Write, error) { t.Error("asked again"); return store.Write{}, nil }
 		}
 		second, held := baseline(2, "two", "three")
 		delete(held, digest("two")) // it is proved already
@@ -161,7 +161,7 @@ func TestACallerWhoLeavesAnUpload(t *testing.T) {
 		r.port.set(func(Group) error { return errors.New("no reply") })
 		second, held := baseline(2, "two")
 		submit(time.Minute, 2, held, second, Unresolved, 2)
-		submit(time.Minute, 2, nil, second, Unresolved, 2) // now it waits with the pending group
+		submit(time.Minute, 2, held, func(*store.View) (store.Write, error) { t.Error("asked again"); return store.Write{}, nil }, Unresolved, 2) // now it waits with the pending group
 	})
 }
 
@@ -172,15 +172,17 @@ func TestADecisionThatHangsEndsTheCommand(t *testing.T) {
 		end := make(chan bool)
 		defer close(end)
 		hangs := func(*store.View) (store.Write, error) { <-end; return store.Write{}, os.ErrPermission }
+		r.lane.turn <- struct{}{} // by another command, and nobody waits for that
 		for left, after := range map[time.Duration]time.Duration{time.Minute: 2 * time.Second, time.Second: time.Second} {
 			ctx, cancel := context.WithTimeout(t.Context(), left)
 			defer cancel()
 			at := time.Now()
 			a, err := r.lane.SubmitStored(ctx, command(1, "project.change", "a"), held, b.up, hangs)
-			if errors.Is(err, artifacts.ErrNoDecision) != (left > after) || (a.Disposition == Unresolved) != (left == after) || b.writes != 0 || time.Since(at) != after || r.shows(t) != nothing || len(r.lane.turn) != 0 {
+			if errors.Is(err, artifacts.ErrNoDecision) != (left > after) || (a.Disposition == Unresolved) != (left == after) || b.writes != 0 || time.Since(at) != after || r.shows(t) != nothing {
 				t.Errorf("a caller who waits %v: %+v, %v after %v, %d writes", left, a, err, time.Since(at), b.writes)
 			}
 		}
+		<-r.lane.turn
 		if _, err := r.lane.SubmitStored(t.Context(), command(1, "unknown", "a"), held, b.up, yes); err == nil || b.writes != 0 {
 			t.Errorf("of an unknown type: %v, %d writes", err, b.writes)
 		}
