@@ -92,6 +92,8 @@ type host struct {
 	workspaces.Folders
 	over   *workspaces.Handover // what the launcher does with them
 	engine *launcher.Client
+	repo   string
+	commit string
 	socket string // a folder with one that must stay out of reach
 }
 
@@ -99,10 +101,10 @@ func setup(t *testing.T) *host {
 	// right below "/", so that every folder above can be changed here. Below /tmp, the check would refuse all.
 	dir := must(os.MkdirTemp("/", "prifly-test-"))
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	h := &host{T: t, Folders: workspaces.Folders{Root: dir + "/pf", Host: "/", Trusted: []int{factory}}, socket: dir + "/ctl"}
+	h := &host{T: t, Folders: workspaces.Folders{Root: dir + "/pf", Host: "/", Trusted: []int{factory}}, repo: dir + "/repo", socket: dir + "/ctl"}
 	h.over = &workspaces.Handover{Folders: h.Folders, Keeper: factory}
 	must(0, os.Chmod(dir, 0o755))
-	for _, d := range []string{h.Root, h.socket} {
+	for _, d := range []string{h.Root, h.repo, h.socket} {
 		must(0, os.Mkdir(d, 0o755))
 	}
 	for _, d := range []string{"", "/given", "/given/a2"} {
@@ -113,20 +115,35 @@ func setup(t *testing.T) *host {
 	l := must(net.Listen("unix", h.socket+"/s"))
 	t.Cleanup(func() { l.Close() })
 	must(0, os.Chmod(h.socket+"/s", 0o777))
+	must(0, os.WriteFile(h.repo+"/file", []byte("one"), 0o644))
+	for _, args := range []string{"init --quiet", "add -A", "commit --quiet -m one"} {
+		if out, err := exec.Command("git", append([]string{"-C", h.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"}, strings.Fields(args)...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %s", args, out)
+		}
+	}
+	h.commit = strings.TrimSpace(string(must(exec.Command("git", "-C", h.repo, "rev-parse", "HEAD").Output())))
 	h.engine = must(launcher.New(os.Getenv("ENGINE"), launcher.Sockets{Engine: os.Getenv("ENGINE"), HerdR: "/none/h", Launcher: "/none/l"}))
 	return h
 }
 
 // make makes the place at this path as PriFly would, and gives it to user.
 func (h *host) make(at string, user int) {
-	for _, d := range []string{"/tree", "/cache"} {
-		must(0, os.MkdirAll(h.Root+at+d, 0o755))
-		must(0, os.Chmod(h.Root+at+d, 0o700))
-		must(0, os.WriteFile(h.Root+at+d+"/file", []byte("one"), 0o600))
-		must(0, os.Chown(h.Root+at+d, user, user))
-		must(0, os.Chown(h.Root+at+d+"/file", user, user))
+	h.Helper()
+	p := workspaces.Work(filepath.Base(at))
+	if strings.HasPrefix(at, "/view/") {
+		p = workspaces.View(filepath.Base(at))
 	}
-	must(0, errors.Join(os.Chmod(h.Root+at, 0o700), os.Chown(h.Root+at, factory, factory)))
+	if err := h.Make(context.Background(), p, h.repo, h.commit); err != nil {
+		h.Fatal(err)
+	}
+	// This test runs as root, and PriFly doesn't.
+	must(0, os.Chown(filepath.Dir(h.Root+at), factory, factory))
+	if out, err := exec.Command("chown", "-R", strconv.Itoa(factory)+":"+strconv.Itoa(factory), h.Root+at).CombinedOutput(); err != nil {
+		h.Fatalf("%s", out)
+	}
+	if err := h.Give(p, factory, user); err != nil {
+		h.Fatal(err)
+	}
 }
 
 // create makes a container with the place's mounts, and run starts it and returns what it says.
@@ -267,6 +284,18 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "another file system") {
 		t.Errorf("another file system was entered: %v", err)
 	}
+}
+
+func TestRealReviewerGetsACleanView(t *testing.T) {
+	h, view := setup(t), workspaces.View("a2")
+	h.make("/work/i1", first)
+	h.run(h.create(workspaces.Work("i1"), first, "write:/work/tree/file write:/work/tree/new write:/work/cache/c"))
+	h.make("/view/a2", second)
+	got := h.run(h.create(view, second, "read:/work/tree/file list:/work/tree list:/work/cache list:/work work:/work/tree read:/run/prifly/given/note write:/run/prifly/given/note"))
+	h.want(got, "read=one:/work/tree/file yes", "list,.git,file:/work/tree yes", "list:/work/cache yes", "list,cache,tree:/work yes", "work:/work/tree yes", "read=given:/run/prifly/given/note yes", "write:/run/prifly/given/note no")
+	must(0, h.over.Back("", "a2", "a2", second))
+	h.owned(h.Root+"/view/a2/tree", factory)
+	must(0, h.Remove(view))
 }
 
 func TestRealPathStaysTheSame(t *testing.T) {

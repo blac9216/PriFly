@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -195,8 +196,9 @@ func TestStackRetire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	child := "/work/" + attempttest.ID("wi", 3) + "/tree/child"
 	wrote := func() string {
-		b, _ := os.ReadFile("/work/" + attempttest.ID("wi", 3) + "/tree/child")
+		b, _ := os.ReadFile(child)
 		return string(b)
 	}
 	for wrote() == "" {
@@ -221,8 +223,11 @@ func TestStackRetire(t *testing.T) {
 		t.Errorf("after %v: it wrote %q, and then %q", took, last, wrote())
 	}
 	engine(t, "GET", "/containers/"+c+"/json", 404)
-	r.want(t, "a folder is its own", 3, "RETIRED TERMINATED")
-	// The start of attempt 25 is allowed, and comes after its end. Attempt 26 gets its user, and not that of attempt 3.
+	r.want(t, "nothing is its own", 3, "RELEASED TERMINATED")
+	if at, err := os.Stat(child); err != nil || at.Sys().(*syscall.Stat_t).Uid != 10003 {
+		t.Errorf("between two attempts, the files are not PriFly's: %+v, %v", at, err)
+	}
+	// The start of attempt 25 is allowed, and comes after its end. Attempt 24 gets the user of both, and the first one's files.
 	if c, err = launch(25, "tick", away); err == nil {
 		t.Error("launched without its pane")
 	}
@@ -234,10 +239,13 @@ func TestStackRetire(t *testing.T) {
 	if all, err := r.Launcher.List(ctx); err != nil || len(all) != 0 {
 		t.Errorf("%+v, %v", all, err)
 	}
-	if _, err := launch(26, "tick", panes); err != nil {
+	if _, err := launch(24, "write", panes); err != nil {
 		t.Fatal(err)
 	}
-	if h, _ := r.at(t, 26); h.User != 64101 {
+	if h, _ := r.at(t, 24); h.User != 64100 {
 		t.Error(h.User)
+	}
+	for now := wrote(); now == "" || now == last; now = wrote() { // its standin opens the tree again, and writes the file
+		time.Sleep(100 * time.Millisecond)
 	}
 }

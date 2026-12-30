@@ -381,7 +381,7 @@ func TestALateStart(t *testing.T) {
 // While an attempt is launched, a look saves nothing of it that the launch saves, and a second launch changes nothing.
 func TestALookDuringALaunch(t *testing.T) {
 	r, inside := begin(t), false
-	want := map[string]string{"create": "CREATE_ARMED ADMITTED", "made": "CREATE_ARMED ADMITTED", "permit": "START_ARMED ADMITTED", "pane": "START_ARMED ADMITTED", "shown": running}
+	want := map[string]string{"make": "CLAIMED ADMITTED", "create": "CREATE_ARMED ADMITTED", "made": "CREATE_ARMED ADMITTED", "permit": "START_ARMED ADMITTED", "pane": "START_ARMED ADMITTED", "shown": running}
 	r.world.At = func(now string) {
 		if inside {
 			return

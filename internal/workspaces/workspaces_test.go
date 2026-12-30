@@ -3,9 +3,11 @@
 package workspaces
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -149,5 +151,110 @@ func TestGiveStopsAtTheFirstTrouble(t *testing.T) {
 	}
 	if _, err := left(deepest+1, 0).For("", "a1", "a1", me); err == nil || !strings.HasPrefix(err.Error(), at+" has folders nested deeper") {
 		t.Error("nested too deep:", err)
+	}
+}
+
+// repo returns a repository with two commits on one branch and one on another, and settings that would run a program.
+func repo(t *testing.T) (dir string, commits []string) {
+	dir = t.TempDir()
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet", "--initial-branch=main")
+	for i, text := range []string{"one", "two", "other"} {
+		if i == 2 {
+			git("checkout", "--quiet", "-b", "other", commits[0])
+		}
+		must(0, os.WriteFile(dir+"/file", []byte(text), 0o644))
+		must(0, os.WriteFile(dir+"/"+text, nil, 0o755))
+		git("add", "-A")
+		git("commit", "--quiet", "-m", text)
+		git("tag", text)
+		commits = append(commits, git("rev-parse", "HEAD"))
+	}
+	must(0, os.WriteFile(dir+"/file", []byte("not committed"), 0o644))
+	must(0, os.WriteFile(dir+"/.git/trap", []byte("#!/bin/sh\ntouch "+dir+"/.git/ran\n"), 0o755))
+	git("config", "uploadpack.packObjectsHook", dir+"/.git/trap")
+	git("config", "core.fsmonitor", dir+"/.git/trap")
+	return dir, commits
+}
+
+func TestMakeGivesExactlyOneCommit(t *testing.T) {
+	from, commits := repo(t)
+	f, ctx := Folders{Root: t.TempDir()}, context.Background()
+	trap := filepath.Join(t.TempDir(), "gitconfig")
+	must(0, os.WriteFile(trap, []byte("[core]\n\thooksPath = "+filepath.Dir(trap)+"\n"), 0o600))
+	must(0, os.WriteFile(filepath.Dir(trap)+"/post-checkout", []byte("#!/bin/sh\ntouch "+trap+".ran\n"), 0o755))
+	t.Setenv("GIT_CONFIG_GLOBAL", trap)
+	t.Setenv("GIT_DIR", "/none")
+	if err := f.Make(ctx, View("a1"), from, commits[1]); err != nil {
+		t.Fatal(err)
+	}
+	tree := f.Root + "/view/a1/tree"
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", tree}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		out, _ := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out))
+	}
+	if text := must(os.ReadFile(tree + "/file")); string(text) != "two" || git("status", "--porcelain") != "" || git("rev-parse", "HEAD") != commits[1] {
+		t.Errorf("got %q, %q, %s", text, git("status", "--porcelain"), git("rev-parse", "HEAD"))
+	}
+	if git("cat-file", "-t", commits[0]) != "commit" || git("cat-file", "-t", commits[2]) == "commit" || git("for-each-ref") != "" || strings.Contains(string(must(os.ReadFile(tree+"/.git/config"))), from) {
+		t.Error("not only this commit and what came before it")
+	}
+	for _, one := range []string{"hooks", "FETCH_HEAD"} { // the second would name repo
+		if _, err := os.Lstat(tree + "/.git/" + one); err == nil {
+			t.Errorf("%s is there", one)
+		}
+	}
+	if mode := must(os.Stat(filepath.Dir(tree))).Mode().Perm(); mode != 0o700 {
+		t.Errorf("others may enter the place: %v", mode)
+	}
+	if left := must(os.ReadDir(f.Root + "/view/a1/cache")); len(left) != 0 {
+		t.Errorf("the cache holds %v", left)
+	}
+	if _, err := os.Stat(trap + ".ran"); err == nil {
+		t.Error("a hook ran")
+	}
+	_, before := os.Stat(from + "/.git/ran") // the fetch runs nothing that is named there. Another command does
+	_ = exec.Command("git", "-C", from, "--git-dir=.git", "add", "file").Run()
+	if _, after := os.Stat(from + "/.git/ran"); before == nil || after != nil {
+		t.Error("a program of the other side's settings:", before, after)
+	}
+	must(0, os.WriteFile(tree+"/mine", nil, 0o600))
+	if err := f.Make(ctx, View("a1"), f.Root+"/none", commits[1]); err == nil || !errors.Is(err, fs.ErrExist) || len(must(os.ReadDir(tree))) != 5 {
+		t.Errorf("a place that exists was used again, or changed: %v", err)
+	}
+	if err := f.Make(ctx, Work("i1"), "../../../"+filepath.Base(from), commits[1]); err == nil || !strings.Contains(err.Error(), "not a repository of this host") {
+		t.Errorf("another transport, or a path from here: %v", err)
+	}
+	for _, commit := range []string{"main", commits[1][:12], strings.Repeat("0", 40), ""} {
+		if err := f.Make(ctx, Work("i1"), from, commit); err == nil || len(commit) != 40 && !strings.Contains(err.Error(), "not a full commit ID") {
+			t.Errorf("%q: got %v", commit, err)
+		}
+	}
+	if left := must(os.ReadDir(f.Root + "/work")); len(left) != 0 {
+		t.Errorf("a failed place was left behind: %v", left)
+	}
+	// One that was cut short, while it was made or deleted, is not taken for a whole one.
+	must(0, os.MkdirAll(f.Root+"/work/.i1/tree/old", 0o700))
+	if err := f.Make(ctx, Work("i1"), from, commits[0]); err != nil || len(must(os.ReadDir(f.Root+"/work/i1/tree"))) != 3 || len(must(os.ReadDir(f.Root+"/work"))) != 1 {
+		t.Errorf("after one that was cut short: %v", err)
+	}
+	must(0, os.MkdirAll(f.Root+"/view/.a1/tree", 0o700))
+	if err := f.Remove(View("a1")); err != nil || len(must(os.ReadDir(f.Root+"/view"))) != 0 {
+		t.Errorf("not removed: %v", err)
+	}
+	if err := f.Remove(View("a1")); err != nil {
+		t.Errorf("one that is gone: %v", err)
+	}
+	if made, removed := f.Make(ctx, Work("../i2"), from, commits[0]), f.Remove(View("../i2")); made == nil || removed == nil {
+		t.Errorf("a name that leads elsewhere: %v, %v", made, removed)
 	}
 }

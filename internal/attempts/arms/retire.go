@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/blac9216/PriFly/internal/attempts/channel"
 	"github.com/blac9216/PriFly/internal/attempts/saved"
 	"github.com/blac9216/PriFly/internal/herdr"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
 // Cancel closes an attempt with this reason. Nothing more is created or started for it, and Retire ends it.
@@ -21,9 +23,9 @@ func (a *Arms) Cancel(ctx context.Context, attempt, reason string) error {
 }
 
 // Retire ends every attempt that can't go on, each in one order: it is closed, its container is removed and proved gone,
-// its pane is closed, its secret is removed, and only then its Work Item is free, and after it its Linux user. The caller
-// repeats it at intervals beside Look. Its error names the attempts whose cleanup isn't proved. They stay as they are,
-// with all that they hold.
+// its pane is closed, its secret is removed, its folders are given back, and only then its Work Item is free, and after
+// it its Linux user. The caller repeats it at intervals beside Look. Its error names the attempts whose cleanup isn't
+// proved. They stay as they are, with all that they hold.
 func (a *Arms) Retire(ctx context.Context) error {
 	all, err := a.launches(ctx)
 	if err != nil {
@@ -81,8 +83,29 @@ func (a *Arms) retire(ctx context.Context, h held, containers []launcher.Contain
 	}
 	if err := channel.Forget(a.Given, attempt); err != nil {
 		return err
+	} else if !h.Over() { // else it gave its folders back, and the next attempt may have them
+		if err := a.back(ctx, h); err != nil {
+			return err
+		}
 	}
 	return a.over(ctx, h)
+}
+
+// back gives h's folders back, and deletes its view, also one that no saved step names.
+func (a *Arms) back(ctx context.Context, h held) error {
+	for _, place := range h.Keeps {
+		item, work := strings.CutPrefix(place, "work/")
+		view, clean := strings.CutPrefix(place, "view/")
+		if work {
+			view = ""
+		} else if item = ""; !clean {
+			return fmt.Errorf("it keeps %q, which nobody can give back", place)
+		}
+		if err := a.Launcher.GiveBack(ctx, h.Attempt.ID, item, view, uint32(h.User)); err != nil {
+			return err
+		}
+	}
+	return a.Folders.Remove(workspaces.View(h.Attempt.ID))
 }
 
 // shut closes every pane that is h's, whatever runs in it now: the saved one, and one that shows its container.
@@ -106,7 +129,7 @@ func (a *Arms) shut(ctx context.Context, h held) error {
 	return err
 }
 
-// over ends h once all of it is gone, and releases its Linux user, unless a folder that lasts is that user's. A look
+// over ends h once all of it is gone, and releases its Linux user, to whom nothing belongs by then. A look
 // that read the containers before that must still find what allowed them.
 func (a *Arms) over(ctx context.Context, h held) error {
 	if err := a.alone(ctx); err != nil {
@@ -118,9 +141,6 @@ func (a *Arms) over(ctx context.Context, h held) error {
 			return err
 		}
 		a.Keeper.Forget(h.Attempt.ID)
-	}
-	if h.Keeps != nil {
-		return nil
 	}
 	return released(a.Keeper.Release(ctx, a.command(h.Attempt.ID), h.Attempt.ID))
 }
