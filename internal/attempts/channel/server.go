@@ -17,6 +17,8 @@ type Keeper interface {
 	Arrived(ctx context.Context, attempt string, presented, raw []byte) error
 	// Accept answers a result. An error means that it is neither accepted nor refused.
 	Accept(ctx context.Context, attempt string, presented, raw []byte, running bool) (attempts.Reply, attempts.Reason, error)
+	// Status says what a result's answer is now, and whether it is known.
+	Status(ctx context.Context, attempt, command string) (attempts.Reply, bool, error)
 	// Taken returns the command ID of the attempt's saved result, published or not, or "".
 	Taken(ctx context.Context, attempt string) (command string, err error)
 }
@@ -59,6 +61,12 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 	} else if !found {
 		return s.rejected(attempts.Refused, "binding"), true
 	}
+	if q.Status != "" {
+		if !b.Proves(q.Secret, s.Generation) {
+			return s.rejected(attempts.Refused, "secret"), true
+		}
+		return s.status(ctx, q.Status), true
+	}
 	// These reasons don't depend on the state, so nobody is asked whether the attempt runs.
 	first := attempts.Decide(b, q.Secret, q.Message, attempts.State{Generation: s.Generation})
 	if r := first.Receipt.Reason; r == attempts.Refused || r == attempts.TooLarge || r == attempts.Malformed {
@@ -100,6 +108,21 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 		s.rejected(d.Receipt.Reason, d.Why)
 	}
 	return Response{Reply: &attempts.Reply{Receipt: d.Receipt, Provisional: m.Kind != attempts.Result}}, true
+}
+
+// status answers a question about an earlier message.
+func (s *Server) status(ctx context.Context, command string) Response {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.earlier {
+		if a.CommandID == command {
+			return Response{Reply: &attempts.Reply{Receipt: a.Receipt, Provisional: true}}
+		}
+	}
+	if r, known, err := s.Keeper.Status(ctx, s.Attempt, command); err == nil && known {
+		return Response{Reply: &r}
+	}
+	return Response{NotKnown: true}
 }
 
 func (s *Server) rejected(told, why attempts.Reason) Response {

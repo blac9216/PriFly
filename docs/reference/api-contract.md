@@ -122,7 +122,16 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 
 A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. The other kinds are `provisional`, as their receipts say, and carry none of these.
 
-`prifly-worker` sends the messages over the attempt's own socket. The answer `not_known` is no receipt: PriFly can't say what became of the message, or remembers none with that ID. A result gets it as long as it is not saved, for example while the storage fails. It is still judged by the moment it first arrived, which only a controller restart forgets. `prifly-worker` takes the same kind, content, number and status for the same message. It waits 45 seconds, unless told otherwise. After that the outcome is unknown to it, so whoever serves the socket (#75) has to answer `unresolved` sooner.
+`prifly-worker` sends the messages over the attempt's own socket. The answer `not_known` is no receipt: PriFly can't say what became of the message, or remembers none with that ID. A result gets it as long as it is not saved, for example while the storage fails. It is still judged by the moment it first arrived, which only a controller restart forgets. `prifly-worker` takes the same kind, content, number and status for the same message. It waits 45 seconds, unless told otherwise. After that the outcome is unknown to it, so whoever serves the socket (#75) has to answer `unresolved` sooner. What the sender does:
+
+| Answer | Next |
+|---|---|
+| `unresolved`, `not_known`, or none | Run the same command again. It sends the same bytes under the same ID, however long this lasts. |
+| `malformed`, `too_large` | Correct the message. The corrected one is a new message. |
+| `old_progress` | Send a higher number. |
+| `not_running` | Nothing now. The attempt is not known to run. |
+| `too_many` | Send no more of this kind. After 1,000 messages that are not results, `progress` and `context_request` get this, and after 1,100 the others too. A result is still taken. |
+| `refused`, `not_allowed`, `expired`, `already_ended`, `command_conflict` | Stop. Sending it again changes nothing. |
 
 Factory remembers accepted messages, not rejected ones. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.
 
