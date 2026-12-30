@@ -116,7 +116,15 @@ type Registry struct{ jobs map[string]contents }
 
 type contents struct {
 	schema *jsonschema.Schema
+	raw    []byte
 	test   bool
+}
+
+// Contents returns the exact bytes of job's contents schema, nil if it has none, and whether
+// it is a test schema. The caller must not change them.
+func (r *Registry) Contents(job string) (schema []byte, test bool) {
+	c := r.jobs[job]
+	return c.raw, c.test
 }
 
 // Register sets the contents schema of job, once. A test schema stands in until the job's
@@ -143,7 +151,7 @@ func (r *Registry) Register(job string, schema []byte, test bool) error {
 	if r.jobs == nil {
 		r.jobs = map[string]contents{}
 	}
-	r.jobs[job] = contents{s, test}
+	r.jobs[job] = contents{s, bytes.Clone(schema), test}
 	return nil
 }
 
