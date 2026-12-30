@@ -438,6 +438,16 @@ func (v *View) History(ctx context.Context, conflict string) ([][]byte, error) {
 	return v.records(ctx, "SELECT c.bytes FROM provider_obligation o JOIN record_revision r ON r.record_id = o.id AND r.revision = o.revision JOIN record_content c ON c.digest = r.content WHERE o.conflict = ? ORDER BY r.application_sequence DESC", conflict)
 }
 
+// Pushes adds up what the pushes to a target take, as their payloads say. A failed one takes nothing, and one that arrived
+// counts only if it was prepared after since. known is false if one of them doesn't say how much.
+func (v *View) Pushes(ctx context.Context, profile, target string, since int64) (sum int64, known bool, err error) {
+	return sum, known, v.db.QueryRowContext(ctx, `WITH push AS (SELECT json_extract(json_extract(CAST(c.bytes AS TEXT), '$.payload'), '$.pack') AS says
+			FROM provider_obligation o JOIN record_revision r ON r.record_id = o.id AND r.revision = 1 JOIN record_content c ON c.digest = r.content
+			WHERE o.step <> 'FAILED' AND (o.step <> 'SUCCEEDED' OR r.application_sequence > ?3)
+				AND json_extract(CAST(c.bytes AS TEXT), '$.profile.name') = ?1 AND json_extract(CAST(c.bytes AS TEXT), '$.target') = ?2)
+		SELECT coalesce(sum(size), 0), count(*) = count(size) FROM (SELECT CASE WHEN typeof(says) = 'integer' AND says > 0 THEN says END AS size FROM push)`, profile, target, since).Scan(&sum, &known)
+}
+
 // Body returns the exact bytes that the database holds under digest.
 func (v *View) Body(ctx context.Context, digest string) (b []byte, err error) {
 	err = v.db.QueryRowContext(ctx, "SELECT bytes FROM artifact_blob WHERE digest = ?", digest).Scan(&b)

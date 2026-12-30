@@ -57,6 +57,13 @@ func (k *Keeper) close(ctx context.Context, c store.Command, attempt, request st
 	})
 }
 
+// Left is what an attempt's folder held when it was given back (C4). The next attempt for its Work Item gets that folder.
+type Left struct {
+	Commit      string `json:"commit,omitempty"`
+	Uncommitted *bool  `json:"uncommitted,omitempty"` // it held more than the commit
+	Unread      string `json:"unread,omitempty"`      // why nobody can say
+}
+
 // End ends a closed attempt for good, and frees its Work Item. The caller has proved that its container removed is gone,
 // that its secret's file is too, and that its folders were given back. removed is empty if no container of the attempt is
 // saved. After CREATE_ARMED one can still be made, so the launch stays there. Once that container was saved and removed,

@@ -114,6 +114,9 @@ type Candidate struct {
 	Base   string   // the commit of the target branch that it is built on. The copy has it
 	Before string   // what its own branch holds at the provider now, or "" if there is no such branch
 	Paths  []string // the files that may differ from Base, and folders, which end in "/"
+
+	Own bool      // Before is a checkpoint of the same attempt, so Commit may be that one
+	At  time.Time // of a checkpoint: when the attempt's files were copied
 }
 
 // ErrRefused is what a Worker has to put right. Whatever else goes wrong says nothing about its work.
@@ -296,7 +299,7 @@ func (c *Copy) history(ctx context.Context, dir string, k Candidate) error {
 	for _, from := range []string{k.Base, cmp.Or(k.Before, k.Base)} {
 		if _, err := ask(ctx, c.Dir, "cat-file", "-e", from+"^{commit}"); err != nil {
 			return fmt.Errorf("the copy doesn't have %s: %w", from, err)
-		} else if from == k.Commit {
+		} else if from == k.Commit && (from == k.Base || !k.Own) {
 			return refused("there is nothing new in it")
 		} else if behind, err := ask(ctx, dir, "rev-list", "--count", from, "^"+k.Commit); err != nil {
 			return err

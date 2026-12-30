@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -37,15 +38,85 @@ func (c *Copy) Look(ctx context.Context, tree string, k Candidate) (l Look, err 
 	if err := errors.Join(empty(ctx, dir), os.WriteFile(dir+"/objects/info/alternates", []byte(c.Dir+"/objects\n"), 0o600)); err != nil {
 		return l, err
 	}
+	is, err := ask(ctx, dir, "rev-parse", "--verify", k.Commit+"^{tree}")
+	if err != nil {
+		return l, err
+	}
+	paths, err := ask(ctx, dir, "diff-tree", "-r", "-z", "--name-only", k.Base, k.Commit)
+	if err != nil {
+		return l, err
+	}
+	l.Tree, l.Paths = is, names(paths)
+	l.Left, err = left(ctx, dir, tree, k.Commit)
+	return l, err
+}
+
+// Unsaved is the commit that the tree of an ended attempt is at, and whether the tree holds more than that. Nobody checked
+// the commit, so nothing of it gets into the copy.
+func (c *Copy) Unsaved(ctx context.Context, tree string) (commit string, more bool, err error) {
+	if commit = Head(tree); commit == "" {
+		return "", false, errors.New("its Git folder names no commit")
+	}
+	tree, err = filepath.Abs(tree)
+	if err != nil {
+		return "", false, err
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(c.Dir), ".look-")
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	if err := objects(ctx, tree+"/.git", dir); err != nil {
+		return "", false, err
+	}
+	within, stop := bounded(ctx, dir, 2*limit) // a few small folders can name a file very often
+	defer stop()
+	has, err := left(within, dir, tree, commit)
+	if err != nil {
+		return "", false, errors.Join(context.Cause(within), err)
+	}
+	return commit, len(has) > 0, nil
+}
+
+// Head is the commit that a tree's Git folder names, or "". A Worker wrote all of it: Git doesn't run here, and no link is
+// followed.
+func Head(tree string) string {
+	root, err := os.OpenRoot(tree)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	read := func(name string) string {
+		for at := path.Clean(name); at != "."; at = path.Dir(at) {
+			if s, err := root.Lstat(at); err != nil || s.IsDir() == (at == path.Clean(name)) || !s.IsDir() && !s.Mode().IsRegular() || !s.IsDir() && s.Size() > 1<<20 {
+				return ""
+			}
+		}
+		b, _ := root.ReadFile(name)
+		return strings.TrimSpace(string(b))
+	}
+	now := read(".git/HEAD")
+	if ref, is := strings.CutPrefix(now, "ref: "); is {
+		if now = read(".git/" + ref); now == "" {
+			for line := range strings.Lines(read(".git/packed-refs")) {
+				if id, name, _ := strings.Cut(strings.TrimSpace(line), " "); name == ref {
+					now = id
+				}
+			}
+		}
+	}
+	return commitID.FindString(now)
+}
+
+// left is what a tree holds that isn't in the commit. dir is a repository of PriFly's own that can read the commit.
+func left(ctx context.Context, dir, tree, commit string) (all []string, err error) {
 	here := func(in string, args ...string) string {
 		var out text
 		if err == nil {
-			err = git(ctx, dir, strings.NewReader(in), &out, append([]string{"--work-tree=" + tree, "--attr-source=" + k.Commit}, args...)...)
+			err = git(ctx, dir, strings.NewReader(in), &out, append([]string{"--work-tree=" + tree, "--attr-source=" + commit}, args...)...)
 		}
 		return out.String()
 	}
-	l.Tree = strings.TrimSpace(here("", "rev-parse", "--verify", k.Commit+"^{tree}"))
-	l.Paths = names(here("", "diff-tree", "-r", "-z", "--name-only", k.Base, k.Commit))
 	// Git passes over the tree's own repository, and in silence over any other .git that isn't a whole one. For each it reads
 	// HEAD, and would wait on a pipe.
 	var gits []string
@@ -54,17 +125,17 @@ func (c *Copy) Look(ctx context.Context, tree string, k Candidate) (l Look, err 
 		if err = errors.Join(err, ctx.Err()); err != nil {
 			return err
 		} else if d.Name() == "HEAD" && d.Type() == fs.ModeNamedPipe {
-			l.Left = append(l.Left, name)
+			all = append(all, name)
 		} else if d.Name() == ".git" && !strings.HasPrefix(name+"/", ".git/") {
 			gits = append(gits, "./"+name) // so that no name in it means anything to Git
 		}
 		return nil
 	}))
-	if err != nil || len(l.Left) > 0 {
-		return l, err
+	if err != nil || len(all) > 0 {
+		return all, err
 	}
-	here("", "read-tree", k.Commit)
-	l.Left = append(l.Left, names(here("", "diff", "--name-only", "-z"))...)
+	here("", "read-tree", commit)
+	all = append(all, names(here("", "diff", "--name-only", "-z"))...)
 	// The commit's rules get a name in the index that no file of the tree has, so a rule that lies only in the tree hides nothing.
 	// Whether they hide a .git, Git says only where nothing but the rules is. It fails if nothing is hidden, so one name always is.
 	rules := filepath.Base(dir)
@@ -72,16 +143,16 @@ func (c *Copy) Look(ctx context.Context, tree string, k Candidate) (l Look, err 
 	here(here("", "ls-files", "-z", "--", ":(top,glob)**/.gitignore"), "-c", "core.symlinks=false", "--work-tree="+dir+"/rules", "checkout-index", "-z", "--stdin")
 	here(strings.ReplaceAll(here("", "ls-files", "-s", "-z", "--", ":(top,glob)**/.gitignore"), ".gitignore\x00", rules+"\x00"), "update-index", "-z", "--index-info")
 	here(here("", "ls-files", "-z", "--", ":(top,glob)**/"+rules), "update-index", "-z", "--skip-worktree", "--stdin")
-	l.Left = append(l.Left, names(here("", "ls-files", "-z", "--others", "--directory", "--no-empty-directory", "--exclude-per-directory="+rules))...)
+	all = append(all, names(here("", "ls-files", "-z", "--others", "--directory", "--no-empty-directory", "--exclude-per-directory="+rules))...)
 	ignored := names(here(strings.Join(append(gits, rules), "\x00"), "--work-tree="+dir+"/rules", "check-ignore", "-z", "--stdin", "--no-index"))
 	for _, name := range gits { // both in the same order
 		if len(ignored) > 0 && ignored[0] == name {
 			ignored = ignored[1:]
 		} else {
-			l.Left = append(l.Left, name[2:])
+			all = append(all, name[2:])
 		}
 	}
-	return l, err
+	return all, err
 }
 
 func names(list string) []string {

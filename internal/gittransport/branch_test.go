@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +43,7 @@ func (k *desk) there(args ...string) string { return worker{k.T, k.dir}.git(args
 func (k *desk) prepare(item, at, before string, paths ...string) (id string, err error) {
 	k.n++
 	return k.c.Publish(ctx, k.b.Book, store.Command{ID: attempttest.ID("cmd", 100+k.n), Actor: k.b.Actor, Correlation: "x"}, "app", item,
-		source, k.tree, Candidate{at, k.base, before, paths})
+		source, k.tree, Candidate{Commit: at, Base: k.base, Before: before, Paths: paths})
 }
 
 // work commits a change and prepares its publication.
@@ -92,10 +94,10 @@ func TestWhatIsPrepared(t *testing.T) {
 	}
 	all, err := k.b.Open(ctx)
 	k.must(err)
-	var p push
+	var p Push
 	k.must(json.Unmarshal([]byte(all[0].Payload), &p))
 	want := providerops.Operation{Profile: Branches, Identity: "app", Target: k.c.Remote, Conflict: k.c.Remote + " prifly/" + item, Source: source, Payload: all[0].Payload}
-	if len(all) != 1 || all[0].ID != id || all[0].Operation != want || p != (push{"prifly/" + item, at, "", p.Pack}) || p.Pack < 100 {
+	if len(all) != 1 || all[0].ID != id || all[0].Operation != want || p != (Push{Branch: "prifly/" + item, Commit: at, Pack: p.Pack}) || p.Pack < 100 {
 		t.Errorf("%+v", all)
 	}
 	id, err = k.prepare(attempttest.ID("wi", 2), at, k.base, "src/") // another branch
@@ -360,4 +362,82 @@ func TestARefusalWaitsForTheFirst(t *testing.T) {
 	id, _ = k.work(k.base) // it changes while the push is on its way
 	k.must(k.b.Send(ctx, id))
 	k.want(id, one, providerops.Failed, 2)
+}
+
+// All pushes since a release may take 1 GiB together (C4). A release forgets only what is settled.
+func TestAllPushesHaveOneLimit(t *testing.T) {
+	k, from := onDesk(t), int64(0)
+	k.c.Since = func(context.Context, *store.View) (int64, error) { return from, nil }
+	release := func() { k.must(k.b.Published.Read(func(v *store.View) error { from = v.Sequence(); return nil })) }
+	first, at := k.work("")
+	k.must(k.b.Withdraw(ctx, first, "x"))
+	for n, o := range []providerops.Operation{{Profile: providerops.ProfileID{Name: "x", Version: 1}, Target: k.c.Remote}, {Profile: Branches, Target: "https://example.com/another"}} {
+		o.Identity, o.Conflict, o.Source, o.Payload = "app", fmt.Sprint(n), source, `{"pack":0}` // neither is a push to this repository
+		_, err := k.b.Prepare(ctx, store.Command{ID: attempttest.ID("cmd", 50+n), Actor: k.b.Actor, Correlation: "x"}, o)
+		k.must(err)
+	}
+	push := func(pack any) string {
+		k.n++
+		branch := fmt.Sprintf("prifly/wi_%032x", 100+k.n)
+		id, err := k.b.Prepare(ctx, store.Command{ID: attempttest.ID("cmd", 100+k.n), Actor: k.b.Actor, Correlation: "x"}, providerops.Operation{Profile: Branches, Identity: "app", Target: k.c.Remote,
+			Conflict: branch, Source: source, Payload: fmt.Sprintf(`{"branch":%q,"commit":%q,"before":"","pack":%v}`, branch, at, pack)})
+		k.must(err)
+		return id
+	}
+	send := func(what, id string, room bool) {
+		t.Helper()
+		if err := k.b.Send(ctx, id); room && err != nil || !room && !errors.Is(err, ErrRoom) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	send("half of it", push(allPushes/2), true)
+	large, small := push(allPushes/2+1), push(1)
+	send("a byte too much", large, false)
+	send("a small one beside it", small, false)
+	k.must(k.b.Withdraw(ctx, large, "x"))
+	send("once that is withdrawn", small, true)
+	odd, small := push(`"many"`), push(1)
+	send("beside one that says no number", small, false)
+	k.must(errors.Join(k.b.Withdraw(ctx, odd, "x"), k.b.Withdraw(ctx, small, "x")))
+	unknown := push(0)
+	send("one whose size nobody knows", unknown, false)
+	release()
+	send("the same after a release", unknown, false)
+	small = push(1)
+	send("another beside it", small, false)
+	k.must(k.b.Withdraw(ctx, unknown, "x"))
+	send("once that is settled", small, true)
+	release()
+	k.mode.Store("half a reply, and lost")
+	large = push(allPushes)
+	send("all of it, after a release", large, true)
+	if all, err := k.b.Open(ctx); err != nil || !slices.ContainsFunc(all, func(o providerops.Obligation) bool { return o.ID == large && o.Step == providerops.Unknown }) {
+		t.Error(all, err)
+	}
+	k.mode.Store("")
+	release()
+	small = push(1)
+	send("beside one that may have arrived", small, false)
+	k.must(k.b.Reconcile(ctx))
+	send("once it is known that it did", small, true)
+	k.c.Since = func(context.Context, *store.View) (int64, error) { return 0, errors.New("not known") }
+	if err := k.b.Send(ctx, push(1)); err == nil || errors.Is(err, ErrRoom) {
+		t.Error("nobody knows since when:", err)
+	}
+}
+
+// A checkpoint says when its files were copied, and its commit can be published once more by the same attempt.
+func TestACheckpointIsPublished(t *testing.T) {
+	k := onDesk(t)
+	k.n++
+	c := Candidate{Commit: k.commit("src/a.go", "x\n"), Base: k.base, Paths: []string{"src/"}, At: time.Date(2026, 12, 30, 1, 0, 0, 0, time.FixedZone("x", 3600))}
+	for pushes := range int32(2) {
+		id, err := k.c.Publish(ctx, k.b.Book, store.Command{ID: attempttest.ID("cmd", int(10+pushes)), Actor: k.b.Actor, Correlation: "x"}, "app", item, source, k.tree, c)
+		k.must(errors.Join(err, k.b.Send(ctx, id)))
+		p, err := Pushed(k.want(id, c.Commit, providerops.Succeeded, 1))
+		if err != nil || p.At != time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC) || p.Before != c.Before {
+			t.Errorf("%+v %v", p, err)
+		}
+		c.Before, c.Own = c.Commit, true
+	}
 }
