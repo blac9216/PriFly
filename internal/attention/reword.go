@@ -34,10 +34,7 @@ func (d *Desk) Reword(ctx context.Context, c store.Command, parts Parts) (public
 		return publication.Answer{}, err
 	}
 	return d.submit(ctx, c, RewordType, []any{parts}, func(v *store.View) (Item, string, error) {
-		i, err := target(ctx, v, c)
-		if err == nil && i.Revision != c.Target.Revision {
-			err = ErrStale
-		}
+		i, err := current(ctx, v, c)
 		if err != nil {
 			return i, "", err
 		}
@@ -62,6 +59,24 @@ func (d *Desk) End(ctx context.Context, c store.Command, reason string) (publica
 		i.State, i.Closed = "CLOSED", &Closed{d.Now().UTC(), reason}
 		return i, "attention_item.closed", err
 	})
+}
+
+// Answer closes the item that c's target is, if that is still the revision that the owner read.
+func (d *Desk) Answer(ctx context.Context, c store.Command, reason string) (publication.Answer, error) {
+	return d.submit(ctx, c, CloseType, []any{reason}, func(v *store.View) (Item, string, error) {
+		i, err := current(ctx, v, c)
+		i.State, i.Closed = "CLOSED", &Closed{d.Now().UTC(), reason}
+		return i, "attention_item.closed", err
+	})
+}
+
+// current is target, if c names its revision too.
+func current(ctx context.Context, v *store.View, c store.Command) (Item, error) {
+	i, err := target(ctx, v, c)
+	if err == nil && i.Revision != c.Target.Revision {
+		err = ErrStale
+	}
+	return i, err
 }
 
 // target is the open item that c is aimed at, as it is now.

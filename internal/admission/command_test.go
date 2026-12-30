@@ -155,6 +155,9 @@ func TestThePriflyCommandSaysWhatTheOwnerMeans(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	ask("result: recorded", 0, "", "allow", socket, bundletest.ID("atn", 7), "3")
+	ask("there is no such open item", 1, "", "allow", socket, bundletest.ID("atn", 7), "2")
+	ask("may ask nothing here", 1, "", "allow", other, bundletest.ID("atn", 7), "3")
 	// What an open question asks can be confirmed as it is, and only that.
 	if out, code := run(prifly, "", yes, "release", "confirm", socket, bundletest.ID("oac", 9)); code != 1 || !strings.Contains(out, "open question doesn't ask for") {
 		t.Errorf("exit %d: %s", code, out)

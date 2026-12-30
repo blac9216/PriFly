@@ -145,7 +145,7 @@ func TestTheStatusShowsWhatIsHeld(t *testing.T) {
 		u = w.uploads()
 		s = Watch(u)
 		inOrder()
-		u.KeepHeld(digest(body))
+		u.KeepHeld(digest(body), errors.New("stopped before PriFly started"))
 		put(t.Context(), s, "cmd_3")
 		shows("held after a restart", s, 0, "before PriFly started", "cmd_3")
 		says(503)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -356,7 +357,7 @@ func TestARestartForgetsTheTotalAndKeepsAPublishedHold(t *testing.T) {
 			t.Errorf("%v after %d sends, holds %v", err, w.sends[key], w.holds)
 		}
 		u = w.uploads()
-		u.KeepHeld(digest(body)) // its Attention was published
+		u.KeepHeld(digest(body), errors.New("it was held")) // its Attention was published
 		w.fails = func(string, time.Duration) int { return 0 }
 		var done sync.WaitGroup
 		for range 2 {
@@ -628,6 +629,14 @@ func TestAQuestionHasTwoSeconds(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w, u := newWorld()
 				third, sends := []byte("third"), hangs/2
+				told, one := u.OnPause, sync.Mutex{}
+				u.OnPause = func(digest string, why error, until time.Time) { // the next command waits for a round that has sent
+					one.Lock()
+					defer one.Unlock()
+					if told(digest, why, until); !strings.HasPrefix(why.Error(), "the command that sent it has ended: ") || time.Until(until) != firstPause {
+						t.Errorf("%s at question %d: a pause of %v: %v", name, hangs+1, time.Until(until), why)
+					}
+				}
 				w.fails = func(key string, _ time.Duration) int { return map[bool]int{false: 503}[key == "a/"+digest(third)] }
 				var done sync.WaitGroup
 				for i := range 2 {

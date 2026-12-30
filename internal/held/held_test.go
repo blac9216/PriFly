@@ -16,26 +16,30 @@ import (
 	"github.com/blac9216/PriFly/internal/artifacts"
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/attention"
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/storage"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
 var ctx context.Context // of the running test
 
+var away context.CancelFunc = func() {} // makes the storage fail
+
 func digest(body string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(body))) }
 
 // world is a storage that answers each send of a file with status, and a published state.
 type world struct {
 	*Keeper
-	Uploads *artifacts.Uploads
-	waits   *artifacts.Waits
-	db      *attempttest.DB
-	sending sync.Mutex
-	status  map[string]int // by digest. 0 is 200
-	objects map[string][]byte
-	sends   map[string]int
-	named   bool
-	blind   error // published state can't be read
+	db       *attempttest.DB
+	sending  sync.Mutex
+	status   map[string]int // by digest. 0 is 200
+	objects  map[string][]byte
+	sends    map[string]int
+	named    bool
+	blind    error            // published state can't be read
+	during   []artifacts.Wait // the waiting commands at the last send
+	stop     func()
+	commands int
 }
 
 func (w *world) Reserve(context.Context, int64, int, int) (artifacts.Reservation, error) {
@@ -54,6 +58,7 @@ func (w *world) Send(_ context.Context, q storage.Request) (storage.Answer, erro
 		return storage.Answer{Status: 404}, nil
 	}
 	w.sends[digest]++
+	w.during = w.Waits.Waiting()
 	if w.status[digest] != 0 {
 		return storage.Answer{Status: w.status[digest]}, nil
 	} else if w.objects[digest] != nil {
@@ -75,19 +80,51 @@ func in(t *testing.T, test func(t *testing.T, w *world)) {
 			t.Fatal(err)
 		}
 		w := &world{db: attempttest.Open(t, dir, "seed", attention.Types()), status: map[string]int{}, objects: map[string][]byte{}, sends: map[string]int{}}
-		t.Cleanup(func() { synctest.Wait(); w.db.Published.Read((*store.View).Discard) })
-		w.Keeper = &Keeper{Desk: &attention.Desk{Lane: w.db.Lane, Now: time.Now}, Actor: attempttest.ID("act", 9)}
-		w.Uploads = &artifacts.Uploads{Prefix: "a/", Grants: w, OnHold: w.OnHold, Named: func(context.Context, string) (bool, error) { return w.named, w.blind }}
-		w.waits = artifacts.Watch(w.Uploads)
-		go w.Run(ctx)
+		t.Cleanup(func() { w.stop() })
+		w.start(t)
 		test(t, w)
 	})
+}
+
+// start starts PriFly on what is saved and what is published.
+func (w *world) start(t *testing.T) {
+	t.Helper()
+	w.Keeper = &Keeper{Desk: &attention.Desk{Lane: w.db.Lane, Now: time.Now}, Published: w.db.Published, Actor: attempttest.ID("act", 9)}
+	w.Uploads = &artifacts.Uploads{Prefix: "a/", Grants: w, OnHold: w.OnHold, Named: func(context.Context, string) (bool, error) { return w.named, w.blind }}
+	w.Waits = artifacts.Watch(w.Uploads)
+	if _, _, holds := w.db.Lane.Pending(); holds {
+		if err := w.Resume(ctx); err != ErrPending {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(w.db.Lane.Retry(ctx), w.Resume(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	running, stop := context.WithCancel(ctx)
+	go w.Run(running)
+	w.stop = func() { stop(); synctest.Wait(); w.db.Published.Read((*store.View).Discard) }
+}
+
+// published copies what is saved, which is published as well, for the next start.
+func (w *world) published(t *testing.T) {
+	t.Helper()
+	if err := w.db.Store.Copy(ctx, filepath.Join(w.db.Dir, "published")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *world) restart(t *testing.T) {
+	t.Helper()
+	w.stop()
+	w.db.Store.Close()
+	w.db = attempttest.Open(t, w.db.Dir, "published", attention.Types())
+	w.start(t)
 }
 
 // put uploads body for a command, and says how it ended.
 func (w *world) put(ctx context.Context, command int, body string) <-chan error {
 	done := make(chan error, 1)
-	up := artifacts.Of{Waits: w.waits, Command: attempttest.ID("cmd", command)}
+	up := artifacts.Of{Waits: w.Waits, Command: attempttest.ID("cmd", command)}
 	go func() {
 		p, err := up.Put(ctx, "text/plain", []byte(body), func(context.Context) error { return nil })
 		if err == nil && p.Digest != digest(body) {
@@ -116,6 +153,11 @@ func (w *world) items(t *testing.T) (out []attention.Item) {
 		t.Fatal(err)
 	}
 	return out
+}
+
+func (w *world) allow(ctx context.Context, i attention.Item, revision int64) (publication.Answer, error) {
+	w.commands++
+	return w.Allow(ctx, store.Command{ID: attempttest.ID("cmd", 500+w.commands), Actor: attempttest.ID("act", 1), Correlation: "test", Target: &store.Ref{Kind: "attention_item", ID: i.ID, Revision: revision}})
 }
 
 // unclear lets every commit fail without taking effect: the row that it adds refers to nothing.
@@ -153,17 +195,16 @@ func ended(done <-chan error) string {
 	}
 }
 
-func TestTheOwnerHearsOfAHold(t *testing.T) {
+func TestTheOwnerHearsOfAHoldAndEndsIt(t *testing.T) {
 	in(t, func(t *testing.T, w *world) {
 		x := digest("x")
 		w.status[x] = 503
-		w.put(ctx, 1, "x")
-		w.put(ctx, 2, "x")
+		one, two := w.put(ctx, 1, "x"), w.put(ctx, 2, "x")
 		if got := ended(w.put(ctx, 3, "y")); got != "<nil>" {
 			t.Fatal("another file:", got)
 		}
 		time.Sleep(10 * time.Second)
-		if got := w.waits.Waiting(); len(got) != 2 || got[0].Command != attempttest.ID("cmd", 1) || got[1].Command != attempttest.ID("cmd", 2) || got[0].Digest != x || time.Until(got[0].Until) <= 0 || !strings.Contains(got[0].Why, "503") {
+		if got := w.Waits.Waiting(); len(got) != 2 || got[0].Command != attempttest.ID("cmd", 1) || got[1].Command != attempttest.ID("cmd", 2) || got[0].Digest != x || time.Until(got[0].Until) <= 0 || !strings.Contains(got[0].Why, "503") {
 			t.Fatalf("%+v", got)
 		}
 		if len(w.items(t)) != 0 {
@@ -184,8 +225,99 @@ Leave it held | The commands that need the file keep waiting. | Leave it held | 
 Allow another try: It helps once the storage works and accepts PriFly's key.` || !strings.Contains(i.Parts["background"].Text, "stops at once after an answer that is final") {
 			t.Error(got)
 		}
-		if got := w.waits.Waiting(); len(got) != 2 || !got[0].Until.IsZero() {
+		if got := w.Waits.Waiting(); len(got) != 2 || !got[0].Until.IsZero() {
 			t.Errorf("%+v", got)
+		}
+		if _, err := w.allow(ctx, i, 9); !errors.Is(err, attention.ErrStale) || ended(one) != "waits" {
+			t.Error("another revision:", err)
+		}
+		// Another total that fails as well is a new question.
+		if a, err := w.allow(ctx, i, 1); err != nil || a.Disposition != publication.Released || len(w.items(t)) != 0 {
+			t.Fatal(a, err)
+		}
+		time.Sleep(3 * time.Hour)
+		items = w.items(t)
+		if len(items) != 1 || items[0].ID == i.ID || w.sends[x] != 32 {
+			t.Fatalf("after %d sends: %+v", w.sends[x], items)
+		}
+		w.status[x] = 0
+		if _, err := w.allow(ctx, items[0], 1); err != nil || ended(one) != "<nil>" || ended(two) != "<nil>" || len(w.items(t)) != 0 || len(w.Waits.Waiting()) != 0 || len(w.during) != 0 {
+			t.Error(err, w.Waits.Waiting())
+		}
+		if _, err := w.allow(ctx, items[0], 2); !errors.Is(err, attention.ErrNoItem) {
+			t.Error("allowed twice:", err)
+		}
+	})
+}
+
+func TestARestartKeepsASavedHold(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		x, y, z := digest("x"), digest("y"), digest("z")
+		w.status[x], w.status[y], w.status[z] = 403, 403, 403
+		before, end := context.WithCancel(ctx)
+		one := w.put(before, 1, "x")
+		if len(w.items(t)) != 1 || w.sends[x] != 1 {
+			t.Fatal(w.sends, w.items(t))
+		}
+		w.published(t)
+		w.db.Port.Fail.Store(&away) // so the second hold is saved, and not published
+		two := w.put(before, 2, "y")
+		w.db.Store.Close() // and the third isn't even saved
+		three := w.put(before, 3, "z")
+		if got := w.Waits.Waiting(); len(got) != 3 || len(w.items(t)) != 1 {
+			t.Fatalf("%+v", got)
+		}
+		if end(); ended(one) == "waits" || ended(two) == "waits" || ended(three) == "waits" || len(w.Waits.Waiting()) != 0 {
+			t.Fatal("a command that ended still waits")
+		}
+		clear(w.status)
+		w.restart(t)
+		if got := ended(w.put(ctx, 3, "z")); got != "<nil>" {
+			t.Error("a hold that nobody saved stands:", got)
+		}
+		again := []<-chan error{w.put(ctx, 1, "x"), w.put(ctx, 2, "y")}
+		got, items := w.Waits.Waiting(), w.items(t)
+		if len(got) != 2 || !got[0].Until.IsZero() || !strings.Contains(got[0].Why, x) || len(items) != 2 || w.sends[x] != 1 || w.sends[y] != 1 {
+			t.Fatalf("%+v after %v", got, w.sends)
+		}
+		for n, i := range items {
+			if _, err := w.allow(ctx, i, 1); err != nil || ended(again[n]) != "<nil>" {
+				t.Error(n, err)
+			}
+		}
+		unread, stop := context.WithCancel(ctx)
+		if stop(); w.Resume(unread) == nil {
+			t.Error("holds that can't be read are none")
+		}
+		w.published(t)
+		w.restart(t)
+		if len(w.items(t)) != 0 || ended(w.put(ctx, 1, "x")) != "<nil>" {
+			t.Error("an ended hold stands again")
+		}
+	})
+}
+
+func TestTheOwnersTimeEndsFirst(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		x := digest("x")
+		w.status[x] = 403
+		one := w.put(ctx, 1, "x")
+		i := w.items(t)[0]
+		// The owner's answer is saved, and its caller doesn't wait for the publication.
+		w.db.Port.Fail.Store(&away)
+		short, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if a, err := w.allow(short, i, 1); err != nil || a.Disposition != publication.Unresolved || a.Command != attempttest.ID("cmd", 500+w.commands) || ended(one) != "waits" || len(w.items(t)) != 1 {
+			t.Fatal(a, err)
+		}
+		// Asked again meanwhile, it frees the file once: this one is held again at once.
+		w.commands--
+		twice := make(chan error, 1)
+		go func() { _, err := w.allow(ctx, i, 1); twice <- err }()
+		synctest.Wait()
+		w.db.Port.Fail.Store(nil)
+		if err := w.Desk.Lane.Retry(ctx); err != nil || ended(twice) != "<nil>" || ended(one) != "waits" || w.sends[x] != 2 || len(w.items(t)) != 1 || w.items(t)[0].ID == i.ID {
+			t.Error(err, w.sends, w.items(t))
 		}
 	})
 }
@@ -216,7 +348,31 @@ Leave it held: Another try finds the same content until you have removed it.` ||
 	}
 }
 
-// A commit that had no effect tells nobody. It is made again.
+// Only a hold of Factory's own can be allowed, and only that is held again.
+func TestAnotherItemIsNoHold(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		p := attention.Problem{Condition: "slow", Scope: []attention.Ref{{Kind: "actor", ID: w.Actor}}, Urgency: "INFORMATIONAL", NextAction: "Look.", Answer: "NEEDED"}
+		for n, name := range []string{"factory_check", "worker_result"} {
+			if n == 1 {
+				p.Condition = condition + digest("y")
+			}
+			a, err := w.Desk.Raise(ctx, store.Command{ID: attempttest.ID("cmd", 900+n), Actor: attempttest.ID("act", 9), Correlation: "test"}, name, map[string]string{"found": "f", "words": "w"}, nil, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.allow(ctx, attention.Item{ID: a.Changed[0].ID}, 1); !errors.Is(err, attention.ErrNoItem) {
+				t.Error(name, err)
+			}
+		}
+		w.published(t)
+		w.restart(t)
+		if got := ended(w.put(ctx, 1, "y")); got != "<nil>" {
+			t.Error(got)
+		}
+	})
+}
+
+// A commit that had no effect ends no hold and tells nobody. It is made again, and the upload goes on only after that.
 func TestAnUnclearCommit(t *testing.T) {
 	in(t, func(t *testing.T, w *world) {
 		x := digest("x")
@@ -227,7 +383,7 @@ func TestAnUnclearCommit(t *testing.T) {
 			w.OnHold(artifacts.Hold{Digest: digest("y"), Why: storage.ErrFinal})
 			return time.Now()
 		}
-		w.put(ctx, 1, "x")
+		one := w.put(ctx, 1, "x")
 		w.exec(t, "DROP TRIGGER unclear")
 		time.Sleep(29 * time.Second)
 		if len(w.items(t)) != 0 {
@@ -236,6 +392,55 @@ func TestAnUnclearCommit(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		if len(w.items(t)) != 2 {
 			t.Fatal("not both are told", w.items(t))
+		}
+		i := w.items(t)[0]
+		w.status[x] = 0
+		w.exec(t, unclear)
+		short, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if a, err := w.allow(short, i, 1); err != nil || a.Disposition != publication.Unresolved || ended(one) != "waits" || w.sends[x] != 1 {
+			t.Fatal("goes on while its hold is published:", a, err, w.sends)
+		}
+		w.exec(t, "DROP TRIGGER unclear")
+		time.Sleep(again)
+		if ended(one) != "<nil>" || w.sends[x] != 2 || len(w.items(t)) != 1 {
+			t.Fatal("not made again:", w.sends)
+		}
+		// Whoever didn't hear that asks again under the same ID.
+		w.commands--
+		if a, err := w.allow(ctx, i, 1); err != nil || a.Disposition != publication.Released {
+			t.Error(a, err)
+		}
+		w.commands--
+		if _, err := w.allow(ctx, i, 2); !errors.Is(err, publication.ErrConflict) {
+			t.Error("another request under the same ID:", err)
+		}
+		if w.sends[x] != 2 {
+			t.Error(w.sends)
+		}
+	})
+}
+
+// Every hold counts after a restart, however many open items there are.
+func TestManyHolds(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		bodies := []string{}
+		for n := range 101 {
+			body := fmt.Sprint("file ", n)
+			w.status[digest(body)] = 403
+			bodies = append(bodies, body)
+			w.put(ctx, n, body)
+		}
+		clear(w.status)
+		w.published(t)
+		w.restart(t)
+		for n, body := range bodies {
+			if ended(w.put(ctx, n, body)) != "waits" {
+				t.Fatal("a hold is lost")
+			}
+		}
+		if ended(w.put(ctx, 200, "y")) != "<nil>" {
+			t.Error("another file waits")
 		}
 	})
 }

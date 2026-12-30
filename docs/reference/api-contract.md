@@ -232,7 +232,7 @@ Factory raises the package's own question once the package is ready to confirm, 
 
 If it isn't known who made a package, an item says so, and nothing of the package can be confirmed but another budget for its own open release. That is asked for and confirmed without a question. A package that no longer passes its checks, can't be put together whole or offers nothing to confirm gets an item that says why. A question is withdrawn when its package was released, has a newer revision, no longer passes its checks or has an unresolved Finding that blocks it. One about another budget for the package's open release stays in the last three cases. New words of the owner or Pilot stay only while the package file is the same one.
 
-`prifly attention not-clear`, `reword`, `observe` and `end` send the owner's commands of the next section, in the owner's name.
+`prifly attention not-clear`, `reword`, `allow`, `observe` and `end` send the owner's commands of the next section, in the owner's name.
 
 ## Attention items
 
@@ -241,7 +241,7 @@ If it isn't known who made a package, an item says so, and nothing of the packag
 | Command | What it does | Who may send it |
 |---|---|---|
 | `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. A question has at most one option that can be confirmed. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template; Factory's step that raises a package's own question, in the producer's; the owner or Pilot, for an observation, in their own. An observation offers nothing to confirm, and only its first sender may send it again. Its condition starts with `observed: `, and no other may |
-| `attention.close` | Closes it, with a reason. The same condition later is a new item. | Factory; for an observation, the owner or Pilot |
+| `attention.close` | Closes it, with a reason. The same condition later is a new item. `attention allow` closes the item of a held upload, which is then tried again. | Factory; for an observation, the owner or Pilot; for a held upload, the owner |
 | `attention.not_clear` | Keeps the reply, its time and who sent it in the open item, until a rewording. | The owner or Pilot |
 | `attention.reword` | Replaces or adds parts of the item's current revision. It changes no option, recommendation or Owner Action. Whether new words about a cost or a limit still mean the same can't be checked. | The owner or Pilot |
 
