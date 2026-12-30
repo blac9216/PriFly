@@ -1,0 +1,122 @@
+package replica
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/blac9216/PriFly/internal/r2transport"
+	"github.com/blac9216/PriFly/internal/storage"
+	"github.com/blac9216/PriFly/internal/store"
+)
+
+var (
+	// ErrDoubt says that the image or a file that it needs is not what it must be. The image is gone, and only a new one,
+	// restored from the published position, may take its place.
+	ErrDoubt = errors.New("the verifier image is discarded")
+	// ErrWhole says that a later file holds every page of the database. Litestream makes one from the local file when it
+	// can't prove continuity, so local damage would pass every check here. Only a comparison of all rows may accept it.
+	ErrWhole = errors.New("a later replica file holds the whole database")
+)
+
+// Image is the verifier image: a database file that only Advance writes. It is what the storage holds at position At, and
+// SHA256 is the digest that was recorded for it there.
+type Image struct {
+	Path   string
+	At     uint64
+	SHA256 string
+
+	files map[string]*file // read and checked, and not applied yet, by their names
+}
+
+// Advance brings the image to position to, by the files that t reads below prefix, and has check look at it there. Every
+// file is read and checked before the first page is written. ErrDoubt means that the image is gone. After any other
+// error it is as it was, and no file that was read and passed is read again: calling again goes on from there.
+func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string, to uint64, check func(*store.View) error) (err error) {
+	defer func() {
+		if errors.Is(err, ErrDoubt) {
+			for _, name := range []string{"", "-wal", "-shm", "-journal"} { // nothing may stay for the next image
+				if e := os.Remove(im.Path + name); !errors.Is(e, os.ErrNotExist) {
+					err = errors.Join(err, e)
+				}
+			}
+			*im = Image{Path: im.Path}
+		}
+	}()
+	if got, err := plain(im.Path); err != nil || got != im.SHA256 {
+		return fmt.Errorf("%w: its digest is %q, not the recorded %q (%v)", ErrDoubt, got, im.SHA256, err)
+	} else if to < im.At {
+		return fmt.Errorf("%w: the storage is at position %d, before the image's %d", ErrDoubt, to, im.At)
+	}
+	if im.files == nil {
+		im.files = map[string]*file{}
+	}
+	var files []*file
+	for at := im.At + 1; at <= to; at++ {
+		key := fmt.Sprintf("%s0000/%016x-%016x.ltx", prefix, at, at)
+		if f := im.files[key]; f != nil {
+			files = append(files, f)
+			continue
+		}
+		b, err := storage.Read(ctx, t, key, r2transport.Largest)
+		if errors.Is(err, storage.ErrMissing) {
+			return fmt.Errorf("%w: %w", ErrDoubt, err)
+		} else if err != nil {
+			return err
+		}
+		f, err := decode(b)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrDoubt, key, err)
+		} else if uint64(f.MinTXID) != at || uint64(f.MaxTXID) != at || f.PageSize != pageSize {
+			return fmt.Errorf("%w: %s holds positions %s to %s, with pages of %d bytes", ErrDoubt, key, f.MinTXID, f.MaxTXID, f.PageSize)
+		} else if at > 1 && len(f.pages) >= int(f.Commit) { // a lineage's first file always does
+			return fmt.Errorf("%s: %w", key, ErrWhole)
+		}
+		im.files[key], files = f, append(files, f)
+	}
+	if err := im.set(context.WithoutCancel(ctx), files, check); err != nil {
+		return fmt.Errorf("%w: at position %d: %w", ErrDoubt, to, err)
+	}
+	sum, err := plain(im.Path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrDoubt, err)
+	}
+	im.At, im.SHA256, im.files = to, sum, nil
+	return nil
+}
+
+// set writes the files' pages and looks at the image then. Once it has begun, only its end leaves an image.
+func (im *Image) set(ctx context.Context, files []*file, check func(*store.View) error) error {
+	if err := im.apply(files); err != nil {
+		return err
+	}
+	v, err := store.OpenImage(ctx, im.Path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(check(v), v.Close())
+}
+
+func (im *Image) apply(files []*file) error {
+	f, err := os.OpenFile(im.Path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	for _, d := range files {
+		for n, page := range d.pages {
+			_, e := f.WriteAt(page, int64(n-1)*pageSize)
+			err = errors.Join(err, e)
+		}
+		err = errors.Join(err, f.Truncate(int64(d.Commit)*pageSize))
+	}
+	return errors.Join(err, f.Close())
+}
+
+// plain is the digest of a plain file. Beside a link, SQLite would look for a log where the link points to.
+func plain(path string) (string, error) {
+	if i, err := os.Lstat(path); err != nil || !i.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is no plain file (%v)", path, err)
+	}
+	return digest(path)
+}

@@ -41,7 +41,7 @@ func made() object {
 		return object{"Type": "bind", "Source": source, "Destination": target, "Mode": "", "RW": writable, "Propagation": "rprivate"}
 	}
 	return object{"Id": id, "Name": "/one", "Image": good.Image, "Config": config, "HostConfig": host,
-		"Mounts":          []any{mount("/srv/work", "/work", true), mount("/srv/secret", "/run/secret", false)},
+		"Mounts":          []any{mount("/srv/secret", "/run/secret", false), mount("/srv/work", "/work", true)},
 		"NetworkSettings": object{"Networks": object{"bridge": object{}}},
 		"State":           object{"Running": false, "StartedAt": never, "FinishedAt": never}}
 }
@@ -123,6 +123,10 @@ func TestEveryDifferenceIsRefusedByName(t *testing.T) {
 		failed, ok := err.(*Error)
 		if !ok || failed.Outcome != Refused || failed.Setting != setting || failed.ID != id || failed.Err.Error() != setting+" was not read back as asked for" || e.sent() != requests {
 			t.Errorf("%s: got %v after\n%s", setting, err, e.sent())
+		}
+		// What only says what became of a container is not in its digest.
+		if got := must(parse(must(json.Marshal(described)))); (got.Digest() == good.Made().Digest()) != (setting == "State") {
+			t.Errorf("%s: the digest of %v", setting, described)
 		}
 	}
 	for _, part := range []string{"Config", "HostConfig"} {

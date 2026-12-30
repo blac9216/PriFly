@@ -5,6 +5,7 @@ package launcher
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,41 +177,54 @@ func (c *Client) Create(ctx context.Context, spec Spec) (Container, error) {
 // Differs names the first setting that is not as spec and the fixed settings ask, or returns "".
 // A setting that they do not mention must be empty, so one that the engine or the image adds is found too.
 func (c Container) Differs(spec Spec) string {
-	config, host := spec.settings()
-	for _, key := range []string{"MaskedPaths", "ReadonlyPaths"} { // the engine's own lists of what it hides in /proc and /sys
-		if host[key] = c.HostConfig[key]; empty(host[key]) {
-			return "HostConfig." + key
-		}
-	}
-	mounts := []object{} // what the engine makes of each one, in any order. A volume of the image appears only here.
-	for _, m := range spec.Mounts {
-		mounts = append(mounts, object{"Type": "bind", "Source": filepath.Clean(m.Source), "Destination": m.Target,
-			"RW": !m.ReadOnly, "Mode": "", "Propagation": "rprivate"})
-	}
-	byTarget := func(a, b object) int {
-		return strings.Compare(fmt.Sprint(a["Destination"]), fmt.Sprint(b["Destination"]))
-	}
-	slices.SortFunc(mounts, byTarget)
-	made := slices.SortedFunc(slices.Values(c.Mounts), byTarget)
-	for _, part := range []struct {
-		prefix    string
-		want, got object
-	}{
-		{"", object{"Name": spec.Name, "Image": spec.Image, "Mounts": mounts, "Networks": []any{host["NetworkMode"]}},
-			object{"Name": c.Name, "Image": c.Image, "Mounts": made, "Networks": c.Networks}},
-		{"Config.", config, c.Config},
-		{"HostConfig.", host, c.HostConfig},
-	} {
-		want, got := plain(part.want), plain(part.got)
-		both := maps.Clone(want)
-		maps.Copy(both, got)
-		for _, key := range slices.Sorted(maps.Keys(both)) {
-			if !reflect.DeepEqual(want[key], got[key]) && !(empty(want[key]) && empty(got[key])) {
-				return part.prefix + key
-			}
+	want, got := spec.Made().form(), c.form()
+	both := maps.Clone(want)
+	maps.Copy(both, got)
+	for _, key := range slices.Sorted(maps.Keys(both)) {
+		if !reflect.DeepEqual(want[key], got[key]) {
+			return key
 		}
 	}
 	return ""
+}
+
+// Digest is one value for all that Differs compares: a container has the digest of spec.Made() only if it does not differ.
+func (c Container) Digest() string {
+	data, _ := json.Marshal(c.form()) // it came from JSON, and its keys are sorted
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// Made is the container that spec asks for, as the engine describes it before it has an ID.
+func (s Spec) Made() Container {
+	config, host := s.settings()
+	hidden := []string{"/proc/kcore"} // the engine has lists of its own of what it hides in /proc and /sys
+	host["MaskedPaths"], host["ReadonlyPaths"] = hidden, hidden
+	mounts := []object{} // what the engine makes of each one, in any order. A volume of the image appears only here.
+	for _, m := range s.Mounts {
+		mounts = append(mounts, object{"Type": "bind", "Source": filepath.Clean(m.Source), "Destination": m.Target,
+			"RW": !m.ReadOnly, "Mode": "", "Propagation": "rprivate"})
+	}
+	return Container{Name: s.Name, Image: s.Image, Config: plain(config), HostConfig: plain(host), Mounts: mounts, Networks: []string{host["NetworkMode"].(string)}, State: NeverStarted}
+}
+
+// form gives the settings names of their own and leaves out what is empty.
+func (c Container) form() object {
+	host := maps.Clone(c.HostConfig)
+	for _, key := range []string{"MaskedPaths", "ReadonlyPaths"} {
+		host[key] = !empty(host[key]) // whatever the engine's lists hold, there must be one
+	}
+	mounts := slices.SortedFunc(slices.Values(c.Mounts), func(a, b object) int {
+		return strings.Compare(fmt.Sprint(a["Destination"]), fmt.Sprint(b["Destination"]))
+	})
+	out := object{}
+	for prefix, part := range map[string]object{"": {"Name": c.Name, "Image": c.Image, "Mounts": mounts, "Networks": c.Networks}, "Config.": c.Config, "HostConfig.": host} {
+		for key, value := range plain(part) {
+			if !empty(value) {
+				out[prefix+key] = value
+			}
+		}
+	}
+	return out
 }
 
 // plain gives v the types that JSON has, so that what was sent can be compared with what was read.

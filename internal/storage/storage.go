@@ -23,18 +23,21 @@ const (
 	Sends = 4
 )
 
-// Request is one request, sent once. Create says that it stores Body at Key, and only if nothing is there.
+// Request is one request, sent once. Create says that it stores Body at Key, and only if nothing is there. On, unless it
+// is empty, says that it does so only if the object there has this tag. Any other request is a read.
 type Request struct {
 	Create    bool
 	Key       string
 	MediaType string
 	Body      []byte
+	On        string
 	Limit     int64 // of a read: the answer is 200 with the object's first Limit bytes, also if it has more
 }
 
 // Answer is what one send got back: a status with its whole body, or Err. A send ends after 60 s without progress.
 type Answer struct {
 	Status int
+	Tag    string // of the object that was read or stored
 	Body   []byte
 	Err    error // no answer, or one cut short
 }
@@ -124,18 +127,24 @@ func round(ctx context.Context, t Transport, r Request, sends int) (Answer, erro
 
 // Read returns the object at key, or its first limit bytes. It fails with ErrMissing if there is none.
 func Read(ctx context.Context, t Transport, key string, limit int64) ([]byte, error) {
+	b, _, err := ReadTagged(ctx, t, key, limit)
+	return b, err
+}
+
+// ReadTagged is Read, with the object's tag, which an update of it names.
+func ReadTagged(ctx context.Context, t Transport, key string, limit int64) (b []byte, tag string, err error) {
 	a, err := round(ctx, t, Request{Key: key, Limit: limit}, Sends)
 	switch what := "read " + key; {
 	case err != nil:
-		return nil, fmt.Errorf("%s: %w", what, err)
+		return nil, "", fmt.Errorf("%s: %w", what, err)
 	case a.temporary():
-		return nil, a.as(ErrRanOut, what)
+		return nil, "", a.as(ErrRanOut, what)
 	case a.Status == 404:
-		return nil, a.as(ErrMissing, what)
+		return nil, "", a.as(ErrMissing, what)
 	case a.Status != 200:
-		return nil, a.as(ErrFinal, what)
+		return nil, "", a.as(ErrFinal, what)
 	}
-	return a.Body, nil
+	return a.Body, a.Tag, nil
 }
 
 // Create stores body at key, with one to sends sends, and succeeds only once a read has given exactly those bytes. An

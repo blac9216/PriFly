@@ -15,7 +15,7 @@ import (
 
 func tid(prefix string, n int) string { return fmt.Sprintf("%s_%032x", prefix, n) }
 
-var seen = []Ref{{"design_baseline", tid("dsb", 1), 2}, {"design_baseline", tid("dsb", 2), 1}}
+var seen = []Ref{{"change_request", tid("chr", 1), 2}, {"change_request", tid("chr", 2), 1}}
 
 func equal(t *testing.T, got, want any) {
 	t.Helper()

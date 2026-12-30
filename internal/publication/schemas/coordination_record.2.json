@@ -1,0 +1,42 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:coordination_record:2",
+ "description": "The coordination record (PRD 23.2 and 23.4, ADR-0006): the one object that says what of a Factory is published, and by which generation. Every update names the tag of the object that it replaces, so the body doesn't repeat it. Version 1 is the storage test's, which has no Factory. A receipt is null only while a generation has published nothing itself; its predecessor's receipt is there then.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "factory", "generation", "lifecycle_state", "published_application_sequence", "txid", "lineage", "prefix", "update_id", "replaces", "receipt", "predecessor"],
+ "$defs": {
+  "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+  "txid": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+  "text": {"type": "string", "minLength": 1},
+  "update": {"type": "string", "pattern": "^upd_[0-9a-f]{32}$"},
+  "count": {"type": "integer", "minimum": 1},
+  "receipt": {"type": "object", "additionalProperties": false,
+   "required": ["kind", "lineage", "txid", "first_sequence", "last_sequence", "members", "image_sha256", "tools"],
+   "properties": {
+    "kind": {"enum": ["FULL", "INCREMENTAL"]},
+    "lineage": {"$ref": "#/$defs/text"}, "txid": {"$ref": "#/$defs/txid"},
+    "first_sequence": {"$ref": "#/$defs/count"}, "last_sequence": {"$ref": "#/$defs/count"},
+    "members": {"type": "array", "maxItems": 16, "items": {"type": "object", "additionalProperties": false, "required": ["command_id", "result_sha256"],
+     "properties": {"command_id": {"type": "string", "pattern": "^cmd_[0-9a-f]{32}$"}, "result_sha256": {"$ref": "#/$defs/sha256"}}}},
+    "image_sha256": {"$ref": "#/$defs/sha256"},
+    "tools": {"type": "object", "additionalProperties": false, "required": ["litestream_sha256", "configuration_sha256", "reader"],
+     "properties": {"litestream_sha256": {"$ref": "#/$defs/sha256"}, "configuration_sha256": {"$ref": "#/$defs/sha256"}, "reader": {"$ref": "#/$defs/text"}}}},
+   "if": {"properties": {"kind": {"const": "FULL"}}}, "then": {"properties": {"members": {"maxItems": 0}}}, "else": {"properties": {"members": {"minItems": 1}}}}
+ },
+ "properties": {
+  "kind": {"const": "coordination_record"}, "schema_version": {"const": 2},
+  "factory": {"type": "string", "pattern": "^fac_[0-9a-f]{32}$"},
+  "generation": {"$ref": "#/$defs/count"},
+  "lifecycle_state": {"enum": ["INITIALIZING", "ACTIVE"]},
+  "published_application_sequence": {"$ref": "#/$defs/count"},
+  "txid": {"$ref": "#/$defs/txid"}, "lineage": {"$ref": "#/$defs/text"}, "prefix": {"type": "string", "pattern": "^[^/].*/$"},
+  "update_id": {"$ref": "#/$defs/update"},
+  "replaces": {"description": "The update before this one. It is null for the first.", "oneOf": [{"type": "null"}, {"$ref": "#/$defs/update"}]},
+  "receipt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/receipt"}]},
+  "predecessor": {"description": "Where the generation before this one ended. Its whole receipt stays until this one publishes.", "oneOf": [{"type": "null"},
+   {"type": "object", "additionalProperties": false, "required": ["update_id", "generation", "published_application_sequence", "txid", "lineage", "prefix", "receipt"],
+    "properties": {"update_id": {"$ref": "#/$defs/update"}, "generation": {"$ref": "#/$defs/count"}, "published_application_sequence": {"$ref": "#/$defs/count"}, "txid": {"$ref": "#/$defs/txid"}, "lineage": {"$ref": "#/$defs/text"}, "prefix": {"$ref": "#/$defs/text"},
+     "receipt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/receipt"}]}}}]}
+ },
+ "anyOf": [{"properties": {"receipt": {"type": "object"}}}, {"properties": {"predecessor": {"type": "object", "properties": {"receipt": {"type": "object"}}}}}]
+}
