@@ -95,6 +95,17 @@ func setup(t *testing.T) (Setup, func(string)) {
 		Door: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(418) })}, func(s string) { os.WriteFile(filepath.Join(dir, "does"), []byte(s), 0o600) }
 }
 
+// until waits for what comes in moments, but later on a busy machine.
+func until(ok func() bool) bool {
+	for range 1500 {
+		if ok() {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
+}
+
 func TestLitestreamGetsItsSetupAndNothingElse(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "the storage's key")
 	s, _ := setup(t)
@@ -167,17 +178,16 @@ func TestTheProgramIsComparedAtEveryStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Stop()
-	end := func() { l.stop(); <-l.ended }
-	end()
-	if err := l.run(t.Context()); err != nil {
+	l.stop()
+	if _, err := l.run(t.Context()); err != nil {
 		t.Fatal("the same program didn't start again:", err)
 	}
-	end()
+	l.stop()
 	os.Remove(s.Program)
 	if err := os.WriteFile(s.Program, []byte("#!/bin/sh\ntouch other\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.run(t.Context()); err == nil || !strings.Contains(err.Error(), "not the approved "+s.SHA256) {
+	if _, err := l.run(t.Context()); err == nil || !strings.Contains(err.Error(), "not the approved "+s.SHA256) {
 		t.Error("a changed program:", err)
 	}
 	if _, err := l.Plan(t.Context(), "plan", 31); err == nil {
@@ -214,7 +224,9 @@ func TestAProgramThatDoesNotListen(t *testing.T) {
 	for _, what := range []string{"end", "hang"} {
 		s, does := setup(t)
 		does(what)
-		s.Wait = 300 * time.Millisecond // the caller has no limit of its own
+		if what == "hang" {
+			s.Wait = 3 * time.Second // the caller has no limit of its own
+		}
 		if _, err := Start(t.Context(), s); err == nil || errors.Is(err, context.DeadlineExceeded) != (what == "hang") {
 			t.Error(what, err)
 		}
@@ -237,13 +249,9 @@ func TestTheProgramEndsWithPriFly(t *testing.T) {
 	if _, err := os.Stat(socket); err != nil {
 		t.Fatal("it never listened:", err)
 	}
-	for range 100 {
-		if _, err := net.Dial("unix", socket); err != nil {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !until(func() bool { _, err := net.Dial("unix", socket); return err != nil }) {
+		t.Error("the program outlives PriFly")
 	}
-	t.Error("the program outlives PriFly")
 }
 
 func TestASyncIsAnExactAnswerOrNone(t *testing.T) {
@@ -280,12 +288,18 @@ func TestASyncIsAnExactAnswerOrNone(t *testing.T) {
 
 func TestAHungProgramIsReplaced(t *testing.T) {
 	s, does := setup(t)
-	s.Wait = 300 * time.Millisecond
 	l, err := Start(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Stop()
+	hangs := func(what string) error { // only a program that hangs has a short limit
+		does(what)
+		defer func(usual time.Duration) { l.Wait = usual }(l.Wait)
+		l.Wait = 300 * time.Millisecond
+		_, err := l.Sync(context.WithoutCancel(t.Context())) // the caller has none
+		return err
+	}
 	works := func() {
 		t.Helper()
 		does(`{"txid":7,"replicated_txid":7}`)
@@ -295,17 +309,15 @@ func TestAHungProgramIsReplaced(t *testing.T) {
 	}
 	does("die")
 	l.Sync(t.Context())
-	does("hang") // the one that is started again hangs at its start, though the caller has no limit
-	for range 2 {
-		if _, err := l.Sync(context.WithoutCancel(t.Context())); !errors.Is(err, context.DeadlineExceeded) {
+	for range 2 { // the one that is started again hangs at its start
+		if err := hangs("hang"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 	}
 	works()
 	for _, what := range []string{"deaf", "half"} { // it hangs in a sync
 		before := l.ended
-		does(what)
-		if _, err := l.Sync(t.Context()); err == nil {
+		if err := hangs(what); err == nil {
 			t.Fatal("an answer from a program that hangs")
 		}
 		works()
@@ -313,6 +325,31 @@ func TestAHungProgramIsReplaced(t *testing.T) {
 			t.Error(what, "the program that hung still runs")
 		}
 	}
+}
+
+func TestASyncStopsOnlyTheProgramThatItAsked(t *testing.T) {
+	s, does := setup(t)
+	l, err := Start(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Stop()
+	does("deaf")
+	failed := make(chan error)
+	go func() { _, err := l.Sync(t.Context()); failed <- err }()
+	if !until(func() bool { _, err := os.Stat(filepath.Join(s.Dir, "asked")); return err == nil }) {
+		t.Fatal("it was never asked")
+	}
+	// Another caller has replaced the program by the time that this one's sync fails.
+	l.mu.Lock()
+	asked := l.stop
+	l.stop = func() { t.Error("it stopped the other caller's program") }
+	l.mu.Unlock()
+	asked()
+	if err := <-failed; err == nil {
+		t.Error("an answer from a program that was stopped")
+	}
+	l.stop = asked
 }
 
 // TestAnUploadAfterItsCallerGaveUp: it is charged to the account that is open by then, or refused if none is.
@@ -351,21 +388,22 @@ func TestAnUploadAfterItsCallerGaveUp(t *testing.T) {
 	meter.Use(s.Client, first)
 	does("late")
 	program := l.ended
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	if _, err := l.Sync(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { // the caller gives up once the program has been asked
+		until(func() bool { _, err := os.Stat(filepath.Join(s.Dir, "asked")); return err == nil })
+		cancel()
+	}()
+	if _, err := l.Sync(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	for i, open := range []*r2transport.Account{second, nil} {
 		meter.Use(s.Client, open)
 		os.WriteFile(filepath.Join(s.Dir, "upload"), nil, 0o600)
 		var got []byte
-		for range 200 {
-			if got, _ = os.ReadFile(filepath.Join(s.Dir, fmt.Sprint("late", i+1))); len(got) == 3 {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		until(func() bool {
+			got, _ = os.ReadFile(filepath.Join(s.Dir, fmt.Sprint("late", i+1)))
+			return len(got) == 3
+		})
 		if want := []string{"200", "403"}[i]; string(got) != want {
 			t.Errorf("upload %d got %q, want %s", i+1, got, want)
 		}
@@ -386,6 +424,15 @@ func TestAPlanIsOfTheExactPosition(t *testing.T) {
 		if n, err := l.Plan(t.Context(), "plan", 31); n != c.files || (err == nil) != (n > 0) {
 			t.Errorf("%s: %d, %v", c.does, n, err)
 		}
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	does(`{"max_txid":"000000000000001f","files":[{}]}`)
+	if n, err := l.Plan(gone, "plan", 31); err == nil {
+		t.Error("a plan that nobody waits for:", n)
+	}
+	if err := l.Restore(gone, "reader", 31, s.Dir+"/copy.db"); err == nil {
+		t.Error("a restore that nobody waits for")
 	}
 	ran, _ := os.ReadFile(filepath.Join(s.Dir, "ran"))
 	if !strings.Contains(string(ran), "-dry-run -json -txid 000000000000001f -o "+s.Dir+"/plan.db /d/factory.db\n") || !strings.Contains(string(ran), "ACCESS_KEY_ID=plan\n") {
