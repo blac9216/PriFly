@@ -40,7 +40,9 @@ type plan struct {
 }
 
 func (p *plan) add(path, code, format string, args ...any) {
-	p.found = append(p.found, bundle.Diagnostic{Path: path, Code: code, Detail: fmt.Sprintf(format, args...)})
+	if one := (bundle.Diagnostic{Path: path, Code: code, Detail: fmt.Sprintf(format, args...)}); !slices.Contains(p.found, one) { // it can be found twice
+		p.found = append(p.found, one)
+	}
 }
 
 // newID is an ID that says nothing (D3 C2). What a file became is found by its saved name.
