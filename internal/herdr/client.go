@@ -105,6 +105,9 @@ func (c *Client) call(ctx context.Context, method string, params object, result 
 	return fail(Unknown, fmt.Errorf("unusable reply of %d bytes", len(line))) // not quoted: it can repeat the arguments
 }
 
+// errMode: the user's own socket, in their private directory, has another mode than 600.
+var errMode = errors.New("it has another mode")
+
 // connect refuses a socket or directory that others can use, by its own mode and owner, and a server that
 // another user runs. A link fails too: its own type is not a socket's, and its own mode is 777.
 func (c *Client) connect(ctx context.Context) (net.Conn, Process, error) {
@@ -120,8 +123,10 @@ func (c *Client) connect(ctx context.Context) (net.Conn, Process, error) {
 	if dir.Mode().Perm()&0o077 != 0 || dir.Sys().(*syscall.Stat_t).Uid != c.dirOwner {
 		return nil, Process{}, fmt.Errorf("%s is not a private directory of user %d", filepath.Dir(path), c.dirOwner)
 	}
-	if sock.Mode() != fs.ModeSocket|0o600 || sock.Sys().(*syscall.Stat_t).Uid != c.socketOwner {
+	if sock.Mode().Type() != fs.ModeSocket || sock.Sys().(*syscall.Stat_t).Uid != c.socketOwner {
 		return nil, Process{}, fmt.Errorf("%s is not a private socket of user %d", path, c.socketOwner)
+	} else if sock.Mode() != fs.ModeSocket|0o600 {
+		return nil, Process{}, fmt.Errorf("%s is not a private socket of user %d: %w", path, c.socketOwner, errMode)
 	}
 	conn, err := new(net.Dialer).DialContext(ctx, "unix", path)
 	if err != nil {

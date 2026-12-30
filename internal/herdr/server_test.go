@@ -273,6 +273,63 @@ func TestLaunchFindsAServer(t *testing.T) {
 	}
 }
 
+// left leaves a socket with this mode in dir, as a killed server does.
+func left(dir string, mode os.FileMode) *net.UnixListener {
+	l := must(net.ListenUnix("unix", &net.UnixAddr{Name: dir + "/s", Net: "unix"}))
+	l.SetUnlinkOnClose(false)
+	must(0, os.Chmod(dir+"/s", mode))
+	return l
+}
+
+// HerdR makes its socket private only after it is there. If it is killed in between, the next one takes it over.
+func TestLaunchAfterAnEarlyKill(t *testing.T) {
+	for _, mode := range []os.FileMode{0o755, 0o750, 0o700, 0o775} {
+		program, digest, dir := stand(t, "herdr")
+		left(dir, mode).Close()
+		s, err := launch(t.Context(), program, digest, dir, nil, 5*time.Second)
+		if err != nil {
+			t.Errorf("%o: %v", mode, err)
+			continue
+		}
+		if now := must(os.Lstat(dir + "/s")).Mode(); now != os.ModeSocket|0o600 {
+			t.Errorf("%o became %v", mode, now)
+		}
+		s.Stop()
+	}
+	for name, change := range map[string]func(dir string, l net.Listener, c *Client){
+		"somebody listens": func(string, net.Listener, *Client) {},
+		"another owner":    func(_ string, l net.Listener, c *Client) { l.Close(); c.socketOwner++ },
+		"a link": func(dir string, l net.Listener, _ *Client) {
+			l.Close()
+			must(0, errors.Join(os.Rename(dir+"/s", dir+"/t"), os.Symlink("t", dir+"/s")))
+		},
+		"a plain file": func(dir string, l net.Listener, _ *Client) {
+			l.Close()
+			must(0, errors.Join(os.Remove(dir+"/s"), os.WriteFile(dir+"/s", nil, 0o755)))
+		},
+		"others use the folder": func(dir string, l net.Listener, _ *Client) { l.Close(); must(0, os.Chmod(dir, 0o750)) },
+	} {
+		_, digest, dir := stand(t, "herdr")
+		l, c := left(dir, 0o755), New(dir+"/s", uint32(os.Getuid()))
+		change(dir, l, c)
+		before := must(os.Lstat(dir + "/s"))
+		if err := c.stopOld(t.Context(), digest, time.Second); err == nil || !strings.Contains(err.Error(), "is not a private") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !os.SameFile(before, must(os.Lstat(dir+"/s"))) {
+			t.Errorf("%s: it was removed", name)
+		}
+		l.Close()
+	}
+	_, digest, dir := stand(t, "herdr")
+	left(dir, 0o755).Close()
+	cut, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := New(dir+"/s", uint32(os.Getuid())).stopOld(cut, digest, time.Second); err == nil {
+		t.Error("taken over, though it isn't known whether somebody listens")
+	}
+}
+
 func TestOldServerDoesNotEnd(t *testing.T) {
 	program, digest, dir := stand(t, "herdr")
 	s := must(launch(t.Context(), program, digest, dir, nil, 5*time.Second))

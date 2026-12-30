@@ -102,6 +102,9 @@ func (a *Arms) look(ctx context.Context, only string) error {
 				step, said.Exit = "SEEN_RUNNING", nil
 				failed = a.save(ctx, h.Attempt.ID, step, said)
 			}
+			if errors.Is(failed, saved.ErrClosed) {
+				break // its cleanup ends it
+			}
 			if err = errors.Join(err, failed); failed != nil || step != "SEEN_RUNNING" {
 				break
 			}
@@ -175,7 +178,7 @@ func mine(c launcher.Container, h held) bool {
 // allowed says whether the saved steps allow c as it is: this launch's, as it was asked for, and not started too early.
 func allowed(c launcher.Container, h held) bool {
 	early := h.Step == "CREATE_ARMED" || h.Step == "CREATE_OBSERVED"
-	return h.Create != nil && mine(c, h) && c.Digest() == h.Create.Settings && (c.State == launcher.NeverStarted || !early)
+	return h.Create != nil && h.Step != "RETIRED" && mine(c, h) && c.Digest() == h.Create.Settings && (c.State == launcher.NeverStarted || !early)
 }
 
 // compare notes the containers that no saved step allows.
@@ -203,6 +206,12 @@ func (a *Arms) Stopped() string {
 	return ""
 }
 
+// program is a saved pane as the terminal server knows it.
+func program(p *saved.Pane) herdr.Program {
+	return herdr.Program{PaneID: p.Pane, TerminalID: p.Terminal, Argv: p.Argv, Server: herdr.Process{PID: int(p.Server.PID), Start: p.Server.Start},
+		Process: herdr.Process{PID: int(p.Process.PID), Start: p.Process.Start}}
+}
+
 // pane finds the pane of a container that runs, if it is not saved yet, or says how it was lost. It does neither if that
 // is not known.
 func (a *Arms) pane(ctx context.Context, h held, now *there) (found *saved.Pane, lost string) {
@@ -210,8 +219,7 @@ func (a *Arms) pane(ctx context.Context, h held, now *there) (found *saved.Pane,
 	case p != nil && p.None:
 		return nil, "ABSENT"
 	case p != nil:
-		is, _, _, err := a.Panes.Look(ctx, herdr.Program{PaneID: p.Pane, TerminalID: p.Terminal, Argv: p.Argv,
-			Server: herdr.Process{PID: int(p.Server.PID), Start: p.Server.Start}, Process: herdr.Process{PID: int(p.Process.PID), Start: p.Process.Start}})
+		is, _, _, err := a.Panes.Look(ctx, program(p))
 		if err != nil {
 			now.noPane = errors.Join(now.noPane, err)
 			return nil, ""

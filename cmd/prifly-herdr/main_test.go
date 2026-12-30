@@ -84,7 +84,8 @@ func TestRun(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	kill := func(_ func(), said string) {
-		_, id, _ := strings.Cut(strings.TrimSpace(said), ", process ")
+		_, id, _ := strings.Cut(said, ", process ")
+		id, _, _ = strings.Cut(id, "\n") // HerdR may have said something after it
 		if pid, err := strconv.Atoi(id); err != nil || pid < 2 || syscall.Kill(pid, syscall.SIGKILL) != nil {
 			t.Errorf("nothing to kill: %s", said)
 		}

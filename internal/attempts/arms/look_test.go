@@ -25,7 +25,8 @@ import (
 const unknown, running = "LAUNCH_UNKNOWN ADMITTED", "SEEN_RUNNING RUNNING"
 
 // want checks an attempt's published step, and its state.
-func (r *rig) want(t *testing.T, name string, n int, want string) saved.Launch {
+// at is attempt n's launch as published, and its last step and state.
+func (r *rig) at(t *testing.T, n int) (saved.Launch, string) {
 	t.Helper()
 	l, _, err := r.keeper.Launch(ctx, attempttest.ID("att", n))
 	var a struct{ State string }
@@ -33,8 +34,17 @@ func (r *rig) want(t *testing.T, name string, n int, want string) saved.Launch {
 		b, _, err := v.Record(ctx, attempttest.ID("att", n))
 		return errors.Join(err, json.Unmarshal(b, &a))
 	})
-	if err := errors.Join(err, err2); err != nil || l.Step+" "+a.State != want {
-		t.Errorf("%s: %s %s, want %s, %v", name, l.Step, a.State, want, err)
+	if err := errors.Join(err, err2); err != nil {
+		t.Error(err)
+	}
+	return l, l.Step + " " + a.State
+}
+
+func (r *rig) want(t *testing.T, name string, n int, want string) saved.Launch {
+	t.Helper()
+	l, at := r.at(t, n)
+	if at != want {
+		t.Errorf("%s: %s, want %s", name, at, want)
 	}
 	return l
 }
@@ -463,4 +473,45 @@ func TestOneThatCannotBeSaved(t *testing.T) {
 	if err := r.Look(ctx); err == nil || err.Error() != store.ErrStep.Error() {
 		t.Error("a step was tried after one that was not saved:", err)
 	}
+}
+
+// Of a closed attempt a look saves no end, and it goes on. After its launch is retired nothing is saved, and a container
+// of it that is there again stops every launch.
+func TestALookAtAClosedAttempt(t *testing.T) {
+	r := begin(t)
+	r.launch(t, 3)
+	r.look(t)
+	_, err := r.keeper.Cancel(ctx, r.command(r.attempt), r.attempt, "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := r.attempt
+	r.launch(t, 4) // each look goes on to this one
+	there := slices.Clone(r.world.Containers)
+	r.world.Containers = there[1:]
+	r.look(t)
+	r.want(t, "gone while it is closed", 3, "SEEN_RUNNING DRAINING")
+	r.want(t, "beside it", 4, running)
+	if _, err := r.keeper.End(ctx, r.command(closed), closed, there[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	r.world.Is = herdr.StateLost
+	r.look(t)
+	r.want(t, "beside its end", 4, "PANE_LOST RUNNING")
+	r.want(t, "after its end", 3, "RETIRED TERMINATED")
+	if r.Stopped() != "" {
+		t.Error(r.Stopped())
+	}
+	r.Keeper = stopping{r.keeper, r.db, "CREATE_ARMED", "refused"} // the next one is retired before a create was asked for
+	err = r.Launch(ctx, r.plan(t, 5))
+	_, err2 := r.keeper.Cancel(ctx, r.command(r.attempt), r.attempt, "why")
+	_, err3 := r.keeper.End(ctx, r.command(r.attempt), r.attempt, "")
+	if r.Keeper = r.keeper; err == nil || err2 != nil || err3 != nil {
+		t.Fatal(err, err2, err3)
+	}
+	r.world.Containers, there[1].State = there, launcher.Ended
+	if r.look(t); !strings.Contains(r.Stopped(), there[0].ID) {
+		t.Error("a retired attempt's container is there again, and launches go on")
+	}
+	r.want(t, "beside a stray", 4, "ENDED DRAINING")
 }

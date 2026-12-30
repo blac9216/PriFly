@@ -172,6 +172,7 @@ func TestRefusedBeforeAnyRequest(t *testing.T) {
 		prepare func(*Client)
 	}{
 		{"/s is not a private socket", chmod(".", 0o666)},
+		{"/s is not a private socket", chmod(".", 0o755)},
 		{"is not a private directory", chmod("..", 0o710)},
 		{"is not a private directory", chmod("..", 0o701)},
 		{"/link is not a private socket", func(c *Client) {
