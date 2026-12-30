@@ -41,6 +41,8 @@ type Launcher interface {
 // Panes is what it needs of herdr.Remote.
 type Panes interface {
 	Start(ctx context.Context, attempt, id string) (herdr.Pane, error)
+	Look(ctx context.Context, p herdr.Program) (now herdr.Watched, text herdr.Untrusted, cut bool, err error)
+	List(ctx context.Context) ([]herdr.Pane, error)
 }
 
 // Arms launches attempts and settles what became of them.
@@ -52,7 +54,12 @@ type Arms struct {
 	Actor    string
 	Given    string             // the private folder that holds one folder for each attempt
 	Folders  workspaces.Folders // its Root alone: the folder that holds Given, as the engine sees it
-	looking  sync.Mutex         // held during a look
+	Settle   time.Duration      // how long a start that got every reply may take to be seen
+	Now      func() time.Time
+
+	looking sync.Mutex // held during a look
+	mu      sync.Mutex
+	going   map[string]time.Time // the attempts that are launched now, and until when one that was may be not seen
 }
 
 // Plan is one attempt to launch.
@@ -68,7 +75,11 @@ type Plan struct {
 // Launch takes an attempt from its claim to the start of its pane. Its error names the step where it stopped.
 // A launch that stopped is never continued, also not by a new controller: its secret was only in memory, or is in a
 // file that may be incomplete. What became of it, a Look says.
-func (a *Arms) Launch(ctx context.Context, p Plan) error {
+func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
+	if !a.begin(p.Attempt) {
+		return fmt.Errorf("the launch of %s goes on already", p.Attempt)
+	}
+	defer func() { a.end(p.Attempt, err == nil) }()
 	secret, b := attempts.Bind(p.Identity, p.Expires, p.Allowed...)
 	spec, item, view, settings, made := p.Spec, "", "", "", launcher.Container{}
 	save := func(step string, said saved.Said) error { return a.save(ctx, p.Attempt, step, said) }
@@ -100,6 +111,36 @@ func (a *Arms) Launch(ctx context.Context, p Plan) error {
 		}
 	}
 	return nil
+}
+
+func (a *Arms) begin(attempt string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.goes(attempt) {
+		return false
+	} else if a.going == nil {
+		a.going = map[string]time.Time{}
+	}
+	a.going[attempt] = time.Time{}
+	return true
+}
+
+func (a *Arms) end(attempt string, inOrder bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if delete(a.going, attempt); inOrder {
+		a.going[attempt] = a.Now().Add(a.Settle)
+	}
+}
+
+// goes says whether the attempt is launched now, or was in good order and may still be not seen. a.mu is held.
+func (a *Arms) goes(attempt string) bool {
+	until, found := a.going[attempt]
+	if found && !until.IsZero() && !a.Now().Before(until) {
+		delete(a.going, attempt)
+		return false
+	}
+	return found
 }
 
 // asked is what to ask the launcher for, under the user of the published claim, and the digest of the container that it
