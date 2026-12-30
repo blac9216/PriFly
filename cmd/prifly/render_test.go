@@ -56,6 +56,10 @@ func TestCommandArgvRendersASCII(t *testing.T) {
 		args: []string{"work", nonASCIIArg},
 		want: `prifly: want list or show with its arguments (got ["work" ` + nonASCIIArgEscaped + "])\n\n" + usage,
 	}, {
+		name: "release with the wrong arguments", // release.go, the usage guard
+		args: []string{"release", nonASCIIArg},
+		want: `prifly: want release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes> (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
+	}, {
 		name: "unknown command", // main.go, the dispatch fallthrough
 		args: []string{nonASCIIArg},
 		want: "prifly: unknown command " + nonASCIIArgEscaped + "\n\n" + usage,
@@ -252,7 +256,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"quoteArgs", 4}, {"bundle.Quote", 34}} {
+	}{{"quoteArgs", 5}, {"bundle.Quote", 41}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d: give the new site a case in "+
 				"TestCommandArgvRendersASCII driving a printable non-ASCII character through it, rendering any "+
@@ -324,7 +328,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Fprintf", 29}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 4}} {
+	}{{"fmt.Fprintf", 36}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 7}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d (at %v): give the new site a case in "+
@@ -476,7 +480,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	// Which argument positions of each function this package declares are
 	// io.Writer, gathered across every file first because the calls cross files:
 	// main.go calls runBundle, which bundle.go declares.
-	writerArgs := map[string][]bool{}
+	writerArgs, readerArgs := map[string][]bool{}, map[string][]bool{}
 	for _, file := range slices.Sorted(maps.Keys(parsedFiles)) {
 		f := parsedFiles[file]
 		imports, _ := fileImports(f)
@@ -486,6 +490,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 				continue
 			}
 			writerArgs[fn.Name.Name] = writerParams(fn.Type, imports)
+			readerArgs[fn.Name.Name] = ioParams(fn.Type, imports, "Reader")
 		}
 	}
 
@@ -607,6 +612,10 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 						if at := writerArgs[fun.Name]; i < len(at) && at[i] && isStream(arg) {
 							permitted[arg] = "at an io.Writer parameter of this package"
 						}
+						// What the owner types is read. An io.Reader can't be written through without a type assertion.
+						if at := readerArgs[fun.Name]; i < len(at) && at[i] && streamExpr(arg, imports, streams) == "os.Stdin" {
+							permitted[arg] = "read at an io.Reader parameter of this package"
+						}
 					}
 				}
 			case *ast.SelectorExpr:
@@ -725,7 +734,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	for _, c := range []struct {
 		why  string
 		want int
-	}{{"as an fmt call's first argument", 36}, {"at an io.Writer parameter of this package", 11}} {
+	}{{"as an fmt call's first argument", 46}, {"at an io.Writer parameter of this package", 20}, {"read at an io.Reader parameter of this package", 1}} {
 		if admitted[c.why] != c.want {
 			t.Errorf("stream expressions admitted %s in cmd/prifly = %d, want %d: a new write of "+
 				"operator-visible text needs a case in TestCommandArgvRendersASCII driving a printable "+
@@ -742,12 +751,16 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 // a writer and its positions are not admitted — the safe direction, and nothing
 // in this package is declared that way.
 func writerParams(fn *ast.FuncType, imports map[string]string) []bool {
+	return ioParams(fn, imports, "Writer")
+}
+
+func ioParams(fn *ast.FuncType, imports map[string]string, name string) []bool {
 	var at []bool
 	for _, field := range fn.Params.List {
-		isWriter := isWriterType(field.Type, imports)
+		is := isIOType(field.Type, imports, name)
 		n := max(len(field.Names), 1)
 		for range n {
-			at = append(at, isWriter)
+			at = append(at, is)
 		}
 	}
 	return at
@@ -756,13 +769,15 @@ func writerParams(fn *ast.FuncType, imports map[string]string) []bool {
 // isWriterType reports whether the type expression e is io.Writer, reading the
 // package from the file's imports rather than from the identifier it is written
 // with, so io.Writer under an aliased import is the same type here.
-func isWriterType(e ast.Expr, imports map[string]string) bool {
+func isWriterType(e ast.Expr, imports map[string]string) bool { return isIOType(e, imports, "Writer") }
+
+func isIOType(e ast.Expr, imports map[string]string, name string) bool {
 	sel, isSel := e.(*ast.SelectorExpr)
 	if !isSel {
 		return false
 	}
 	x, isName := sel.X.(*ast.Ident)
-	return isName && imports[x.Name] == "io" && sel.Sel.Name == "Writer"
+	return isName && imports[x.Name] == "io" && sel.Sel.Name == name
 }
 
 // streamNames returns the names f declares with the type io.Writer, at any

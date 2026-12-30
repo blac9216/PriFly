@@ -218,6 +218,15 @@ Each of the three reports has its own body, and `internal/results` reads each on
 
 A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker was given none. [Examples](../../schemas/worker/examples/) show each.
 
+## The owner's door
+
+What only the owner decides goes through a Unix socket of its own, in the same way, and only the owner's own user may use it. A release is first asked for, then confirmed:
+
+- `prifly release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes>` checks the package again and saves the exact Owner Action. It shows the action whole, with what else it holds for, and the words to type. It can be confirmed for 15 minutes.
+- `prifly release list <socket> <initiative>` lists the confirmed releases. What an import brought is history, and isn't among them.
+
+Everything is worked out again at the confirmation: if it isn't what was shown any more, it is refused. The cap of an Initiative is the budget of its last confirmed execution release, and only a release that replaces another one changes it.
+
 ## Attention items
 
 `internal/attention` records what the owner has to know or decide, as [`attention_item.1.json`](../../internal/store/schemas/attention_item.1.json). A problem counts as reported only once its command is answered `RELEASED`. A refused command saves nothing. Each type needs the earlier ones of all four published.

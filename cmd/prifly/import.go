@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,18 +54,12 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if command == "" {
-		var b [16]byte
-		rand.Read(b[:]) // never fails
-		command = "cmd_" + hex.EncodeToString(b[:])
+		command = newCommand()
 		fmt.Fprintf(stderr, "prifly: this import is command %s\n", bundle.Quote(command)) // whoever interrupts it can still ask again
 	}
 	r, err := ask[importReply](args[0], importRequest{Operation: "bundle.import", Command: command, Files: files}, importWait, replyLimit)
 	if err != nil || r.Error != "" || r.Disposition != "RELEASED" && r.Disposition != "REJECTED" && (r.Disposition != "" || len(r.Findings) == 0) { // the door itself refuses without a disposition
-		why := r.Error
-		if err != nil {
-			why = err.Error()
-		}
-		fmt.Fprintf(stderr, "prifly: no outcome is known: %s\nTo ask again: %s\n", bundle.Quote(why+r.Disposition), again(command, args[0], args[1]))
+		fmt.Fprintf(stderr, "prifly: no outcome is known: %s\nTo ask again: %s\n", bundle.Quote(cause(err, r.Error+r.Disposition)), again(command, args[0], args[1]))
 		return 3
 	}
 	for _, list := range []struct {

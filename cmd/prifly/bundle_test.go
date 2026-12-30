@@ -1125,7 +1125,10 @@ func TestBundleImportsNoNetworkOrProcess(t *testing.T) {
 			for _, imp := range f.Imports {
 				allowed := allowed
 				if file == "import.go" { // asks priflyd, over a Unix socket and nothing else
-					allowed = slices.Concat(allowed, []string{"crypto/rand", "encoding/hex", "net"})
+					allowed = slices.Concat(allowed, []string{"net"})
+				}
+				if file == "release.go" { // makes a command's ID, and reads what the owner types
+					allowed = slices.Concat(allowed, []string{"bufio", "crypto/rand", "encoding/hex"})
 				}
 				p, _ := strconv.Unquote(imp.Path.Value)
 				pkg, local := strings.CutPrefix(p, module)
