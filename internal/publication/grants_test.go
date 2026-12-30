@@ -1,11 +1,13 @@
 package publication
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -48,6 +50,55 @@ func (r *rig) saves(t *testing.T, writes ...store.Write) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// funds is a line whose publications are paid for from saved grants. Time is the test's.
+type funds struct {
+	*line
+	*Grants
+	plan  atomic.Value
+	sends func(k *r2transport.Ticket) error
+}
+
+// needs changes what a publication is said to use.
+func (p *funds) needs(plan func(later int) (r2transport.Room, error)) {
+	p.plan.Store(plan)
+}
+
+// funded runs test with one grant published and open. Each group sends 100 MiB.
+func funded(t *testing.T, test func(t *testing.T, ctx context.Context, p *funds)) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		ctx, stop := context.WithCancel(context.Background())
+		p := &funds{sends: func(k *r2transport.Ticket) error { return pay(k.First, 100) }}
+		p.needs(always(fits))
+		p.Grants = grants(func(later int) (r2transport.Room, error) {
+			return p.plan.Load().(func(int) (r2transport.Room, error))(later)
+		})
+		l, err := New(ctx, r.db, r.port, r.snap, map[string]Type{"project.change": {}}, 7, r.dir, p.Grants)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.line = &line{r, l}
+		if _, _, err := p.try(ctx); !errors.Is(err, ErrStorageFull) {
+			t.Fatalf("nobody knows what is stored: %v", err)
+		}
+		r.saves(t, issue(1, 1<<30))
+		if _, _, err := p.try(ctx); !errors.Is(err, r2transport.ErrNoGrant) {
+			t.Fatalf("no grant is open: %v", err)
+		}
+		if err := r.opens(p.Grants, 1); err != nil {
+			t.Fatal(err)
+		}
+		p.port.set(func(Group) error {
+			p.port.mu.Lock()
+			k := p.port.paid[len(p.port.paid)-1]
+			p.port.mu.Unlock()
+			return p.sends(k)
+		})
+		defer func() { stop(); synctest.Wait(); r.snap.Read((*store.View).Discard) }()
+		test(t, ctx, p)
+	})
 }
 
 // Only a published grant opens, and its time runs from then. One that is refused changes nothing.
@@ -199,18 +250,21 @@ func TestTheRenewalsTicketIsSetAside(t *testing.T) {
 		t.Error("the new grant holds no ticket, or isn't marked: ", err, err2)
 	}
 	// The last one is too small for the ticket, so it tells while Open asks it. Nobody else can ask it before that.
-	told := 0
+	told, short := 0, g.Adapter.Short
 	g.Clients, g.Bound = []string{"factory"}, bound
-	g.Adapter.Short = func(a *r2transport.Account, _ r2transport.Room) bool {
+	g.Adapter.Short = func(a *r2transport.Account, room r2transport.Room) bool {
 		g.Meter.Charge("factory", r2transport.Request{Key: "a/x"})
-		if told++; g.live.Load().Account == a {
-			t.Error("live before the ticket is held")
+		if told++; told == 1 && (g.live.Load().Account == a || g.beside.Load().Bytes >= 0) {
+			t.Error("live before the ticket is held, or before it is noted what a new grant has beside it")
 		}
-		return true
+		return short(a, room)
 	}
 	opens(4)
 	if _, err := g.live.Load().Reserve(r2transport.Room{Bytes: 200 * mib, Requests: 10_000}, 0); err != nil || told != 1 || g.renewal != nil {
 		t.Error("charged before the ticket is held: ", err, told)
+	}
+	if _, err := g.live.Load().Reserve(r2transport.Room{Bytes: 1}, 0); !errors.Is(err, r2transport.ErrTooLarge) {
+		t.Error("another one as small wouldn't help: ", err)
 	}
 }
 
@@ -221,4 +275,233 @@ func TestAGrantEndsByGosOwnClock(t *testing.T) {
 	if err := r.opens(g, 1); err != nil || reflect.ValueOf(g.live.Load().Account).Elem().FieldByName("until").Field(0).Uint()>>63 != 1 {
 		t.Error("the end has no reading of Go's own clock: ", err)
 	}
+}
+
+// pay sends so many MiB from an account.
+func pay(a *r2transport.Account, size int) error {
+	ended, err := a.Charge(r2transport.Request{Method: "PUT", Key: "a/x", Body: make([]byte, size*mib)})
+	if err == nil {
+		ended(r2transport.Record{Status: 200})
+	}
+	return err
+}
+
+func (p *funds) change(t *testing.T, n int, refused ...error) Answer {
+	t.Helper()
+	ctx, stop := context.WithTimeout(bg, time.Hour)
+	defer stop()
+	return p.submit(t, ctx, command(n, "project.change", "a"), change(n, int64(n)), refused...)
+}
+
+func (p *funds) try(ctx context.Context) (k *r2transport.Ticket, wait <-chan struct{}, err error) {
+	err = p.snap.Read(func(v *store.View) (err error) { k, wait, err = p.Grants.Take(ctx, v); return err })
+	return k, wait, err
+}
+
+// take asks for a ticket once, and gives it back.
+func (p *funds) take(t *testing.T, room bool) (wait <-chan struct{}) {
+	t.Helper()
+	k, wait, err := p.try(bg)
+	if err != nil || (k != nil) != room || (wait == nil) != room {
+		t.Fatal(k, err)
+	} else if room {
+		p.Give(k)
+	}
+	return wait
+}
+
+// has checks that the live grant has this many MiB beside the ticket for its renewal.
+func (p *funds) has(t *testing.T, size int64) {
+	t.Helper()
+	part, err := p.live.Load().Reserve(r2transport.Room{Bytes: size * mib}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.live.Load().Reserve(r2transport.Room{Bytes: 1}, 0); err == nil {
+		t.Errorf("more than %d MiB is left", size)
+	}
+	part.Release()
+}
+
+// The ticket that is held for the renewal is always enough, and no room is lost.
+func TestTheHeldTicketIsEnough(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		held := p.renewal
+		part, _ := p.live.Load().Reserve(r2transport.Room{Bytes: 700 * mib}, 0)
+		p.take(t, false)
+		part.Release()
+		p.has(t, 810)
+		if p.take(t, true); p.renewal != held {
+			t.Error("another ticket for nothing")
+		}
+		for i := range 2 { // a renewal that failed has used some of it
+			pay([]*r2transport.Account{held.First, held.Retry}[i], 10)
+			p.take(t, true)
+			if p.has(t, int64(800-10*i)); p.renewal == held {
+				t.Error("what was used is missing")
+			}
+			held = p.renewal
+		}
+		p.live.Load().lacks.Store(false)
+		// One for the next renewal that a new grant holds once, and not twice.
+		p.needs(func(later int) (r2transport.Room, error) { return r2transport.Room{Requests: 6000 * later}, nil })
+		part, _ = p.live.Load().Reserve(r2transport.Room{Requests: 4000}, 0)
+		p.take(t, false)
+		if !p.live.Load().lacks.Load() {
+			t.Error("nobody asked for a new grant")
+		}
+		part.Release()
+		p.take(t, true)
+	})
+}
+
+func TestNothingCommitsWithoutRoom(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		unknown := errors.New("no plan")
+		for what, c := range map[string]struct {
+			plan func(int) (r2transport.Room, error)
+			want error
+		}{
+			"a group too large with its reserve": {always(r2transport.Room{Bytes: 192*mib + 1}), r2transport.ErrTooLarge},
+			"no ticket for the renewal after it": {func(later int) (r2transport.Room, error) {
+				return r2transport.Room{Bytes: int64(1 + later*192*mib)}, nil
+			}, r2transport.ErrTooLarge},
+			"two tickets that no grant holds": {always(r2transport.Room{Bytes: 150 * mib, Requests: 4809}), r2transport.ErrTooLarge},
+			"an unknown bound":                {func(later int) (r2transport.Room, error) { return fits, []error{unknown, nil}[later] }, unknown},
+			"an unknown one after it": {func(later int) (r2transport.Room, error) {
+				return r2transport.Room{Bytes: int64(150+20*later) * mib}, []error{nil, unknown}[later]
+			}, unknown},
+		} {
+			p.needs(c.plan)
+			t.Log(what)
+			p.change(t, 1, c.want)
+		}
+		if g, err := p.pub.committed(ctx); err != nil || g.Last != 0 || len(p.port.groups) != 1 || len(p.asked) != 0 {
+			t.Fatalf("something was committed, or a new grant is asked for: %+v, %v", g, err)
+		}
+		p.needs(always(fits))
+		if want(t, p.change(t, 1), Released, 2, 2); len(p.asked) != 0 {
+			t.Error("a new grant is asked for, though there was room")
+		}
+		p.port.set(nil)
+		p.saves(t, issue(2, 31<<30)) // the last that the storage has room for
+		p.take(t, true)
+		p.needs(always(r2transport.Room{Requests: 4808})) // the last that fits a new grant twice
+		p.take(t, false)
+		p.saves(t, issue(3, 1))
+		p.change(t, 2, ErrStorageFull)
+	})
+}
+
+func TestTheTicketsTakeTurns(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		p.has(t, 810) // 1024 less 150 and the reserve of 64
+		<-p.asked     // has asks for too much
+		// A larger ticket for the renewal takes the place of the held one only if the group fits too.
+		p.needs(func(later int) (r2transport.Room, error) {
+			return r2transport.Room{Bytes: int64(150+20*later) * mib}, nil
+		})
+		part, _ := p.live.Load().Reserve(r2transport.Room{Bytes: 500 * mib}, 0)
+		p.take(t, false)
+		<-p.asked
+		part.Release()
+		p.has(t, 810)
+		p.take(t, true)
+		p.has(t, 790)
+	})
+}
+
+// A group waits until a ticket comes back. What it has set aside outlasts the grant, and the next group gets nothing.
+func TestAGroupOutlastsItsGrant(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		k, _, _ := p.try(ctx)
+		p.live.Load().Reserve(r2transport.Room{Bytes: 500 * mib}, 0)
+		p.sends = func(k *r2transport.Ticket) error {
+			time.Sleep(20 * time.Minute)
+			return errors.Join(pay(k.First, 100), pay(k.Retry, 60))
+		}
+		answer := make(chan Answer)
+		go func() { answer <- p.change(t, 1) }()
+		if synctest.Wait(); len(p.port.groups) != 1 {
+			t.Error("sent without room")
+		}
+		p.Give(k)
+		want(t, <-answer, Released, 2, 2)
+		want(t, p.change(t, 2), Unresolved, 2, 0)
+		if g, err := p.pub.committed(ctx); err != nil || g.Last != 0 || !p.live.Load().lacks.Load() {
+			t.Errorf("committed without a grant, or nobody is asked for one: %+v, %v", g, err)
+		}
+	})
+}
+
+// A grant opens although nobody can hold the ticket for its renewal. Then a bound that fits is held after all.
+// Room that comes back while a group asks is not missed.
+func TestRoomThatComesBackIsNotMissed(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		p.port.set(nil)
+		p.saves(t, issue(2, 1<<30))
+		var part *r2transport.Account
+		short := p.Adapter.Short
+		p.Adapter.Short = func(a *r2transport.Account, r r2transport.Room) bool {
+			part.Release()
+			p.Meter.Wake()
+			return short(a, r)
+		}
+		p.needs(always(r2transport.Room{Bytes: 192*mib + 1}))
+		if err := p.opens(p.Grants, 2); err != nil || p.renewal != nil {
+			t.Fatal("a grant that can't hold its renewal's ticket: ", err)
+		}
+		if _, _, err := p.try(ctx); !errors.Is(err, r2transport.ErrTooLarge) {
+			t.Error(err)
+		}
+		p.needs(always(fits))
+		part, _ = p.live.Load().Reserve(r2transport.Room{Bytes: 700 * mib}, 0)
+		<-p.take(t, false)
+		p.take(t, true)
+	})
+}
+
+// Groups, a renewal and an upload use the grant at once. No room is lost.
+func TestTicketsAreTakenAtOnce(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		var n atomic.Int64
+		p.needs(func(later int) (r2transport.Room, error) {
+			time.Sleep(time.Duration(later)) // so that they all go on together
+			return r2transport.Room{Bytes: 100*mib + n.Add(1)}, nil
+		})
+		var all sync.WaitGroup
+		for n.Load() < 50 {
+			held := p.renewal
+			for range 3 {
+				all.Go(func() {
+					if k, _, err := p.try(ctx); err != nil {
+						t.Error(err)
+					} else if k != nil {
+						p.Give(k)
+					}
+				})
+			}
+			all.Go(func() { time.Sleep(1); pay(held.First, 0) })
+			all.Wait()
+		}
+		p.needs(always(fits))
+		p.take(t, true)
+		p.has(t, 810)
+		p.live.Load().Reserve(r2transport.Room{Bytes: 500 * mib}, 0)
+		k, _ := p.live.Load().Ticket(fits) // another one doesn't fit
+		for range 2000 {                   // who is woken finds what was given back
+			more := p.Meter.More()
+			go p.Give(k)
+			for woken := false; !woken; {
+				select {
+				case <-more:
+					woken = true
+				default: // it looks again at once
+				}
+			}
+			if k, _ = p.live.Load().Ticket(fits); k == nil {
+				t.Fatal("woken too early")
+			}
+		}
+	})
 }

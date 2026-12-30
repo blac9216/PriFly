@@ -70,9 +70,9 @@ func (g *Grants) Open(ctx context.Context, v *store.View, id string) error {
 	if g.renewal != nil {
 		g.renewal.Release()
 	}
-	g.renewal, _ = live.Ticket(bound) // before anybody else can ask
 	g.all = s.Room
 	g.keeps(bound)
+	g.renewal, _ = live.Ticket(bound) // before anybody else can ask
 	g.live.Store(&grant{Account: live})
 	for _, c := range g.Clients {
 		g.Meter.Use(c, live)
@@ -108,4 +108,56 @@ func (g *Grants) ask(live *grant) {
 	case g.asked <- struct{}{}:
 	default:
 	}
+}
+
+// Take implements Tickets. It also makes sure that the ticket which is held for the renewal is enough after this group.
+func (g *Grants) Take(ctx context.Context, v *store.View) (t *r2transport.Ticket, wait <-chan struct{}, err error) {
+	if err := Admit(ctx, v, 0); err != nil {
+		return nil, nil, err
+	}
+	now, err := g.Bound(v, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	next, err := g.Bound(v, 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	wait = g.Meter.More()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	live := g.live.Load()
+	if live == nil {
+		return nil, nil, r2transport.ErrNoGrant
+	}
+	g.keeps(next)
+	if !g.beside.Load().Holds(r2transport.Whole(now)) {
+		return nil, nil, fmt.Errorf("%w: %+v, and %+v for the renewal after it", r2transport.ErrTooLarge, now, next)
+	}
+	held := g.renewal
+	if held == nil || !held.Holds(next) {
+		held, err = live.Ticket(next)
+	}
+	if err == nil {
+		if t, err = live.Ticket(now); err != nil && held != g.renewal {
+			held.Release()
+		}
+	}
+	if errors.Is(err, r2transport.ErrNoRoom) { // both fit a new grant
+		g.ask(live)
+		return nil, wait, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	if held != g.renewal && g.renewal != nil {
+		g.renewal.Release()
+	}
+	g.renewal = held
+	return t, nil, nil
+}
+
+// Give implements Tickets.
+func (g *Grants) Give(t *r2transport.Ticket) {
+	t.Release()
+	g.Meter.Wake()
 }
