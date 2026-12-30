@@ -154,32 +154,37 @@ func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said
 	if s, err = whose(ctx, v, attempt); err != nil {
 		return s, err
 	}
+	if s.given, err = j.Given(ctx, v, attempt); err != nil {
+		return s, err
+	}
+	s.raw, s.message, s.promise, err = Handed(ctx, v, attempt, j.Results, s.given.Contents)
+	if err == nil && j.Size != nil {
+		s.size, err = j.Size(ctx, v, attempt)
+	}
+	return s, err
+}
+
+// Handed is what a Worker's attempt handed in, also as it came, and what results reads it with. contents is the digest of the
+// contents schema that the attempt was given: if this Factory has another one, that isn't the Worker's fault.
+func Handed(ctx context.Context, v *store.View, attempt string, r *results.Registry, contents string) (raw []byte, m attempts.Message, p results.Promise, err error) {
 	var b struct {
 		Job       string
 		Subject   attempts.Subject
 		Manifests attempts.Manifests
 		Result    struct{ Digest string }
 	}
-	raw, _, err := v.Binding(ctx, attempt)
+	raw, _, err = v.Binding(ctx, attempt)
 	if err = errors.Join(err, json.Unmarshal(raw, &b)); err == nil {
 		raw, err = v.Body(ctx, b.Result.Digest)
 	}
-	s.raw = raw
-	if err = errors.Join(err, json.Unmarshal(raw, &s.message)); err != nil {
-		return s, fmt.Errorf("the result of %s: %w", attempt, err)
+	if err = errors.Join(err, json.Unmarshal(raw, &m)); err != nil {
+		return nil, m, p, fmt.Errorf("the result of %s: %w", attempt, err)
 	}
-	if s.given, err = j.Given(ctx, v, attempt); err != nil {
-		return s, err
+	schema, _ := r.Contents(b.Job)
+	if have := hash(schema); have != contents {
+		err = fmt.Errorf("%s was given the contents schema %s, and this Factory has %s", attempt, contents, have)
 	}
-	schema, _ := j.Results.Contents(b.Job)
-	if have := hash(schema); have != s.given.Contents { // that isn't the Implementer's fault
-		return s, fmt.Errorf("%s was given the contents schema %s, and this Factory has %s", attempt, s.given.Contents, have)
-	}
-	s.promise = results.Promise{Job: b.Job, Subject: b.Subject, Output: b.Manifests.Output, Contents: s.given.Contents}
-	if j.Size != nil {
-		s.size, err = j.Size(ctx, v, attempt)
-	}
-	return s, err
+	return raw, m, results.Promise{Job: b.Job, Subject: b.Subject, Output: b.Manifests.Output, Contents: contents}, err
 }
 
 // complete says what the submission lacks, by itself and beside what was given.

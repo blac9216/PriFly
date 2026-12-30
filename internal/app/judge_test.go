@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/candidate"
+	"github.com/blac9216/PriFly/internal/review"
 )
 
 // judge is a stand-in: what waits and what it says of each. It notes when it is asked, but for "early" only how often.
@@ -49,6 +50,8 @@ func (j *judge) GiveUp(_ context.Context, attempt string, why error) (c candidat
 	}
 	return c, j.fails
 }
+
+var _ = Results[review.Verdict]{By: (*review.Judge)(nil)}
 
 func TestResultsAreJudged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
