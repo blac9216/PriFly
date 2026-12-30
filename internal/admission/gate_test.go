@@ -187,8 +187,8 @@ func TestAPackageChangedWhileItWasChecked(t *testing.T) {
 	}
 }
 
-// newer imports a newer revision of the plan.
-func (r *releases) newer(t *testing.T, n int) (pkg string) {
+// newer imports a newer revision of the plan, with more changes.
+func (r *releases) newer(t *testing.T, n int, more ...func(bundletest.Draft)) (pkg string) {
 	t.Helper()
 	b, _ := json.Marshal(bundletest.Plan(t))
 	var d bundletest.Draft
@@ -196,6 +196,9 @@ func (r *releases) newer(t *testing.T, n int) (pkg string) {
 	revise(d, "wi1", 2, "goal", "another")
 	for name, revision := range map[string]int{"wi2": 2, "est1": 2, "qev1": 9} { // each names what is another file now
 		bundletest.Set(name, bundletest.Revision, revision)(d)
+	}
+	for _, change := range more {
+		change(d)
 	}
 	a := r.run(t, n, d)
 	if a.Disposition != publication.Released {

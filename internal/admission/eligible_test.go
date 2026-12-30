@@ -97,6 +97,13 @@ func (w *work) set(t *testing.T, id string, more object) {
 
 func (w *work) save(t *testing.T, kind string, n int, more object) {
 	t.Helper()
+	w.n++
+	w.write(t, w.n, like(t, kind, 0, n, more))
+}
+
+// like is the store's example of a kind, as revision 1 of number n, with other members.
+func like(t *testing.T, kind string, example, n int, more object) object {
+	t.Helper()
 	b, err := os.ReadFile("../store/testdata/records/" + kind + ".json")
 	var file struct{ Valid []object }
 	d := json.NewDecoder(strings.NewReader(string(b)))
@@ -104,7 +111,7 @@ func (w *work) save(t *testing.T, kind string, n int, more object) {
 	if err = errors.Join(err, d.Decode(&file)); err != nil {
 		t.Fatal(err)
 	}
-	rec := file.Valid[0]
+	rec := file.Valid[example]
 	delete(rec, "provenance")
 	rec["id"], rec["revision"] = bundletest.ID(strings.Split(rec["id"].(string), "_")[0], n), json.Number("1")
 	maps.Copy(rec, more)
@@ -113,8 +120,7 @@ func (w *work) save(t *testing.T, kind string, n int, more object) {
 			delete(rec, name)
 		}
 	}
-	w.n++
-	w.write(t, w.n, rec)
+	return rec
 }
 
 func (w *work) look(t *testing.T, item string) (v scheduler.Verdict) {

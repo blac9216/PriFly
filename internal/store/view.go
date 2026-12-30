@@ -616,7 +616,9 @@ func (v *View) Proposed(ctx context.Context, initiative string) (out []Proposal,
 			JOIN artifact_blob m ON m.digest = CAST(c.bytes AS TEXT) ->> '$.manifest.digest' JOIN json_each(CAST(c.bytes AS TEXT), '$.files') own
 			JOIN artifact_blob b ON b.digest = own.value ->> '$.artifact.digest' JOIN json_each(CAST(b.bytes AS TEXT), '$.inputs') i
 		WHERE CAST(m.bytes AS TEXT) ->> '$.scope.initiative' = ? AND own.value ->> '$.source.id' = CAST(c.bytes AS TEXT) ->> '$.source.id'
-			AND i.value ->> 'id' IN (SELECT id FROM work_item) ORDER BY f.application_sequence, p.id, i.key`, initiative)
+			AND i.value ->> 'id' IN (SELECT id FROM work_item) ORDER BY f.application_sequence, NOT EXISTS (
+			SELECT 1 FROM json_each(CAST(m.bytes AS TEXT), '$.artifacts') n JOIN artifact_blob s ON s.digest = n.value ->> '$.sha256'
+			WHERE CAST(s.bytes AS TEXT) ->> '$.source_package.id' = CAST(c.bytes AS TEXT) ->> '$.source.id'), p.id, i.key`, initiative)
 	if err != nil {
 		return nil, err
 	}
