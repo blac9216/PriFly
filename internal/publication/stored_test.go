@@ -270,7 +270,7 @@ func TestTheSameCommandTwiceAtOnce(t *testing.T) {
 
 func TestOnlyOnePlaceMakesProofs(t *testing.T) {
 	out, err := exec.Command("git", "grep", "-lE", `\bProofs\b`, "--", "../../*.go", ":!../../*_test.go").Output()
-	if got := strings.Fields(string(out)); err != nil || strings.Join(got, " ") != "stored.go ../store/artifact.go ../store/write.go" {
+	if got := strings.Fields(string(out)); err != nil || strings.Join(got, " ") != "../attempts/attempttest/attempttest.go stored.go ../store/artifact.go ../store/write.go" { // the first is only for tests
 		t.Errorf("%v: %q", err, got)
 	}
 }

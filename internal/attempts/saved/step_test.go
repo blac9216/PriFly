@@ -67,8 +67,8 @@ func (r *rig) at(t *testing.T, n int) (s string) {
 	t.Helper()
 	if err := r.Published.Read(func(v *store.View) error {
 		l, _, err := launched(ctx, v, tid("att", n))
-		_, state, _, err2 := look(ctx, v, tid("att", n))
-		s = l.Step + " " + state
+		a, err2 := look(ctx, v, tid("att", n))
+		s = l.Step + " " + a.State
 		return errors.Join(err, err2)
 	}); err != nil {
 		t.Fatal(err)
@@ -223,10 +223,16 @@ func TestADamagedRecordStopsAStep(t *testing.T) {
 		r := admitted(t)
 		r.goes(t, 3, started...)
 		r.changed(t, "cut", "UPDATE record_content SET bytes = x'78' WHERE kind = '"+kind+"'")
-		_ = r.db.Close()
-		r = open(t, r.dir, "cut")
+		_ = r.db.Store.Close()
+		r = open(t, r.db.Dir, "cut")
 		if err := r.step(3, "SEEN_RUNNING", says["SEEN_RUNNING"]); err == nil || !strings.Contains(err.Error(), tid("att", 3)) {
 			t.Errorf("%s: %v", kind, err)
+		}
+		if _, err := r.Launches(ctx); err == nil || !strings.Contains(err.Error(), tid("att", 3)) {
+			t.Errorf("%s, among all launches: %v", kind, err)
+		}
+		if _, err := r.claim(t, 4, range5); err == nil || kind == "attempt_launch" && !strings.Contains(err.Error(), tid("att", 3)) {
+			t.Errorf("%s, for another claim: %v", kind, err)
 		}
 	}
 }
