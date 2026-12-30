@@ -1,0 +1,23 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:candidate:1",
+ "description": "Candidate (schemas.md Delivery), immutable: what Factory judged of the result that one Worker Attempt handed in for a Work Item. ADMITTED names the commit and the Verification Evidence, whose artifact is the result itself with its PR Draft. updates names the candidate that Factory brought up to date itself, with the same attempt and evidence. INCOMPLETE says all that the Implementer has to add or change. UNCHECKED says why nobody could judge it, which blames nobody.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "work_item", "attempt", "verdict"],
+ "if": {"properties": {"verdict": {"const": "ADMITTED"}}}, "then": {"required": ["base", "commit", "tree", "evidence"], "properties": {"missing": false}},
+ "else": {"required": ["missing"], "properties": {"base": false, "commit": false, "tree": false, "evidence": false, "updates": false}},
+ "properties": {
+  "kind": {"const": "candidate"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^cnd_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "work_item"}}},
+  "attempt": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}},
+  "verdict": {"enum": ["ADMITTED", "INCOMPLETE", "UNCHECKED"]},
+  "base": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}, "commit": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}, "tree": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"},
+  "evidence": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}},
+  "updates": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "candidate"}}},
+  "missing": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}
+ }
+}
