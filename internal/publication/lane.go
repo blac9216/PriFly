@@ -20,12 +20,16 @@ type Lane struct {
 	generation int64
 	tickets    Tickets
 
-	turn    chan struct{} // held from the check of a command until its group is published
+	turn    chan struct{} // held from the check of a group's first command until the group is published
 	mu      sync.Mutex
 	pending *pending
 	queue   []*caller // in the order in which they arrived
 	arrived int64
+	runs    bool // a command has its turn, so nobody else gets one
 }
+
+// groupMost is how many commands one group may have (D4).
+const groupMost = 16
 
 // noRoom says that a group has no ticket, so nothing is sent for it. It is closed when it is worth
 // asking again.
@@ -37,7 +41,11 @@ func (noRoom) Error() string { return "there is no room for the group's publicat
 type pending struct {
 	group  Group
 	ticket *r2transport.Ticket // nil after a restart, until there is one
-	busy   bool                // a call to the port is running
+	open   bool                // it may still take commands: next closes it
+	full   bool                // it may not take the next one
+	types  []string            // of its commands
+	writes store.Size          // the most that they write
+	busy   bool                // it is open, or a call to the port is running
 	done   chan struct{}       // closed once it is published
 	failed error               // the last attempt's error
 }
@@ -86,6 +94,9 @@ type caller struct {
 	turn    chan struct{}
 }
 
+// errAgain says that a command didn't stay in a group of several. It goes back to its place in the queue.
+var errAgain = errors.New("not in this group")
+
 func (l *Lane) submit(ctx context.Context, c store.Command, decide Decide, take take) (Answer, error) {
 	t, known := l.types[c.Type]
 	if !known {
@@ -119,67 +130,31 @@ func (l *Lane) enter(ctx context.Context, e *caller, decide Decide, take take) (
 		return l.wait(ctx, c, p)
 	}
 	l.queues(e)
-	select {
-	case <-e.turn:
-	case <-ctx.Done():
-		l.mu.Lock()
-		at := slices.Index(l.queue, e)
-		l.queue = slices.Delete(l.queue, max(at, 0), at+1)
-		l.mu.Unlock()
-		if at >= 0 {
-			return l.unresolved(ctx, c)
-		}
-		<-e.turn
-	}
-	var ticket *r2transport.Ticket
-	committed := false
-	defer func() { // also when decide panics
-		if !committed {
-			if ticket != nil {
-				l.tickets.Give(ticket)
+	for {
+		select {
+		case <-e.turn:
+		case <-ctx.Done():
+			l.mu.Lock()
+			at := slices.Index(l.queue, e)
+			l.queue = slices.Delete(l.queue, max(at, 0), at+1)
+			l.mu.Unlock()
+			if at >= 0 {
+				return l.unresolved(ctx, c)
 			}
-			<-l.turn
-			l.next()
+			<-e.turn
 		}
-	}()
-	// The same command may have been published while this one waited.
-	if a, found, err := l.settled(ctx, c); found || err != nil {
-		return a, err
-	}
-	var w store.Write
-	err := l.snapshot.Read(func(v *store.View) (err error) {
-		if w, err = decide(v); err != nil || w.Rejected != nil && e.kind.ForgetsRejections {
-			return err
+		a, p, later, err := l.run(ctx, e, decide, take)
+		if err == errAgain {
+			continue
+		} else if p == nil {
+			return a, err
 		}
-		w.Command = c
-		writes, err := w.Most()
-		if err == nil {
-			ticket, err = take.ticket(ctx, v, writes, nil)
+		a, err = l.wait(ctx, c, p)
+		if !later || err != nil || a.Disposition != Unresolved {
+			return a, err
 		}
-		return err
-	})
-	if err != nil {
-		return l.stopped(ctx, c, err)
+		l.queues(e) // its commit was unclear, and did not take effect
 	}
-	if w.Rejected != nil && e.kind.ForgetsRejections {
-		return Answer{Command: c.ID, Disposition: Declined, Rejection: w.Rejected, Sequence: l.published(), Generation: l.generation}, nil
-	}
-	_, err = l.db.Write(ctx, w)
-	if w.Rejected != nil && errors.Is(err, store.ErrReference) { // perhaps because its target isn't stored
-		w.Command.Target = nil
-		_, err = l.db.Write(ctx, w)
-	}
-	// After an unclear commit the lane stays held, and Retry asks the database.
-	if err != nil && !errors.Is(err, store.ErrUnclear) {
-		return l.stopped(ctx, c, err)
-	}
-	committed = true
-	p := &pending{group: Group{Commands: []string{c.ID}}, ticket: ticket, done: make(chan struct{})}
-	l.mu.Lock()
-	l.pending = p
-	l.mu.Unlock()
-	go func() { _ = l.Retry(context.WithoutCancel(ctx)) }()
-	return l.wait(ctx, c, p)
 }
 
 // queues puts a command in its place by arrival.
@@ -191,21 +166,115 @@ func (l *Lane) queues(e *caller) {
 	l.next()
 }
 
-// next gives the turn to the first in the queue, if the lane is free.
+// next gives the turn to the first in the queue, if nobody has it, and the lane is free or the open group may take it. Else that group is
+// complete, and is published. It never waits for more.
 func (l *Lane) next() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.queue) == 0 {
+	if l.runs {
 		return
 	}
-	select {
-	case l.turn <- struct{}{}:
-	default:
+	if p := l.pending; p != nil && p.open {
+		if p.full || len(l.queue) == 0 || len(p.types) == groupMost || !l.queue[0].kind.Shares(p.types...) {
+			p.open, p.busy = false, false
+			go func() { _ = l.Retry(context.Background()) }()
+			return
+		}
+	} else if len(l.queue) == 0 {
 		return
+	} else {
+		select {
+		case l.turn <- struct{}{}:
+		default:
+			return
+		}
 	}
 	e := l.queue[0]
 	l.queue = l.queue[1:]
+	l.runs = true
 	e.turn <- struct{}{}
+}
+
+// run is a command's turn. It returns the group that the command is in, and whether others were in it before, or none.
+func (l *Lane) run(ctx context.Context, e *caller, decide Decide, take take) (a Answer, in *pending, later bool, err error) {
+	c := e.command
+	l.mu.Lock()
+	p := l.pending
+	l.mu.Unlock()
+	g := pending{}
+	read := l.snapshot.Read
+	if later = p != nil; later { // it sees what the members before it changed
+		g = *p
+		read = func(f func(*store.View) error) error { return l.db.Now(ctx, f) }
+	}
+	var ticket *r2transport.Ticket
+	defer func() { // also when decide panics
+		if err == errAgain {
+			l.queues(e) // before the group is published
+		} else if in == nil && !later {
+			if ticket != nil {
+				l.tickets.Give(ticket)
+			}
+			<-l.turn
+		}
+		l.mu.Lock()
+		if l.runs = false; in == nil && later {
+			p.full = true
+		}
+		l.mu.Unlock()
+		l.next()
+	}()
+	// The same command may have been published while this one waited, or be in this group.
+	if a, found, err := l.settled(ctx, c); found || err != nil {
+		return a, nil, later, err
+	}
+	if p := l.holding(c.ID); p != nil {
+		return a, p, false, nil
+	}
+	var w store.Write
+	var writes store.Size
+	err = read(func(v *store.View) (err error) {
+		if w, err = decide(v); err != nil || w.Rejected != nil && e.kind.ForgetsRejections {
+			return err
+		}
+		w.Command = c
+		writes, err = w.Most()
+		return err
+	})
+	forgets := err == nil && w.Rejected != nil && e.kind.ForgetsRejections
+	if err == nil && !forgets {
+		writes = store.Size{New: g.writes.New + writes.New, Old: g.writes.Old + writes.Old}
+		err = l.snapshot.Read(func(v *store.View) (err error) {
+			ticket, err = take.ticket(ctx, v, writes, g.ticket)
+			return err
+		})
+	}
+	if err == nil && !forgets {
+		_, err = l.db.Write(ctx, w)
+		if w.Rejected != nil && errors.Is(err, store.ErrReference) { // perhaps because its target isn't stored
+			w.Command.Target = nil
+			_, err = l.db.Write(ctx, w)
+		}
+	}
+	// After an unclear commit the lane stays held, and Retry asks the database.
+	unclear := errors.Is(err, store.ErrUnclear)
+	if later && (err != nil && !unclear || forgets) { // perhaps because of a member that isn't published
+		return a, nil, later, errAgain
+	} else if err != nil && !unclear {
+		a, err = l.stopped(ctx, c, err)
+		return a, nil, later, err
+	} else if forgets {
+		return Answer{Command: c.ID, Disposition: Declined, Rejection: w.Rejected, Sequence: l.published(), Generation: l.generation}, nil, later, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !later {
+		p = &pending{ticket: ticket, open: true, busy: true, done: make(chan struct{})}
+		l.pending = p
+	}
+	p.group.Commands, p.types, p.writes = append(p.group.Commands, c.ID), append(p.types, c.Type), writes
+	p.full = unclear || e.kind.Needs == nil
+	return a, p, later, nil
 }
 
 // ticket returns a ticket, or an error. That is a noRoom if it is worth asking again later.
