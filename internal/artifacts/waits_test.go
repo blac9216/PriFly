@@ -162,3 +162,34 @@ func TestTheStatusShowsWhatIsHeld(t *testing.T) {
 		}
 	})
 }
+
+func TestCancelledUploads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, u := newWorld()
+		s := Watch(u)
+		w.fails = func(string, time.Duration) int { return 403 }
+		done := map[string]chan error{}
+		for _, id := range []string{"cmd_1", "cmd_2"} {
+			done[id] = make(chan error, 1)
+			go func() {
+				_, err := Of{s, id}.Put(context.Background(), "text/plain", []byte("x"), yes)
+				done[id] <- err
+			}()
+		}
+		synctest.Wait()
+		if s.Cancel("cmd_3") || !s.Cancel("cmd_1") {
+			t.Error("the wrong command")
+		}
+		if err := <-done["cmd_1"]; err != ErrCancelled || s.Cancel("cmd_1") || len(done["cmd_2"]) != 0 {
+			t.Error(err)
+		}
+		gone, stop := context.WithCancel(context.Background())
+		stop()
+		if _, err := (Of{s, "cmd_4"}).Put(gone, "text/plain", []byte("x"), yes); err != context.Canceled {
+			t.Error("its caller has gone:", err)
+		}
+		if s.Cancel("cmd_2"); <-done["cmd_2"] != ErrCancelled {
+			t.Error("the second")
+		}
+	})
+}

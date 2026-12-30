@@ -23,18 +23,22 @@ type Uploads interface {
 	Put(ctx context.Context, mediaType string, body []byte, check func(context.Context) error) (artifacts.Proof, error)
 }
 
+// Cancelled is why a command is rejected that the owner cancelled.
+const Cancelled = "CANCELLED"
+
 var errRejected = errors.New("the command is rejected as things are")
 
 // SubmitStored is Submit for a command whose records name external artifacts. bodies holds them by digest. They are
 // uploaded before the command enters the lane, so a slow one holds up nobody else. decide is asked against published
 // state before the first upload and before each send of one, and again in the lane: a command that is refused uploads
 // nothing more. Outside the lane it has 2 s each time, and may run on by itself after them. If the same
-// command was saved meanwhile, its answer comes instead of an error. This is the only place that makes a write's proofs.
+// command was saved meanwhile, its answer comes instead of an error. One that the owner cancels meanwhile is saved as rejected. This is the only place that makes a write's proofs.
 func (l *Lane) SubmitStored(ctx context.Context, c store.Command, bodies map[string]Body, up Uploads, decide Decide) (Answer, error) {
 	if a, found, err := l.settled(ctx, c); found || err != nil {
 		return a, err
 	}
-	if _, known := l.types[c.Type]; !known || l.holding(c.ID) != nil {
+	kind, known := l.types[c.Type]
+	if !known || l.holding(c.ID) != nil {
 		return l.Submit(ctx, c, decide)
 	}
 	fail := func(err error) (Answer, error) {
@@ -52,6 +56,9 @@ func (l *Lane) SubmitStored(ctx context.Context, c store.Command, bodies map[str
 		} else if err != nil {
 			return fail(err)
 		}
+		if kind.ForgetsRejections {
+			return Answer{}, fmt.Errorf("%s: a command that waits for a file can be cancelled, and this type's rejections aren't kept", c.Type)
+		}
 		body := bodies[need.Digest]
 		if sum := sha256.Sum256(body.Bytes); body.MediaType == "" || hex.EncodeToString(sum[:]) != need.Digest || int64(len(body.Bytes)) != need.Size {
 			return fail(fmt.Errorf("%w: artifact %s was not handed over with its type, or has not %d bytes", store.ErrUnproved, need.Digest, need.Size))
@@ -65,6 +72,11 @@ func (l *Lane) SubmitStored(ctx context.Context, c store.Command, bodies map[str
 		})
 		if errors.Is(err, errRejected) {
 			continue
+		} else if errors.Is(err, artifacts.ErrCancelled) {
+			return l.Submit(ctx, c, func(*store.View) (store.Write, error) {
+				return store.Write{Rejected: &store.Rejection{Reason: Cancelled, Detail: "The owner cancelled it while its file waited to be stored.", NextAction: "Send a new command if it is wanted after all."},
+					Events: []store.Event{{ID: name("evt"), Type: "command.cancelled", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
+			})
 		} else if err != nil {
 			return fail(err)
 		}

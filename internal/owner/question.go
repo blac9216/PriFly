@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/blac9216/PriFly/internal/attention"
+	"github.com/blac9216/PriFly/internal/held"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
@@ -23,7 +24,7 @@ type Words struct {
 }
 
 // refusals are the errors after which nothing is saved, and never will be.
-var refusals = []error{attention.ErrAuthor, attention.ErrOption, attention.ErrBlank, attention.ErrSource, attention.ErrNoItem, attention.ErrStale, store.ErrReference}
+var refusals = []error{attention.ErrAuthor, attention.ErrOption, attention.ErrBlank, attention.ErrSource, attention.ErrNoItem, attention.ErrStale, store.ErrReference, held.ErrNotWaiting}
 
 // say runs one command of the owner's about a question.
 func (s *Server) say(ctx context.Context, c store.Command, r Request) (a publication.Answer, err error) {
