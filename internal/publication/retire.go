@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -14,6 +16,9 @@ import (
 
 // ErrStillOpen says that something sent under an old grant might still arrive, so the grant keeps counting in full.
 var ErrStillOpen = errors.New("an old grant's requests may still arrive")
+
+// ErrNotNamed says that the live grant names too few prefixes for an inventory, so it fails until another one is issued.
+var ErrNotNamed = errors.New("the live grant doesn't name every prefix that an earlier one had")
 
 // Gone is what is known of the adapters before this one.
 type Gone struct {
@@ -42,6 +47,10 @@ type inventory struct {
 // that are proved to be over. It waits for its room, and asks for a renewal if need be, so Run must be going. The next
 // renewal retires them by it, or none if another grant was retired meanwhile: call it again then. The others keep
 // counting in full beside it, and kept says why. It lists nothing if no grant can be retired.
+//
+// It lists every prefix that any grant ever had, under the live grant, which refuses a prefix that it doesn't name. So
+// whoever issues a grant has to name all earlier prefixes in it. If one is missing, that is ErrNotNamed, before anything
+// is asked for or sent.
 func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []error, err error) {
 	g.counting.Lock()
 	defer g.counting.Unlock()
@@ -49,6 +58,7 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 	g.found = nil
 	g.mu.Unlock()
 	var found inventory
+	var prefixes []string // a grant that is opened later counts in full, whatever it names
 	if err := l.snapshot.Read(func(v *store.View) error {
 		open, err := v.OpenGrants(ctx)
 		for _, b := range open {
@@ -57,7 +67,8 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 				return err
 			}
 			ended, err := gone.Ended(s.ID, s.Adapter)
-			if err == nil && (ended.IsZero() || gone.SignedFor <= 0 || gone.Ahead <= 0 || time.Since(ended)-gone.Ahead <= gone.SignedFor) {
+			since := time.Since(ended) // below zero for a time to come. The other two aren't added: a sum may pass an int64
+			if err == nil && (ended.IsZero() || gone.SignedFor <= 0 || gone.Ahead <= 0 || since <= gone.SignedFor || since-gone.SignedFor <= gone.Ahead) {
 				err = fmt.Errorf("its process ended at %s, and the storage takes a signed request for %s, by a clock up to %s ahead", ended, gone.SignedFor, gone.Ahead)
 			}
 			switch {
@@ -70,9 +81,19 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 				found.gone = append(found.gone, s)
 			}
 		}
+		if err == nil {
+			prefixes, err = v.GrantPrefixes(ctx)
+		}
 		return err
 	}); err != nil || len(found.gone) == 0 {
 		return kept, err
+	}
+	if live := g.live.Load(); live != nil {
+		for _, old := range prefixes {
+			if !slices.ContainsFunc(live.Prefixes, func(named string) bool { return strings.HasPrefix(old, named) }) {
+				return kept, fmt.Errorf("%w: %s has no %q", ErrNotNamed, live.ID, old)
+			}
+		}
 	}
 	part, err := g.room(ctx, inventoryRoom)
 	if err != nil {
@@ -80,13 +101,7 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 	}
 	defer func() { part.Release(); g.Meter.Wake() }()
 	g.Meter.Use(InventoryClient, part)
-	var prefixes []string
-	if err := l.snapshot.Read(func(v *store.View) (err error) {
-		if found.stored, _, err = v.Storage(ctx); err == nil {
-			prefixes, err = v.GrantPrefixes(ctx)
-		}
-		return err
-	}); err != nil {
+	if err := l.snapshot.Read(func(v *store.View) (err error) { found.stored, _, err = v.Storage(ctx); return err }); err != nil {
 		return kept, err
 	}
 	for _, p := range prefixes {

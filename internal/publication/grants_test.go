@@ -27,7 +27,7 @@ var fits = r2transport.Room{Bytes: 150 * mib, Writes: 100, Requests: 1000}
 // issue saves a grant.
 func issue(n int, size int64) store.Write {
 	return store.Write{Command: command(900+n, "project.change", "b"), Records: []map[string]any{{"kind": "storage_grant", "schema_version": 1, "id": tid("stg", n), "revision": 1, "generation": 7,
-		"adapter": "x", "class": "ORDINARY", "prefixes": []any{"a/"}, "bytes": size, "writes": 4096, "requests": 10_000, "seconds": 600}},
+		"adapter": "x", "class": "ORDINARY", "prefixes": []any{"a/", "b/"}, "bytes": size, "writes": 4096, "requests": 10_000, "seconds": 600}},
 		Events: []store.Event{{ID: tid("evt", 900+n), Type: "storage_grant.issued", TypeVersion: 1, Subject: store.Ref{Kind: "storage_grant", ID: tid("stg", n), Revision: 1}}}}
 }
 

@@ -50,13 +50,13 @@ func (p *funds) after() *past {
 		s.listed = append(s.listed, prefix)
 		s.more = p.Meter.More()
 		s.during()
-		return s.sizes[prefix], p.lists()
+		return s.sizes[prefix], p.lists(prefix)
 	}
 	return s
 }
 
-func (p *funds) lists() error {
-	ended, err := p.Meter.Charge(InventoryClient, r2transport.Request{Method: "GET", Query: url.Values{"prefix": {"a/"}}})
+func (p *funds) lists(prefix string) error {
+	ended, err := p.Meter.Charge(InventoryClient, r2transport.Request{Method: "GET", Query: url.Values{"prefix": {prefix}}})
 	if err == nil {
 		ended(r2transport.Record{Status: 200})
 	}
@@ -68,7 +68,7 @@ func (p *funds) takes(t *testing.T, s *past, kept int, listed ...string) {
 	t.Helper()
 	s.listed = nil
 	still, err := p.Inventory(bg, p.lane, s.Gone)
-	if err != nil || len(still) != kept || kept > 0 && (!errors.Is(still[kept-1], ErrStillOpen) || !strings.Contains(still[kept-1].Error(), tid("stg", 5))) || !slices.Equal(s.listed, listed) || p.lists() == nil {
+	if err != nil || len(still) != kept || kept > 0 && (!errors.Is(still[kept-1], ErrStillOpen) || !strings.Contains(still[kept-1].Error(), tid("stg", 5))) || !slices.Equal(s.listed, listed) || p.lists("a/") == nil {
 		t.Fatalf("%v, kept %v, listed %v, or its room stays open", err, still, s.listed)
 	}
 	if len(listed) > 0 {
@@ -94,6 +94,15 @@ func TestAnEarlierAdaptersGrantCountsUntilItIsProvedToBeOver(t *testing.T) {
 		for _, unknown := range [][2]time.Duration{{0, time.Minute}, {time.Hour, 0}, {-time.Hour, time.Minute}, {time.Hour, -time.Minute}} {
 			s.SignedFor, s.Ahead = unknown[0], unknown[1]
 			p.takes(t, s, 4)
+		}
+		never := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+		for _, odd := range []Gone{{SignedFor: time.Hour, Ahead: time.Minute}, {SignedFor: time.Hour, Ahead: math.MaxInt64}, {SignedFor: math.MaxInt64, Ahead: time.Minute}, {SignedFor: math.MaxInt64, Ahead: math.MaxInt64}} {
+			for _, at := range []time.Time{never, time.Now().AddDate(400, 0, 0), time.Now().Add(time.Hour), s.ended["w"].Add(time.Minute)} {
+				odds := *s
+				odds.SignedFor, odds.Ahead = odd.SignedFor, odd.Ahead
+				odds.Ended = func(string, string) (time.Time, error) { return at, nil }
+				p.takes(t, &odds, 4)
+			}
 		}
 		s.SignedFor, s.Ahead = time.Hour, time.Minute
 		p.renews(t)
@@ -121,9 +130,8 @@ func TestOnlyAWholeInventoryRetiresGrants(t *testing.T) {
 		s.sizes["a/"] = 500 * mib
 		p.before(t, 2, 1<<30, "w", "a/")
 		time.Sleep(2 * time.Hour)
-		s.during = func() { p.renews(t) } // an own grant is retired meanwhile: what it stored may be missing from the list
-		p.takes(t, s, 0, "a/")
-		s.during = func() {}
+		s.during = func() { s.during = func() {}; p.renews(t) } // an own grant is retired meanwhile: what it stored may be missing from the list
+		p.takes(t, s, 0, "a/", "b/")
 		p.counts(t, 20, 3<<30)
 		time.Sleep(time.Hour)
 		if p.renews(t); p.found != nil {
@@ -169,8 +177,14 @@ func TestAnInventoryWaitsForItsRoom(t *testing.T) {
 				t.Error("another can begin meanwhile")
 			}
 		}
-		p.takes(t, s, 0, "a/")
-		time.Sleep(time.Hour)
+		p.takes(t, s, 0, "a/", "b/")
+		live := p.live.Load().ID
+		p.before(t, 3, 1<<30, "w", "b/more/", "c/")
+		time.Sleep(time.Hour) // the live grant is over, and nothing is waited for
+		s.listed = nil
+		if _, err := p.Inventory(bg, p.lane, s.Gone); !errors.Is(err, ErrNotNamed) || !strings.HasSuffix(err.Error(), `"c/"`) || s.listed != nil || p.live.Load().ID != live {
+			t.Error("a prefix that the live grant doesn't name: ", err)
+		}
 		p.beside.Store(&r2transport.Room{Bytes: mib, Writes: 1, Requests: 1999}) // so a new grant wouldn't help
 		for want, g := range map[error]*Grants{r2transport.ErrTooLarge: p.Grants, r2transport.ErrNoGrant: {Meter: p.Meter}} {
 			if _, err := g.room(bg, inventoryRoom); !errors.Is(err, want) {
@@ -195,7 +209,7 @@ func TestAnInventoryFreesAFullStorage(t *testing.T) {
 				t.Fatal(holds)
 			}
 			s.sizes["a/"] = size
-			p.takes(t, s, 0, "a/")
+			p.takes(t, s, 0, "a/", "b/")
 			time.Sleep(time.Minute) // the renewal is tried again by itself
 		}
 		if synctest.Wait(); p.live.Load() == live {
