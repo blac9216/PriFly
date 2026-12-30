@@ -1,5 +1,5 @@
 // Package publication makes commands authoritative one group at a time: a command is committed
-// locally, proved durable elsewhere, and only then released. Until D10 a group has one member.
+// locally, proved durable elsewhere, and only then released.
 package publication
 
 import (

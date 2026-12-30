@@ -265,6 +265,47 @@ func TestOneOfManyResultsIsAccepted(t *testing.T) {
 	}
 }
 
+// Results of two attempts that wait together are published together, and a step that comes with them is not.
+func TestResultsShareAGroup(t *testing.T) {
+	r := begin(t)
+	secret, second := r.bound(t), r.db.Who(t, 2)
+	other, b := attempts.Bind(second, start.Add(time.Hour), attempts.Result)
+	if a, err := r.Bind(ctx, command(3), "work_item", b); err != nil || a.Disposition != publication.Released {
+		t.Fatal(a, err)
+	}
+	r.db.Port.Fail.Store(new(context.CancelFunc))
+	alone := func(ctx context.Context, n int) (publication.Answer, error) {
+		c := command(n)
+		c.Type, c.TypeVersion = StepType, 1
+		return r.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) {
+			return store.Write{Rejected: &store.Rejection{Reason: "ABSENT_CAPACITY", Detail: "d", NextAction: "n"},
+				Events: []store.Event{{ID: tid("evt", 50+n), Type: "test.refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
+		})
+	}
+	c, _ := r.caller()
+	if a, err := alone(c, 4); err != nil || a.Disposition != publication.Unresolved { // it holds the lane
+		t.Fatal(a, err)
+	}
+	raw, done := r.message(t, 10, `1`), make(chan error)
+	theirs := bytes.Replace(bytes.Replace(raw, []byte(tid("att", 1)), []byte(tid("att", 2)), 1), []byte(tid("cmd", 10)), []byte(tid("cmd", 11)), 1)
+	for _, send := range []func() error{
+		func() error { _, _, err := r.Accept(ctx, tid("att", 1), secret, raw, true); return err },
+		func() error { _, _, err := r.Accept(ctx, tid("att", 2), other.Bytes(), theirs, true); return err },
+		func() error { _, err := alone(ctx, 5); return err },
+	} {
+		go func() { done <- send() }()
+		time.Sleep(200 * time.Millisecond) // it waits in the lane's queue by then
+	}
+	before := r.db.Port.Groups.Load()
+	r.works(t)
+	if err := errors.Join(<-done, <-done, <-done); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.db.Port.Groups.Load() - before; n != 3 || r.sequence(t) != 7 {
+		t.Errorf("%d publications for the one that held the lane, two results and a step; sequence %d", n, r.sequence(t))
+	}
+}
+
 func (r *rig) sequence(t *testing.T) (s int64) {
 	_ = r.Published.Read(func(v *store.View) error { s = v.Sequence(); return nil })
 	return s
@@ -522,8 +563,8 @@ func TestABindingSurvivesARestart(t *testing.T) {
 	if _, err := r.Bind(ctx, command(3), "work_item", b); err == nil {
 		t.Fatal("an attempt has two bindings")
 	}
-	if alone := Types()[BindType]; alone.Shares() || alone.ForgetsRejections || Types()[AcceptType].Shares() {
-		t.Error("a binding or a result may be published with others, or a binding's rejection forgotten")
+	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) {
+		t.Error("a binding may be published with others, or before a result that needs it, or a binding's rejection forgotten")
 	}
 	if err := errors.Join(r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, "later")), r.db.Store.Close()); err != nil {
 		t.Fatal(err)
