@@ -27,9 +27,11 @@ The owner allowed this on 2026-12-30. One at a time stays the normal way, and is
    head below it, without merge commits. They push with `--force-with-lease=<branch>:<old head>`, and point the pull
    request at the branch below. A bound hash is renewed on top of the one below. Another conflict, or a correction that
    the new base needs, may be settled now, as long as no head of the group has been accepted again, if it is small and
-   was to be expected from what is below, such as the number of a migration. The author commits it on its own, and in
-   step 3 the pull request's own Reviewer reviews those lines as a change. Anything else takes the pull request out of
-   the group, with everything above it ("Leaving a group").
+   was to be expected from what is below, such as the number of a migration. A conflict is settled inside the commit
+   that is being rebased, because the rebase can't go on otherwise. A correction gets a commit of its own. The author
+   posts the old and the new head on the pull request, with the files and lines that they settled, and in step 3 its own
+   Reviewer reviews those lines as a change: a conflict's in the `git range-diff` of the two heads, a correction's in
+   its commit. Anything else takes the pull request out of the group, with everything above it ("Leaving a group").
    Before the stack is created, the merging Reviewer reads on GitHub that each pull request lists only its own commits
    and files. If one lists more, its author points it at `main` and back at the branch below, because GitHub refuses
    that inside a stack. Then the merging Reviewer creates the stack, if there is none yet

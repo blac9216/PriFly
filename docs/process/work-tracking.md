@@ -239,6 +239,12 @@ and it runs in CI as the "Readiness-shape checker regression tests" step of the 
 [`check-pr-body.sh`](../../scripts/process/check-pr-body.sh), also after the body alone was edited. This
 paragraph names a checker, not a new rule.
 
+An edited body starts another run on the same head, and the older runs stay in the list. **For this step the run that
+the last edit or push started counts,** and an older red one of the same head no longer does,
+also where a rule asks that every check that ran has passed. Wait for its end before a merge. A run
+that is repeated on GitHub reads the body as it was when that run was first started, so correct a body by editing it,
+not by repeating the run. Whoever merges reads the newest body too, and not only the colour of the check.
+
 ## Optional configuration
 
 Session-log archive: blac9216/workflow-logs
