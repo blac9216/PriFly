@@ -68,7 +68,7 @@ func TestTheStoresExamplesReadBack(t *testing.T) {
 			"what_happened":  {Author: fixed, Facts: "The worker reported that it has no access", Evidence: []Ref{{"attempt_report", tid("rpt", 2), 1}}},
 			"why_it_matters": {Author: who, Text: "The import can't be finished"},
 			"options":        {Author: who, Offered: []Option{{Option: "Give access", Consequence: "The import goes on"}, {Option: "Leave it out", Consequence: "Old orders are missing"}}, Recommendation: Option{Option: "Give access", Reason: "It is read-only"}},
-			"cost":           {Author: who, Options: []Option{{Option: "Give access", Cost: "Nothing", Undo: "Take the access away"}}}}})
+			"cost":           {Author: who, Options: []Option{{Option: "Give access", Cost: "Nothing", Undo: "Take the access away"}, {Option: "Leave it out", Cost: "A day by hand", Undo: "Import them later"}}}}})
 	equal(t, *items[1].Closed, Closed{at.Add(55*time.Minute + 55*time.Second + 500*time.Millisecond), "It ran in time again"})
 	equal(t, [][]string{i.Missing(), items[1].Missing()}, [][]string{nil, {"why_it_matters"}})
 }

@@ -36,7 +36,8 @@ type Problem struct {
 	Scope      []Ref
 	Urgency    string
 	NextAction string
-	Answer     string // NEEDED, or NONE if the item asks for nothing
+	Answer     string  // NEEDED, or NONE if the item asks for nothing
+	Action     *Action // the one option that can be confirmed, if any. The others are only described
 }
 
 // Desk raises and closes attention items. A problem counts as reported only when its command's answer is RELEASED,
@@ -52,8 +53,15 @@ type Desk struct {
 func (d *Desk) Raise(ctx context.Context, c store.Command, name string, facts map[string]string, evidence []Ref, p Problem) (publication.Answer, error) {
 	// The request is what the caller sent and not the finished words, so that the same command gets its answer even
 	// after its template has changed.
-	return d.submit(ctx, c, RaiseType, []any{name, facts, append([]Ref{}, evidence...), p}, func(v *store.View) (Item, string, error) {
+	return d.raise(ctx, c, p, []any{name, facts, append([]Ref{}, evidence...)}, func() (string, Author, Parts, error) {
 		t, by, parts, err := write(name, facts, evidence)
+		return t.source, by, parts, err
+	})
+}
+
+func (d *Desk) raise(ctx context.Context, c store.Command, p Problem, request []any, words func() (string, Author, Parts, error)) (publication.Answer, error) {
+	return d.submit(ctx, c, RaiseType, append(request, p), func(v *store.View) (Item, string, error) {
+		source, by, parts, err := words()
 		if err != nil {
 			return Item{}, "", err
 		}
@@ -61,14 +69,14 @@ func (d *Desk) Raise(ctx context.Context, c store.Command, name string, facts ma
 		i, err := read(v.Attention(ctx, p.Condition))
 		switch {
 		case errors.Is(err, ErrNoItem):
-			i, event = Item{Kind: "attention_item", SchemaVersion: 1, ID: newID("atn"), Source: t.source, Author: by,
+			i, event = Item{Kind: "attention_item", SchemaVersion: 1, ID: newID("atn"), Source: source, Author: by,
 				Condition: p.Condition, FirstRaisedAt: d.Now().UTC(), State: "OPEN"}, "attention_item.raised"
 		case err != nil:
 			return i, "", err
-		case i.Source != t.source:
+		case i.Source != source || source == "OBSERVATION" && i.Author != by:
 			return i, "", ErrSource
 		}
-		i.Scope, i.Urgency, i.NextAction, i.Answer, i.Parts = p.Scope, p.Urgency, p.NextAction, p.Answer, parts
+		i.Scope, i.Urgency, i.NextAction, i.Answer, i.OwnerAction, i.Parts = p.Scope, p.Urgency, p.NextAction, p.Answer, p.Action, parts
 		return i, event, nil
 	})
 }
