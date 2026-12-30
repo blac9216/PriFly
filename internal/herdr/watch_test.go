@@ -155,6 +155,9 @@ func TestReadPane(t *testing.T) {
 	good, tail := seen["pane.read"], "[0m é\n" // tail is what is left after "done"
 	says := func(text string) string { return strings.Replace(good, "done", text, 1) }
 	fill := func(n int) string { return strings.Repeat("b", textLimit-len(tail)+n) }
+	if textLimit != 65536 {
+		t.Errorf("the limit is %d", textLimit)
+	}
 	lost := func(pid int) (Process, []string, error) { return Process{pid, "boot 99"}, nil, nil }
 	for _, c := range []struct {
 		name, reply, want string
@@ -168,6 +171,9 @@ func TestReadPane(t *testing.T) {
 		{"at the limit", says(fill(0)), fill(0) + tail, false, "", shows},
 		{"a byte over", says("a" + fill(0)), fill(0) + tail, true, "", shows},
 		{"half a character over", says("é" + fill(-1)), fill(-1) + tail, true, "", shows},
+		{"inside three bytes", says("€" + fill(-2)), fill(-2) + tail, true, "", shows},
+		{"inside four bytes", says("😀" + fill(-3)), fill(-3) + tail, true, "", shows},
+		{"an unusual space", says("a\u00a0b\u3000c"), "a\u00a0b\u3000c" + tail, false, "", shows},
 		{"ended", good, "", false, "the program is ended", after(0, 7, ended)},
 		{"lost", good, "", false, "the program is lost", lost},
 		{"unreadable", good, "", false, "the program is unknown", after(0, 7, unreadable)},
@@ -178,7 +184,7 @@ func TestReadPane(t *testing.T) {
 		sent := serve("pane.read", say(c.reply+"\n"), func(client *Client) {
 			client.inspect = c.inspect
 			text, cut, err := client.ReadPane(t.Context(), program)
-			if string(text) != c.want || cut != c.cut || (err != nil) != (c.err != "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			if string(text) != c.want || cut != c.cut || (err != nil) != (c.err != "") || err != nil && (!strings.Contains(err.Error(), c.err) || strings.Contains(err.Error(), "done")) {
 				t.Errorf("%s: %d bytes, %t, %v", c.name, len(text), cut, err)
 			}
 		})

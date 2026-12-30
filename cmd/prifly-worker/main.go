@@ -1,6 +1,7 @@
 // Command prifly-worker sends a Worker's messages to PriFly, from inside its attempt.
 //
 //	prifly-worker [flags] send result|progress|context_request|blocker|contract_error BODY.json
+//	prifly-worker [flags] status COMMAND_ID
 //
 // It prints the answer as one line of JSON. The same message gets the same command ID each time it
 // is sent, so after a lost or unresolved answer the Worker runs the same command again.
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+	"unicode/utf16"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/attempts/channel"
@@ -52,26 +54,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return usage
 	}
 	fail := func(code int, err error) int {
-		fmt.Fprintf(stderr, "prifly-worker: %v\n", err)
+		fmt.Fprintf(stderr, "prifly-worker: %s\n", ascii([]byte(err.Error())))
 		return code
 	}
 	kind := attempts.Kind(f.Arg(1))
-	if f.NArg() != 3 || f.Arg(0) != "send" || !slices.Contains([]attempts.Kind{attempts.Result, attempts.Progress, attempts.ContextRequest, attempts.Blocker, attempts.ContractError}, kind) ||
-		(kind == attempts.Progress) != (*number > 0) || (kind == attempts.Result) != (*status == "completed" || *status == "incomplete") {
-		return fail(usage, errors.New("use send KIND BODY.json, with -number for progress and -status for a result"))
+	asks := f.NArg() == 2 && f.Arg(0) == "status" && f.Arg(1) != ""
+	if !asks && (f.NArg() != 3 || f.Arg(0) != "send" || !slices.Contains([]attempts.Kind{attempts.Result, attempts.Progress, attempts.ContextRequest, attempts.Blocker, attempts.ContractError}, kind) ||
+		(kind == attempts.Progress) != (*number > 0) || (kind == attempts.Result) != (*status == "completed" || *status == "incomplete")) {
+		return fail(usage, errors.New("use send KIND BODY.json, with -number for progress and -status for a result, or status COMMAND_ID"))
 	}
 	c, err := channel.ReadCredentials(*file)
 	if err != nil {
 		return fail(notSent, err)
 	}
 	q := channel.Request{Secret: c.Secret}
-	body, err := os.ReadFile(f.Arg(2))
-	if err != nil {
-		return fail(notSent, err)
-	}
-	m := attempts.Message{SchemaVersion: attempts.SchemaVersion, Kind: kind, Identity: c.Identity, Number: *number, Status: *status, Body: body}
-	if q.Message, err = keep(*kept, m); err != nil {
-		return fail(notSent, err)
+	if asks {
+		q.Status = f.Arg(1)
+	} else {
+		body, err := os.ReadFile(f.Arg(2))
+		if err != nil {
+			return fail(notSent, err)
+		}
+		m := attempts.Message{SchemaVersion: attempts.SchemaVersion, Kind: kind, Identity: c.Identity, Number: *number, Status: *status, Body: body}
+		if q.Message, err = keep(*kept, m); err != nil {
+			return fail(notSent, err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *wait)
 	defer cancel()
@@ -80,7 +87,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fail(failed, fmt.Errorf("the outcome is unknown, run the same command again: %w", err))
 	}
 	b, _ := json.Marshal(r) // can't fail for these types
-	fmt.Fprintf(stdout, "%s\n", b)
+	fmt.Fprintf(stdout, "%s\n", ascii(b))
 	if r.NotKnown {
 		return notKnown
 	}
@@ -154,4 +161,20 @@ func newID() string {
 	var v [16]byte
 	rand.Read(v[:]) // never fails: the program stops if the system gives no random bytes
 	return "cmd_" + hex.EncodeToString(v[:])
+}
+
+// ascii writes every other character as an escape, so that nothing the server sent can control
+// the terminal. JSON stays the same JSON.
+func ascii(b []byte) []byte {
+	var out bytes.Buffer
+	for _, r := range string(b) {
+		if r >= ' ' && r <= '~' {
+			out.WriteByte(byte(r))
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&out, "\\u%04x", u)
+		}
+	}
+	return out.Bytes()
 }

@@ -402,6 +402,26 @@ func (k *Keeper) Taken(ctx context.Context, attempt string) (command string, err
 	return "", err
 }
 
+// Status is the answer that a saved result has now, by its command ID, and whether it is known. The
+// caller authenticates the sender first. Another attempt's command is not known.
+func (k *Keeper) Status(ctx context.Context, attempt, command string) (reply attempts.Reply, known bool, err error) {
+	if saved, err := k.Taken(ctx, attempt); err != nil || saved != command {
+		return reply, false, err
+	}
+	err = k.Published.Read(func(v *store.View) error {
+		r, _, _, err := load(ctx, v, attempt)
+		seq := v.Sequence()
+		reply = attempts.Reply{Command: command, Sequence: &seq, Generation: k.Generation}
+		if r.Result != nil {
+			reply.Outcome, reply.Changed = attempts.Released, &attempts.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}
+		} else {
+			reply.Outcome, reply.Next = attempts.Unresolved, again
+		}
+		return err
+	})
+	return reply, err == nil, err
+}
+
 // Ended reports whether the attempt has a published result. If so, it also drops the attempt's
 // notes. The controller must call it for each attempt that ends: if no message comes after the
 // result is published, nothing else drops them.

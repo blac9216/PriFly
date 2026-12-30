@@ -54,6 +54,11 @@ func (k *shaky) Taken(ctx context.Context, a string) (string, error) {
 	return command, k.or("Taken", err)
 }
 
+func (k *shaky) Status(ctx context.Context, a, c string) (attempts.Reply, bool, error) {
+	r, known, err := k.Keeper.Status(ctx, a, c)
+	return r, known, k.or("Status", err)
+}
+
 // line is a rig that serves attempt 1's socket. One request is sent at a time.
 type line struct {
 	*rig
@@ -68,10 +73,11 @@ type line struct {
 	turn           chan bool // full while the server may use all this
 }
 
-func serve(t *testing.T) *line {
+// serve lets the attempt send every kind but a blocker, and more.
+func serve(t *testing.T, more ...attempts.Kind) *line {
 	t.Helper()
 	r := begin(t)
-	secret, b := attempts.Bind(r.db.Who(t, 1), start.Add(time.Hour), attempts.Progress, attempts.Result, attempts.ContextRequest, attempts.ContractError)
+	secret, b := attempts.Bind(r.db.Who(t, 1), start.Add(time.Hour), append(more, attempts.Progress, attempts.Result, attempts.ContextRequest, attempts.ContractError)...)
 	l := &line{rig: r, keeper: &shaky{rig: r, during: func() {}}, base: filepath.Join(t.TempDir(), "base"), secret: secret.Bytes(), stop: func() {}, turn: make(chan bool, 1)}
 	_, err := r.Bind(ctx, command(2), "work_item", b)
 	if err = errors.Join(err, os.Mkdir(l.base, 0o700), channel.WriteCredentials(l.base, tid("att", 1), secret, r.db.Who(t, 1))); err != nil {
@@ -114,8 +120,19 @@ func (l *line) ask(t *testing.T, raw []byte) string {
 
 func (l *line) as(t *testing.T, secret, raw []byte) string {
 	t.Helper()
+	return l.request(t, channel.Request{Secret: secret, Message: raw})
+}
+
+// about asks for the status of command n.
+func (l *line) about(t *testing.T, n int) string {
+	t.Helper()
+	return l.request(t, channel.Request{Secret: l.secret, Status: tid("cmd", n)})
+}
+
+func (l *line) request(t *testing.T, q channel.Request) string {
+	t.Helper()
 	l.turn <- true
-	r, err := channel.Ask(ctx, filepath.Join(l.base, tid("att", 1), "socket"), channel.Request{Secret: secret, Message: raw})
+	r, err := channel.Ask(ctx, filepath.Join(l.base, tid("att", 1), "socket"), q)
 	<-l.turn
 	if err != nil {
 		return "nothing"
@@ -147,9 +164,13 @@ func TestEachKindHasItsAnswer(t *testing.T) {
 	is(t, l.ask(t, l.of(t, attempts.ContractError, 21, 0)), accepted)
 	is(t, l.ask(t, l.of(t, attempts.Progress, 22, 1)), reject("old_progress"))
 	is(t, l.ask(t, l.of(t, attempts.Blocker, 23, 0)), reject("not_allowed"))
+	is(t, l.about(t, 23), unknown)
+	is(t, l.about(t, 39), unknown)
+	is(t, l.about(t, 20), accepted)
 	is(t, l.ask(t, request), accepted) // a resend is not delivered again
 	is(t, strings.Join(l.delivered, " "), "progress context_request contract_error")
 	l.restart(t)
+	is(t, l.about(t, 20), unknown)
 	is(t, l.ask(t, request), accepted)
 	// Nothing says whether the attempt runs, and then that it doesn't.
 	l.unknown = true
@@ -157,6 +178,7 @@ func TestEachKindHasItsAnswer(t *testing.T) {
 	l.unknown, l.gone = false, true
 	is(t, l.ask(t, result), rejected("not_running", 10, 2))
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 26, 0)), reject("not_running"))
+	is(t, l.about(t, 20), accepted) // also after the attempt has stopped
 	l.gone = false
 	is(t, strings.Join(l.why, " "), "old_progress not_allowed not_running not_running")
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 26, 0)), accepted) // the refused result closed nothing
@@ -167,7 +189,12 @@ func TestEachKindHasItsAnswer(t *testing.T) {
 	is(t, l.ask(t, l.of(t, attempts.Progress, 24, 3)), reject("already_ended"))
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 10, 0)), reject("command_conflict"))
 	is(t, l.ask(t, result), unresolved(10, 2))
+	is(t, l.about(t, 10), unresolved(10, 2))
 	l.works(t)
+	is(t, l.about(t, 10), released(10, 3))
+	is(t, l.about(t, 19), unknown)
+	l.keeper.broken = "Status"
+	is(t, l.about(t, 10), unknown)
 	for method, want := range map[string]string{"Load": "nothing", "Arrived": unknown, "Accept": unknown} {
 		l.keeper.broken = method
 		is(t, l.ask(t, result), want)
@@ -206,9 +233,12 @@ func TestAResultThatIsNotSavedClosesNothing(t *testing.T) {
 	is(t, l.ask(t, result), unknown)
 	l.unknown = false
 	is(t, l.ask(t, l.message(t, 11, `1`)), unknown)
+	is(t, l.about(t, 11), unknown)
+	is(t, l.about(t, 3), unknown) // another attempt's
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 20, 0)), accepted)
 	l.works(t)
 	l.now = start.Add(2 * time.Hour)
+	is(t, l.about(t, 20), accepted) // also after the secret has expired
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 21, 0)), reject("expired"))
 	is(t, l.ask(t, result), released(10, 4))
 }
@@ -228,19 +258,21 @@ func TestADamagedRecordTellsNobodyMore(t *testing.T) {
 }
 
 func TestAnAttemptCanSendSoMany(t *testing.T) {
-	l := serve(t)
+	l := serve(t, attempts.Blocker)
 	for n := range 1000 {
 		is(t, l.ask(t, l.of(t, attempts.Progress, 100+n, n+1)), accepted)
 	}
 	is(t, l.ask(t, l.of(t, attempts.Progress, 99, 1001)), reject("too_many"))
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 97, 0)), reject("too_many"))
 	is(t, l.ask(t, l.of(t, attempts.Progress, 100, 1)), accepted) // a resend
-	for n := range 100 {
+	for n := range 50 {
 		is(t, l.ask(t, l.of(t, attempts.ContractError, 2000+n, 0)), accepted)
+		is(t, l.ask(t, l.of(t, attempts.Blocker, 2100+n, 0)), accepted)
 	}
 	is(t, l.ask(t, l.of(t, attempts.ContractError, 98, 0)), reject("too_many"))
+	is(t, l.ask(t, l.of(t, attempts.Blocker, 96, 0)), reject("too_many"))
 	is(t, l.ask(t, l.message(t, 10, `1`)), released(10, 3))
-	if len(l.delivered) != 1100 || len(l.why) != 3 {
+	if len(l.delivered) != 1100 || len(l.why) != 4 {
 		t.Errorf("%d delivered, and why the others weren't: %v", len(l.delivered), l.why)
 	}
 }
@@ -252,13 +284,17 @@ func TestTheSocketTrustsOnlyTheSecret(t *testing.T) {
 	other, _ := attempts.Bind(l.db.Who(t, 2), start.Add(time.Hour), attempts.Result)
 	is(t, l.as(t, other.Bytes(), raw), refused)
 	is(t, l.as(t, nil, raw), refused)
+	is(t, l.request(t, channel.Request{Secret: other.Bytes(), Status: tid("cmd", 10)}), refused)
+	l.server.Generation = 8
+	is(t, l.about(t, 10), refused)
+	l.server.Generation = 7
 	is(t, l.ask(t, bytes.Replace(raw, []byte(tid("att", 1)), []byte(tid("att", 2)), 1)), refused)
 	is(t, l.ask(t, bytes.Replace(raw, []byte(strings.Repeat("3", 64)), []byte(strings.Repeat("5", 64)), 1)), refused)
 	s := channel.Server{Attempt: tid("att", 2), Generation: 7, Keeper: l.keeper, Rejected: func(r attempts.Reason) { l.why = append(l.why, string(r)) }}
 	if r, ok := s.Answer(ctx, channel.Request{Secret: l.secret, Message: raw}); !ok || r.Reason != attempts.Refused {
 		t.Errorf("an attempt without a binding: %+v", r)
 	}
-	is(t, strings.Join(l.why, " "), "secret secret attempt manifests.tool binding")
+	is(t, strings.Join(l.why, " "), "secret secret secret secret attempt manifests.tool binding")
 	is(t, l.ask(t, []byte("{")), `{"outcome":"rejected","reason":"malformed"}`)
 	is(t, l.ask(t, l.message(t, 10, `"`+strings.Repeat("x", attempts.MaxMessageBytes)+`"`)), `{"outcome":"rejected","reason":"too_large"}`)
 	if l.looked != 0 {

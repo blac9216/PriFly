@@ -3,7 +3,10 @@ package saved
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,9 +29,9 @@ type sender struct {
 	home, exe, dir string
 }
 
-func worker(t *testing.T) *sender {
+func worker(t *testing.T, more ...attempts.Kind) *sender {
 	t.Helper()
-	l := &sender{serve(t), t.TempDir(), filepath.Join(t.TempDir(), "prifly-worker"), ""}
+	l := &sender{serve(t, more...), t.TempDir(), filepath.Join(t.TempDir(), "prifly-worker"), ""}
 	l.dir = filepath.Join(l.base, tid("att", 1))
 	build := exec.Command("go", "build", "-o", l.exe, "github.com/blac9216/PriFly/cmd/prifly-worker")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -35,6 +39,11 @@ func worker(t *testing.T) *sender {
 		t.Fatalf("%v %s", err, out)
 	}
 	return l
+}
+
+// shows reports whether b holds the secret, as it is or in the usual forms.
+func (l *sender) shows(b []byte) bool {
+	return bytes.Contains(b, l.secret) || bytes.Contains(b, []byte(base64.StdEncoding.EncodeToString(l.secret))) || bytes.Contains(b, []byte(hex.EncodeToString(l.secret)))
 }
 
 // run runs the real command, and returns its answer and its exit code.
@@ -47,8 +56,10 @@ func (l *sender) run(t *testing.T, args ...string) (string, int) {
 	l.turn <- true
 	_ = cmd.Run()
 	<-l.turn
-	if all := out.String() + bad.String(); strings.Contains(all, string(l.secret)) || strings.Contains(all, "secret\":") {
+	if all := out.String() + bad.String(); l.shows([]byte(all)) {
 		t.Error("the output shows the secret")
+	} else if strings.ContainsFunc(all, func(r rune) bool { return r != '\n' && r != '\t' && (r < ' ' || r > '~') }) {
+		t.Errorf("the output is not plain: %q", all)
 	}
 	return strings.TrimSpace(out.String()), cmd.ProcessState.ExitCode()
 }
@@ -71,7 +82,7 @@ func (l *sender) ids(t *testing.T) map[string]string {
 		b, _ := os.ReadFile(f)
 		i, _ := os.Stat(f)
 		var m attempts.Message
-		if err := json.Unmarshal(b, &m); err != nil || i.Mode() != 0o600 || bytes.Contains(b, l.secret) {
+		if err := json.Unmarshal(b, &m); err != nil || i.Mode() != 0o600 || l.shows(b) {
 			t.Fatal(f, i.Mode(), err)
 		}
 		ids[string(m.Kind)] = m.CommandID
@@ -105,6 +116,8 @@ func TestAWorkerSendsEachKindAndItsResult(t *testing.T) {
 	l.expect(t, 0, accepted, "send", "context_request", doc)
 	l.expect(t, 0, accepted, "send", "contract_error", doc)
 	l.expect(t, 3, `{"outcome":"rejected","reason":"not_allowed","provisional":true}`, "send", "blocker", doc)
+	l.expect(t, 5, unknown, "status", l.ids(t)["blocker"])
+	l.expect(t, 0, accepted, "status", l.ids(t)["context_request"])
 	l.gone = true
 	l.expect(t, 3, `{"outcome":"rejected","reason":"not_running","command_id":"result","published_sequence":2,"generation":7}`, "-status", "completed", "send", "result", doc)
 	l.gone = false
@@ -149,6 +162,18 @@ func TestOnlyTheSameMessageHasTheSameID(t *testing.T) {
 		if !slices.ContainsFunc(files, func(f string) bool { b, _ := os.ReadFile(f); return bytes.Equal(b, q.Message) }) {
 			t.Error("it was sent before it was saved")
 		}
+		procs, _ := filepath.Glob("/proc/[0-9]*")
+		procs = slices.DeleteFunc(procs, func(p string) bool { exe, _ := os.Readlink(p + "/exe"); return exe != l.exe })
+		for _, p := range procs {
+			args, _ := os.ReadFile(p + "/cmdline")
+			env, _ := os.ReadFile(p + "/environ")
+			if l.shows(args) || l.shows(env) {
+				t.Error("its arguments or its environment show the secret")
+			}
+		}
+		if len(procs) == 0 {
+			t.Error("the command isn't running")
+		}
 		sent <- string(q.Message)
 		return accepted
 	})
@@ -168,7 +193,7 @@ func TestOnlyTheSameMessageHasTheSameID(t *testing.T) {
 	}
 }
 
-// The command calls a cut answer unknown, and one that comes too late.
+// The command shows no control character. It calls a cut answer unknown, and one that comes too late.
 func TestTheCommandTrustsNoAnswer(t *testing.T) {
 	l := worker(t)
 	doc := l.body(t, `1`)
@@ -176,6 +201,10 @@ func TestTheCommandTrustsNoAnswer(t *testing.T) {
 		l.instead(t, func(channel.Request) string { return reply })
 		l.expect(t, 1, ``, "-status", "incomplete", "send", "result", doc)
 	}
+	l.instead(t, func(channel.Request) string {
+		return "{\"outcome\":\"rejected\",\"reason\":\"\\u001b[2J\u009b\u202e\U0001f600\"}\n"
+	})
+	l.expect(t, 3, `{"outcome":"rejected","reason":"\u001b[2J\u009b\u202e\ud83d\ude00"}`, "-status", "incomplete", "send", "result", doc)
 	l.restart(t)
 	l.keeper.during = func() { time.Sleep(time.Second) }
 	l.expect(t, 1, ``, "-wait", "500ms", "-status", "incomplete", "send", "result", doc)
@@ -186,13 +215,13 @@ func TestTheCommandTrustsNoAnswer(t *testing.T) {
 }
 
 func TestWrongUseSendsNothing(t *testing.T) {
-	l := worker(t)
+	l := worker(t, attempts.Blocker)
 	doc := l.body(t, `1`)
-	for _, args := range [][]string{{}, {"send", "result"}, {"send", "result", doc}, {"-status", "done", "send", "result", doc}, {"send", "progress", doc}, {"-number", "-1", "send", "progress", doc}, {"send", "blockers", doc},
+	for _, args := range [][]string{{}, {"status"}, {"status", ""}, {"status", "a", "b"}, {"send", "result"}, {"send", "result", doc}, {"-status", "done", "send", "result", doc}, {"send", "progress", doc}, {"-number", "-1", "send", "progress", doc}, {"send", "blockers", doc},
 		{"-number", "1", "send", "blocker", doc}, {"-status", "completed", "send", "blocker", doc}, {"ask", "blocker", doc}, {"send", "blocker", doc, doc}, {"-x"}} {
 		l.expect(t, 64, ``, append([]string{"-credentials", "/none"}, args...)...)
 	}
-	for _, body := range []string{l.body(t, `{ `), l.body(t, `"`+strings.Repeat("x", 64<<10)+`"`), "/none"} {
+	for _, body := range []string{l.body(t, `{ `), l.body(t, `"`+strings.Repeat("x", 64<<10)+`"`), "/none\x1b[2J\u009b"} {
 		l.expect(t, 65, ``, "send", "contract_error", body)
 	}
 	l.expect(t, 65, ``, "-credentials", "/none", "send", "contract_error", doc)
@@ -203,5 +232,57 @@ func TestWrongUseSendsNothing(t *testing.T) {
 	if len(l.ids(t)) != 0 || len(l.delivered)+len(l.why) != 0 {
 		t.Error("something was kept or sent:", l.ids(t), l.delivered, l.why)
 	}
-	l.expect(t, 0, accepted, "send", "contract_error", l.body(t, `"`+strings.Repeat("<", 60<<10)+`"`))
+	l.expect(t, 0, accepted, "send", "blocker", l.body(t, `"`+strings.Repeat("<", 60<<10)+`"`))
+}
+
+// The command holds no database code.
+func TestTheCommandHoldsNoDatabase(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", "github.com/blac9216/PriFly/cmd/prifly-worker").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range strings.Fields(string(out)) {
+		if p == "database/sql" || strings.Contains(p, "sqlite") || strings.HasSuffix(p, "internal/store") {
+			t.Errorf("it links %s", p)
+		}
+	}
+}
+
+// An attempt runs as another user. It reaches both only through what is mounted for it.
+func TestAnotherUserNeedsTheMount(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can start the command as another user")
+	}
+	l := worker(t)
+	far, err := os.MkdirTemp("", "worker") // t.TempDir's own parent admits this user only
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(far)
+	exe := filepath.Join(far, "prifly-worker")
+	if err := errors.Join(os.Chmod(far, 0o755), exec.Command("cp", l.exe, exe).Run(), os.Chmod(exe, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := os.Open(l.dir)
+	file, err2 := os.Open(l.dir + "/credentials")
+	if err := errors.Join(err, err2); err != nil {
+		t.Fatal(err)
+	}
+	defer folder.Close()
+	defer file.Close()
+	const socket, credentials = "/proc/self/fd/3/socket", "/proc/self/fd/4" // the open folder and file stand for the mounts
+	for _, c := range []struct {
+		socket, credentials string
+		want                int
+	}{{socket, credentials, 5}, {l.dir + "/socket", credentials, 1}, {socket, l.dir + "/credentials", 65}} {
+		cmd := exec.Command(exe, "-socket", c.socket, "-credentials", c.credentials, "status", tid("cmd", 9))
+		cmd.ExtraFiles, cmd.Dir = []*os.File{folder, file}, "/"
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 23456, Gid: 23456}}
+		l.turn <- true
+		out, _ := cmd.CombinedOutput()
+		<-l.turn
+		if cmd.ProcessState.ExitCode() != c.want {
+			t.Errorf("%s, %s: exit %d, %s", c.socket, c.credentials, cmd.ProcessState.ExitCode(), out)
+		}
+	}
 }

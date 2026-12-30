@@ -83,6 +83,11 @@ func Bind(who Identity, expires time.Time, allowed ...Kind) (Secret, Binding) {
 	return Secret{func() [32]byte { return v }}, Binding{who, expires, slices.Clone(allowed), sha256.Sum256(v[:])}
 }
 
+// Proves reports whether presented is the secret of b's attempt, in the Factory's current generation.
+func (b Binding) Proves(presented []byte, generation int64) bool {
+	return b.proves(presented) && b.Generation == generation
+}
+
 // proves reports whether presented is the secret b was made with.
 func (b Binding) proves(presented []byte) bool {
 	d := sha256.Sum256(presented)

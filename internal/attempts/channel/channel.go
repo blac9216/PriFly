@@ -82,6 +82,7 @@ func ReadCredentials(path string) (c Credentials, err error) {
 type Request struct {
 	Secret  []byte `json:"secret"`
 	Message []byte `json:"message,omitempty"` // its exact bytes
+	Status  string `json:"status,omitempty"`  // or the command ID of an earlier message, to ask about it
 }
 
 // Response is the answer to one request. NotKnown is no receipt: the message was neither refused
