@@ -45,6 +45,14 @@ type Answer struct {
 	Rows       []Row           `json:"rows"`
 	Next       string          `json:"next,omitempty"`
 	Record     json.RawMessage `json:"record,omitempty"` // whole, of one that was asked for by its ID
+	Links      []Links         `json:"links,omitempty"`  // and what has to do with it
+}
+
+// Links are records of one sort: Total in all, and the last saved of them.
+type Links struct {
+	Relation string `json:"relation"`
+	Total    int    `json:"total"`
+	Rows     []Row  `json:"rows"`
 }
 
 // Row is one record in short.
@@ -53,7 +61,7 @@ type Row struct {
 	ID       string     `json:"id"`
 	Revision int64      `json:"revision"`
 	State    string     `json:"state,omitempty"`
-	What     string     `json:"what,omitempty"`   // its goal, role, condition, or capability
+	What     string     `json:"what,omitempty"`   // its goal, role, condition, capability, claim or origin
 	Reason   []string   `json:"reason,omitempty"` // for the state
 	Source   string     `json:"source,omitempty"`
 	Urgency  string     `json:"urgency,omitempty"`
@@ -134,6 +142,15 @@ func (r *Reader) page(ctx context.Context, v *store.View, ask Ask, out *Answer) 
 		raw, _ := json.Marshal(at)
 		out.Next = base64.RawURLEncoding.EncodeToString(raw)
 	}
+	links, err := v.Links(ctx, []string{"blocker", "evidence"}, ids, most)
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if err := r.explain(&out.Rows[slices.Index(ids, l.Of)], l); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -147,28 +164,63 @@ func (r *Reader) detail(ctx context.Context, v *store.View, ask Ask, out *Answer
 		return fmt.Errorf("%w: %s %q", ErrNone, ask.Kind, ask.ID)
 	}
 	one, err := r.row(raw)
+	if err != nil {
+		return err
+	}
+	links, err := v.Links(ctx, []string{"blocker", "prerequisite", "attempt", "finding", "evidence", "earlier"}, []string{ask.ID}, most)
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		other, err := r.row(l.Record)
+		if err := errors.Join(err, r.explain(&one, l)); err != nil {
+			return err
+		}
+		if n := len(out.Links); n == 0 || out.Links[n-1].Relation != l.Relation {
+			out.Links = append(out.Links, Links{Relation: l.Relation, Total: l.Total})
+		}
+		last := &out.Links[len(out.Links)-1]
+		last.Rows = append(last.Rows, other)
+	}
 	out.Rows, out.Record = []Row{one}, raw
+	return nil
+}
+
+// explain adds to a record's row why it waits and what proves it.
+func (r *Reader) explain(one *Row, l store.Link) error {
+	other, err := r.row(l.Record)
+	switch l.Relation {
+	case "blocker":
+		one.Reason = append(one.Reason, other.What)
+	case "evidence":
+		if ref := (Ref{Kind: other.Kind, ID: other.ID, Revision: other.Revision}); !slices.Contains(one.Evidence, ref) { // an attempt names its own
+			one.Evidence = append(one.Evidence, ref)
+		}
+	}
 	return err
 }
 
-// row reads what a list shows of a record of one of the four kinds.
+// row reads what is shown of a record. Members of the same name mean different things in different kinds.
 func (r *Reader) row(raw []byte) (out Row, err error) {
 	var rec struct {
-		Kind, ID, State, Source, Urgency  string
-		Revision                          int64
-		Goal, Role, Condition, Capability string
-		Basis                             string
-		Result                            string `json:"terminal_result"`
-		Closed, Cancellation, Deferral    struct{ Reason string }
-		Raised                            time.Time `json:"first_raised_at"`
-		Evidence                          []Ref
-		Scope                             json.RawMessage // an attempt has text
-		Parts                             map[string]struct{ Evidence []Ref }
+		Kind, ID, State, Treatment, Source, Urgency      string
+		Revision                                         int64
+		Goal, Role, Condition, Capability, Claim, Origin string
+		Reason, Basis                                    string
+		Result                                           string `json:"terminal_result"`
+		Closed, Cancellation, Deferral                   struct{ Reason string }
+		Raised                                           time.Time `json:"first_raised_at"`
+		Evidence                                         []Ref
+		Scope                                            json.RawMessage // an attempt has text
+		Parts                                            map[string]struct{ Evidence []Ref }
 	}
 	err = json.Unmarshal(raw, &rec)
-	out = Row{Kind: rec.Kind, ID: rec.ID, Revision: rec.Revision, State: rec.State, What: rec.Goal + rec.Role + rec.Condition + rec.Capability, Evidence: rec.Evidence}
-	if rec.Kind == "attention_item" {
-		age := int64(r.Now().Sub(rec.Raised).Seconds())
+	out = Row{Kind: rec.Kind, ID: rec.ID, Revision: rec.Revision, State: rec.State + rec.Treatment, What: rec.Goal + rec.Role + rec.Condition + rec.Capability + rec.Claim + rec.Origin, Evidence: rec.Evidence}
+	switch rec.Kind {
+	case "work_item_blocker":
+		out.What = rec.Reason
+	case "attention_item":
+		age := max(0, int64(r.Now().Sub(rec.Raised).Seconds())) // the clock may be behind
 		out.Source, out.Urgency, out.Raised, out.Age, out.Evidence = rec.Source, rec.Urgency, &rec.Raised, &age, rec.Parts["what_happened"].Evidence
 		err = errors.Join(err, json.Unmarshal(rec.Scope, &out.Scope))
 	}

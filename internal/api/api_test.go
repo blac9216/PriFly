@@ -19,6 +19,7 @@ import (
 	"github.com/blac9216/PriFly/internal/admission"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -81,7 +82,7 @@ func TestAnImportGetsItsFilesAndItsAnswer(t *testing.T) {
 	})
 	want := Reply{Disposition: "RELEASED", Sequence: 7, Generation: 2, Package: "pkg_1", Producer: "p", Unknown: "u", Unsaved: []string{"x"}, Notices: []string{"c p: d"}}
 	for range 2 {
-		if r := ask(t, socket, Request{"bundle.import", id, files}); !reflect.DeepEqual(r, want) {
+		if r := ask(t, socket, Request{"bundle.import", id, files, nil}); !reflect.DeepEqual(r, want) {
 			t.Errorf("%+v", r)
 		}
 		for i := range maxFiles - 2 { // and then as many as it takes, with 8 MiB in all
@@ -106,7 +107,7 @@ func TestEachUserIsTheirOwnActor(t *testing.T) {
 		actor = c.Actor
 		return admission.Answer{}, nil
 	})
-	if r := ask(t, socket, Request{"bundle.import", id, nil}); actor != "act_2" {
+	if r := ask(t, socket, Request{"bundle.import", id, nil, nil}); actor != "act_2" {
 		t.Errorf("%q %+v", actor, r)
 	}
 }
@@ -115,7 +116,7 @@ func TestARefusalSaysWhy(t *testing.T) {
 	var answer admission.Answer
 	var fail error
 	socket, _ := door(t, time.Minute, uint32(os.Getuid()), func(context.Context, store.Command, string) (admission.Answer, error) { return answer, fail })
-	request := Request{"bundle.import", id, nil}
+	request := Request{"bundle.import", id, nil, nil}
 	answer = admission.Answer{Answer: publication.Answer{Disposition: publication.Rejected, Rejection: &store.Rejection{Detail: "stored"}}}
 	if r := ask(t, socket, request); r.Error != "" || !reflect.DeepEqual(r.Findings, []string{"stored"}) {
 		t.Errorf("a repeated command: %+v", r)
@@ -134,6 +135,53 @@ func TestARefusalSaysWhy(t *testing.T) {
 	}
 }
 
+// TestAQueryIsAnswered gets each answer of the reader to the caller, and says which errors are answers.
+func TestAQueryIsAnswered(t *testing.T) {
+	l, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var fail error
+	var asked query.Ask
+	user := uint32(os.Getuid())
+	s := &Server{Actors: map[uint32]string{user: "act_1"}, Wait: time.Minute, Query: func(ctx context.Context, one query.Ask) (query.Answer, error) {
+		asked = one
+		if _, limited := ctx.Deadline(); !limited {
+			t.Error("it may take for ever")
+		}
+		return query.Answer{Sequence: 7, Generation: 2, Rows: []query.Row{}}, fail
+	}}
+	go s.Serve(l)
+	one := query.Ask{Kind: "work_item", ID: "wi_1", State: "READY", After: "p"}
+	request := Request{Operation: "query", Query: &one}
+	if r := ask(t, l.Addr().String(), request); asked != one || !reflect.DeepEqual(r, Reply{Sequence: 7, Generation: 2, Answer: &query.Answer{Sequence: 7, Generation: 2, Rows: []query.Row{}}}) {
+		t.Errorf("%+v asked %+v", r, asked)
+	}
+	for _, fail = range []error{query.ErrUnknown, query.ErrNone, query.ErrRestart} {
+		if r := ask(t, l.Addr().String(), request); !reflect.DeepEqual(r, Reply{Sequence: 7, Generation: 2, Refused: fail.Error()}) {
+			t.Errorf("%v: %+v", fail, r)
+		}
+	}
+	fail = errors.New("disk")
+	if r := ask(t, l.Addr().String(), request); !reflect.DeepEqual(r, Reply{Error: "disk"}) {
+		t.Errorf("%+v", r)
+	}
+	if r := ask(t, l.Addr().String(), Request{Operation: "query"}); !strings.Contains(fmt.Sprint(r.Findings), "unknown operation") {
+		t.Errorf("nothing asked for: %+v", r)
+	}
+	other, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	asked = query.Ask{}
+	go (&Server{Actors: map[uint32]string{user + 1: "act_1"}, Wait: time.Minute, Query: s.Query}).Serve(other)
+	if r := ask(t, other.Addr().String(), request); !strings.Contains(fmt.Sprint(r.Findings), "may ask nothing here") || r.Answer != nil || asked != (query.Ask{}) {
+		t.Errorf("another user: %+v", r)
+	}
+}
+
 func TestNothingElseIsAsked(t *testing.T) {
 	never := func(context.Context, store.Command, string) (admission.Answer, error) {
 		t.Error("the import ran")
@@ -145,17 +193,17 @@ func TestNothingElseIsAsked(t *testing.T) {
 		many[strings.Repeat("x", i/100+1)+string(rune('A'+i%26))+string(rune('a'+i/26%26))+string(rune('a'+i/676))] = nil
 	}
 	for want, r := range map[string]any{
-		"unknown operation":      Request{"phase.release", id, nil},
-		"no command ID":          Request{"bundle.import", "x" + id, nil},
-		"or no command ID":       Request{"bundle.import", id + "0", nil},
-		"is no path":             Request{"bundle.import", id, map[string][]byte{"../x": nil}},
-		"\"/x\" is no path":      Request{"bundle.import", id, map[string][]byte{"/x": nil}},
-		"at most 10000":          Request{"bundle.import", id, many},
-		"a/b":                    Request{"bundle.import", id, map[string][]byte{"a": nil, "a/b": nil}},
+		"unknown operation":      Request{"phase.release", id, nil, nil},
+		"no command ID":          Request{"bundle.import", "x" + id, nil, nil},
+		"or no command ID":       Request{"bundle.import", id + "0", nil, nil},
+		"is no path":             Request{"bundle.import", id, map[string][]byte{"../x": nil}, nil},
+		"\"/x\" is no path":      Request{"bundle.import", id, map[string][]byte{"/x": nil}, nil},
+		"at most 10000":          Request{"bundle.import", id, many, nil},
+		"a/b":                    Request{"bundle.import", id, map[string][]byte{"a": nil, "a/b": nil}, nil},
 		"unknown field":          map[string]any{"operation": "bundle.import", "command": id, "actor": "owner"},
 		"more than 12582912":     strings.Repeat(" ", 12<<20-1) + "{}",
 		"or no command":          strings.Repeat(" ", 12<<20-2) + "{}", // as large as it may be
-		"too long":               Request{"bundle.import", id, map[string][]byte{strings.Repeat("x", 256): nil}},
+		"too long":               Request{"bundle.import", id, map[string][]byte{strings.Repeat("x", 256): nil}, nil},
 		"json: cannot unmarshal": map[string]any{"files": 1},
 	} {
 		if got := ask(t, socket, r); len(got.Findings) != 1 || !strings.Contains(got.Findings[0], want) && want != "a/b" || got.Error+got.Disposition != "" {
@@ -169,7 +217,7 @@ func TestNothingElseIsAsked(t *testing.T) {
 		t.Error("a file was written outside the folder")
 	}
 	socket, _ = door(t, time.Minute, uint32(os.Getuid())+7, never)
-	if r := ask(t, socket, Request{"bundle.import", id, nil}); !strings.Contains(fmt.Sprint(r.Findings), "may ask nothing here") {
+	if r := ask(t, socket, Request{"bundle.import", id, nil, nil}); !strings.Contains(fmt.Sprint(r.Findings), "may ask nothing here") {
 		t.Errorf("another user: %+v", r)
 	}
 	// A caller that sends nothing, or half a request, holds nobody up, and its connection for no longer than Wait.
@@ -181,7 +229,7 @@ func TestNothingElseIsAsked(t *testing.T) {
 	defer conn.Close()
 	_, _ = conn.Write([]byte(`{"operation": "bundle.import", "files": {"a": "`))
 	began := time.Now()
-	if r := ask(t, socket, Request{"phase.release", id, nil}); !strings.Contains(fmt.Sprint(r.Findings), "unknown operation") || time.Since(began) > 900*time.Millisecond {
+	if r := ask(t, socket, Request{"phase.release", id, nil, nil}); !strings.Contains(fmt.Sprint(r.Findings), "unknown operation") || time.Since(began) > 900*time.Millisecond {
 		t.Errorf("beside a silent caller, after %v: %+v", time.Since(began), r)
 	}
 	conn.SetDeadline(time.Now().Add(time.Minute))
@@ -190,7 +238,7 @@ func TestNothingElseIsAsked(t *testing.T) {
 	}
 	// What isn't the request's fault has no known outcome: a request that ends too early, and a folder that takes nothing.
 	os.Remove(folder)
-	for _, r := range []any{`{"files": {`, Request{"bundle.import", id, nil}} {
+	for _, r := range []any{`{"files": {`, Request{"bundle.import", id, nil, nil}} {
 		if got := ask(t, socket, r); got.Error == "" || got.Findings != nil {
 			t.Errorf("%+v", got)
 		}

@@ -282,17 +282,22 @@ func (v *View) Events(ctx context.Context, after int64, limit int) (out [][]byte
 }
 
 func (v *View) records(ctx context.Context, query string, args ...any) (out [][]byte, err error) {
+	return list(ctx, v, func(b *[]byte) []any { return []any{b} }, query, args...)
+}
+
+// list reads each row of a query's answer into the places that in gives for it.
+func list[T any](ctx context.Context, v *View, in func(*T) []any, query string, args ...any) (out []T, err error) {
 	rows, err := v.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var b []byte
-		if err := rows.Scan(&b); err != nil {
+		var t T
+		if err := rows.Scan(in(&t)...); err != nil {
 			return nil, err
 		}
-		out = append(out, b)
+		out = append(out, t)
 	}
 	return out, rows.Err()
 }
@@ -362,4 +367,41 @@ func (v *View) LastAudit(ctx context.Context) (*Audit, error) {
 		a.Held, err = time.Parse(auditTime, held.String)
 	}
 	return &a, err
+}
+
+// Link is a record that has to do with another one: how, how many there are of that sort, and its bytes.
+type Link struct {
+	Of, Relation string
+	Total        int
+	Record       []byte
+}
+
+// Links returns what has to do with these records, by record and relation, the last saved first and at most limit of
+// each sort. A cleared blocker and a resolved Finding are none, and each earlier revision of a record is one. A Finding is
+// a blocker of what it says that it blocks, and of a target whose current revision names it, resolved or not.
+func (v *View) Links(ctx context.Context, relations, ids []string, limit int) ([]Link, error) {
+	sorts, _ := json.Marshal(relations)
+	of, _ := json.Marshal(ids)
+	return list(ctx, v, func(l *Link) []any { return []any{&l.Of, &l.Relation, &l.Total, &l.Record} }, `WITH q AS (SELECT value FROM json_each(?1)), l (of, relation, id, revision) AS (
+			SELECT work_item_id, 'blocker', id, revision FROM work_item_blocker WHERE state = 'ACTIVE' AND work_item_id IN q
+			UNION SELECT b.value ->> 'id', 'blocker', f.id, f.revision FROM finding f JOIN record_revision r ON r.record_id = f.id AND r.revision = f.revision
+				JOIN record_content c ON c.digest = r.content JOIN json_each(CAST(c.bytes AS TEXT), '$.blocks') b WHERE f.treatment <> 'RESOLVED' AND b.value ->> 'id' IN q
+			UNION SELECT t.id, 'blocker', f.id, f.revision FROM validation_target t JOIN record_revision r ON r.record_id = t.id AND r.revision = t.revision
+				JOIN record_content c ON c.digest = r.content JOIN json_each(CAST(c.bytes AS TEXT), '$.blockers') b JOIN finding f ON f.id = b.value ->> 'id' WHERE t.id IN q
+			UNION SELECT d.work_item_id, 'prerequisite', p.record_id, max(p.revision) FROM work_item_dependency d
+				JOIN record_revision p ON p.record_id = d.prerequisite_id WHERE d.work_item_id IN q GROUP BY d.work_item_id, p.record_id
+			UNION SELECT coalesce(work_item_id, subject_id), 'attempt', id, revision FROM worker_attempt WHERE coalesce(work_item_id, subject_id) IN q
+			UNION SELECT subject_id, 'finding', id, revision FROM finding WHERE treatment <> 'RESOLVED' AND subject_id IN q
+			UNION SELECT work_item_id, 'finding', id, revision FROM finding WHERE treatment <> 'RESOLVED' AND work_item_id IN q
+			UNION SELECT b.value ->> 'id', 'finding', f.id, f.revision FROM finding f JOIN record_revision r ON r.record_id = f.id AND r.revision = f.revision
+				JOIN record_content c ON c.digest = r.content JOIN json_each(CAST(c.bytes AS TEXT), '$.validation_targets') b WHERE f.treatment <> 'RESOLVED' AND b.value ->> 'id' IN q
+			UNION SELECT work_item_id, 'evidence', id, revision FROM verification_evidence WHERE work_item_id IN q
+			UNION SELECT worker_attempt_id, 'evidence', id, revision FROM verification_evidence WHERE worker_attempt_id IN q
+			UNION SELECT r.record_id, 'earlier', r.record_id, r.revision FROM record_revision r WHERE r.record_id IN q
+				AND r.revision < (SELECT max(revision) FROM record_revision WHERE record_id = r.record_id)),
+		n AS (SELECT l.of, l.relation, r.content, count(*) OVER (PARTITION BY l.of, l.relation) AS total,
+			row_number() OVER (PARTITION BY l.of, l.relation ORDER BY r.application_sequence DESC, l.id) AS place
+			FROM l JOIN record_revision r ON r.record_id = l.id AND r.revision = l.revision WHERE l.relation IN (SELECT value FROM json_each(?2)))
+		SELECT n.of, n.relation, n.total, c.bytes FROM n JOIN record_content c ON c.digest = n.content
+		WHERE n.place <= ?3 ORDER BY n.of, n.relation, n.place`, string(of), string(sorts), limit)
 }
