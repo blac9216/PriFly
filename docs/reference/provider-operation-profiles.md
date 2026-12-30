@@ -15,6 +15,8 @@ PREPARED (durably recorded, known unsent)
 → SUCCEEDED | FAILED | UNKNOWN
 ```
 
+An obligation that is still `PREPARED` can be withdrawn. It then becomes `FAILED`, as proved unsent, and is never armed.
+
 The Broker cannot send before `SEND_ARMED` is published through [persistence and durability](../explanation/persistence-and-durability.md). Recovery treats unresolved armed work as possibly sent. `UNKNOWN` retains its conflict scope until the admitted profile establishes terminal evidence or authorized disposition. Missing lookup, access denial, delayed search and an expired handle do not themselves prove non-execution; blind retries are forbidden.
 
 ## Required operation families

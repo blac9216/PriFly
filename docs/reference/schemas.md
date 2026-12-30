@@ -110,6 +110,8 @@ The initial representation uses exact versioned JSON artifact bytes plus relatio
 
 An attempt binding ([`attempt_binding.1.json`](../../internal/store/schemas/attempt_binding.1.json)) keeps what one Worker Attempt's secret is bound to: the attempt, run, generation, role, job, subject, manifests, expiry, allowed message kinds and the secret's digest, never the secret. The subject names a record's kind, ID, revision and digest, and one that has a table must be stored exactly so. Revision 2 adds the one accepted final result: its command, and the digest and size of the message's exact bytes. Accepting a result changes neither the attempt's state nor its terminal result.
 
+A provider obligation ([`provider_obligation.1.json`](../../internal/store/schemas/provider_obligation.1.json)) saves one change at a provider before it may be sent. Its revisions are the steps of the [possible-send boundary](provider-operation-profiles.md#possible-send-boundary), and each keeps everything that the ones before it said. Its `conflict` scope is held by one obligation at a time, from `PREPARED` until `SUCCEEDED` or `FAILED`. From `PREPARED` it can go to `FAILED` only as one that was never armed. The payload is saved as it is sent, so it holds no secret.
+
 An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attempt_launch.1.json)) saves how one Worker Attempt is launched. Its revisions are the steps, and each keeps everything that the ones before it said. The claim is revision 1, saved with the binding, and names the attempt's Linux user, which no other attempt gets until it is released.
 
 | Step | May follow | Adds |

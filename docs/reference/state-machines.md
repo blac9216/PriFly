@@ -44,6 +44,7 @@ grant missing authority. No unlisted edge is inferred from a diagram's visual sh
 | Target VALIDATION_FAILED → PENDING_VALIDATION | All target-blocking Findings are resolved through governed work/disposition; target re-enters the normal scheduler, not a private fix-wave. Revised target scope/versions invalidate incompatible old confidence. |
 | Target NOT_REQUIRED | Explicit applicable policy justifies no validation obligation for this revision; it is not an implicit pass or a response to missing resources. |
 | Provider PREPARED → SEND_ARMED → terminal/UNKNOWN | Publication precedes possible send. UNKNOWN is reconciled only with admitted terminal evidence or authorized disposition; absence is not non-execution. |
+| Provider PREPARED → FAILED | Withdrawal of an obligation that was never armed. It is proved unsent, because nothing can be sent from PREPARED. The reason is recorded, and its conflict scope is freed. An obligation that was ever SEND_ARMED cannot be withdrawn. |
 | Scope → CLOSED | Release/closeout accounts for validation, publication and all surviving obligations. Held, batched or planning-only work is nonterminal; reduced/cancelled scope is recorded honestly. |
 
 Detailed transition ownership and adverse paths live in [Review](../explanation/review.md),

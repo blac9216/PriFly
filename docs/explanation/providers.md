@@ -27,7 +27,7 @@ A projection can be stale without losing the canonical work. The UI must show sy
 
 ### Durable possible-send boundary
 
-A **Provider Obligation** records an exact intended effect before the effect may be sent. It transitions through `PREPARED`, then `SEND_ARMED`, then a proven terminal result or `UNKNOWN`.
+A **Provider Obligation** records an exact intended effect before the effect may be sent. It transitions through `PREPARED`, then `SEND_ARMED`, then a proven terminal result or `UNKNOWN`. One that was never armed can be withdrawn: it goes from `PREPARED` to `FAILED`.
 
 `PREPARED` means the obligation exists but provider mutation code is forbidden to send it. `SEND_ARMED` means the possible-send authorization is authoritatively published. After that point, a crash must assume that the request **may** have been sent, even if no terminal receipt exists.
 
