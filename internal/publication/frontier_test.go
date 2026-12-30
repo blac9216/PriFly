@@ -150,8 +150,10 @@ func TestAGroupIsPublishedByOneUpdate(t *testing.T) {
 				t.Errorf("update %d came %s after the one before", i+1, o.at[i+1].Sub(o.at[i]))
 			}
 		}
-		if _, err := OpenFrontier(t.Context(), "", 6, o, o.on, nil); !errors.Is(err, ErrStopped) {
-			t.Errorf("an older generation: %v", err)
+		for _, other := range []int64{6, 8} {
+			if _, err := OpenFrontier(t.Context(), "", other, o, o.on, nil); !errors.Is(err, ErrStopped) {
+				t.Errorf("generation %d: %v", other, err)
+			}
 		}
 	})
 }
@@ -165,15 +167,15 @@ func TestARoundOfThePublicationGoesOn(t *testing.T) {
 		}
 		g := members(6, 6)
 		o.fails = errors.New("away")
-		for range 2 {
-			if err := f.Publish(t.Context(), g, o.t); !errors.Is(err, o.fails) {
-				t.Fatal(err)
+		for _, pays := range []*r2transport.Account{o.t.First, o.t.Retry, o.t.Retry} {
+			if err := f.Publish(t.Context(), g, o.t); !errors.Is(err, o.fails) || o.paid != pays {
+				t.Fatalf("%v; the retry part paid: %t", err, o.paid == o.t.Retry)
 			}
 		}
-		o.fails, o.proofs, o.sent = nil, 0, nil
-		o.do = strings.Fields("503 503 503 503 503 503 503 503 503 503 ok lost 503")
+		o.fails, o.proofs, o.paid, o.sent, o.at = nil, 0, nil, nil, nil
+		o.do = strings.Fields("503 503 503 503 503 503 503 503 503 503 ok 503 503 ok lost 503")
 		var errs []error
-		for range 9 { // the first round, one whose reads fail, one that sends and hears nothing, and one that sees it
+		for range 9 { // the first round, one whose reads fail, one whose send fails, one that sends and hears nothing, and one that sees it
 			err := f.Publish(t.Context(), g, o.t)
 			if errs = append(errs, err); err == nil {
 				break
@@ -182,17 +184,19 @@ func TestARoundOfThePublicationGoesOn(t *testing.T) {
 				t.Fatalf("%v, at %d", err, f.Now().Sequence)
 			}
 			sent := len(o.sent)
-			for _, other := range []Group{members(6, 7), members(5, 6), {6, 6, []string{tid("cmd", 9)}}} {
+			for _, other := range []Group{members(6, 7), members(5, 6), {6, 6, []string{tid("cmd", 9)}}, {6, 7, g.Commands}} {
 				if err := f.Publish(t.Context(), other, o.t); err == nil || len(o.sent) != sent {
 					t.Fatalf("another group meanwhile: %v", err)
 				}
 			}
 		}
-		if f.Now().Sequence != 6 || o.record(t).Update != f.Now().Update || o.proofs != 1 || errs[len(errs)-1] != nil {
+		if f.Now().Sequence != 6 || o.record(t).Update != f.Now().Update || o.proofs != 1 || o.paid != o.t.Retry || errs[len(errs)-1] != nil {
 			t.Errorf("%d proofs, %v", o.proofs, errs)
 		}
-		if got := strings.Join(o.sent, " "); got != "write read read read read"+strings.Repeat(" read-later", 6)+" write-later read-later read-later" {
+		if got := strings.Join(o.sent, " "); got != "write read read read read"+strings.Repeat(" read-later", 6)+" write-later read-later read-later write-later read-later read-later" {
 			t.Errorf("sent %s", got)
+		} else if gap := o.at[2].Sub(o.at[1]); gap < samePace {
+			t.Errorf("a round sent %s after the failed one before it", gap)
 		}
 		if err := f.Publish(t.Context(), members(9, 9), o.t); err == nil {
 			t.Error("a group with a gap before it was published")

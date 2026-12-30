@@ -77,7 +77,7 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 		*before = true
 		return t.First
 	}
-	if f.receipt != nil && !slices.EqualFunc(f.receipt.Members, g.Commands, func(m Member, c string) bool { return m.Command == c }) {
+	if f.receipt != nil && (f.receipt.Last != g.Last || !slices.EqualFunc(f.receipt.Members, g.Commands, func(m Member, c string) bool { return m.Command == c })) {
 		return fmt.Errorf("sequences %d to %d are not published yet", f.receipt.First, f.receipt.Last)
 	}
 	if f.now.Sequence != g.First-1 {
