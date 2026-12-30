@@ -28,9 +28,10 @@ var planner = Author{Producer: "planner"}
 
 // whole is a question with every part, by one author.
 func whole(by Author) Parts {
-	return Parts{"needed": {Author: by, Text: "n"}, "background": {Author: by, Text: "b"}, "what_happened": {Author: by, Facts: "h", Evidence: seen}, "why_it_matters": {Author: by, Text: "w"},
-		"options": {Author: by, Offered: []Option{{Option: "go", Consequence: "c"}, {Option: "wait", Consequence: "c"}}, Recommendation: Option{Option: "go", Reason: "r"}},
-		"cost":    {Author: by, Options: []Option{{Option: "go", Cost: "1", Undo: "u"}, {Option: "wait", Cost: "0", Undo: "u"}}}}
+	w := by.Sender.ID // whatever a sender writes differs from what the item's author did
+	return Parts{"needed": {Author: by, Text: "n" + w}, "background": {Author: by, Text: "b" + w}, "what_happened": {Author: by, Facts: "h" + w, Evidence: seen}, "why_it_matters": {Author: by, Text: "w" + w},
+		"options": {Author: by, Offered: []Option{{Option: "go", Consequence: "c" + w}, {Option: "wait", Consequence: "c" + w}}, Recommendation: Option{Option: "go", Reason: "r" + w}},
+		"cost":    {Author: by, Options: []Option{{Option: "go", Cost: "1" + w, Undo: "u" + w}, {Option: "wait", Cost: "0" + w, Undo: "u" + w}}}}
 }
 
 // open is an item that asks the whole question.

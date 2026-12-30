@@ -216,6 +216,11 @@ func TestOnlyAnObservationIsEndedByWhoeverSeesIt(t *testing.T) {
 	equal(t, r.event, "attention.close1 attention_item.closed")
 	r.refused(t, ErrNoItem.Error())(r.End(ctx, r.at(pilot, i), "it ended"))
 	r.refused(t, publication.ErrConflict.Error())(r.End(ctx, c, "another"))
+	for n, by := range [][2]int{{owner, owner}, {owner, pilot}, {pilot, pilot}} { // who sends it, and who ends it
+		a, err = r.Observe(ctx, r.by(by[0]), problem(fmt.Sprint(n)), nil)
+		a, err = r.End(ctx, r.at(by[1], r.item(t, a, err)), "it ended")
+		equal(t, r.item(t, a, err).State, "CLOSED")
+	}
 }
 
 func TestAReplyIsReportedOncePublished(t *testing.T) {
