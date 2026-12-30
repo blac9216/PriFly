@@ -106,7 +106,7 @@ Executable JSON Schemas and tests must exist when a real producer/consumer for t
 
 ## Starting `priflyd`
 
-`priflyd <settings-file>` reads one JSON file. It holds no secret. A name that isn't in this table is an error, and so is a missing one, except `actors`. The folder's and the sockets' paths have to begin with `/`. The exit code is 2 if `priflyd` can't start.
+`priflyd <settings-file>` reads one JSON file. It holds no secret. A name that isn't in this table is an error, and so is a missing one, except `actors` and `factory`. The paths of the folder, the sockets and the key's file have to begin with `/`. The exit code is 2 if `priflyd` can't start.
 
 | Name | Meaning |
 |---|---|
@@ -114,9 +114,11 @@ Executable JSON Schemas and tests must exist when a real producer/consumer for t
 | `owner_socket`, `work_socket` | The paths of the owner's door and of the local door. Anyone on the machine may connect, and each request's user is checked. |
 | `owner_user`, `owner_actor` | The number of the owner's Linux user, and the actor that they are. |
 | `actors` | Who may use the local door: a user's number, and the actor that they are. |
-| `storage` | The address of the storage, which has to begin with `https://`. It isn't asked yet. |
+| `factory` | The Factory whose machine this is. Leave it out if that isn't known yet. |
+| `storage`, `bucket`, `region` | The storage's address, which has to begin with `https://` and name a host, and where in it the Factory is. |
+| `key_file` | The plain file with the storage's key: `{"id": "...", "secret": "..."}`, and a `token` if there is one. Only its owner may be able to read it. |
 
-`priflyd` can't become active yet: it stays `STARTING`, and `prifly status` says why.
+`priflyd` can't become active yet. It reads the storage's record at intervals of 1 to 10 minutes, changes nothing, and `prifly status` says why it isn't active. After `prifly status` it reads again as soon as a minute is over since the last time.
 
 ## The local door
 

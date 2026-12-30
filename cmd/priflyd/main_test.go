@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // selfSignaler is priflyd's stderr under test. Its first write is the startup
@@ -48,10 +49,10 @@ func TestMainImplHandlesSignalsAndExitCodes(t *testing.T) {
 
 func TestTheArgumentIsTheSettingsFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(file, []byte(`{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "a", "storage": "https://s"}`), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "a", "storage": "https://s", "bucket": "b", "region": "r", "key_file": "/k"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := program([]string{file}, io.Discard); err != nil || p.Dir != "/d" {
+	if p, err := program([]string{file}, io.Discard); err != nil || p.Dir != "/d" || p.Every != 10*time.Minute {
 		t.Error(err)
 	}
 	for _, args := range [][]string{nil, {file, file}, {file + "x"}} {
