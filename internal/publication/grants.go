@@ -46,9 +46,12 @@ func (g *Grants) Open(ctx context.Context, v *store.View, id string) error {
 	var s struct {
 		r2transport.Grant
 		Seconds int64
+		Retired any
 	}
 	if err := json.Unmarshal(b, &s); err != nil {
 		return err
+	} else if s.Retired != nil {
+		return fmt.Errorf("storage grant %s is retired", id)
 	}
 	bound, err := g.Bound(v, 1)
 	if err != nil {
@@ -67,13 +70,13 @@ func (g *Grants) Open(ctx context.Context, v *store.View, id string) error {
 	if g.renewal != nil {
 		g.renewal.Release()
 	}
+	g.renewal, _ = live.Ticket(bound) // before anybody else can ask
 	g.all = s.Room
 	g.keeps(bound)
 	g.live.Store(&grant{Account: live})
 	for _, c := range g.Clients {
 		g.Meter.Use(c, live)
 	}
-	g.renewal, _ = live.Ticket(bound)
 	g.Meter.Wake()
 	return nil
 }
