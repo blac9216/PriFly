@@ -63,8 +63,9 @@ var recordKinds = map[string]recordKind{
 		{"state", "state"}, {"owner_action_id", "owner_action/action/id"}, {"owner_action_digest", "owner_action/digest"}}},
 	"attempt_report": {columns: []field{{"report_type", "report_type"}, {"worker_attempt_id", "worker_attempt/id"}, {"work_item_id", "work_item/id"},
 		{"message_digest", "message/digest"}, {"message_size", "message/size"}}},
-	"attempt_launch": {steps: launchSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"user", "user"}, {"container", "container"}}},
-	"storage_grant":  {adds: "retired", columns: []field{{"bytes", "bytes"}, {"retired_by", "retired/by"}, {"retired_bytes", "retired/bytes"}}},
+	"attempt_launch":      {steps: launchSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"user", "user"}, {"container", "container"}}},
+	"provider_obligation": {steps: obligationSteps, columns: []field{{"conflict", "conflict"}, {"step", "step"}}},
+	"storage_grant":       {adds: "retired", columns: []field{{"bytes", "bytes"}, {"retired_by", "retired/by"}, {"retired_bytes", "retired/bytes"}}},
 	// The parts of an imported plan are announced by the event of their package.
 	"review_package": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
 	"design_baseline": {exempt: true, columns: []field{inProject}},
@@ -95,6 +96,15 @@ var launchSteps = map[string]step{
 
 // NeedsEvent is whether a changed record of this kind needs an event that names it.
 func NeedsEvent(kind string) bool { return !recordKinds[kind].exempt }
+
+// obligationSteps is what becomes of one mutation at a provider (C7). Only what was never armed is known to be unsent.
+var obligationSteps = map[string]step{
+	"PREPARED":   {},
+	"SEND_ARMED": {[]string{"PREPARED"}, []string{"armed_by"}},
+	"UNKNOWN":    {[]string{"SEND_ARMED"}, []string{"unknown"}},
+	"SUCCEEDED":  {[]string{"SEND_ARMED", "UNKNOWN"}, []string{"evidence"}},
+	"FAILED":     {[]string{"PREPARED", "SEND_ARMED", "UNKNOWN"}, []string{"evidence"}},
+}
 
 // at is the value at a path of a decoded record, or nil.
 func at(v any, path string) any {

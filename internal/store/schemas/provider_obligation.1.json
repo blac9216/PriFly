@@ -1,0 +1,32 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:provider_obligation:1",
+ "description": "Provider obligation (schemas.md): one mutation at a provider, saved before it may be sent. Its revisions are the steps, and each keeps everything the ones before it said. id is also the marker by which its effect is found again. conflict names what no other obligation may touch until this one's outcome is proved. armed_by is the Factory generation that may have sent it.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "generation", "profile", "identity", "target", "conflict", "source", "payload", "payload_digest", "step"],
+ "if": {"properties": {"step": {"const": "PREPARED"}}}, "then": {"properties": {"revision": {"const": 1}}, "maxProperties": 14}, "else": {"properties": {"revision": {"minimum": 2}}},
+ "allOf": [
+  {"if": {"properties": {"step": {"enum": ["SEND_ARMED", "UNKNOWN", "SUCCEEDED"]}}}, "then": {"required": ["armed_by"]}},
+  {"if": {"properties": {"step": {"const": "UNKNOWN"}}}, "then": {"required": ["unknown"]}},
+  {"if": {"properties": {"step": {"enum": ["SUCCEEDED", "FAILED"]}}}, "then": {"required": ["evidence"]}}
+ ],
+ "properties": {
+  "kind": {"const": "provider_obligation"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^pob_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "generation": {"type": "integer", "minimum": 1},
+  "profile": {"type": "object", "additionalProperties": false, "required": ["name", "version"], "properties": {"name": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "version": {"type": "integer", "minimum": 1}}},
+  "identity": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "target": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "conflict": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "source": {"$ref": "urn:prifly:schema:common:1#/$defs/ref"},
+  "payload": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "payload_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
+  "step": {"enum": ["PREPARED", "SEND_ARMED", "UNKNOWN", "SUCCEEDED", "FAILED"]},
+  "armed_by": {"type": "integer", "minimum": 1},
+  "unknown": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "evidence": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}

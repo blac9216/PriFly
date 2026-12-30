@@ -21,6 +21,7 @@ var kinds = map[string]string{
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
+	"pob": "provider_obligation",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -87,7 +88,7 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl"}
+var late = []string{"cst", "ien", "xen", "vpl", "pob"}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
@@ -95,7 +96,7 @@ func lateData() string {
 	for i, table := range []string{"plan_constraint", "implementation_envelope", "execution_envelope", "verification_plan"} {
 		s += revision(id(late[i], 1), 1, 1) + fmt.Sprintf("INSERT INTO %s VALUES ('%s', 1, '%s'%s);\n", table, id(late[i], 1), id("prj", 1), map[bool]string{true: ", '" + id("wi", 1) + "'"}[i == 3])
 	}
-	return s
+	return s + revision(id("pob", 1), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 1) + "', 1, 'a', 'PREPARED');\n"
 }
 
 func layoutDB(t *testing.T) *sql.DB {
@@ -341,6 +342,12 @@ func TestLayoutRefuses(t *testing.T) {
 		"launch as root":                  "UPDATE attempt_launch SET user = 0",
 		"launch claimed with a container": "UPDATE attempt_launch SET container = 'c'",
 		"launch started without one":      revision(id("lch", 1), 2, 1) + "UPDATE attempt_launch SET revision = 2, step = 'START_ARMED'",
+		"obligation prepared later":       revision(id("pob", 1), 2, 1) + "UPDATE provider_obligation SET revision = 2",
+		"obligation armed at once":        "UPDATE provider_obligation SET step = 'SEND_ARMED'",
+		"obligation by a guessed step":    revision(id("pob", 1), 2, 1) + "UPDATE provider_obligation SET revision = 2, step = 'SENT'",
+		"obligation for a held scope":     revision(id("pob", 2), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 2) + "', 1, 'a', 'PREPARED')",
+		"obligation for an unknown scope": revision(id("pob", 1), 2, 1) + "UPDATE provider_obligation SET revision = 2, step = 'UNKNOWN';" +
+			revision(id("pob", 2), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 2) + "', 1, 'a', 'PREPARED')",
 		"receipt of another prefix":       "UPDATE publication_receipt SET update_id = replace(update_id, 'upd', 'cmd')",
 		"receipt of a short update":       "UPDATE publication_receipt SET update_id = substr(update_id, 1, 35)",
 		"receipt of an odd update":        "UPDATE publication_receipt SET update_id = substr(update_id, 1, 35) || 'g'",
@@ -393,6 +400,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
 		"attention_item":        "'%[1]s', 1, 'OBSERVATION', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', NULL, NULL",
 		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
+		"provider_obligation":   "'%[1]s', 1, 'b', 'PREPARED'",
 		"storage_grant":         "'%[1]s', 1, 1, NULL, NULL",
 	} {
 		// A row whose ID is an existing record of another kind: every constraint but the
@@ -531,8 +539,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 47 {
-		t.Errorf("%d primary key columns, want 47", len(keys))
+	if len(keys) != 48 {
+		t.Errorf("%d primary key columns, want 48", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {
