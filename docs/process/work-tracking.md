@@ -113,6 +113,8 @@ for what these values mean in practice.
 - **Bootstrap Reviewer** (`github-pr-review`) is a fresh-context, producer-independent
   role: it reviews in its own review worktree ([worktrees.md](worktrees.md)) and, on
   acceptance, merges the bootstrap PR. It never authors the candidate it reviews.
+  Up to three accepted PRs may merge together ([merge-groups.md](merge-groups.md)). Before any
+  merge, it reads the last "Group" comment on [#821](https://github.com/blac9216/PriFly/issues/821): while a group is open there, nothing else merges.
 - **Factory's eventual product Provider Broker** is a distinct future authority that
   alone merges *product* candidates once Factory exists; this document grants it
   nothing — it is named here only so a bootstrap merge is never mistaken for that later
