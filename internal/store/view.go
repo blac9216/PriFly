@@ -121,6 +121,11 @@ func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
 }
 
+// Launches returns the IDs of the Worker Attempts that were claimed.
+func (v *View) Launches(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, "SELECT worker_attempt_id FROM attempt_launch ORDER BY worker_attempt_id")
+}
+
 // Attention returns the bytes of the open attention item of a condition, and whether there is one.
 func (v *View) Attention(ctx context.Context, condition string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attention_item", "a.state = 'OPEN' AND a.condition = ?", condition)

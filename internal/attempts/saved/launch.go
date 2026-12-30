@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -16,6 +17,7 @@ const ClaimType, StepType = "attempt.claim", "attempt.step"
 // Whoever asks for a refused claim or step gets one of these, store.ErrStep or store.ErrBound, and nothing is saved.
 var (
 	ErrClaimed    = errors.New("the attempt was claimed before, or is not admitted")
+	ErrHeld       = errors.New("another attempt holds the Work Item")
 	ErrNoUser     = errors.New("an attempt holds every Linux user of the range")
 	ErrRange      = errors.New("the range of Linux users is empty, or reaches past what Linux can use")
 	ErrGeneration = errors.New("another generation than the one that launches the attempt")
@@ -43,8 +45,9 @@ type Launch struct {
 }
 
 // Claim saves in one write that this generation launches the attempt of b, b itself, and the lowest Linux user of the
-// range that no attempt holds. An attempt holds its user until its cleanup is proved, which nothing here does. kind
-// and a repeated command are as in Bind.
+// range that no attempt holds. An attempt holds its user until its cleanup is proved, which nothing here does, and the
+// Work Item that its record names until that says TERMINATED. A claim that is saved and not yet published holds both too.
+// kind and a repeated command are as in Bind.
 func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b attempts.Binding, users Users) (publication.Answer, error) {
 	if users.First < 1 || users.First > users.Last || users.Last > lastUser {
 		return publication.Answer{}, ErrRange
@@ -52,16 +55,19 @@ func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b atte
 	r := bound(kind, b)
 	c.Type, c.TypeVersion, c.RequestDigest = ClaimType, 1, digest(r, users)
 	return k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
-		_, state, open, err := look(ctx, v, b.Attempt)
+		a, err := look(ctx, v, b.Attempt)
 		_, claimed, err2 := v.Binding(ctx, b.Attempt)
-		if err := errors.Join(err, err2); err != nil {
+		others, err3 := launches(ctx, v)
+		if err := errors.Join(err, err2, err3); err != nil {
 			return store.Write{}, err
 		}
 		switch {
-		case claimed || !open || state != "ADMITTED":
+		case claimed || !a.open() || a.State != "ADMITTED":
 			return store.Write{}, ErrClaimed
 		case b.Generation != k.Generation:
 			return store.Write{}, ErrGeneration
+		case a.WorkItem.ID != "" && slices.ContainsFunc(others, func(h Held) bool { return h.WorkItem == a.WorkItem.ID && !h.over }):
+			return store.Write{}, ErrHeld
 		}
 		for user := users.First; user <= users.Last; user++ {
 			if held, err := v.UserHeld(ctx, user); err != nil {
@@ -79,6 +85,32 @@ func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b atte
 func (k *Keeper) Launch(ctx context.Context, attempt string) (l Launch, found bool, err error) {
 	err = k.Published.Read(func(v *store.View) (err error) { l, found, err = launched(ctx, v, attempt); return err })
 	return l, found, err
+}
+
+// Held is a launch, and the Work Item that its attempt is for, if it is for one.
+type Held struct {
+	Launch
+	WorkItem string
+	over     bool
+}
+
+// Launches is every published launch.
+func (k *Keeper) Launches(ctx context.Context) (all []Held, err error) {
+	err = k.Published.Read(func(v *store.View) (err error) { all, err = launches(ctx, v); return err })
+	return all, err
+}
+
+func launches(ctx context.Context, v *store.View) (all []Held, err error) {
+	attempts, err := v.Launches(ctx)
+	for _, id := range attempts {
+		l, _, err := launched(ctx, v, string(id))
+		a, err2 := look(ctx, v, string(id))
+		if err := errors.Join(err, err2); err != nil {
+			return nil, err
+		}
+		all = append(all, Held{l, a.WorkItem.ID, a.State == "TERMINATED"})
+	}
+	return all, err
 }
 
 func launched(ctx context.Context, v *store.View, attempt string) (l Launch, found bool, err error) {
