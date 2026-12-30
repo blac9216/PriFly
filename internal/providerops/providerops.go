@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
@@ -44,6 +45,7 @@ const (
 var (
 	ErrConflict   = errors.New("an obligation whose outcome is not proved holds this conflict scope")
 	ErrGeneration = errors.New("a later generation has this obligation")
+	ErrText       = errors.New("a text is not valid UTF-8, or a reason is missing")
 )
 
 // Operation is one change at a provider. It holds no secret: it is saved as it is.
@@ -86,9 +88,9 @@ type Book struct {
 }
 
 // Prepare saves an obligation, which holds its conflict scope from now on. The same command again gives the same one, and
-// is refused if it asks for anything else.
+// is refused if it asks for anything else. So is an operation with a text that JSON would change.
 func (b *Book) Prepare(ctx context.Context, c store.Command, o Operation) (id string, err error) {
-	asked, err := json.Marshal(o)
+	asked, err := exact(o)
 	if err != nil {
 		return "", err
 	}
@@ -112,8 +114,11 @@ func (b *Book) Prepare(ctx context.Context, c store.Command, o Operation) (id st
 	return id, err
 }
 
-// Withdraw ends an obligation that was never armed. It is known to be unsent.
+// Withdraw ends an obligation that was never armed. It is known to be unsent. The reason is saved.
 func (b *Book) Withdraw(ctx context.Context, id, why string) error {
+	if strings.TrimSpace(why) == "" {
+		return ErrText
+	}
 	return b.step(ctx, id, func(_ *store.View, o *Obligation) error {
 		if o.Step != Prepared {
 			return store.ErrStep
@@ -164,7 +169,7 @@ func (b *Book) step(ctx context.Context, id string, how func(*store.View, *Oblig
 // written is the write that saves o as its next revision.
 func written(o Obligation) (w store.Write, err error) {
 	o.Revision++
-	b, err := json.Marshal(o)
+	b, err := exact(o)
 	if err != nil {
 		return w, err
 	}
@@ -177,6 +182,16 @@ func written(o Obligation) (w store.Write, err error) {
 	w.Records = []map[string]any{rec}
 	w.Events = []store.Event{{ID: newID("evt"), Type: kind + ".saved", TypeVersion: 1, Subject: store.Ref{Kind: o.Kind, ID: o.ID, Revision: o.Revision}}}
 	return w, nil
+}
+
+// exact is v as JSON, if that says exactly the same. JSON would change a text that is not valid UTF-8, and say nothing.
+func exact[T comparable](v T) ([]byte, error) {
+	b, err := json.Marshal(v)
+	var back T
+	if err = errors.Join(err, json.Unmarshal(b, &back)); err == nil && back != v {
+		err = ErrText
+	}
+	return b, err
 }
 
 func released(a publication.Answer, err error) (publication.Answer, error) {
