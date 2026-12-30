@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -38,10 +39,17 @@ func fixture(t *testing.T, kind string, n int, id string, set map[string]any) ma
 	return rec
 }
 
-// plan are the kinds that the samples of the others name.
-var plan = map[string]string{"policy": "pol", "planning_record": "plr", "requirement": "req", "delivery_baseline": "dbl", "phase_release": "phr", "review_package": "pkg"}
+// prefix is that of a kind's IDs, or "" if the store has no sample of it.
+func prefix(kind string) (of string) {
+	b, _ := os.ReadFile("../store/testdata/records/" + kind + ".json")
+	var f struct{ Valid []struct{ ID string } }
+	if json.Unmarshal(b, &f) == nil {
+		of, _, _ = strings.Cut(f.Valid[0].ID, "_")
+	}
+	return of
+}
 
-// first makes every reference to a plan's record name number 1, at revision 1, and to a repository number 1, and keeps every artifact outside.
+// first makes every reference to a record of a kind with a sample name number 1, at revision 1 if it names one, and keeps every artifact outside.
 func first(v any) {
 	switch v := v.(type) {
 	case []any:
@@ -49,10 +57,10 @@ func first(v any) {
 			first(one)
 		}
 	case map[string]any:
-		if kind, _ := v["kind"].(string); plan[kind] != "" {
-			v["id"], v["revision"] = tid(plan[kind], 1), 1
-		} else if kind == "repository" {
-			v["id"] = tid("repo", 1)
+		if kind, _ := v["kind"].(string); prefix(kind) != "" {
+			if v["id"] = tid(prefix(kind), 1); v["revision"] != nil {
+				v["revision"] = 1
+			}
 		}
 		if v["location"] != nil {
 			v["location"] = fmt.Sprintf("r2://%s/%s", v["digest"], v["size"])
@@ -98,6 +106,23 @@ func exact(kind, id string, n int) map[string]any {
 	return map[string]any{"kind": kind, "id": id, "revision": n}
 }
 
+// whole is these records with a sample of each one that they name and that isn't among them, or saved with the project.
+func whole(t *testing.T, records ...map[string]any) []map[string]any {
+	there := map[string]bool{tid("prj", 1): true, tid("pol", 1): true}
+	for _, rec := range records {
+		there[rec["id"].(string)] = true
+	}
+	for i := 0; i < len(records); i++ {
+		b, _ := json.Marshal(records[i])
+		for _, m := range regexp.MustCompile(`"id":"(\w+)","kind":"(\w+)"`).FindAllStringSubmatch(string(b), -1) {
+			if id, kind := m[1], m[2]; prefix(kind) != "" && !there[id] {
+				there[id], records = true, append(records, fixture(t, kind, 0, id, nil))
+			}
+		}
+	}
+	return records
+}
+
 // begin is a published database with two Work Items, an attempt and an attention item.
 func begin(t *testing.T) *rig {
 	t.Helper()
@@ -110,14 +135,7 @@ func begin(t *testing.T) *rig {
 		return fixture(t, "work_item", 0, tid("wi", n), set)
 	}
 	r := &rig{&Reader{New(copied(t, db, filepath.Join(dir, "copy"))), 4, func() time.Time { return time.Date(2026, 12, 29, 4, 4, 5, 0, time.UTC) }}, db, dir, 0}
-	var saved []map[string]any
-	for _, kind := range []string{"phase_release", "review_package"} { // once they have a table, what names them needs them
-		if _, err := os.Stat("../store/testdata/records/" + kind + ".json"); err == nil {
-			saved = append(saved, fixture(t, kind, 0, tid(plan[kind], 1), nil))
-		}
-	}
-	r.write(t, append(saved, fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": prj, "capabilities": none, "protection_evidence": nil}),
-		fixture(t, "planning_record", 0, tid("plr", 1), nil),
+	r.write(t, whole(t, fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": prj, "capabilities": none, "protection_evidence": nil}),
 		fixture(t, "requirement", 0, tid("req", 1), map[string]any{"project": prj, "edges": none}),
 		fixture(t, "delivery_baseline", 0, tid("dbl", 1), map[string]any{"project": prj, "members": []any{exact("requirement", tid("req", 1), 1)}, "predecessor": nil, "evidence": none}),
 		item(1, map[string]any{"goal": "first"}), item(2, map[string]any{"goal": "second", "state": "PROPOSED"}),
