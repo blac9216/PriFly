@@ -22,6 +22,8 @@ type Keeper interface {
 	Status(ctx context.Context, attempt, command string) (attempts.Reply, bool, error)
 	// Taken returns the command ID of the attempt's saved result, published or not, or "".
 	Taken(ctx context.Context, attempt string) (command string, err error)
+	// Received says that an authenticated message came. Until answered is called, the attempt can't end.
+	Received(attempt string) (answered func())
 }
 
 // most is how many messages are remembered before one of kind k is refused. A stuck Worker has 100 more.
@@ -73,6 +75,7 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 	if r := first.Receipt.Reason; r == attempts.Refused || r == attempts.TooLarge || r == attempts.Malformed {
 		return s.rejected(r, first.Why), true
 	}
+	defer s.Keeper.Received(s.Attempt)() // any answer ends the wait: after "not known", perhaps nobody sends it again
 	var m attempts.Message
 	_ = json.Unmarshal(q.Message, &m) // Decide has read it, so it can be read
 	if m.Kind == attempts.Result && s.Keeper.Arrived(ctx, s.Attempt, q.Secret, q.Message) != nil {

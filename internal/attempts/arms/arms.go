@@ -28,6 +28,7 @@ import (
 type Keeper interface {
 	Claim(ctx context.Context, c store.Command, kind string, b attempts.Binding, users saved.Users) (publication.Answer, error)
 	Launches(ctx context.Context) ([]saved.Held, error)
+	Launch(ctx context.Context, attempt string) (saved.Launch, bool, error)
 	Step(ctx context.Context, c store.Command, attempt, step string, said saved.Said) (publication.Answer, error)
 }
 
@@ -45,6 +46,9 @@ type Panes interface {
 	List(ctx context.Context) ([]herdr.Pane, error)
 }
 
+// ErrStopped refuses every launch. Stopped says why.
+var ErrStopped = errors.New("no attempt is launched now")
+
 // Arms launches attempts and settles what became of them.
 type Arms struct {
 	Keeper   Keeper
@@ -60,6 +64,8 @@ type Arms struct {
 	looking sync.Mutex // held during a look
 	mu      sync.Mutex
 	going   map[string]time.Time // the attempts that are launched now, and until when one that was may be not seen
+	looked  bool                 // it is known what was there once
+	strange []string             // the containers that no saved step allows
 }
 
 // Plan is one attempt to launch.
@@ -87,7 +93,12 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 		name string
 		take func() error
 	}{
-		{"CLAIMED", func() error { return released(a.Keeper.Claim(ctx, a.command(p.Attempt), p.Kind, b, a.Users)) }},
+		{"CLAIMED", func() error {
+			if why := a.Stopped(); why != "" {
+				return fmt.Errorf("%w: %s", ErrStopped, why)
+			}
+			return released(a.Keeper.Claim(ctx, a.command(p.Attempt), p.Kind, b, a.Users))
+		}},
 		{"the secret's file", func() error { return channel.WriteCredentials(a.Given, p.Attempt, secret, p.Identity) }},
 		{"CREATE_ARMED", func() (err error) {
 			if spec, item, view, settings, err = a.asked(ctx, p); err != nil {
