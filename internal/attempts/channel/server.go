@@ -94,6 +94,11 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 	defer s.mu.Unlock()
 	earlier := s.earlier
 	if !kept {
+		if _, saved, err := s.Keeper.Status(ctx, s.Attempt, m.CommandID); err != nil {
+			return Response{NotKnown: true}, true
+		} else if saved { // with other bytes, because these hold nothing that is saved
+			earlier = append(earlier, attempts.Answer{CommandID: m.CommandID})
+		}
 		if saved, err := s.Keeper.Taken(ctx, s.Attempt); err != nil {
 			return Response{NotKnown: true}, true
 		} else if saved != "" {
@@ -101,7 +106,9 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 		}
 	}
 	d := attempts.Decide(b, q.Secret, q.Message, attempts.State{Now: s.Now(), Generation: s.Generation, Running: running, Progress: s.progress, Earlier: earlier})
-	if kept && d.Receipt.Reason != attempts.Conflict {
+	if size != nil && s.waiting > 0 {
+		return Response{NotKnown: true}, true
+	} else if kept && d.Receipt.Reason != attempts.Conflict {
 		return s.saved(ctx, q, m.Number, running), true
 	}
 	if d.Message != nil && s.waiting > 0 {

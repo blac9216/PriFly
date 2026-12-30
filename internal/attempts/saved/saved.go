@@ -219,6 +219,7 @@ type looked struct {
 	Route        ref
 	WorkItem     ref `json:"work_item"` // empty if the attempt is for something else
 	State        string
+	FirstCode    string `json:"first_code"`
 	Cancellation json.RawMessage
 	SupersededBy json.RawMessage `json:"superseded_by"`
 }
@@ -347,8 +348,8 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 	a, err := k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
 		r, d, err := k.decide(ctx, v, attempt, presented, raw, k.since(attempt, sum), running, progress)
 		if err == nil && d.Message != nil && size != nil {
-			d.Receipt.Reason = fits(r, size)
-			if d.Why = d.Receipt.Reason; d.Why == "" {
+			d.Receipt.Reason, err = fits(ctx, v, r, size)
+			if d.Why = d.Receipt.Reason; err == nil && d.Why == "" {
 				return written([][]byte{raw}, change{"attempt_report.size_stated", stated(r, size, c.RequestDigest, len(raw))})
 			}
 		}
@@ -418,9 +419,12 @@ func (k *Keeper) Taken(ctx context.Context, attempt string) (command string, err
 	return "", err
 }
 
-// Status is the answer that a saved result has now, by its command ID, and whether it is known. The
+// Status is the answer that a saved message has now, by its command ID, and whether it is known. The
 // caller authenticates the sender first. Another attempt's command is not known.
 func (k *Keeper) Status(ctx context.Context, attempt, command string) (reply attempts.Reply, known bool, err error) {
+	if reply, known, err = k.sized(ctx, attempt, command); err != nil || known {
+		return reply, known, err
+	}
 	if saved, err := k.Taken(ctx, attempt); err != nil || saved != command {
 		return reply, false, err
 	}
