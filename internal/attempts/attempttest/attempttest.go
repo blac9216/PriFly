@@ -136,9 +136,12 @@ func Command(n int) store.Command {
 }
 
 // plan is the kinds of record that a project's and a Work Item's planning names, each with its prefix.
-var plan = map[string]string{"policy": "pol", "planning_record": "plr"}
+var plan = map[string]string{"policy": "pol", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg"}
 
-// first makes v name each plan record's revision 1.
+// planned is what each file of the plan holds.
+var planned = []byte("a planned file")
+
+// first makes v name each plan record's revision 1, and planned as each file.
 func first(v any) {
 	switch v := v.(type) {
 	case []any:
@@ -149,6 +152,10 @@ func first(v any) {
 		kind, _ := v["kind"].(string)
 		if prefix := plan[kind]; prefix != "" {
 			v["id"], v["revision"] = ID(prefix, 1), 1
+		}
+		if digest, _ := v["digest"].(string); v["location"] != nil && digest != "" {
+			v["digest"] = fmt.Sprintf("%x", sha256.Sum256(planned))
+			v["location"], v["size"] = "sqlite:artifact_blob/"+v["digest"].(string), len(planned)
 		}
 		for _, one := range v {
 			first(one)
@@ -182,13 +189,15 @@ func Begin(t *testing.T, types map[string]publication.Type) *DB {
 		t.Fatal(err)
 	}
 	none, project := []any{}, At("project", "prj", 1)
-	_, err = db.Write(ctx, imported(1,
+	w := imported(1,
 		Fixture(t, "project", 0, ID("prj", 1), map[string]any{"documentation_locations": none}),
 		Fixture(t, "repository", 0, ID("repo", 1), map[string]any{"project": project, "capabilities": none, "protection_evidence": nil}),
 		Fixture(t, "requirement", 0, ID("req", 1), map[string]any{"project": project, "edges": none}),
 		Fixture(t, "delivery_baseline", 0, ID("dbl", 1), map[string]any{"project": project, "members": []any{exact("requirement", "req")}, "predecessor": nil, "evidence": none}),
-		Fixture(t, "policy", 0, ID("pol", 1), nil), Fixture(t, "planning_record", 0, ID("plr", 1), nil),
-		item(t, 1), item(t, 2), attempt(t, 1, "RUNNING"), attempt(t, 2, "RUNNING")))
+		Fixture(t, "policy", 0, ID("pol", 1), nil), Fixture(t, "planning_record", 0, ID("plr", 1), nil), Fixture(t, "phase_release", 0, ID("phr", 1), nil), Fixture(t, "review_package", 0, ID("pkg", 1), nil),
+		item(t, 1), item(t, 2), attempt(t, 1, "RUNNING"), attempt(t, 2, "RUNNING"))
+	w.Bodies = [][]byte{planned}
+	_, err = db.Write(ctx, w)
 	if err := errors.Join(err, db.Copy(ctx, filepath.Join(dir, "seed")), db.Close()); err != nil {
 		t.Fatal(err)
 	}
