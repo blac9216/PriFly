@@ -2,6 +2,7 @@ package saved
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -46,6 +47,7 @@ func TestHowAnAttemptEnds(t *testing.T) {
 		"a lost pane":               {append(running[:4:4], "PANE_LOST"), false, "close", "INTERRUPTED"},
 		"a lost pane, and a result": {append(running[:4:4], "PANE_LOST"), true, "close", "COMPLETED"},
 		"it exited":                 {append(running[:4:4], "ENDED"), false, "", "FAILED"},
+		"it exited with 0":          {append(running[:4:4], "PANE_KNOWN", "ENDED"), false, "", "FAILED"},
 		"cancelled at its start":    {started, false, "cancel", "CANCELLED"},
 		"cancelled while it ran":    {running, false, "cancel", "CANCELLED"},
 		"cancelled after it exited": {append(running[:4:4], "ENDED"), false, "cancel", "CANCELLED"},
@@ -80,14 +82,18 @@ func TestHowAnAttemptEnds(t *testing.T) {
 		removed := ""
 		for i, step := range c.steps {
 			does("end", removed, ErrOpen)
-			if r.goes(t, 3, step); i > 0 {
+			exit.Code = int64(len(c.steps) % 2) // "with 0" has one step more
+			if r.goes(t, 3, step); i > 1 && step != "LAUNCH_UNKNOWN" && step != "PANE_LOST" {
+				does("close", step, store.ErrStep) // it may run
+			}
+			if i > 0 {
 				removed = container
 			}
 		}
 		if c.accept {
 			result(30, attempts.Released)
 		}
-		for _, step := range slices.DeleteFunc(append(stopped[:5:5], "SEEN_RUNNING", "ENDED"), func(s string) bool { return s == last && s != "ENDED" }) {
+		for _, step := range slices.DeleteFunc([]string{"CLAIMED", "CREATE_ARMED", "CREATE_OBSERVED", "LAUNCH_UNKNOWN", "PANE_LOST", "SEEN_RUNNING", "ENDED"}, func(s string) bool { return s == last && s != "ENDED" }) {
 			does("close", step, store.ErrStep)
 		}
 		does("release", "", store.ErrStep)
@@ -196,8 +202,26 @@ func TestWhatHoldsAnEnd(t *testing.T) {
 	if never, gone := r.raw(t, 4), r.raw(t, 5); !strings.Contains(never, `"reason":"why"`) || !strings.Contains(never, `"CANCELLED"`) || !strings.Contains(gone, `"INTERRUPTED"`) || r.does(99, "cancel", "") == nil {
 		t.Error("two ends, or the cancel of no attempt:", never, gone)
 	}
-	for _, reason := range []string{"one", "one", "two"} { // the same command, and one with another reason
-		_, err := r.Cancel(ctx, command(90), tid("att", 6), reason)
-		check("a cancel because of "+reason, err, map[string]error{"two": publication.ErrConflict}[reason])
+	// The same command again, and with something else.
+	r.goes(t, 7)
+	for i, c := range []struct {
+		act      func(context.Context, store.Command, string, string) (publication.Answer, error)
+		one, two string
+	}{{r.Close, "CLAIMED", "CREATE_ARMED"}, {r.Cancel, "one", "two"}, {r.End, "", said(7, "START_ARMED").Container}} {
+		for j, want := range []error{nil, nil, publication.ErrConflict, publication.ErrConflict} {
+			_, err := c.act(ctx, command(90+i), tid("att", 7+j/3), []string{c.one, c.one, c.two, c.one}[j])
+			check(fmt.Sprint("command ", 90+i, ", time ", j), err, want)
+		}
+	}
+
+	// A result that can't be read may be one.
+	r.goes(t, 8)
+	check("another cancel", r.does(8, "cancel", ""), nil)
+	r.changed(t, "cut", "UPDATE record_content SET bytes = x'78' WHERE kind = 'attempt_binding'")
+	_ = r.db.Store.Close()
+	r = open(t, r.db.Dir, "cut")
+	before := r.sequence(t)
+	if err := r.does(8, "end", ""); err == nil || !strings.Contains(err.Error(), "the binding of "+tid("att", 8)) || r.sequence(t) != before {
+		t.Error("the end without a binding:", err)
 	}
 }

@@ -225,13 +225,17 @@ func TestADamagedRecordStopsAStep(t *testing.T) {
 		r.changed(t, "cut", "UPDATE record_content SET bytes = x'78' WHERE kind = '"+kind+"'")
 		_ = r.db.Store.Close()
 		r = open(t, r.db.Dir, "cut")
+		before := r.sequence(t)
 		if err := r.step(3, "SEEN_RUNNING", says["SEEN_RUNNING"]); err == nil || !strings.Contains(err.Error(), tid("att", 3)) {
 			t.Errorf("%s: %v", kind, err)
+		}
+		if err := r.does(3, "end", ""); err == nil || !strings.Contains(err.Error(), tid("att", 3)) {
+			t.Errorf("%s, at the end: %v", kind, err)
 		}
 		if _, err := r.Launches(ctx); err == nil || !strings.Contains(err.Error(), tid("att", 3)) {
 			t.Errorf("%s, among all launches: %v", kind, err)
 		}
-		if _, err := r.claim(t, 4, range5); err == nil || kind == "attempt_launch" && !strings.Contains(err.Error(), tid("att", 3)) {
+		if _, err := r.claim(t, 4, range5); err == nil || kind == "attempt_launch" && !strings.Contains(err.Error(), tid("att", 3)) || r.sequence(t) != before {
 			t.Errorf("%s, for another claim: %v", kind, err)
 		}
 	}
