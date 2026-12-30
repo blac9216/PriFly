@@ -277,6 +277,16 @@ func TestWhatIsLeftAlone(t *testing.T) {
 	r.retire(t)
 	r.ended(t, "it exited", 6, "RELEASED", "FAILED")
 	r.ended(t, "never claimed", 7, "", "CANCELLED")
+	// One that can never be launched is ended without the owner's word. One that is launched goes on.
+	r.world.Is = herdr.StateRunning
+	r.launch(t, 9)
+	if err := errors.Join(r.Drop(ctx, attempttest.ID("att", 8)), r.Drop(ctx, attempttest.ID("att", 9))); !errors.Is(err, store.ErrStep) {
+		t.Error("the launched one:", err)
+	}
+	r.look(t)
+	r.retire(t)
+	r.ended(t, "it can't be launched", 8, "", "INTERRUPTED")
+	r.want(t, "it was launched", 9, running)
 	if err := r.Launch(ctx, r.plan(t, 7)); !errors.Is(err, saved.ErrClaimed) {
 		t.Error(err)
 	}

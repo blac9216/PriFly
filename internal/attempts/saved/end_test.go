@@ -183,6 +183,7 @@ func TestWhatHoldsAnEnd(t *testing.T) {
 	}
 	r.Generation = 8
 	check("a cancel by a later one", r.does(3, "cancel", ""), nil)
+	check("a claimed one, as if it weren't", r.does(3, "close", ""), store.ErrStep)
 	check("a container that comes late", r.step(3, "CREATE_OBSERVED", said(3, "CREATE_OBSERVED")), nil)
 	r.Generation = 7
 	check("a start", r.step(3, "START_ARMED", Said{}), ErrClosed)
@@ -191,7 +192,9 @@ func TestWhatHoldsAnEnd(t *testing.T) {
 
 	// Attempt 4 was never claimed, and there is no attempt 99.
 	check("an open one", r.does(4, "end", ""), ErrOpen)
-	check("a launch that isn't there", r.does(4, "close", ""), store.ErrStep)
+	check("a step where it isn't", r.does(4, "close", "CLAIMED"), store.ErrStep)
+	check("one that nobody claimed", r.does(9, "close", ""), nil)
+	check("its end", r.does(9, "end", ""), nil)
 	check("a cancel", r.does(4, "cancel", ""), nil)
 	check("its end", r.does(4, "end", ""), nil)
 	check("its second end", r.does(4, "end", ""), store.ErrStep)

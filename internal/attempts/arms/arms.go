@@ -64,8 +64,12 @@ type Panes interface {
 	Close(ctx context.Context, p herdr.Program) error
 }
 
-// ErrStopped refuses every launch. Stopped says why.
-var ErrStopped = errors.New("no attempt is launched now")
+var (
+	// ErrStopped refuses every launch. Stopped says why.
+	ErrStopped = errors.New("no attempt is launched now")
+	// ErrNever says that an attempt which nobody has launched can't be launched later either. Drop ends it.
+	ErrNever = errors.New("it can never be launched")
+)
 
 // Arms launches attempts and settles what became of them.
 type Arms struct {
