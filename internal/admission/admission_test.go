@@ -773,6 +773,46 @@ func TestAWorkItemKeepsItsParts(t *testing.T) {
 	})
 }
 
+// Items that share only some collision keys have two lanes, and the name of each lane says that item's keys. Each dependency is a record of its own.
+func TestWorkItemsKeepTheirKeysAndDependencies(t *testing.T) {
+	db, v := begin(t)
+	r, d := importer(t, db, v), bundletest.Plan(t)
+	id := func(n int) string { return bundletest.ID("wi", n) }
+	d["wi3"], d["xen3"] = maps.Clone(d["wi2"]), d["xen2"]
+	bundletest.Set("wi3", "execution_envelope", "#xen3")(d)
+	bundletest.Set("est1", "work_items", []any{"@wi1", "@wi2", "@wi3"})(d)
+	bundletest.Set("rpk2", "inputs", []any{"@bsl1", "@bsl2", "@wi1", "@wi2", "@wi3"})(d)
+	on := func(n int) any { return object{"work_item": fmt.Sprintf("#wi%d", n), "condition": "PR integrated"} }
+	bundletest.Set("wi1", "dependencies", []any{on(2), on(3)})(d)
+	bundletest.Set("wi2", "dependencies", []any{on(3)})(d)
+	bundletest.Set("wi1", "collision_keys", []any{"store", "schema"})(d)
+	bundletest.Set("wi2", "collision_keys", []any{"store"})(d)
+	bundletest.Set("wi3", "collision_keys", []any{})(d)
+	bundletest.Set("wi3", "projection", []any{object{"provider": "github", "subject": "an issue"}})(d)
+	a := r.run(t, 1, d)
+	if a.Disposition != publication.Released || !slices.Contains(a.Unsaved, "a provider projection") {
+		t.Fatalf("%+v", a)
+	}
+	r.read(t, func(p *plan) {
+		for n, keys := range map[int][]string{1: {"schema", "store"}, 2: {"store"}, 3: {id(3)}} {
+			lane, _ := p.newest(name(append([]string{"lan", bundletest.ID("repo", 1)}, keys...)...), 1)
+			if rec, _ := p.stored(id(n)); lane.ID == "" || !same(rec["lane"], named("lane", lane.ID)) {
+				t.Errorf("item %d is in %v, and the lane of %q is %q", n, rec["lane"], keys, lane.ID)
+			}
+		}
+		var waits []string
+		for _, one := range a.Changed {
+			if rec, _ := p.stored(one.ID); one.Kind == "work_item_dependency" {
+				waits = append(waits, fmt.Sprint(rec["work_item"].(object)["id"], " ", rec["prerequisite"].(object)["id"]))
+			}
+		}
+		slices.Sort(waits)
+		if want := []string{id(1) + " " + id(2), id(1) + " " + id(3), id(2) + " " + id(3)}; !slices.Equal(waits, want) {
+			t.Errorf("saved are the dependencies %v, not %v", waits, want)
+		}
+	})
+}
+
 func TestALaterPlanAddsAWorkItem(t *testing.T) {
 	db, v := begin(t)
 	r, d := importer(t, db, v), bundletest.Plan(t)
@@ -859,6 +899,21 @@ func TestAFailedReadIsAnError(t *testing.T) {
 		t.Errorf("the same commands again: %+v %+v", a, b)
 	}
 	damaged.Discard() // and now it is closed
+	db, _ = begin(t)
+	err = db.Copy(ctx, path+"2")
+	raw, _ = sql.Open("sqlite", path+"2")
+	_, undamaged = raw.Exec("UPDATE record_content SET bytes = x'7b' WHERE kind = 'repository'") // which is read only by its name
+	unnamed, unopened := store.OpenView(ctx, path+"2")
+	if err = errors.Join(err, undamaged, raw.Close(), unopened); err != nil {
+		t.Fatal(err)
+	}
+	defer unnamed.Discard()
+	dir, _ := bundletest.Plan(t).Put(t)
+	q.b, _, _ = bundle.Read(dir, r.Trusted)
+	q = &plan{ctx: ctx, v: unnamed, b: q.b}
+	if q.run(); q.err == nil {
+		t.Errorf("a damaged repository: %v %v", q.err, q.found)
+	}
 	for name, read := range map[string]func(p *plan){"all": func(p *plan) { p.run() }, "a name": func(p *plan) { p.newest("n", 1) }, "a record": func(p *plan) { p.stored(p.b.Project) }} {
 		q = &plan{ctx: ctx, v: damaged, b: p.b}
 		if read(q); q.err == nil || len(q.found)+len(q.records) != 0 {
