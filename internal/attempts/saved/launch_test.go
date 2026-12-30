@@ -203,25 +203,35 @@ func TestAWorkItemHasOneAttempt(t *testing.T) {
 			t.Errorf("attempt %d: %v", n, err)
 		}
 	}
-	for n, state := range []string{"DRAINING", "TERMINATED"} {
-		c := command(50 + n)
-		c.Type = StepType
-		if _, err := r.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
-			a, err := next(ctx, v, tid("att", 3))
-			if a["state"] = state; state == "TERMINATED" {
-				a["terminal_result"] = "CANCELLED"
+	_, later := attempts.Bind(r.db.Who(t, 24), start.Add(time.Hour), attempts.Result)
+	for _, step := range append(started[:3:3], "SEEN_RUNNING", "ENDED") {
+		r.goes(t, 3, step)
+		for _, r.Generation = range []int64{7, 8} { // 8 is after a restart
+			later.Generation = r.Generation
+			if _, err := r.Claim(ctx, command(50), "work_item", later, range5); !errors.Is(err, ErrHeld) {
+				t.Errorf("the first is %s, and generation %d asks: %v", r.at(t, 3), r.Generation, err)
 			}
-			w, err2 := written(nil, change{"worker_attempt.ended", a})
-			return w, errors.Join(err, err2)
-		}); err != nil {
-			t.Fatal(err)
 		}
-		if all, err := r.Launches(ctx); err != nil || len(all) != 4 || all[0].Attempt.ID != tid("att", 3) || all[0].WorkItem != tid("wi", 3) || all[0].User != 20001 || all[2].WorkItem != "" {
-			t.Errorf("%+v %v", all, err)
-		}
-		if _, err := r.claim(t, 24, range5); !errors.Is(err, map[string]error{"DRAINING": ErrHeld}[state]) {
-			t.Errorf("the first is %s: %v", state, err)
-		}
+		r.Generation = 7
+	}
+	if got := r.at(t, 3); got != "ENDED DRAINING" {
+		t.Error(got)
+	}
+	c := command(51)
+	c.Type = StepType
+	if _, err := r.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+		a, err := next(ctx, v, tid("att", 3))
+		a["state"], a["terminal_result"] = "TERMINATED", "CANCELLED"
+		w, err2 := written(nil, change{"worker_attempt.terminated", a})
+		return w, errors.Join(err, err2)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := r.Launches(ctx); err != nil || len(all) != 4 || all[0].Attempt.ID != tid("att", 3) || all[0].WorkItem != tid("wi", 3) || all[0].User != 20001 || all[2].WorkItem != "" {
+		t.Errorf("%+v %v", all, err)
+	}
+	if _, err := r.claim(t, 24, range5); err != nil {
+		t.Error("the first is over:", err)
 	}
 }
 
