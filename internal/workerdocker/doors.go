@@ -6,18 +6,68 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 )
 
 var exact = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
+// Socket is the name of an attempt's socket in the folder that it is given.
+const Socket = "docker.sock"
+
 // Doors has the doors of all attempts.
 type Doors struct {
 	Engine Engine
+	Keep   *Keeper
+	Given  string // the private folder that holds one folder for each attempt, which only that one gets
+
+	mu   sync.Mutex
+	open map[string]*Door
 
 	images sync.Mutex // held while one is loaded
+}
+
+// Open makes the attempt's socket, unless it is open. It is repeated after a restart of this process.
+func (s *Doors) Open(ctx context.Context, a Access) error {
+	if a.User == 0 || slices.ContainsFunc(a.Images, func(i string) bool { return !exact.MatchString(i) }) {
+		return fmt.Errorf("%+v: it needs a user of its own, and each image its digest", a)
+	}
+	engine, err := s.Engine.ID(ctx)
+	if err != nil {
+		return err
+	}
+	return s.begin(&Door{Access: a, engine: s.Engine, keep: s.Keep, id: engine})
+}
+
+func (s *Doors) begin(d *Door) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.open[d.Attempt] != nil {
+		return nil
+	}
+	path := filepath.Join(s.Given, d.Attempt, Socket)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o666); err != nil { // whose connection it is, is asked for each one
+		l.Close()
+		return err
+	}
+	if s.open == nil {
+		s.open = map[string]*Door{}
+	}
+	s.open[d.Attempt] = d
+	d.serve(l)
+	return nil
 }
 
 // Load proves that the engine has the image with this digest. If it doesn't yet, it gets the archive that open opens.

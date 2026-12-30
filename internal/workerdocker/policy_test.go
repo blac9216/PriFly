@@ -14,7 +14,7 @@ var img = "sha256:" + strings.Repeat("a", 64)
 
 // limited is a door that nobody serves.
 func limited() *Door {
-	return &Door{Access{Attempt: att(1), User: 20001, Tree: "/home/work/i1/tree", Cache: "/home/work/i1/cache", Images: []string{img}}}
+	return &Door{Access: Access{Attempt: att(1), User: 20001, Tree: "/home/work/i1/tree", Cache: "/home/work/i1/cache", Images: []string{img}}}
 }
 
 // What PriFly allows is all that the engine is asked for, whatever else the request says.

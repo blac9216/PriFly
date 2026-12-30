@@ -26,7 +26,7 @@ func Dial(ctx context.Context, socket string, user uint32, request any) (net.Con
 	if err != nil {
 		return nil, err
 	}
-	if got, err := peerUser(conn); err != nil || got != user {
+	if got, err := PeerUser(conn); err != nil || got != user {
 		conn.Close()
 		return nil, fmt.Errorf("%w: user %d runs %s, not %d (%v)", errStranger, got, socket, user, err)
 	}
@@ -78,7 +78,7 @@ func Receive(conn net.Conn, limit time.Duration, request any, users ...uint32) (
 
 // ReceiveUpTo is Receive for a request of at most size bytes.
 func ReceiveUpTo(size int64, conn net.Conn, limit time.Duration, request any, users ...uint32) (user uint32, err error) {
-	if user, err = peerUser(conn); err != nil {
+	if user, err = PeerUser(conn); err != nil {
 		return user, err
 	}
 	if !slices.Contains(users, user) {
@@ -107,8 +107,8 @@ func Send(conn net.Conn, limit time.Duration, reply any) error {
 	return json.NewEncoder(conn).Encode(reply)
 }
 
-// peerUser says which user runs the other side of a connection.
-func peerUser(conn net.Conn) (user uint32, err error) {
+// PeerUser says which user runs the other side of a connection.
+func PeerUser(conn net.Conn) (user uint32, err error) {
 	raw, err := conn.(*net.UnixConn).SyscallConn()
 	if err != nil {
 		return 0, err

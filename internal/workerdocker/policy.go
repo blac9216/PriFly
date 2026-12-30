@@ -32,19 +32,6 @@ const (
 
 var short = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
-// Access is what an attempt gets of the Workers' engine.
-type Access struct {
-	Attempt     string
-	User        uint32
-	Tree, Cache string   // its folders, as the engine sees them, or "" for none
-	Images      []string // the digests of those that PriFly loaded for it
-}
-
-// Door is one attempt's way to the engine. Its names are its own: the engine has them with the attempt's ID in front.
-type Door struct {
-	Access
-}
-
 // refused is a setting that no Worker may have. Its text goes to the Worker.
 type refused struct{ setting, why string }
 
