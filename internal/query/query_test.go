@@ -39,7 +39,7 @@ func fixture(t *testing.T, kind string, n int, id string, set map[string]any) ma
 }
 
 // plan are the kinds that the samples of the others name.
-var plan = map[string]string{"policy": "pol", "planning_record": "plr", "requirement": "req", "delivery_baseline": "dbl"}
+var plan = map[string]string{"policy": "pol", "planning_record": "plr", "requirement": "req", "delivery_baseline": "dbl", "phase_release": "phr", "review_package": "pkg"}
 
 // first makes every reference to a plan's record name number 1, at revision 1, and to a repository number 1, and keeps every artifact outside.
 func first(v any) {
@@ -110,13 +110,19 @@ func begin(t *testing.T) *rig {
 		return fixture(t, "work_item", 0, tid("wi", n), set)
 	}
 	r := &rig{&Reader{New(copied(t, db, filepath.Join(dir, "copy"))), 4, func() time.Time { return time.Date(2026, 12, 29, 4, 4, 5, 0, time.UTC) }}, db, dir, 0}
-	r.write(t, fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": prj, "capabilities": none, "protection_evidence": nil}),
+	var saved []map[string]any
+	for _, kind := range []string{"phase_release", "review_package"} { // once they have a table, what names them needs them
+		if _, err := os.Stat("../store/testdata/records/" + kind + ".json"); err == nil {
+			saved = append(saved, fixture(t, kind, 0, tid(plan[kind], 1), nil))
+		}
+	}
+	r.write(t, append(saved, fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": prj, "capabilities": none, "protection_evidence": nil}),
 		fixture(t, "planning_record", 0, tid("plr", 1), nil),
 		fixture(t, "requirement", 0, tid("req", 1), map[string]any{"project": prj, "edges": none}),
 		fixture(t, "delivery_baseline", 0, tid("dbl", 1), map[string]any{"project": prj, "members": []any{exact("requirement", tid("req", 1), 1)}, "predecessor": nil, "evidence": none}),
 		item(1, map[string]any{"goal": "first"}), item(2, map[string]any{"goal": "second", "state": "PROPOSED"}),
 		fixture(t, "worker_attempt", 1, tid("att", 1), map[string]any{"state": "TERMINATED", "terminal_result": "FAILED", "route": ref("route", tid("rte", 9)), "work_item": ref("work_item", tid("wi", 1)), "inputs": none, "outputs": none, "evidence": none}),
-		attention(t, tid("atn", 1), "it is odd"))
+		attention(t, tid("atn", 1), "it is odd"))...)
 	return r
 }
 
