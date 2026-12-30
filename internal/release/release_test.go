@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -179,6 +180,48 @@ func TestInstallAgain(t *testing.T) {
 	}
 	if _, err := Install(t.Context(), to, "../"+filepath.Base(dir), dir); !errors.Is(err, ErrNotIt) || len(list(t, dir)) != 1 {
 		t.Error("a name that is no digest:", err)
+	}
+}
+
+// TestTwoRunsAtATime starts a second run for each object that the first one asks for, and between its check and the name.
+func TestTwoRunsAtATime(t *testing.T) {
+	r := build(t, 1, 2*alone)
+	s, to := stored(t, r)
+	other, more := stored(t, r)
+	dir := t.TempDir()
+	at := filepath.Join(dir, r.digest)
+	seconds := 0
+	second := func() {
+		seconds++
+		before := list(t, dir)
+		if m, err := Install(t.Context(), more, r.digest, dir); !errors.Is(err, ErrFolder) || !errors.Is(err, syscall.EWOULDBLOCK) || m.Schema != "" {
+			t.Error("a second run wasn't refused:", err)
+		} else if !slices.Equal(before, list(t, dir)) || len(other.Seen) != 0 {
+			t.Errorf("a second run asked for %q, and left %q of %q", other.Seen, list(t, dir), before)
+		}
+	}
+	s.Answer = func(*http.Request) int { second(); return 0 }
+	checkedHook = func() {
+		if _, err := os.Stat(at); !errors.Is(err, os.ErrNotExist) {
+			t.Error("it has its name too early:", err)
+		}
+		checkedHook = func() {} // for a second run that isn't refused
+		second()
+	}
+	t.Cleanup(func() { checkedHook = func() {} })
+	_, err := Install(t.Context(), to, r.digest, dir)
+	must(t, err)
+	if _, err := Check(at, r.digest); err != nil || seconds != len(s.Objects)+1 {
+		t.Error("what has the name isn't what the first run checked:", err, seconds)
+	}
+	d, err := os.Open(dir) // another run, which may be about to replace what is there
+	must(t, err)
+	defer d.Close()
+	must(t, syscall.Flock(int(d.Fd()), syscall.LOCK_EX))
+	second()
+	must(t, d.Close())
+	if _, err := Install(t.Context(), more, r.digest, dir); err != nil || len(other.Seen) != 0 {
+		t.Error("the claim outlives its run:", err)
 	}
 }
 
