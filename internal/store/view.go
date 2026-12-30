@@ -302,6 +302,12 @@ func (v *View) Merges(ctx context.Context, item string) ([][]byte, error) {
 		JOIN acceptance_certificate a ON a.id = json_extract(CAST(c.bytes AS TEXT), '$.source.id') WHERE o.step <> 'FAILED' AND a.work_item_id = ? ORDER BY o.id`, item)
 }
 
+// Rounds is the last round of review that a Work Item had, or 0.
+func (v *View) Rounds(ctx context.Context, item string) (n int64, err error) {
+	err = v.db.QueryRowContext(ctx, "SELECT ifnull(max(round), 0) FROM review_result WHERE work_item_id = ?", item).Scan(&n)
+	return n, err
+}
+
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)

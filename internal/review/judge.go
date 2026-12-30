@@ -108,6 +108,11 @@ type subject struct {
 		candidate.Candidate
 		Attempt store.Ref
 	}
+	// What was handed in, as it came and as it was read, and what it answers.
+	raw   []byte
+	given Given
+	sub   Submission
+	body  results.Body
 }
 
 func load(ctx context.Context, v *store.View, id string, into any) error {
@@ -144,9 +149,9 @@ func about(ctx context.Context, v *store.View, id string) (s subject, err error)
 	return s, load(ctx, v, of[0].ID, &s.candidate)
 }
 
-// Judge judges an attempt's review, and saves the answer. One that isn't complete, isn't independent or isn't about the newest
-// candidate is saved as incomplete. Whoever asks again gets the same answer. An error says nothing about the review, and nothing
-// is saved.
+// Judge judges an attempt's review, and saves the answer. A complete one becomes a Review Result, and a certificate if it
+// approves. One that isn't complete, isn't independent or isn't about the newest candidate is saved as incomplete. Whoever asks
+// again gets the same answer. An error says nothing about the review, and nothing is saved.
 func (j *Judge) Judge(ctx context.Context, attempt string) (Verdict, error) {
 	if out, known, err := Of(ctx, j.Published, attempt); err != nil || known {
 		return out, err
@@ -155,14 +160,14 @@ func (j *Judge) Judge(ctx context.Context, attempt string) (Verdict, error) {
 	var missing []string
 	if err := j.Published.Read(func(v *store.View) (err error) {
 		if s, err = about(ctx, v, attempt); err == nil {
-			missing, err = j.missing(ctx, v, s)
+			missing, err = j.missing(ctx, v, &s)
 		}
 		return err
 	}); err != nil {
 		return Verdict{}, err
 	}
-	if len(missing) == 0 { // #87 saves it. Until then nothing starts the loop
-		return Verdict{}, fmt.Errorf("%s is a complete review, and nobody can save one: %w", attempt, candidate.ErrNotYet)
+	if len(missing) == 0 {
+		return j.save(ctx, s, func(v *store.View, w *store.Write) error { return j.complete(ctx, v, w, s) })
 	}
 	return j.incomplete(ctx, s, missing)
 }
@@ -176,8 +181,8 @@ func (j *Judge) GiveUp(ctx context.Context, attempt string, why error) (Verdict,
 	return j.incomplete(ctx, s, []string{"nobody could judge it: " + why.Error()})
 }
 
-// missing says everything that keeps the review from counting.
-func (j *Judge) missing(ctx context.Context, v *store.View, s subject) ([]string, error) {
+// missing reads the review into s, and says everything that keeps it from counting.
+func (j *Judge) missing(ctx context.Context, v *store.View, s *subject) ([]string, error) {
 	id := s.attempt.ID
 	quality, probes, versions, err := Checklists()
 	if err != nil {
@@ -198,29 +203,29 @@ func (j *Judge) missing(ctx context.Context, v *store.View, s subject) ([]string
 		return nil, err
 	}
 	given.Quality, given.Attacks = quality, probes // by name, whatever was handed over
-	_, message, promise, err := candidate.Handed(ctx, v, id, j.Results, given.Contents)
+	raw, message, promise, err := candidate.Handed(ctx, v, id, j.Results, given.Contents)
 	if err != nil {
 		return nil, err
 	}
-	_, body, out := Complete(j.Results, promise, message, given)
+	sub, body, out := Complete(j.Results, promise, message, given)
+	s.raw, s.given, s.sub, s.body = raw, given, sub, body
 	c := s.candidate
 	if g := given.Subject; g.Candidate != c.ID || g.Commit != c.Commit || g.Tree != c.Tree || g.Base != c.Base {
 		out = append(out, "what the Reviewer was given isn't "+c.ID)
 	}
 	for _, f := range given.Prior {
-		var now store.Ref
-		if err := load(ctx, v, f.ID, &now); err != nil {
+		if text, err := changed(ctx, v, f); err != nil {
 			return nil, err
-		} else if now.Revision != f.Revision {
-			out = append(out, fmt.Sprintf("%s has changed since the review began: it was given in revision %d", f.ID, f.Revision))
+		} else if text != "" {
+			out = append(out, text)
 		}
 	}
 	for _, f := range body.Findings {
 		var gone []string
 		for _, r := range f.Violated {
-			if known, err := s.knows(ctx, v, r.ID, r.Revision); err != nil {
+			if kind, err := s.kind(ctx, v, r.ID, r.Revision); err != nil {
 				return nil, err
-			} else if !known {
+			} else if kind == "" {
 				gone = append(gone, fmt.Sprintf("%s in revision %d", r.ID, r.Revision))
 			}
 		}
@@ -232,21 +237,35 @@ func (j *Judge) missing(ctx context.Context, v *store.View, s subject) ([]string
 	return append(out, more...), err
 }
 
-// knows reports whether a Finding may name this record: what the review was asked about in exactly that revision, and any other
-// one if it is saved, in that revision or a later one.
-func (s subject) knows(ctx context.Context, v *store.View, id string, revision int64) (bool, error) {
+// changed says that a Finding isn't what the review was given any more, or "".
+func changed(ctx context.Context, v *store.View, f store.Ref) (string, error) {
+	var now store.Ref
+	if err := load(ctx, v, f.ID, &now); err != nil || now.Revision == f.Revision {
+		return "", err
+	}
+	return fmt.Sprintf("%s has changed since the review began: it was given in revision %d", f.ID, f.Revision), nil
+}
+
+// kind is the kind of a record that a Finding may name, or "" if it may not: what the review was asked about in exactly that
+// revision, and any other one if it is saved, in that revision or a later one.
+func (s subject) kind(ctx context.Context, v *store.View, id string, revision int64) (string, error) {
 	for _, r := range slices.Concat(s.attempt.Inputs, s.item.Constraints) {
 		if r.ID == id {
-			return r.Revision == revision, nil
+			if r.Revision != revision {
+				return "", nil
+			}
+			return r.Kind, nil
 		}
 	}
 	raw, found, err := v.Record(ctx, id)
 	if err != nil || !found {
-		return false, err
+		return "", err
 	}
 	var now store.Ref
-	err = json.Unmarshal(raw, &now)
-	return revision <= now.Revision, err
+	if err = json.Unmarshal(raw, &now); revision > now.Revision {
+		return "", err
+	}
+	return now.Kind, err
 }
 
 // dependent says what keeps the Reviewer from being independent, and whether there is a newer candidate. All of it comes from
@@ -277,13 +296,18 @@ func (s subject) dependent(ctx context.Context, v *store.View) (out []string, er
 	return out, err
 }
 
-// incomplete saves what the review lacks, unless there is a verdict by now, or the Work Item has changed since it was read.
+// incomplete saves what the review lacks.
 func (j *Judge) incomplete(ctx context.Context, s subject, missing []string) (Verdict, error) {
+	return j.save(ctx, s, func(_ *store.View, w *store.Write) error {
+		candidate.Save(w, map[string]any{"kind": "incomplete_review", "schema_version": 1, "id": candidate.NewID("irv"), "revision": json.Number("0"), "work_item": ref(s.item.Ref),
+			"candidate": ref(s.candidate.Ref), "attempt": named("worker_attempt", s.attempt.ID), "missing": each(missing, text)})
+		return nil
+	})
+}
+
+// save saves what add adds, unless there is a verdict by now, or the Work Item has changed since it was read.
+func (j *Judge) save(ctx context.Context, s subject, add func(*store.View, *store.Write) error) (Verdict, error) {
 	id := s.attempt.ID
-	var lacks []any
-	for _, one := range missing {
-		lacks = append(lacks, one)
-	}
 	a, err := j.Lane.Submit(ctx, store.Command{ID: candidate.NewID("cmd"), Type: JudgeType, TypeVersion: 1, Actor: j.Actor, Correlation: id, RequestDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(id)))},
 		func(v *store.View) (w store.Write, err error) {
 			_, known, err := v.Review(ctx, id)
@@ -295,9 +319,7 @@ func (j *Judge) incomplete(ctx context.Context, s subject, missing []string) (Ve
 			} else if now.Revision != s.item.Revision {
 				return w, fmt.Errorf("%s has changed: %w", now.ID, candidate.ErrNotYet)
 			}
-			candidate.Save(&w, map[string]any{"kind": "incomplete_review", "schema_version": 1, "id": candidate.NewID("irv"), "revision": json.Number("0"), "work_item": ref(s.item.Ref),
-				"candidate": ref(s.candidate.Ref), "attempt": map[string]any{"kind": "worker_attempt", "id": id}, "missing": lacks})
-			return w, nil
+			return w, add(v, &w)
 		})
 	if err != nil && !errors.Is(err, errJudged) { // by somebody else, at the same time
 		return Verdict{}, err
