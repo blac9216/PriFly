@@ -171,7 +171,7 @@ func TestStepsChangeWhileOthersSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.until = time.Time{} // the grant is over, but not the ticket
+	a.until = time.Now() // the grant is over, but not the ticket
 	var sent atomic.Int64
 	var all sync.WaitGroup
 	for range 4 {

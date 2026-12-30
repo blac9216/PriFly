@@ -1,10 +1,11 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:prifly:schema:storage_grant:1",
- "description": "Storage grant (schemas.md): what one adapter of one Factory generation may send to the storage, under which prefixes, and for how long after its opening something new may be reserved from it. Revision 2, the last, retires it: by its own final sum, or by an inventory of everything that is stored under every grant's prefixes, taken once nothing sent under it can arrive any more.",
+ "description": "Storage grant (schemas.md): what one adapter of one Factory generation may send to the storage, under which prefixes, and for how long after its opening something new may be reserved from it. Revision 2, the last, retires it: by its own final sum, or by an inventory of everything that is stored under every grant's prefixes, taken once nothing sent under it can arrive any more. A STANDBY grant is a control grant for whoever starts next: it names no adapter, and the coordination record says who claimed it.",
  "type": "object", "additionalProperties": false,
- "required": ["kind", "schema_version", "id", "revision", "provenance", "generation", "adapter", "class", "prefixes", "bytes", "writes", "requests", "seconds"],
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "generation", "class", "prefixes", "bytes", "writes", "requests", "seconds"],
  "if": {"required": ["retired"]}, "then": {"properties": {"revision": {"const": 2}}}, "else": {"properties": {"revision": {"const": 1}}},
+ "allOf": [{"if": {"properties": {"class": {"const": "STANDBY"}}}, "then": {"properties": {"adapter": false}}, "else": {"required": ["adapter"]}}],
  "properties": {
   "kind": {"const": "storage_grant"},
   "schema_version": {"const": 1},
@@ -13,7 +14,7 @@
   "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
   "generation": {"type": "integer", "minimum": 1},
   "adapter": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
-  "class": {"enum": ["ORDINARY", "CONTROL"]},
+  "class": {"enum": ["ORDINARY", "CONTROL", "STANDBY"]},
   "prefixes": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}},
   "bytes": {"type": "integer", "minimum": 0},
   "writes": {"type": "integer", "minimum": 0},

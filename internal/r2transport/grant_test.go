@@ -34,24 +34,26 @@ func charge(a *Account, r Request) error { _, err := a.Charge(r); return err }
 func TestAGrantIsForOneAdapterOnce(t *testing.T) {
 	a, control := &Adapter{Name: "a1", Generation: 7}, Room{768 << 20, 3072, 24_576}
 	for name, change := range map[string]func(*Grant){
-		"no ID":                func(g *Grant) { g.ID = "" },
-		"no class":             func(g *Grant) { g.Class, g.Room = "", Room{} },
-		"no prefix":            func(g *Grant) { g.Prefixes = nil },
-		"every prefix":         func(g *Grant) { g.Prefixes = append(g.Prefixes, "") },
-		"no adapter":           func(g *Grant) { g.Adapter = "" },
-		"an earlier start's":   func(g *Grant) { g.Adapter = "a0" },
-		"another generation":   func(g *Grant) { g.Generation = 6 },
-		"an unclaimed standby": func(g *Grant) { g.Class, g.Adapter, g.Room = Standby, "", control },
-		"too many bytes":       func(g *Grant) { g.Bytes++ },
-		"too many writes":      func(g *Grant) { g.Writes++ },
-		"too many requests":    func(g *Grant) { g.Requests++ },
-		"control's bytes":      func(g *Grant) { g.Class, g.Room = Control, Room{control.Bytes + 1, 1, 1} },
-		"control's writes":     func(g *Grant) { g.Class, g.Room = Control, Room{1, control.Writes + 1, 1} },
-		"control's requests":   func(g *Grant) { g.Class, g.Room = Control, Room{1, 1, control.Requests + 1} },
-		"standby's bytes":      func(g *Grant) { g.Class, g.Room = Standby, Room{control.Bytes + 1, 1, 1} },
-		"less than nothing":    func(g *Grant) { g.Bytes = -1 },
-		"over":                 func(g *Grant) { g.Until = time.Now() },
-		"too long":             func(g *Grant) { g.Until = g.Until.Add(time.Second) },
+		"no ID":                 func(g *Grant) { g.ID = "" },
+		"no class":              func(g *Grant) { g.Class, g.Room = "", Room{} },
+		"no prefix":             func(g *Grant) { g.Prefixes = nil },
+		"every prefix":          func(g *Grant) { g.Prefixes = append(g.Prefixes, "") },
+		"no adapter":            func(g *Grant) { g.Adapter = "" },
+		"an earlier start's":    func(g *Grant) { g.Adapter = "a0" },
+		"another generation":    func(g *Grant) { g.Generation = 6 },
+		"an unclaimed standby":  func(g *Grant) { g.Class, g.Adapter, g.Room = Standby, "", control },
+		"too many bytes":        func(g *Grant) { g.Bytes++ },
+		"too many writes":       func(g *Grant) { g.Writes++ },
+		"too many requests":     func(g *Grant) { g.Requests++ },
+		"control's bytes":       func(g *Grant) { g.Class, g.Room = Control, Room{control.Bytes + 1, 1, 1} },
+		"control's writes":      func(g *Grant) { g.Class, g.Room = Control, Room{1, control.Writes + 1, 1} },
+		"control's requests":    func(g *Grant) { g.Class, g.Room = Control, Room{1, 1, control.Requests + 1} },
+		"standby's bytes":       func(g *Grant) { g.Class, g.Until, g.Room = Standby, time.Time{}, Room{control.Bytes + 1, 1, 1} },
+		"a standby with a time": func(g *Grant) { g.Class, g.Room = Standby, control },
+		"no time":               func(g *Grant) { g.Until = time.Time{} },
+		"less than nothing":     func(g *Grant) { g.Bytes = -1 },
+		"over":                  func(g *Grant) { g.Until = time.Now() },
+		"too long":              func(g *Grant) { g.Until = g.Until.Add(time.Second) },
 	} {
 		g := full("g")
 		if change(&g); g.ID != "" {
@@ -61,18 +63,62 @@ func TestAGrantIsForOneAdapterOnce(t *testing.T) {
 			t.Errorf("%s: opened", name)
 		}
 	}
-	if _, err := (&Adapter{Generation: 7}).Open(Grant{ID: "g", Generation: 7, Class: Standby, Prefixes: []string{"a/"}, Until: time.Now().Add(time.Minute)}); err == nil {
+	if _, err := (&Adapter{Generation: 7}).Open(Grant{ID: "g", Generation: 7, Class: Standby, Prefixes: []string{"a/"}}); err == nil {
 		t.Error("an adapter without a name opened a grant without one")
 	}
 	for i, id := range []string{"g", "g", "h", "control", "standby", "too long"} {
 		g := full(id)
 		if class := map[string]Class{"control": Control, "standby": Standby}[id]; class != "" {
-			g.Class, g.Room = class, control // a standby grant that this adapter has claimed
+			if g.Class, g.Room = class, control; class == Standby {
+				g.Until = time.Time{} // it has none before its claim
+			}
 		} // "too long" was refused above, which doesn't use a grant up
 		if _, err := a.Open(g); (err == nil) != (i != 1) {
 			t.Errorf("grant %d: %v", i, err)
 		}
 	}
+}
+
+// Nobody knows how long a standby grant waits, so its time runs from its claim.
+func TestAStandbyGrantsTimeBeginsWithItsClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := full("s")
+		g.Class, g.Room, g.Until = Standby, Room{100, 1, 10}, time.Time{}
+		a, err := (&Adapter{Name: "a1", Generation: 7}).Open(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(24 * time.Hour)
+		part, err := a.Reserve(Room{40, 1, 1}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Holds(g.Room) || !a.Holds(Room{60, 0, 9}) || (&Ticket{First: a, Retry: part}).Holds(Room{}) {
+			t.Error("it holds what is reserved, or a ticket without its reserve is enough")
+		}
+		if part.Release(); a.Holds(Room{101, 0, 0}) || !a.Holds(g.Room) {
+			t.Error("it holds what it has")
+		}
+		if _, final := a.Spent(); final {
+			t.Error("a final sum before the claim")
+		}
+		now := time.Now()
+		for _, bad := range []time.Time{{}, now, now.Add(grantLife + 1)} {
+			if a.Claimed(bad) == nil {
+				t.Error("claimed until", bad)
+			}
+		}
+		if part.Claimed(now.Add(time.Minute)) == nil || a.Claimed(now.Add(time.Minute)) != nil || a.Claimed(now.Add(2*time.Minute)) == nil {
+			t.Error("only a whole grant, once")
+		}
+		time.Sleep(time.Minute)
+		if _, err := a.Reserve(Room{}, 0); !errors.Is(err, ErrNoRoom) {
+			t.Error("after its time:", err)
+		}
+		if used, final := a.Spent(); used != (Room{}) || !final {
+			t.Error(used, final)
+		}
+	})
 }
 
 func TestEverySendIsChargedWhole(t *testing.T) {

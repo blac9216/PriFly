@@ -59,7 +59,7 @@ type Grant struct {
 	Class      Class
 	Prefixes   []string
 	Room
-	Until time.Time // nothing new is reserved from then on. Its time runs from its opening, so whoever opens it sets this
+	Until time.Time // nothing new is reserved from then on. Its time runs from its opening, so whoever opens it sets this. A standby grant has none before its claim: Account.Claimed sets it
 }
 
 // ErrNoRoom says that a request or a reservation goes beyond what is left, and nothing was sent.
@@ -90,7 +90,7 @@ func (a *Adapter) Open(g Grant) (*Account, error) {
 		return nil, fmt.Errorf("grant %s is for adapter %q of generation %d, not for %q of %d", g.ID, g.Adapter, g.Generation, a.Name, a.Generation)
 	case g.negative() || limit.less(g.Room).negative():
 		return nil, fmt.Errorf("grant %s is larger than a grant may be", g.ID)
-	case !time.Now().Before(g.Until) || time.Until(g.Until) > grantLife:
+	case g.Class == Standby && !g.Until.IsZero() || g.Class != Standby && !lasts(g.Until):
 		return nil, fmt.Errorf("grant %s is over, or lasts too long", g.ID)
 	}
 	a.mu.Lock()
@@ -103,6 +103,26 @@ func (a *Adapter) Open(g Grant) (*Account, error) {
 	}
 	a.opened[g.ID] = true
 	return &Account{Class: g.Class, mu: new(sync.Mutex), prefixes: slices.Clone(g.Prefixes), until: g.Until, all: g.Room, left: g.Room, unsent: map[string]int64{}, out: new(int), short: a.Short, most: limit}, nil
+}
+
+func lasts(until time.Time) bool { return time.Now().Before(until) && time.Until(until) <= grantLife }
+
+// Claimed starts the time of a standby grant, once its claim is stored.
+func (a *Account) Claimed(until time.Time) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.from != nil || !a.until.IsZero() || !lasts(until) {
+		return errors.New("only a standby grant starts later, once, and for as long as a grant may last")
+	}
+	a.until = until
+	return nil
+}
+
+// Holds reports whether so much is left.
+func (a *Account) Holds(r Room) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.left.Holds(r)
 }
 
 // Account is what is left of a grant, or of a part that was reserved from it. A part shares its grant's lock.
@@ -214,7 +234,7 @@ func (a *Account) Charge(r Request) (ended func(Record), err error) {
 func (a *Account) Spent() (used Room, final bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.from != nil || time.Now().Before(a.until) || *a.out > 0 {
+	if a.from != nil || a.until.IsZero() || time.Now().Before(a.until) || *a.out > 0 {
 		return a.all, false
 	}
 	return a.all.less(a.left), true
