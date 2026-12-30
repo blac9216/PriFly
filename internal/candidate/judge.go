@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/blac9216/PriFly/internal/attempts"
+	"github.com/blac9216/PriFly/internal/github"
 	"github.com/blac9216/PriFly/internal/gittransport"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
@@ -31,6 +33,13 @@ var (
 	errJudged   = errors.New("this is judged already")
 )
 
+// Git takes a commit out of a Worker's tree, and looks at both. A gittransport.Copy does it.
+type Git interface {
+	Take(ctx context.Context, tree string, k gittransport.Candidate) (int64, error)
+	Look(ctx context.Context, tree string, k gittransport.Candidate) (gittransport.Look, error)
+	Text(ctx context.Context, text string) error
+}
+
 // Judge judges the results of attempts that are over.
 type Judge struct {
 	Lane interface {
@@ -39,6 +48,7 @@ type Judge struct {
 	Published *query.Snapshot
 	Actor     string
 	Results   *results.Registry
+	Git       Git
 	// Given says what the attempt was given.
 	Given func(ctx context.Context, v *store.View, attempt string) (Given, error)
 	// Size says why the Work Item's size statement (#555) forbids a candidate, or "", or gives ErrNotYet.
@@ -61,8 +71,8 @@ type said struct {
 	size          string
 }
 
-// Judge judges an attempt's result, and saves the answer. Whoever asks again gets the same answer. The attempt has to be over.
-// An error says nothing about the result, and nothing is saved.
+// Judge judges an attempt's result, and saves the answer. Whoever asks again gets the same answer. The attempt has to be over,
+// and its folders given back: nobody can change them any more. An error says nothing about the result, and nothing is saved.
 func (j *Judge) Judge(ctx context.Context, attempt string) (Candidate, error) {
 	if c, known, err := Of(ctx, j.Published, attempt); err != nil || known {
 		return c, err
@@ -71,19 +81,30 @@ func (j *Judge) Judge(ctx context.Context, attempt string) (Candidate, error) {
 	if err := j.Published.Read(func(v *store.View) (err error) { s, err = j.read(ctx, v, attempt); return err }); err != nil {
 		return Candidate{}, err
 	}
-	_, _, missing := j.complete(s)
+	sub, body, missing := j.complete(s)
+	if len(missing) == 0 {
+		var err error
+		if missing, err = j.look(ctx, s, sub, body); err != nil {
+			return Candidate{}, err
+		}
+	}
 	if len(missing) == 0 {
 		return Candidate{}, errComplete
 	}
-	var said []any // a record takes no other list
-	for _, m := range missing {
-		said = append(said, m)
-	}
 	return j.save(ctx, s, func(*store.View) (w store.Write, _ error) {
-		Save(&w, map[string]any{"kind": "candidate", "schema_version": 1, "id": NewID("cnd"), "revision": json.Number("0"), "verdict": Incomplete, "missing": said,
+		Save(&w, map[string]any{"kind": "candidate", "schema_version": 1, "id": NewID("cnd"), "revision": json.Number("0"), "verdict": Incomplete, "missing": list(missing),
 			"work_item": map[string]any{"kind": "work_item", "id": ID(s.item), "revision": s.item["revision"]}, "attempt": map[string]any{"kind": "worker_attempt", "id": attempt}})
 		return w, nil
 	})
+}
+
+// list is what a record takes instead of a list of texts.
+func list(all []string) []any {
+	out := []any{}
+	for _, one := range all {
+		out = append(out, one)
+	}
+	return out
 }
 
 func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said, err error) {
@@ -138,6 +159,42 @@ func (j *Judge) complete(s said) (sub Submission, body results.Body, missing []s
 	}
 	return sub, body, missing
 }
+
+// look says what is wrong with the pull request's text or with the commit, and where Git shows otherwise than the submission says.
+func (j *Judge) look(ctx context.Context, s said, sub Submission, body results.Body) (wrong []string, err error) {
+	k := s.given.Commit
+	k.Commit = sub.Candidate.Commit
+	revision, _ := s.item["revision"].(json.Number).Int64()
+	title, text, err := sub.draft(body.Limitations).Render(store.Ref{Kind: "work_item", ID: ID(s.item), Revision: revision}, k.Commit)
+	if err == nil {
+		err = j.Git.Text(ctx, title+"\n"+text)
+	}
+	if err == nil {
+		_, err = j.Git.Take(ctx, s.given.Tree, k)
+	}
+	var is gittransport.Look
+	if err == nil {
+		is, err = j.Git.Look(ctx, s.given.Tree, k)
+	}
+	if errors.Is(err, gittransport.ErrRefused) || errors.Is(err, github.ErrText) {
+		return []string{err.Error()}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if is.Tree != sub.Candidate.Tree {
+		wrong = append(wrong, "the commit's tree is "+is.Tree)
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(is.Paths)), slices.Sorted(slices.Values(sub.Candidate.Paths))) {
+		wrong = append(wrong, "the files that the commit changes are "+short(is.Paths))
+	}
+	if len(is.Left) > 0 {
+		wrong = append(wrong, "the workspace holds what isn't in the commit: "+short(is.Left))
+	}
+	return wrong, nil
+}
+
+// short is a list whose length a Worker decides.
+func short(all []string) string { return fmt.Sprintf("%.1000s", fmt.Sprintf("%q", all)) }
 
 // save saves what decide returns, unless there is a verdict by now, or the Work Item has changed since it was read.
 func (j *Judge) save(ctx context.Context, s said, decide publication.Decide) (Candidate, error) {
