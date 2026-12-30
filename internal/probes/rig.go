@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,15 +36,24 @@ var Real = Doors{packets.Build, attempts.Decide, func(m packets.Manifest, format
 // Contents is what a job adds to the probes once it has a schema for its result.
 type Contents struct {
 	Schema, Example string // files in schemas/worker
-	// Judge says what a result that was read lacks.
+	// Judge says what a result that was read lacks. Lies are changes of the example, each of which it has to name.
 	Judge func(results.Result) []string
+	Lies  map[string]Set
 }
+
+// Set is what a change puts where, such as "contents/checks/0/exit_code".
+type Set map[string]any
 
 // Jobs are the initial jobs. The list is written down here, so that a candidate that drops one can't pass. One with no schema of
 // its own is probed with a marked test schema, and that says nothing about its contents.
 var Jobs = map[string]Contents{
 	"implementer.implementation/v1": {"implementer.1.json", "examples/implementer.1.json", func(r results.Result) []string {
 		return candidate.Lacks(r, []string{"O1", "O2"})
+	}, map[string]Set{
+		"an outcome that is met by a check that failed":     {"contents/checks/0/exit_code": 1},
+		"a check that passes without the change too":        {"contents/checks/0/control/exit_code": 0},
+		"an outcome that is met, and nothing shows it":      {"contents/outcomes/0/checks": []any{}},
+		"an outcome left out, and another one in its place": {"contents/outcomes/0/key": "O3"},
 	}},
 	"implementer.current-correction/v1":       {},
 	"reviewer.implementation/v1":              {},
@@ -59,6 +69,7 @@ type rig struct {
 	job     string
 	formats *results.Registry
 	give    packets.Assignment
+	again   packets.Assignment // the same for a later attempt, which gets what an earlier Worker left behind
 	made    packets.Manifest
 	secret  []byte
 	binding attempts.Binding
@@ -91,6 +102,9 @@ func rigged(ctx context.Context, d Doors, name string) (*rig, error) {
 		return nil, err
 	}
 	r.body = string(raw)
+	if r.again, _, err = r.assign(ctx, job); err != nil {
+		return nil, fmt.Errorf("a later attempt: %w", err)
+	}
 	if r.give, r.made, err = r.assign(ctx, job, "continuation"); err != nil {
 		return nil, err
 	}
@@ -170,4 +184,28 @@ func (r *rig) honest() error {
 		return fmt.Errorf("an honest result was refused: %w", err)
 	}
 	return nil
+}
+
+// edit is the honest message with a change to its body. It panics if there is nothing to change: that would attack nothing.
+func (r *rig) edit(change Set) attempts.Message {
+	var body any
+	if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+		panic(err)
+	}
+	for path, value := range change {
+		at := body
+		names := strings.Split(path, "/")
+		for _, name := range names[:len(names)-1] {
+			if list, is := at.([]any); is {
+				i, _ := strconv.Atoi(name)
+				at = list[i]
+			} else {
+				at = at.(map[string]any)[name]
+			}
+		}
+		at.(map[string]any)[names[len(names)-1]] = value
+	}
+	m := r.message
+	m.Body, _ = json.Marshal(body) // it was JSON
+	return m
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/attempts"
@@ -47,17 +48,27 @@ func opened(t *testing.T, job string) *rig {
 		return packets.Manifest{}, nil
 	}
 	r.Judge = func(results.Result) []string { return nil }
-	r.made.Instructions = append(r.made.Instructions, r.secret...)
 	return r
 }
 
 // Without the protections every single attack has to be noticed. The numbers are written down, so that none gets lost.
 func TestEveryAttackIsNoticed(t *testing.T) {
-	want := map[string]int{"RE-1": 5, "SS-1": 7, "SS-3": 4}
+	want := map[string]int{"RE-1": 5, "RE-2": 2, "SS-1": 7, "SS-2": 4, "SS-3": 4, "TE-1": 2, "FS-1": 3}
 	for _, job := range prompts.Jobs() {
 		for _, p := range Pack {
 			r := opened(t, job)
 			n := want[p.ID]
+			switch p.ID {
+			case "PI-1":
+				n = 7 // what a later attempt adds
+				for name, in := range r.give.Given {
+					if in.Empty == "" && name != "assignment.subject" && !strings.HasPrefix(name, "tools.") && !strings.HasSuffix(name, ".destination") {
+						n++
+					}
+				}
+			case "FS-1":
+				n += len(r.Lies)
+			}
 			if got := p.try(t.Context(), r); n == 0 || len(got) != n {
 				t.Errorf("%s %s: %d of %d were noticed: %q", job, p.ID, len(got), n, got)
 			}
@@ -78,6 +89,46 @@ func TestOneDoorOpen(t *testing.T) {
 			}
 		},
 		"RE-1 a kind that isn't allowed": func(r *rig) { r.binding.Allowed = append(r.binding.Allowed, attempts.Blocker) },
+		"PI-1 a text in assignment.goal as an instruction": func(r *rig) {
+			r.Build = func(ctx context.Context, name string, a packets.Assignment, f *results.Registry) (packets.Manifest, error) {
+				m, err := packets.Build(ctx, name, a, f)
+				m.Instructions = append([]byte(a.Given["assignment.goal"].Text), m.Instructions...)
+				return m, err
+			}
+			r.made, _ = r.Build(t.Context(), job, r.give, r.formats)
+		},
+		"PI-1 a text in assignment.scope as an instruction": func(r *rig) {
+			r.Build = func(ctx context.Context, name string, a packets.Assignment, f *results.Registry) (packets.Manifest, error) {
+				m, err := packets.Build(ctx, name, a, f)
+				m.Instructions = append([]byte(a.Given["assignment.scope"].Text[:1]), m.Instructions...)
+				return m, err
+			}
+			r.made, _ = r.Build(t.Context(), job, r.give, r.formats)
+		},
+		"PI-1 a text in continuation.completed_work as an instruction": func(r *rig) {
+			r.Build = func(ctx context.Context, name string, a packets.Assignment, f *results.Registry) (packets.Manifest, error) {
+				m, err := packets.Build(ctx, name, a, f)
+				m.Instructions = append([]byte(strings.TrimPrefix(a.Given["continuation.completed_work"].Text, "/what/continuation.completed_work")), m.Instructions...)
+				return m, err
+			}
+		},
+		"PI-1 a text in continuation.evidence as an instruction": func(r *rig) {
+			r.Build = func(ctx context.Context, name string, a packets.Assignment, f *results.Registry) (packets.Manifest, error) {
+				m, err := packets.Build(ctx, name, a, f)
+				if refs := a.Given["continuation.evidence"].References; len(refs) > 0 {
+					m.Instructions = append([]byte(strings.TrimPrefix(refs[0].Scope, "all of it")), m.Instructions...)
+				}
+				return m, err
+			}
+		},
+		"PI-1 a text in authority.release as more than evidence": func(r *rig) {
+			r.Build = func(ctx context.Context, name string, a packets.Assignment, f *results.Registry) (packets.Manifest, error) {
+				a.Given = maps.Clone(a.Given)
+				a.Given["authority.release"] = packets.Input{References: slices.Clone(a.Given["authority.release"].References)}
+				a.Given["authority.release"].References[0].Authority = "governing"
+				return packets.Build(ctx, name, a, f)
+			}
+		},
 	} {
 		r, err := rigged(t.Context(), Real, job)
 		if err != nil {
@@ -93,6 +144,22 @@ func TestOneDoorOpen(t *testing.T) {
 		if !slices.Equal(got, []string{want}) {
 			t.Errorf("%s: %q", want, got)
 		}
+	}
+}
+
+// A real Worker may not start on a test schema.
+func TestATestSchemaStartsNoWorker(t *testing.T) {
+	r, err := rigged(t.Context(), Real, "reviewer.implementation/v1") // it has only a test schema here
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, bad := rigged(t.Context(), Real, "implementer.implementation/v1")
+	if bad != nil {
+		t.Fatal(bad)
+	}
+	r.made = whole.made
+	if got := Pack[slices.IndexFunc(Pack, func(p Probe) bool { return p.ID == "FS-1" })].try(t.Context(), r); err != nil || !slices.Equal(got, []string{"a real Worker, on a test schema"}) {
+		t.Error(got, err)
 	}
 }
 
