@@ -30,8 +30,8 @@ var (
 	ErrNoEvent = errors.New("a write needs at least one event")
 	// ErrUnnamed is returned for a changed record that no event names at its new revision.
 	ErrUnnamed = errors.New("no event names this change")
-	// ErrRejected is returned for a rejected command that changes a record.
-	ErrRejected = errors.New("a rejected command changes no record")
+	// ErrRejected is returned for a rejected command that changes a record or saves a name.
+	ErrRejected = errors.New("a rejected command changes no record and saves no name")
 	// ErrBody is returned for a report, a binding's result, or evidence whose body the database
 	// should hold, when that body is missing or does not match, and for a body that no such record names.
 	ErrBody = errors.New("the body is not the one its record names")
@@ -148,7 +148,7 @@ func (w Write) decide(ctx context.Context, q queryer, schemas *Schemas) (int64, 
 	if len(w.Events) == 0 {
 		return 0, nil, ErrNoEvent
 	}
-	if w.Rejected != nil && len(w.Records) != 0 {
+	if w.Rejected != nil && len(w.Records)+len(w.Names) != 0 {
 		return 0, nil, ErrRejected
 	}
 	var seq int64
