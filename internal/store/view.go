@@ -140,6 +140,14 @@ func (v *View) Filed(ctx context.Context, id string, revision int64) (digest str
 	return digest, err
 }
 
+// Repository returns the ID of a project's repository, by its owner's and its own name, and "" if there is none.
+func (v *View) Repository(ctx context.Context, project, owner, name string) (id string, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT coalesce(max(p.id), '') FROM repository p JOIN record_revision r ON r.record_id = p.id AND r.revision = p.revision
+		JOIN record_content c ON c.digest = r.content WHERE p.project_id = ? AND CAST(c.bytes AS TEXT) ->> '$.owner_name' = ? AND CAST(c.bytes AS TEXT) ->> '$.repository_name' = ?`,
+		project, owner, name).Scan(&id)
+	return id, err
+}
+
 // Binding returns the bytes of a Worker Attempt's current binding, and whether it has one. One
 // whose record is missing is an error.
 func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found bool, err error) {

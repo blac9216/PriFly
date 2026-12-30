@@ -145,17 +145,17 @@ func (p *plan) run() (imported store.Ref) {
 			p.add(f.ID, "unsaved-record", "Factory can't save a file of the type %s yet", typeOf(f))
 		}
 	}
-	graphs, delivery := p.of("PlanningGraph/v1"), p.of("Baseline/v1 DELIVERY")
+	graphs, delivery, items := p.of("PlanningGraph/v1"), p.of("Baseline/v1 DELIVERY"), p.of("WorkItem/v1")
 	if len(graphs) != 1 {
 		p.add("$.artifacts", "want-one-graph", "a plan is saved with exactly one planning graph, got %d", len(graphs))
 		return imported
 	}
-	if len(delivery) > 1 {
-		p.add("$.artifacts", "want-one-delivery-baseline", "a plan is saved with at most one delivery baseline, got %d", len(delivery))
+	if len(delivery) > 1 || len(delivery) < min(len(items), 1) {
+		p.add("$.artifacts", "want-one-delivery-baseline", "a plan has at most one delivery baseline, and Work Items need one, got %d", len(delivery))
 	}
-	p.graph, p.refs, p.about = graphs[0], map[string]store.Ref{}, map[string]object{}
-	fresh, held := p.packages(packages[0])
-	if held {
+	p.graph, p.refs, p.ids, p.about = graphs[0], map[string]store.Ref{}, map[string]string{}, map[string]object{}
+	fresh, known := p.packages(packages[0])
+	if known {
 		return p.refs[packages[0].ID]
 	}
 	p.refs[p.graph.ID] = p.record(p.graph)
@@ -168,16 +168,22 @@ func (p *plan) run() (imported store.Ref) {
 	for _, f := range p.of("Baseline/v1 DESIGN") {
 		p.design(f)
 	}
+	for _, f := range p.of("ExecutionEnvelope/v1") {
+		p.envelope(f)
+	}
+	var held object
 	for _, f := range delivery {
 		for _, o := range f.Content["obligations"].([]any) {
 			p.say(f.ID, o.(object))
 		}
+		held = p.place(f, "delivery_baseline", "")
+		p.items(items, f.ID)
 	}
 	for _, f := range p.of("ValidationTarget/v1") {
 		p.target(f)
 	}
 	for _, f := range delivery {
-		p.delivery(f, packages[0])
+		p.delivery(f, packages[0], held)
 	}
 	for _, f := range fresh {
 		if f.ID == packages[0].ID {

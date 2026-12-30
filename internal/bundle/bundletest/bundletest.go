@@ -27,7 +27,7 @@ var types = map[string]string{"bsl": "Baseline/v1", "pgr": "PlanningGraph/v1", "
 	"xen": "ExecutionEnvelope/v1", "vt": "ValidationTarget/v1", "qev": "QualityEvaluation/v1", "rel": "PhaseRelease/v1", "ecr": "EstimateCorrection/v1"}
 
 // order is that in which the files are written: each names only earlier ones by digest.
-var order = []string{"ecr1", "pgr1", "pgr2", "pgr3", "rpk1", "rel1", "rpk6", "rel3", "bsl1", "bsl2", "bsl3", "bsl4", "bsl5", "bsl6", "xen1", "xen2", "vt1", "wi1", "wi2", "est1", "rpk2", "rpk3", "rpk4", "rpk5", "qev1", "qev2", "qev3"}
+var order = []string{"ecr1", "pgr1", "pgr2", "pgr3", "rpk1", "rel1", "rpk6", "rel3", "bsl1", "bsl2", "bsl3", "bsl4", "bsl5", "bsl6", "xen1", "xen2", "xen3", "vt1", "wi1", "wi2", "wi3", "est1", "rpk2", "rpk3", "rpk4", "rpk5", "qev1", "qev2", "qev3"}
 
 // Name is the ID of a file of the plan.
 func Name(name string) string { return ID(name[:len(name)-1], int(name[len(name)-1]-'0')) }
@@ -79,7 +79,7 @@ func Plan(t testing.TB) Draft {
 		"ecr1": parse(t, `{"method": "estimate-correction/v1", "predictor": "EXTERNAL_PLANNER", "results": [], "limitations": ["l"], "ratios": {"TRIAL": `+none+`, "READ": `+none+`, "ASSUMED": `+none+`}}`),
 		"xen1": parse(t, envelope), "xen2": parse(t, envelope),
 		"vt1": parse(t, `{"capability": "restore", "intended_behavior": "b", "configuration": "one host", "requirements": ["R1", "R2"], "scenarios": ["a lost host"], "version_set": [], "blockers": []}`),
-		"wi1": item(`"kind": "SLICE", "dependencies": [{"work_item": "#wi2", "condition": "MERGED"}]`),
+		"wi1": item(`"kind": "SLICE", "dependencies": [{"work_item": "#wi2", "condition": "PR integrated"}]`),
 		"wi2": item(`"kind": "ENABLER", "justification": "j", "consumers": ["#wi1"], "requirements": ["OB1"], "execution_envelope": "#xen2", "collision_keys": []`),
 		"est1": parse(t, `{"work_items": ["@wi1", "@wi2"], "footprint": ["internal/a/"], "drivers": ["d"], "limitations": ["l"], "comparables": [], "assumptions": [], "exclusions": [], "sample_size": 0,
 			"active_minutes": `+span+`, "review_minutes": `+span+`, "setup_minutes": `+span+`, "route": "any", "token_basis": "t", "method": "m", "confidence": "low"}`),

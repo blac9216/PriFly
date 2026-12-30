@@ -29,7 +29,8 @@ type plan struct {
 	b       bundle.Bundle
 	graph   bundle.File
 	about   map[string]object    // what the plan says under a key: a node of its graph, or an obligation
-	refs    map[string]store.Ref // of the record that a file became, by the file's ID, or that words became, by their name
+	refs    map[string]store.Ref // of the record that a file became, by the file's ID, or that words became, by its own
+	ids     map[string]string    // of what words became, by their name
 	left    []any                // what was checked and is not saved, beside whole files
 	records []map[string]any
 	names   []store.Name
@@ -126,7 +127,12 @@ func (p *plan) save(kind, id string, rec object, says ...string) (int64, bool) {
 	old, revision := p.stored(id)
 	maps.DeleteFunc(rec, func(_ string, v any) bool { return v == nil })
 	rec["kind"], rec["schema_version"], rec["id"] = kind, json.Number("1"), id
-	rec["project"] = named("project", p.b.Project)
+	if kind == "work_item" {
+		rec["schema_version"] = json.Number("2")
+	}
+	if kind != "work_item_dependency" { // its Work Item says it
+		rec["project"] = named("project", p.b.Project)
+	}
 	rec["revision"] = json.Number(fmt.Sprint(revision))
 	if old != nil {
 		now := rec
@@ -187,6 +193,19 @@ func (p *plan) body(b []byte, media string) object {
 		"access": "Factory", "requirement": "REQUIRED", "retention": "for as long as the plan's records"}
 }
 
+// id is the ID that stands for the words together. They get a new one if they have none.
+func (p *plan) id(prefix string, words ...string) string {
+	n, _ := p.newest(name(append([]string{prefix}, words...)...), 1)
+	if id := p.ids[n.Name]; id != "" {
+		return id
+	} else if n.ID == "" {
+		n.ID = newID(prefix)
+		p.names = append(p.names, n)
+	}
+	p.ids[n.Name] = n.ID
+	return n.ID
+}
+
 // words saves one statement that the plan makes in words, and names its record. The same words are the same record: a policy
 // in the project, found by its statement because another plan's keys are others, and the rest in the Planning Record. Words
 // that are the key of a node or an obligation stand for its statement.
@@ -201,16 +220,12 @@ func (p *plan) words(kind, prefix string, v any) any {
 		rec["phase"], rec["scope"], rec["edges"] = p.graph.Content["phase"], p.graph.Content["scope"], []any{}
 		rec["applicability"], says = cmp.Or(text(about["applicability"]), "APPLICABLE"), append(says, "applicability")
 	}
-	n, _ := p.newest(name(prefix, scope, key), 1)
-	if _, done := p.refs[n.Name]; !done {
-		if n.ID == "" {
-			n.ID = newID(prefix)
-			p.names = append(p.names, n)
-		}
-		revision, _ := p.save(kind, n.ID, rec, says...)
-		p.refs[n.Name] = store.Ref{Kind: kind, ID: n.ID, Revision: revision}
+	id := p.id(prefix, scope, key)
+	if p.refs[id].ID == "" {
+		revision, _ := p.save(kind, id, rec, says...)
+		p.refs[id] = store.Ref{Kind: kind, ID: id, Revision: revision}
 	}
-	return exact(p.refs[n.Name])
+	return exact(p.refs[id])
 }
 
 func (p *plan) policy(v any) any      { return p.words("policy", "pol", v) }
