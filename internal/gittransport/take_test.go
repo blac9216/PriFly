@@ -5,6 +5,7 @@ package gittransport
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -130,6 +131,7 @@ func (w worker) hostile() {
 		"[filter \"x\"] clean = "+run+"[extensions] partialClone = o\n[remote \"o\"] promisor = true\n[remote \"o\"] url = ext::"+run+"[protocol \"ext\"] allow = always\n")
 	w.write(".gitattributes", "* filter=x\n")
 	w.write("hooks/reference-transaction", "#!/bin/sh\n"+run)
+	w.must(os.Mkdir(w.tree+"/.git/locked", 0)) // it isn't needed, so nobody may ask what is in it
 }
 
 func TestWhatIsTaken(t *testing.T) {
@@ -147,7 +149,11 @@ func TestWhatIsTaken(t *testing.T) {
 		"a folder missing":    {"bad tree object", func(w worker) string { return w.damaged("HEAD:src", "") }},
 		"a commit missing":    {"Could not read", func(w worker) string { return w.damaged("HEAD^", "") }},
 		"a file damaged":      {"is corrupt", func(w worker) string { return w.damaged("HEAD:src/a.go", "x") }},
-		"a file for another":  {"did not receive expected object", func(w worker) string { return w.damaged("HEAD:src/a.go", "x\x9cK\xca\xc9OR0`\x00\x00\x09\xb0\x01\xf0") }}, // an empty one
+		"a link to nowhere, too": {"is corrupt", func(w worker) string {
+			w.must(errors.Join(os.Symlink("nowhere", w.tree+"/.git/x"), os.Symlink("nowhere", w.tree+"/.git/objects/"+strings.Repeat("a", 40)[:2])))
+			return w.damaged("HEAD:src/a.go", "x")
+		}},
+		"a file for another": {"did not receive expected object", func(w worker) string { return w.damaged("HEAD:src/a.go", "x\x9cK\xca\xc9OR0`\x00\x00\x09\xb0\x01\xf0") }}, // an empty one
 		"a commit by nobody": {"fsck error", func(w worker) string {
 			w.write("../bad", "tree "+w.git("rev-parse", "HEAD^{tree}")+"\nparent "+w.git("rev-parse", "HEAD")+"\nauthor\ncommitter\n\nx\n")
 			return w.git("hash-object", "-t", "commit", "-w", "--literally", "../bad")
@@ -161,7 +167,7 @@ func TestWhatIsTaken(t *testing.T) {
 		}},
 		"another repository": {"doesn't go on from", func(w worker) string {
 			w.git("init", "-q", "../other")
-			w.must(errors.Join(os.Rename(w.tree+"/.git", w.tree+"/../old"), os.Symlink("../other/.git", w.tree+"/.git")))
+			w.must(errors.Join(os.Rename(w.tree+"/.git", w.tree+"/../old"), os.Rename(w.tree+"/../other/.git", w.tree+"/.git")))
 			return w.commit("src/a.go", "another project's\n")
 		}},
 		"a file beside":            {`"docs/b.md"`, func(w worker) string { return w.commit("docs/b.md", "b\n") }},
@@ -303,8 +309,8 @@ func TestWhatIsNotTheWorkersFault(t *testing.T) {
 		{"a branch's name", w.tree, Candidate{at, base, "refs/provider/main", nil}, "", "not full"},
 		{"the Worker's own base", w.tree, Candidate{next, at, "", nil}, "", "the copy doesn't have"},
 		{"an unknown branch", w.tree, Candidate{at, base, other, nil}, "", "the copy doesn't have"},
-		{"no folder", w.tree + "/none", Candidate{at, base, "", nil}, "", "not appear to be a git repository"},
-		{"a vast file", w.tree, Candidate{at, base, "", nil}, "f=" + w.tree + `/.git/objects/info/alternates; truncate -s 1100M $f; ` + real + ` "$@"; e=$?; rm $f; exit $e`, "limit of 1 GiB of memory. The commit, or the text, may be the cause, but this isn't certain"},
+		{"no folder", w.tree + "/none", Candidate{at, base, "", nil}, "", "no such file"},
+		{"a vast file", w.tree, Candidate{at, base, "", nil}, `mkdir -p $d/theirs/objects/info; ln -s ` + w.tree + `/vast $d/theirs/objects/info/alternates; truncate -s 1100M ` + w.tree + `/vast; ` + real + ` "$@"; e=$?; rm ` + w.tree + `/vast; exit $e`, "limit of 1 GiB of memory. The commit, or the text, may be the cause, but this isn't certain"},
 		{"no answer on the base", w.tree, Candidate{at, base, "", nil}, ";; *--count*) exit 1", "git rev-list"},
 		{"no answer on the roots", w.tree, Candidate{at, base, "", nil}, ";; *--max-parents*) exit 1", "git rev-list"},
 		{"no memory", w.tree, Candidate{at, base, "", nil}, "echo is corrupt, cannot allocate memory >&2; exit 1", "limit of 1 GiB"},
@@ -431,13 +437,129 @@ func TestFaultsOfTheHost(t *testing.T) {
 	k := Candidate{w.commit("a", ""), base, "", paths}
 	w.git("repack", "-adq")
 	pack, _ := filepath.Glob(w.tree + "/.git/objects/pack/*.pack")
-	w.must(errors.Join(os.Chmod(pack[0], 0), os.Rename(w.tree+"/.git", w.tree+"/../git"), os.Symlink("../git", w.tree+"/.git")))
-	if _, err := own.Take(ctx, w.tree, k); os.Getuid() != 0 && (err == nil || errors.Is(err, ErrRefused)) { // root reads it
-		t.Error("a file that can't be read:", err)
+	for name, mode := range map[string]os.FileMode{pack[0]: 0o644, filepath.Dir(pack[0]): 0o755} {
+		w.must(os.Chmod(name, 0))
+		if _, err := own.Take(ctx, w.tree, k); os.Getuid() != 0 && (err == nil || errors.Is(err, ErrRefused)) { // root reads it
+			t.Errorf("%s can't be read: %v", name, err)
+		}
+		w.must(os.Chmod(name, mode))
 	}
-	w.must(errors.Join(os.Chmod(pack[0], 0o644), os.RemoveAll(own.Dir+"/objects/pack")))
+	w.must(errors.Join(os.RemoveAll(own.Dir + "/objects/pack")))
 	worker{t, own.Dir}.write("objects/"+base[:2]+"/"+base[2:], "x")
 	if _, err := own.Take(ctx, w.tree, k); err == nil || errors.Is(err, ErrRefused) {
 		t.Error("a damaged copy:", err)
+	}
+}
+
+// An attempt can know the ID of a text that isn't its own. PriFly's user may read that text, so nothing in the attempt's
+// repository may say where it is.
+func TestWhatBelongsToOthers(t *testing.T) {
+	put := func(name, text string) error { return os.WriteFile(name, []byte(text), 0o644) }
+	link := func(to, name string) error { return errors.Join(os.RemoveAll(name), os.Symlink(to, name)) }
+	// Each gets the attempt's repository, and another one that has everything of the attempt's too, in one pack.
+	for how, change := range map[string]func(git, others, pack string) error{
+		"": func(git, others, pack string) error {
+			return os.CopyFS(git+"/objects/pack", os.DirFS(others+"/objects/pack"))
+		}, // it has the text
+		"other objects":  func(git, others, pack string) error { return put(git+"/objects/info/alternates", others+"/objects") },
+		"linked objects": func(git, others, pack string) error { return link(others+"/objects", git+"/objects") },
+		"linked packs":   func(git, others, pack string) error { return link(others+"/objects/pack", git+"/objects/pack") },
+		"a linked .git":  func(git, others, pack string) error { return link(others, git) },
+		"a .git file": func(git, others, pack string) error {
+			return errors.Join(os.RemoveAll(git), put(git, "gitdir: "+others))
+		},
+		"a common folder": func(git, others, pack string) error { return put(git+"/commondir", others) },
+		"one beside": func(git, others, pack string) error {
+			return errors.Join(os.Remove(git+"/HEAD"), os.CopyFS(git+"/..", os.DirFS(others)))
+		},
+		"a linked pack": func(git, others, pack string) error {
+			return errors.Join(link(others+pack+".pack", git+pack+".pack"), link(others+pack+".idx", git+pack+".idx"))
+		},
+		"a list of packs": func(git, others, pack string) error { // it has the names first, after 12 bytes and a table with 12 for each part
+			list, err := os.ReadFile(others + "/objects/pack/multi-pack-index")
+			parts := int(list[6])
+			first := 12 + 12*(parts+1)
+			name := strings.Repeat("../", 40) + others[1:] + pack + ".idx"
+			name += strings.Repeat("\x00", 4-len(name)%4)
+			second := int(binary.BigEndian.Uint64(list[12+12+4:]))
+			for at := 12 + 12 + 4; at < first; at += 12 {
+				binary.BigEndian.PutUint64(list[at:], binary.BigEndian.Uint64(list[at:])+uint64(first+len(name)-second))
+			}
+			return errors.Join(err, put(git+"/objects/pack/multi-pack-index", string(list[:first])+name+string(list[second:])))
+		},
+	} {
+		own, base, w := begin(t)
+		o := worker{t, filepath.Dir(w.tree) + "/others"}
+		at := w.commit("a", "another project's\n")
+		w.must(os.CopyFS(o.tree, os.DirFS(w.tree)))
+		id := w.git("rev-parse", "HEAD:a")
+		w.must(errors.Join(os.Remove(w.tree+"/.git/objects/"+id[:2]+"/"+id[2:]), os.MkdirAll(w.tree+"/.git/objects/pack", 0o755)))
+		o.git("repack", "-adq")
+		o.git("multi-pack-index", "write")
+		packs, _ := filepath.Glob(o.tree + "/.git/objects/pack/*.pack")
+		w.must(change(w.tree+"/.git", o.tree+"/.git", "/objects/pack/"+strings.TrimSuffix(filepath.Base(packs[0]), ".pack")))
+		if _, err := own.Take(ctx, w.tree, Candidate{at, base, "", paths}); (err == nil) != (how == "") || err != nil && !errors.Is(err, ErrRefused) {
+			t.Errorf("%q: %v", how, err)
+		}
+	}
+}
+
+func TestOnlyFourKindsOfFileAreLinked(t *testing.T) {
+	one, pack := "objects/ab/"+strings.Repeat("c", 38), "objects/pack/pack-"+other
+	_, _, w := begin(t)
+	w.must(os.RemoveAll(w.tree + "/.git"))
+	want := map[string]bool{one: true, pack + ".pack": true, pack + ".idx": true, "shallow": true}
+	for _, name := range []string{one + "c", one + ".x", "x/" + one, "objects/x/" + one, pack, pack + ".idx.x", pack + ".rev", pack + ".keep", pack + ".promisor", pack + ".bitmap", "objects/pack/x.pack", "objects/pack/x" + pack[13:] + ".pack",
+		"objects/pack/multi-pack-index", "objects/info/alternates", "objects/info/commit-graph", "config", "commondir", "HEAD", "packed-refs", "info/grafts", "x/shallow", "objects/ab/shallow", "shallow.lock", "xshallow", "refs/heads/shallow"} {
+		want[name] = false
+	}
+	for name := range want {
+		w.write(".git/"+name, "")
+	}
+	w.must(objects(ctx, w.tree+"/.git", w.tree+"/../theirs"))
+	for name, linked := range want {
+		if to, _ := os.Readlink(w.tree + "/../theirs/" + name); (to == w.tree+"/.git/"+name) != linked {
+			t.Errorf("%s: linked to %q", name, to)
+		}
+	}
+}
+
+func TestTheLookAtTheFilesEndsInTime(t *testing.T) {
+	_, _, w := begin(t)
+	defer func(was time.Duration) { slow = was }(slow)
+	slow = time.Nanosecond
+	if err := files(ctx, w.tree+"/.git", func(string) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Error(err)
+	}
+}
+
+// A Worker can give one file very many names, and PriFly makes a link for each.
+func TestVeryManyFiles(t *testing.T) {
+	_, _, w := begin(t)
+	repo, to := w.tree+"/.git", w.tree+"/../theirs"
+	w.must(errors.Join(os.RemoveAll(repo+"/objects"), os.MkdirAll(repo+"/objects/ab", 0o755)))
+	for i := range many + 1 {
+		if i == many {
+			w.must(errors.Join(objects(ctx, repo, to), os.RemoveAll(to)))
+		}
+		file := fmt.Sprintf("%s/x%d", repo, i/50_000) // it can't have many more names
+		if i%50_000 == 0 {
+			w.must(os.WriteFile(file, nil, 0o644))
+		}
+		w.must(os.Link(file, fmt.Sprintf("%s/objects/ab/%038x", repo, i)))
+	}
+	if err := objects(ctx, repo, to); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "more than 65536 files") {
+		t.Error(err)
+	}
+}
+
+func TestATreeUnderAnotherSpelling(t *testing.T) {
+	own, base, w := begin(t)
+	at := w.commit("a", "")
+	t.Chdir(filepath.Dir(w.tree))
+	for _, tree := range []string{"tree", w.tree + "/", w.tree + "/../tree"} {
+		if _, err := own.Take(ctx, tree, Candidate{at, base, "", paths}); err != nil {
+			t.Error(tree, err)
+		}
 	}
 }

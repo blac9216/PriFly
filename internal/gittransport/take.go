@@ -1,8 +1,8 @@
 //go:build linux
 
 // Package gittransport brings what a Worker committed to the provider. A Worker's tree is hostile: Git runs what a
-// repository's settings name. So nothing runs in it but what a fetch starts to read it, which is made for a hostile tree.
-// Its commit is taken into a copy that is PriFly's own, checked there, and sent from there (C4, C7).
+// repository's settings name, and reads what its files name anywhere on the host. So Git never opens the Worker's repository,
+// only its stored objects. A commit is taken into a copy that is PriFly's own, checked there, and sent from there (C4, C7).
 package gittransport
 
 import (
@@ -28,6 +28,8 @@ type Copy struct {
 }
 
 const limit = 128 << 20 // what the files of a commit, and what is new in it, may come to: C4
+
+const many = 1 << 16 // how many files are linked for one commit. Each link can take 4 KiB of PriFly's disk
 
 var (
 	slow     = 5 * time.Minute // for one Git command. Only a test changes it
@@ -126,6 +128,10 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, 
 	if !commitID.MatchString(k.Commit) || !commitID.MatchString(k.Base) || k.Before != "" && !commitID.MatchString(k.Before) {
 		return 0, fmt.Errorf("not full commit IDs: %q", []string{k.Commit, k.Base, k.Before})
 	}
+	tree, err = filepath.Abs(tree) // the links to its files lead there from anywhere
+	if err != nil {
+		return 0, err
+	}
 	dir, err := os.MkdirTemp(filepath.Dir(c.Dir), ".taken-")
 	if err != nil {
 		return 0, err
@@ -137,7 +143,10 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, 
 	}
 	within, stop := bounded(ctx, dir, 2*limit)
 	defer stop()
-	err = git(within, dir, nil, io.Discard, "fetch", "--quiet", "--no-tags", "--update-shallow", "--no-write-fetch-head", "--", tree, k.Commit+":refs/taken/new")
+	if err := objects(ctx, tree+"/.git", dir+"/theirs"); err != nil {
+		return 0, err
+	}
+	err = git(within, dir, nil, io.Discard, "fetch", "--quiet", "--no-tags", "--update-shallow", "--no-write-fetch-head", "--", dir+"/theirs", k.Commit+":refs/taken/new")
 	if large := context.Cause(within); err != nil && errors.Is(large, ErrRefused) {
 		return 0, large
 	} else if err != nil && theirs.MatchString(err.Error()) && !memory.MatchString(err.Error()) {
@@ -160,13 +169,74 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, 
 	return int64(n), git(ctx, c.Dir, nil, io.Discard, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", dir, "refs/taken/new:refs/taken/"+k.Commit)
 }
 
+// stored is what a repository keeps in files that name no other file: objects, packs with their lists of what is where in
+// them, and the IDs of the commits at which its history is cut off. Git has more kinds, and none of them is needed.
+var stored = regexp.MustCompile(`^(/objects/([0-9a-f]{2}/[0-9a-f]{38}|pack/pack-[0-9a-f]{40}\.(pack|idx))|/shallow)$`)
+
+// folders is where those files are.
+var folders = regexp.MustCompile(`^/objects(/[0-9a-f]{2}|/pack)?$`)
+
+// objects makes a repository of PriFly's own at to, and links each stored file of the Worker's repository into it. So whatever
+// that repository says, Git reads nothing outside it and the copy.
+func objects(ctx context.Context, repo, to string) error {
+	if err := empty(ctx, to); err != nil {
+		return err
+	}
+	links := 0
+	return files(ctx, repo, func(name string) error {
+		if links++; links > many {
+			return refused("its repository keeps its objects in more than %d files. git gc --prune=now puts them into a few", many)
+		}
+		at := to + name[len(repo):]
+		return errors.Join(os.MkdirAll(filepath.Dir(at), 0o700), os.Symlink(name, at))
+	})
+}
+
+// files calls do for each stored file of the Worker's repository. It goes through no link of the Worker's, opens no folder
+// that has no such file, keeps few names at a time, because a Worker decides how many there are, and ends in time.
+func files(ctx context.Context, repo string, do func(name string) error) error {
+	ctx, cancel := context.WithTimeout(ctx, slow)
+	defer cancel()
+	var look func(in string) error
+	look = func(in string) error {
+		folder, err := os.Open(repo + in)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = folder.Close() }()
+		for {
+			some, err := folder.ReadDir(1000)
+			for _, at := range some {
+				bad, name := ctx.Err(), in+"/"+at.Name()
+				if bad == nil && at.Type().IsRegular() && stored.MatchString(name) {
+					bad = do(repo + name)
+				} else if bad == nil && at.IsDir() && folders.MatchString(name) {
+					bad = look(name)
+				}
+				if bad != nil {
+					return bad
+				}
+			}
+			if err == io.EOF {
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
+	}
+	if at, err := os.Lstat(repo); err != nil || !at.IsDir() {
+		return err // what is no folder has no such file
+	}
+	return look("")
+}
+
 type counter int64
 
 func (n *counter) Write(b []byte) (int, error) { *n += counter(len(b)); return len(b), nil }
 
 // readable says whether the copy is sound, and the host lets PriFly read the tree. If not, the commit isn't to blame.
 func (c *Copy) readable(ctx context.Context, tree string) error {
-	err := filepath.WalkDir(tree+"/.git/.", func(name string, _ os.DirEntry, err error) error { return cmp.Or(err, syscall.Access(name, 4)) }) // 4 is to read
+	err := files(ctx, tree+"/.git", func(name string) error { return syscall.Access(name, 4) }) // 4 is to read
 	return errors.Join(err, git(ctx, c.Dir, nil, io.Discard, "fsck", "--no-dangling", "--no-progress"))
 }
 
