@@ -333,6 +333,32 @@ func TestARefusedPlanSavesNothing(t *testing.T) {
 }
 
 // A database that can't be read is an error, and no reason against the plan.
+func TestEachPackageIsCompared(t *testing.T) {
+	db, v := begin(t)
+	r := importer(t, db, v)
+	r.run(t, 1, small(t))
+	earlier, imported := changed(t, "rpk2", "rpk3"), small(t) // the first is a new package, beside a held one with other bytes
+	bundletest.Set("rpk1", "split_rule", "another")(earlier)
+	bundletest.Set("rpk2", "split_rule", "another")(imported)
+	for n, d := range []bundletest.Draft{earlier, imported} {
+		name := fmt.Sprintf("rpk%d", n+1)
+		if a := r.run(t, n+2, d); a.Disposition != publication.Rejected || len(a.Findings) != 1 || a.Findings[0].Code != "changed-file" || a.Findings[0].Path != bundletest.Name(name) {
+			t.Errorf("other bytes of %s alone: %+v", name, a)
+		}
+	}
+	dir, digests := imported.Put(t) // as revision 2, they are a package of their own
+	raw, _ := os.ReadFile(filepath.Join(dir, "bundle.json"))
+	_ = os.WriteFile(filepath.Join(dir, "bundle.json"), regexp.MustCompile(`("path":"rpk2","refs":\[\],"revision":)1`).ReplaceAll(raw, []byte("${1}2")), 0o600)
+	a, err := r.Import(ctx, command(50), dir)
+	r.read(t, func(p *plan) {
+		one, newest := p.newest(name("file", bundletest.Name("rpk2")), 1)
+		two, _ := p.newest(one.Name, 2)
+		if err != nil || a.Disposition != publication.Released || newest != 2 || two.ID == one.ID || two.Digest != digests["rpk2"] || a.Changed[0] != (store.Ref{Kind: "review_package", ID: two.ID, Revision: 1}) {
+			t.Errorf("revision 2 of a package's file is %+v beside %+v: %+v %v", two, one, a, err)
+		}
+	})
+}
+
 func TestAFailedReadIsAnError(t *testing.T) {
 	db, v := begin(t)
 	p, path := converted(t, v, small(t), 1), filepath.Join(t.TempDir(), "damaged")
