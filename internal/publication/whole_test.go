@@ -288,10 +288,16 @@ func TestLargeFilesHaveFewerRounds(t *testing.T) {
 		p.s3.Answer = func(r *http.Request) int { return map[bool]int{true: 503}[r.Method == "PUT"] }
 		body := make([]byte, mibs*mib/2)
 		rand.Read(body)
-		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+		ctx, stop := context.WithCancel(t.Context())
 		w := project(2, 2)
 		w.Records = append(w.Records, map[string]any{"kind": "policy", "schema_version": 1, "id": tid("pol", 2), "revision": 1, "project": map[string]any{"kind": "project", "id": tid("prj", 1)}, "statement": hex.EncodeToString(body)})
-		l.Submit(ctx, command(2, "project.change", "a"), func(*store.View) (store.Write, error) { return w, nil })
+		go func() {
+			l.Submit(ctx, command(2, "project.change", "a"), func(*store.View) (store.Write, error) { return w, nil })
+			stop()
+		}()
+		for failed := error(nil); failed == nil && ctx.Err() == nil; time.Sleep(10 * time.Millisecond) { // the first round may take minutes
+			_, failed, _ = l.Pending()
+		}
 		stop()
 		n := 0
 		for ; !errors.Is(l.Retry(t.Context()), ErrStops) && n < 24; n++ {

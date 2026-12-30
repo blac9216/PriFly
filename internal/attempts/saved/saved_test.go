@@ -217,7 +217,7 @@ func TestAResultIsAcceptedOnce(t *testing.T) {
 		}
 	}
 	for digest, want := range map[string]bool{fmt.Sprintf("%x", sha256.Sum256(raw)): true, strings.Repeat("a", 64): false} {
-		if saved, err := r.Lane.Saved(ctx, store.Command{ID: tid("cmd", 10), RequestDigest: digest}); saved != want || err != nil {
+		if saved, err := r.Lane.Saved(ctx, store.Command{ID: tid("cmd", 10), RequestDigest: digest, Actor: r.Actor}); saved != want || err != nil {
 			t.Errorf("saved with digest %s: %t %v", digest, saved, err)
 		}
 	}
