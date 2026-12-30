@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,11 +160,16 @@ func TestThePlansBasisIsMadeOnce(t *testing.T) {
 	}
 }
 
-// disk is storage that takes everything.
-type disk struct{}
+// disk is storage that takes everything, while it isn't down.
+type disk struct{ down *atomic.Bool }
 
-func (disk) Publish(context.Context, publication.Group, *r2transport.Ticket) error { return nil }
-func (disk) Give(*r2transport.Ticket)                                              {}
+func (d disk) Publish(context.Context, publication.Group, *r2transport.Ticket) error {
+	if d.down != nil && d.down.Load() {
+		return errors.New("no reply")
+	}
+	return nil
+}
+func (disk) Give(*r2transport.Ticket) {}
 func (disk) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
 	return (*attempttest.Port)(nil).Take(ctx, v, writes, had)
 }
@@ -172,16 +178,18 @@ type rig struct {
 	*Importer
 	db   *store.DB
 	seen *query.Snapshot
+	down *atomic.Bool
 }
 
 // importer imports into db, whose published copy is v.
 func importer(t *testing.T, db *store.DB, v *store.View) *rig {
 	t.Helper()
 	seen := query.New(v)
-	r := &rig{&Importer{Published: seen, Trusted: bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}, {Producer: "another", Reviewer: "reviewer"}}}, db, seen}
+	down := new(atomic.Bool)
+	r := &rig{&Importer{Published: seen, Trusted: bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}, {Producer: "another", Reviewer: "reviewer"}}}, db, seen, down}
 	types, err := Types(), error(nil)
 	types["test"] = publication.Type{}
-	if r.Lane, err = publication.New(ctx, db, disk{}, r.seen, types, 7, t.TempDir(), disk{}); err != nil {
+	if r.Lane, err = publication.New(ctx, db, disk{down}, r.seen, types, 7, t.TempDir(), disk{}); err != nil {
 		t.Fatal(err)
 	}
 	return r

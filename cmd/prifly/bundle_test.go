@@ -1084,7 +1084,7 @@ func TestTamperedArtifactIsWhitespaceOnly(t *testing.T) {
 
 func TestBundleUsageErrors(t *testing.T) {
 	for _, args := range [][]string{{"bundle"}, {"bundle", "inspect"}, {"bundle", "import", "x"}, {"bundle", "inspect", "a", "b"},
-		{"bundle", "inspect", "--json"}, {"bundle", "inspect", "--json", "a", "b"}, {"bundle", "inspect", "a", "--json"}, {"bundle", "import", "--json", "x"}} {
+		{"bundle", "inspect", "--json"}, {"bundle", "inspect", "--json", "a", "b"}, {"bundle", "inspect", "a", "--json"}, {"bundle", "import", "--json", "x"}, {"bundle", "import", "--command", "a", "b"}, {"bundle", "import", "a", "b", "c"}, {"bundle", "import", "a", "b", "c", "d"}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "\n  bundle inspect [--json] <bundle-dir>  ") {
 			t.Errorf("%q: exit=%d stdout=%q stderr=%q, want 2, empty stdout, usage", args, code, stdout.String(), stderr.String())
@@ -1095,7 +1095,8 @@ func TestBundleUsageErrors(t *testing.T) {
 // TestBundleImportsNoNetworkOrProcess parses every non-test Go file of this
 // package and, transitively, of each module package it imports. It fails on a dot
 // import (its names would not be selectors), an import outside a standard-library
-// allowlist (so no net, os/exec, syscall, unsafe or reflect in Go source) and on
+// allowlist (so no os/exec, syscall, unsafe or reflect in Go source, and no net but
+// import.go's call to a Unix socket) and on
 // any selector that writes files or starts processes. A file that is not Go
 // source makes no import this can read, and assembly can make a system call
 // with none: measured, a .s file opening a socket, with a body-less Go
@@ -1108,7 +1109,7 @@ func TestBundleImportsNoNetworkOrProcess(t *testing.T) {
 	forbidden := []string{"StartProcess", "Command", "CommandContext", "Exec", "ForkExec", "WriteFile", "Create", "CreateTemp",
 		"OpenFile", "Mkdir", "MkdirAll", "MkdirTemp", "Remove", "RemoveAll", "Rename", "Link", "Symlink", "Chmod", "Chown",
 		"Lchown", "Chtimes", "Truncate", "Write", "WriteAt", "WriteString", "CopyFS"}
-	fset, dirs, scanned := token.NewFileSet(), []string{"."}, map[string]int{}
+	fset, dirs, scanned, dialed := token.NewFileSet(), []string{"."}, map[string]int{}, map[ast.Expr]bool{}
 	for len(dirs) > 0 {
 		dir := dirs[0]
 		dirs = dirs[1:]
@@ -1123,6 +1124,10 @@ func TestBundleImportsNoNetworkOrProcess(t *testing.T) {
 			}
 			scanned[dir]++
 			for _, imp := range f.Imports {
+				allowed := allowed
+				if file == "import.go" { // asks priflyd, over a Unix socket and nothing else
+					allowed = slices.Concat(allowed, []string{"crypto/rand", "encoding/hex", "net"})
+				}
 				p, _ := strconv.Unquote(imp.Path.Value)
 				pkg, local := strings.CutPrefix(p, module)
 				if imp.Name != nil && imp.Name.Name == "." || !local && !slices.Contains(allowed, p) {
@@ -1132,6 +1137,18 @@ func TestBundleImportsNoNetworkOrProcess(t *testing.T) {
 				}
 			}
 			ast.Inspect(f, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok && file == "import.go" {
+					if s, ok := call.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Dial" {
+						if to, ok := call.Args[0].(*ast.BasicLit); ok && to.Value == `"unix"` {
+							dialed[s] = true
+						}
+					}
+				}
+				if s, ok := n.(*ast.SelectorExpr); ok && file == "import.go" && !dialed[s] {
+					if x, ok := s.X.(*ast.Ident); ok && x.Name == "net" {
+						t.Errorf("%s: net.%s is not a call of net.Dial(\"unix\", ...)", fset.Position(s.Pos()), s.Sel.Name)
+					}
+				}
 				if s, ok := n.(*ast.SelectorExpr); ok && slices.Contains(forbidden, s.Sel.Name) {
 					t.Errorf("%s: selector .%s may write files or start processes", fset.Position(s.Pos()), s.Sel.Name)
 				}
