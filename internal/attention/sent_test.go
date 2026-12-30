@@ -34,6 +34,9 @@ func TestAPackageAsksInItsProducersWords(t *testing.T) {
 	a, err := r.Ask(ctx, r.next(), "planner", p, whole(planner))
 	i := r.item(t, a, err)
 	equal(t, []any{i.Source, i.Author, i.Condition, i.OwnerAction, i.Parts, i.Missing()}, []any{"OWNER_GATE", planner, "package", p.Action, whole(planner), []string(nil)})
+	a, err = r.Ask(ctx, r.next(), "planner", p, nil) // an option to confirm, while nobody has written the options
+	i = r.item(t, a, err)
+	equal(t, []any{i.OwnerAction, i.Missing()}, []any{p.Action, []string{"needed", "background", "what_happened", "why_it_matters", "options", "cost"}})
 	p.Action = nil
 	a, err = r.Ask(ctx, r.next(), "planner", p, nil)
 	equal(t, r.item(t, a, err).OwnerAction, (*Action)(nil))
@@ -54,6 +57,7 @@ func TestAnObservationIsTheSenders(t *testing.T) {
 		p.Condition = fmt.Sprint(actor)
 		parts := Parts{"what_happened": whole(from(actor))["what_happened"]}
 		for n := range 2 {
+			parts["what_happened"] = Part{Author: from(actor), Facts: fmt.Sprint(n), Evidence: []Ref{}}
 			a, err := r.Observe(ctx, r.by(actor), p, parts)
 			i := r.item(t, a, err)
 			equal(t, []any{i.Source, i.Author, i.Condition, i.Revision, i.Parts, i.ID != factorys.ID}, []any{"OBSERVATION", from(actor), "observed: " + p.Condition, int64(n + 1), parts, true})
@@ -64,7 +68,7 @@ func TestAnObservationIsTheSenders(t *testing.T) {
 		r.refused(t, ErrOption.Error())(r.Observe(ctx, r.by(actor), asks, whole(from(actor))))
 		r.refused(t, ErrAuthor.Error())(r.Observe(ctx, r.by(actor), p, whole(planner)))
 		r.refused(t, ErrAuthor.Error())(r.Observe(ctx, r.by(actor), p, whole(from(owner+pilot-actor))))
-		r.refused(t, ErrBlank.Error())(r.Observe(ctx, r.by(actor), problem(" "), nil))
+		r.refused(t, ErrBlank.Error())(r.Observe(ctx, r.by(actor), problem(" \t"), nil))
 	}
 	p.Condition = "c"
 	a, err = r.Observe(ctx, r.by(pilot), p, nil)
@@ -74,6 +78,24 @@ func TestAnObservationIsTheSenders(t *testing.T) {
 	equal(t, r.item(t, a, err).ID, factorys.ID)
 	a, err = r.Close(ctx, r.next(), "c", "it ended")
 	equal(t, r.item(t, a, err).ID, factorys.ID)
+}
+
+// Whichever comes first, an observation and an item of Factory's have different conditions.
+func TestOnlyAnObservationHasItsCondition(t *testing.T) {
+	r, p := begin(t), problem("observed: y")
+	factorys := func() {
+		t.Helper()
+		r.refused(t, ErrSource.Error())(r.Raise(ctx, r.next(), "factory_check", map[string]string{"found": "f"}, nil, p))
+		r.refused(t, ErrSource.Error())(r.Ask(ctx, r.next(), "planner", p, nil))
+	}
+	factorys()
+	a, err := r.Raise(ctx, r.next(), "factory_check", map[string]string{"found": "f"}, nil, problem("not observed: y"))
+	r.item(t, a, err)
+	for _, condition := range []string{"y", "observed: y"} {
+		a, err := r.Observe(ctx, r.by(pilot), problem(condition), nil)
+		equal(t, r.item(t, a, err).Condition, "observed: "+condition)
+		factorys()
+	}
 }
 
 // unpublished sends one command while nothing can be published, and again under its ID once that works.
@@ -108,17 +130,26 @@ func TestWhatOthersWriteIsReportedOncePublished(t *testing.T) {
 	})
 	equal(t, []any{i.Source, i.Revision}, []any{"OBSERVATION", int64(1)})
 	r.refused(t, publication.ErrConflict.Error())(r.Observe(ctx, observe, p, nil))
+	reworded := whole(planner)
+	reworded["needed"] = Part{Author: planner, Text: "other words"}
+	r.refused(t, publication.ErrConflict.Error())(r.Ask(ctx, ask, "planner", p, reworded))
 	r.refused(t, publication.ErrConflict.Error())(r.Ask(ctx, ask, "another", p, whole(Author{Producer: "another"})))
+	bare := r.next()
+	a, err := r.Ask(ctx, bare, "planner", p, nil)
+	r.item(t, a, err)
+	r.refused(t, publication.ErrConflict.Error())(r.Ask(ctx, bare, "another", p, nil))
 }
 
 func TestOnlyWhoeverWroteAPartIsItsAuthor(t *testing.T) {
 	authors := []Author{planner, {Producer: "another"}, {Template: "factory_check", Version: 1}, {Template: "factory_check", Version: 2}, from(owner), from(pilot)}
 	for _, by := range authors {
 		for _, other := range append([]Author{{}}, authors...) {
-			parts := whole(by)
-			parts["cost"] = whole(other)["cost"]
-			if err := signed(parts, by); (other == by) != (err == nil) || err != nil && !errors.Is(err, ErrAuthor) {
-				t.Errorf("a part of %+v from %+v: %v", other, by, err)
+			for _, l := range layout {
+				parts := whole(by)
+				parts[l.name] = whole(other)[l.name]
+				if err := signed(parts, by); (other == by) != (err == nil) || err != nil && (!errors.Is(err, ErrAuthor) || !strings.HasPrefix(err.Error(), l.name)) {
+					t.Errorf("%s of %+v from %+v: %v", l.name, other, by, err)
+				}
 			}
 		}
 	}
@@ -138,16 +169,23 @@ func TestOptionsAgree(t *testing.T) {
 			part(i, "options", func(p *Part) { p.Offered = append(p.Offered, p.Offered[1]) })
 			delete(i.Parts, "cost")
 		},
-		"another costs something":  func(i *Item) { i.Parts["cost"].Options[1].Option = "other" },
-		"one has no cost":          func(i *Item) { part(i, "cost", func(p *Part) { p.Options = p.Options[:1] }) },
-		"costs in another order":   func(i *Item) { slices.Reverse(i.Parts["cost"].Options) },
-		"costs of nothing offered": func(i *Item) { delete(i.Parts, "options") },
-		"":                         func(i *Item) { delete(i.Parts, "options"); delete(i.Parts, "cost") }, // nobody wrote them yet
+		"the first one again": func(i *Item) {
+			part(i, "options", func(p *Part) { p.Offered = append(p.Offered, p.Offered[0]) })
+			delete(i.Parts, "cost")
+		},
+		"another costs something":    func(i *Item) { i.Parts["cost"].Options[1].Option = "other" },
+		"one has no cost":            func(i *Item) { part(i, "cost", func(p *Part) { p.Options = p.Options[:1] }) },
+		"costs in another order":     func(i *Item) { slices.Reverse(i.Parts["cost"].Options) },
+		"costs of nothing offered":   func(i *Item) { delete(i.Parts, "options") },
+		"fits: not written yet":      func(i *Item) { delete(i.Parts, "options"); delete(i.Parts, "cost") },
+		"fits: differ in case":       func(i *Item) { i.Parts["options"].Offered[1].Option = "Go"; i.Parts["cost"].Options[1].Option = "Go" },
+		"fits: the last confirmed":   func(i *Item) { i.OwnerAction.Option = "wait" },
+		"fits: the last recommended": func(i *Item) { part(i, "options", func(p *Part) { p.Recommendation.Option = "wait" }) },
 	} {
 		i := open(planner)
 		i.OwnerAction = action("go")
 		change(&i)
-		if _, err := i.record(); (name == "") != (err == nil) || err != nil && !errors.Is(err, ErrOption) {
+		if _, err := i.record(); strings.HasPrefix(name, "fits") != (err == nil) || err != nil && !errors.Is(err, ErrOption) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

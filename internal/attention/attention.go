@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/publication"
@@ -62,6 +63,9 @@ func (d *Desk) Raise(ctx context.Context, c store.Command, name string, facts ma
 func (d *Desk) raise(ctx context.Context, c store.Command, p Problem, request []any, words func() (string, Author, Parts, error)) (publication.Answer, error) {
 	return d.submit(ctx, c, RaiseType, append(request, p), func(v *store.View) (Item, string, error) {
 		source, by, parts, err := words()
+		if err == nil && strings.HasPrefix(p.Condition, observed) != (source == "OBSERVATION") {
+			err = fmt.Errorf("only an observation's condition starts with %q: %w", observed, ErrSource)
+		}
 		if err != nil {
 			return Item{}, "", err
 		}

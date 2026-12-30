@@ -16,8 +16,8 @@ func (d *Desk) Ask(ctx context.Context, c store.Command, producer string, p Prob
 	return d.send(ctx, c, "OWNER_GATE", Author{Producer: producer}, p, parts)
 }
 
-// observed stands before the condition of everything that somebody noticed, so that nobody can take the place of an
-// item of Factory's.
+// observed stands before the condition of everything that somebody noticed, and no other item's condition may start with
+// it, so that nobody can take the place of an item of Factory's.
 const observed = "observed: "
 
 // Observe records what the owner or Pilot noticed, under the name of c's authenticated actor. If the other one has the

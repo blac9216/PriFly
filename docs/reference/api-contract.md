@@ -158,7 +158,7 @@ A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker
 
 | Command | What it does | Who may send it |
 |---|---|---|
-| `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. A question has at most one option that can be confirmed. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template; Factory's step that raises a package's own question, in the producer's; the owner or Pilot, for an observation, in their own. An observation offers nothing to confirm, and only its first sender may send it again |
+| `attention.raise` | Opens the item of a condition, or updates the open one, which keeps its first-raised time. A question has at most one option that can be confirmed. | Factory, for its own checks, a Worker's result or an owner gate with no package, in the words of a fixed template; Factory's step that raises a package's own question, in the producer's; the owner or Pilot, for an observation, in their own. An observation offers nothing to confirm, and only its first sender may send it again. Its condition starts with `observed: `, and no other may |
 | `attention.close` | Closes it, with a reason. The same condition later is a new item. | Factory |
 
 Every part names its author: the template with its version, the package's producer or the authenticated sender. A part that names nobody, or somebody else than the command's words come from, is refused. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing.
