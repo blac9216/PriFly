@@ -425,6 +425,7 @@ func TestNotesAreDroppedOnceTheResultIsPublished(t *testing.T) {
 			ended, err := r.Ended(ctx, tid("att", 1))
 			return fmt.Sprint("ended ", ended, " ", err)
 		},
+		"forgotten": func(r *rig, _ []byte) string { r.Forget(tid("att", 1)); return "forgotten" },
 	} {
 		r, secret := begins()
 		r.works(t)

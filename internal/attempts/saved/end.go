@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -129,4 +130,23 @@ func (k *Keeper) end(ctx context.Context, c store.Command, kind, attempt, reques
 		}
 		return written(nil, changes...)
 	})
+}
+
+// Unclaimed names the attempts that were cancelled before anybody claimed them, and aren't ended yet.
+func (k *Keeper) Unclaimed(ctx context.Context) (all []string, err error) {
+	err = k.Published.Read(func(v *store.View) error {
+		closed, err := v.List(ctx, "worker_attempt", "DRAINING", "", math.MaxInt)
+		for _, b := range closed {
+			var a looked
+			if err := whole(b, nil, &a); err != nil {
+				return err
+			} else if _, claimed, err := launched(ctx, v, a.ID); err != nil {
+				return err
+			} else if !claimed {
+				all = append(all, a.ID)
+			}
+		}
+		return err
+	})
+	return all, err
 }

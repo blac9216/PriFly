@@ -66,7 +66,7 @@ func (k *Keeper) Claim(ctx context.Context, c store.Command, kind string, b atte
 			return store.Write{}, ErrClaimed
 		case b.Generation != k.Generation:
 			return store.Write{}, ErrGeneration
-		case a.WorkItem.ID != "" && slices.ContainsFunc(others, func(h Held) bool { return h.WorkItem == a.WorkItem.ID && !h.over }):
+		case a.WorkItem.ID != "" && slices.ContainsFunc(others, func(h Held) bool { return h.WorkItem == a.WorkItem.ID && !h.Over() }):
 			return store.Write{}, ErrHeld
 		}
 		for user := users.First; user <= users.Last; user++ {
@@ -91,11 +91,11 @@ func (k *Keeper) Launch(ctx context.Context, attempt string) (l Launch, found bo
 type Held struct {
 	Launch
 	WorkItem string
-	over     bool
+	State    string // the attempt's
 }
 
 // Over says that the attempt is ended for good.
-func (h Held) Over() bool { return h.over }
+func (h Held) Over() bool { return h.State == "TERMINATED" }
 
 // Launches is every published launch whose attempt holds its Linux user.
 func (k *Keeper) Launches(ctx context.Context) (all []Held, err error) {
@@ -111,7 +111,7 @@ func launches(ctx context.Context, v *store.View) (all []Held, err error) {
 		if err := errors.Join(err, err2); err != nil {
 			return nil, err
 		}
-		all = append(all, Held{l, a.WorkItem.ID, a.State == "TERMINATED"})
+		all = append(all, Held{l, a.WorkItem.ID, a.State})
 	}
 	return all, err
 }

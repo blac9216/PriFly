@@ -1,7 +1,7 @@
 //go:build linux
 
 // Package arms launches a Worker Attempt, one published step after the other (C4), and says after a lost reply or a
-// restart what became of it. It sends nothing twice, removes no container and closes no pane.
+// restart what became of it. It sends nothing twice. Only Retire takes anything away.
 package arms
 
 import (
@@ -30,6 +30,11 @@ type Keeper interface {
 	Launches(ctx context.Context) ([]saved.Held, error)
 	Launch(ctx context.Context, attempt string) (saved.Launch, bool, error)
 	Step(ctx context.Context, c store.Command, attempt, step string, said saved.Said) (publication.Answer, error)
+	Cancel(ctx context.Context, c store.Command, attempt, reason string) (publication.Answer, error)
+	Close(ctx context.Context, c store.Command, attempt, step string) (publication.Answer, error)
+	End(ctx context.Context, c store.Command, attempt, removed string) (publication.Answer, error)
+	Unclaimed(ctx context.Context) ([]string, error)
+	Forget(attempt string)
 }
 
 // Launcher is what it needs of launcher.Launcher.
@@ -37,6 +42,7 @@ type Launcher interface {
 	Create(ctx context.Context, spec launcher.Spec, item, view string) (launcher.Container, error)
 	Permit(ctx context.Context, attempt, id string) error
 	List(ctx context.Context) ([]launcher.Container, error)
+	Remove(ctx context.Context, attempt, id string) error
 }
 
 // Panes is what it needs of herdr.Remote.
@@ -61,7 +67,7 @@ type Arms struct {
 	Settle   time.Duration      // how long a start that got every reply may take to be seen
 	Now      func() time.Time
 
-	looking sync.Mutex // held during a look
+	looking sync.Mutex // held during a look, and while an attempt is ended
 	mu      sync.Mutex
 	going   map[string]time.Time // the attempts that are launched now, and until when one that was may be not seen
 	looked  bool                 // it is known what was there once
@@ -104,7 +110,13 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 			if spec, item, view, settings, err = a.asked(ctx, p); err != nil {
 				return err
 			}
-			return save("CREATE_ARMED", saved.Said{Create: &saved.Create{Name: spec.Name, Labels: []string{launcher.AttemptLabel + "=" + p.Attempt}, Settings: settings}})
+			var keeps []string
+			if item != "" {
+				keeps = []string{"work/" + item}
+			} else if view != "" {
+				keeps = []string{"view/" + view}
+			}
+			return save("CREATE_ARMED", saved.Said{Keeps: keeps, Create: &saved.Create{Name: spec.Name, Labels: []string{launcher.AttemptLabel + "=" + p.Attempt}, Settings: settings}})
 		}},
 		{"the create", func() (err error) {
 			if made, err = a.Launcher.Create(ctx, spec, item, view); err == nil && made.Digest() != settings {

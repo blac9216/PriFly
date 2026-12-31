@@ -448,14 +448,18 @@ func (k *Keeper) Status(ctx context.Context, attempt, command string) (reply att
 }
 
 // Ended reports whether the attempt has a published result. If so, it also drops the attempt's
-// notes. The controller must call it for each attempt that ends: if no message comes after the
-// result is published, nothing else drops them.
+// notes.
 func (k *Keeper) Ended(ctx context.Context, attempt string) (ended bool, err error) {
 	err = k.Published.Read(func(v *store.View) error { r, _, _, err := load(ctx, v, attempt); ended = r.Result != nil; return err })
 	if ended {
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		delete(k.arrived, attempt)
+		k.Forget(attempt)
 	}
 	return ended, err
+}
+
+// Forget drops an attempt's notes. The controller calls it for each attempt that it ended, also for one without a result.
+func (k *Keeper) Forget(attempt string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.arrived, attempt)
 }
