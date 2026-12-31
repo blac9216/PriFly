@@ -37,9 +37,10 @@ func (b Budget) String() string {
 
 // Ask is what the owner wants to release.
 type Ask struct {
-	Package string `json:"package"`
-	Phase   string `json:"phase"`
-	Budget  Budget `json:"budget"`
+	Package  string `json:"package"`
+	Phase    string `json:"phase"`
+	Budget   Budget `json:"budget"`
+	Replaces string `json:"replaces,omitempty"` // an open release of the same Initiative
 }
 
 // Asked is the answer to an Ask: what to show the owner, and what they type to confirm it.
@@ -123,7 +124,9 @@ func (r *Releaser) Ask(ctx context.Context, c store.Command, ask Ask) (out Asked
 			return store.Write{}, err
 		}
 		rec["id"], rec["spent"], rec["expires_at"] = newID("oac"), budget(spent), r.Now().Add(askedFor).UTC().Format(time.RFC3339)
-		gate.show(rec)
+		if err := gate.show(ctx, v, rec); err != nil {
+			return store.Write{}, err
+		}
 		return saved("release.asked", rec), nil
 	})
 	if err != nil || out.Disposition != publication.Released {
@@ -182,7 +185,7 @@ func (g *gate) confirmed(ctx context.Context, v *store.View, c store.Command, ac
 	if ends, err := time.Parse(time.RFC3339, text(old["expires_at"])); err != nil || !now.Before(ends) {
 		return nil, stale("request %s ended at %s", action, old["expires_at"])
 	}
-	ask := Ask{Package: text(at(old, "package", "id")), Phase: text(old["phase"]), Budget: budgetOf(old["budget"])}
+	ask := Ask{Package: text(at(old, "package", "id")), Phase: text(old["phase"]), Budget: budgetOf(old["budget"]), Replaces: text(at(old, "replaces", "id"))}
 	rec, err := g.action(ctx, v, ask)
 	if err != nil {
 		return nil, err
@@ -190,20 +193,30 @@ func (g *gate) confirmed(ctx context.Context, v *store.View, c store.Command, ac
 	for _, name := range []string{"id", "spent", "expires_at", "budget_basis"} { // what is spent meanwhile changes nothing that is released
 		rec[name] = old[name]
 	}
-	if g.show(rec); rec["shown"] != old["shown"] {
+	if err := g.show(ctx, v, rec); err != nil {
+		return nil, err
+	} else if rec["shown"] != old["shown"] {
 		return nil, stale("request %s shows what is no longer so", action)
 	}
 	out := object{"kind": "phase_release", "schema_version": 1, "id": newID("phr"), "revision": 1, "limitations": []any{}, "baselines": []any{},
 		"owner_action": exact(store.Ref{Kind: "owner_action", ID: action, Revision: 1}), "confirmation": object{"by": c.Actor, "at": now.UTC().Format(time.RFC3339), "locator": c.ID}}
-	for _, name := range []string{"project", "initiative", "package", "planning_record", "phase", "scope", "budget"} {
-		out[name] = rec[name]
+	for _, name := range []string{"project", "initiative", "package", "planning_record", "phase", "scope", "budget", "replaces"} {
+		if rec[name] != nil {
+			out[name] = rec[name]
+		}
 	}
 	return out, nil
 }
 
 // action is the record of what ask would release, as things are in v, or a refusal.
 func (g *gate) action(ctx context.Context, v *store.View, ask Ask) (object, error) {
-	graph, err := g.check(ctx, v)
+	all, err := Releases(ctx, v, g.b.Initiative)
+	if err != nil {
+		return nil, err
+	}
+	open := slices.DeleteFunc(all, func(r Release) bool { return !r.Open || r.Phase != ask.Phase })
+	i := slices.IndexFunc(open, func(r Release) bool { return r.ID == ask.Replaces })
+	graph, err := g.check(ctx, v, i >= 0 && open[i].Package == g.rec["id"])
 	if err != nil {
 		return nil, err
 	}
@@ -222,18 +235,25 @@ func (g *gate) action(ctx context.Context, v *store.View, ask Ask) (object, erro
 	rec := object{"kind": "owner_action", "schema_version": 1, "revision": 1, "action": "PHASE_RELEASE", "project": g.rec["project"], "initiative": g.b.Initiative,
 		"package": object{"kind": "review_package", "id": g.rec["id"], "revision": g.rec["revision"]}, "source": g.rec["source"], "bundle": g.rec["bundle"], "planning_record": graph,
 		"phase": ask.Phase, "scope": plan.Scope, "budget": budget(ask.Budget)}
-	all, err := Releases(ctx, v, g.b.Initiative)
-	if err != nil {
-		return nil, err
-	}
-	if slices.ContainsFunc(all, func(r Release) bool { return r.Package == g.rec["id"] }) {
-		return nil, invalid("the package is released already")
+	switch {
+	case ask.Replaces != "" && i < 0:
+		return nil, invalid("%s is no open %s release of this Initiative", bundle.Quote(ask.Replaces), ask.Phase)
+	case i >= 0:
+		rec["replaces"] = exact(store.Ref{Kind: "phase_release", ID: ask.Replaces, Revision: 1})
+	case slices.ContainsFunc(open, func(r Release) bool { return r.Package == g.rec["id"] }):
+		return nil, invalid("the package is released already: replace that release")
+	case ask.Phase == execution && len(open) > 0 && open[0].Budget != ask.Budget:
+		return nil, invalid("the Initiative's cap is %s, and this says %s: to change the cap, name the release to replace", open[0].Budget, ask.Budget)
 	}
 	return rec, nil
 }
 
 // show writes into rec what the owner is shown of it, and what they are to type.
-func (g *gate) show(rec object) {
+func (g *gate) show(ctx context.Context, v *store.View, rec object) error {
+	all, err := Releases(ctx, v, text(rec["initiative"]))
+	if err != nil {
+		return err
+	}
 	var b strings.Builder
 	line := func(name, format string, args ...any) {
 		fmt.Fprintf(&b, "%-17s"+format+"\n", append([]any{name + ":"}, args...)...)
@@ -252,11 +272,28 @@ func (g *gate) show(rec object) {
 	}
 	if rec["phase"] == execution {
 		line("Spent already", "%s, under all releases of this Initiative", budgetOf(rec["spent"]))
+		first := true
+		for _, r := range all {
+			if !r.Open || r.Phase != execution {
+				continue
+			}
+			if first {
+				line("Cap", "%s now, %s after this", r.Budget, now)
+			}
+			if first = false; r.ID == at(rec, "replaces", "id") {
+				line("Replaces", "%s, of package %s", r.ID, r.Package)
+			} else {
+				line("Also holds for", "%s, of package %s", r.ID, r.Package)
+			}
+		}
+	} else if old := at(rec, "replaces", "id"); old != nil {
+		line("Replaces", "%s", old)
 	}
 	line("Confirm before", "%s", rec["expires_at"])
 	rec["shown"] = b.String()
 	rec["shown_digest"] = fmt.Sprintf("%x", sha256.Sum256([]byte(b.String())))
 	rec["phrase"] = fmt.Sprintf("release %s %s", rec["phase"], text(rec["shown_digest"])[:8])
+	return nil
 }
 
 func budget(b Budget) object {

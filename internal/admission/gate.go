@@ -21,7 +21,8 @@ import (
 type gate struct {
 	rec     object // the package, as it is saved
 	b       bundle.Bundle
-	refusal error
+	refusal error // nothing can be released of it
+	failed  error // it no longer passes the checks of an import
 }
 
 // gate reads the package's exact files back from the database, and checks them as an import does, with
@@ -72,14 +73,19 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 	}
 	b, found, _ := bundle.Read(dir, r.Trusted)
 	if g.b = b; len(found) > 0 {
-		g.refusal = invalid("the package no longer passes its checks: %s", said(found))
+		g.failed = invalid("the package no longer passes its checks: %s", said(found))
+		for _, one := range g.rec["files"].([]any) { // Read gives no files then, but the package's record names them
+			n, _ := at(one, "source", "revision").(json.Number).Int64()
+			g.b.Files = append(g.b.Files, bundle.File{ID: text(at(one, "source", "id")), Revision: n})
+		}
 	}
 	return g, nil
 }
 
 // check fails unless the package can still be relied on, as things are in v: nothing of it has changed, its maker is
-// known, and no Finding blocks it. It returns the planning record that the package holds.
-func (g *gate) check(ctx context.Context, v *store.View) (graph object, err error) {
+// known, and no Finding blocks it. If its release is running, and only its budget is to change, the package needn't pass
+// again: more or less budget decides nothing about the plan. It returns the planning record that the package holds.
+func (g *gate) check(ctx context.Context, v *store.View, running bool) (graph object, err error) {
 	if g.refusal != nil {
 		return nil, g.refusal
 	}
@@ -102,6 +108,9 @@ func (g *gate) check(ctx context.Context, v *store.View) (graph object, err erro
 			}
 		}
 	}
+	if running {
+		return graph, nil
+	}
 	for _, f := range g.b.Files { // a newer revision of any of its files is another package
 		if _, newest := p.newest(name("file", f.ID), f.Revision); newest > f.Revision {
 			return nil, stale("Factory holds revision %d of %s, and the package has %d", newest, f.ID, f.Revision)
@@ -109,6 +118,8 @@ func (g *gate) check(ctx context.Context, v *store.View) (graph object, err erro
 	}
 	if p.err != nil {
 		return nil, p.err
+	} else if g.failed != nil {
+		return nil, g.failed
 	}
 	if g.rec["producer"] == nil {
 		return nil, &refusal{"INVALID_CONTENT", "who made the package isn't known: " + text(g.rec["unknown_producer"]), "import an evaluation of exactly this package, or a new package if its evaluations name different producers"}

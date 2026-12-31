@@ -51,7 +51,7 @@ func (r *releases) wrong(t *testing.T, pkg, want string) {
 	g, err := r.gate(ctx, pkg)
 	if err == nil {
 		err = r.Releaser.Published.Read(func(v *store.View) error {
-			graph, err := g.check(ctx, v)
+			graph, err := g.check(ctx, v, false)
 			if err == nil && graph["kind"] != "planning_record" {
 				t.Error(graph)
 			}
@@ -170,12 +170,31 @@ func TestAPackageChangedWhileItWasChecked(t *testing.T) {
 	d := bundletest.Plan(t)
 	d["qev2"] = bundletest.Evaluation(t, "@rpk2", "another")
 	r.run(t, 2, d)
-	if err := r.Releaser.Published.Read(func(v *store.View) error {
-		_, err := g.check(ctx, v)
-		return err
-	}); err == nil || *err.(*refusal) != (refusal{"STALE_REVISION", "package " + pkg + " has changed", "ask for the release again, and read what it shows then"}) {
-		t.Error(err)
+	for _, running := range []bool{false, true} { // a budget is of exactly this package too
+		if err := r.Releaser.Published.Read(func(v *store.View) error {
+			_, err := g.check(ctx, v, running)
+			return err
+		}); err == nil || *err.(*refusal) != (refusal{"STALE_REVISION", "package " + pkg + " has changed", "ask for the release again, and read what it shows then"}) {
+			t.Error(running, err)
+		}
 	}
+}
+
+// newer imports a newer revision of the plan.
+func (r *releases) newer(t *testing.T, n int) (pkg string) {
+	t.Helper()
+	b, _ := json.Marshal(bundletest.Plan(t))
+	var d bundletest.Draft
+	_ = json.Unmarshal([]byte(strings.NewReplacer("pgr1", "pgr3", "rpk1", "rpk6", "rpk2", "rpk4", "rel1", "rel3", "bsl1", "bsl4", "bsl2", "bsl5", "bsl3", "bsl6").Replace(string(b))), &d)
+	revise(d, "wi1", 2, "goal", "another")
+	for _, name := range []string{"wi2", "est1", "qev1"} { // each names what is another file now
+		bundletest.Set(name, bundletest.Revision, 2)(d)
+	}
+	a := r.run(t, n, d)
+	if a.Disposition != publication.Released {
+		t.Fatalf("%+v", a)
+	}
+	return a.Package
 }
 
 // finding is an open one about a record.

@@ -21,3 +21,9 @@ func Begin(t *testing.T) (i *Importer, down *atomic.Bool, small, large string, s
 		return []any{r.published(t, bundletest.ID("wi", 1))["state"], r.published(t, bundletest.ID("wi", 2))["state"]}
 	}
 }
+
+// Ready is a published database with an imported plan, and its package.
+func Ready(t *testing.T) (*Releaser, string) {
+	r, pkg := ready(t)
+	return r.Releaser, pkg
+}
