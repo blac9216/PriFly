@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,7 +23,8 @@ import (
 // one family. An adverse case patches the positive record "base" names, the first by
 // default. Besides the listed adverse cases, every positive record is swept: each object
 // refuses an unknown property, each property refuses deletion unless "optional" lists it,
-// each string refuses "", each integer refuses 0 unless "zero" lists it, and each value
+// each string refuses "", each reference a record of another kind unless anyKind lists it,
+// each Git object a name that is none, each integer refuses 0 unless "zero" lists it, and each value
 // refuses replacement by true. Each value "accepted" lists for a pointer must be accepted
 // there, so every enum value is used. The sweeps read the record, not the schema, so a schema that
 // loses a rule fails them. "*" in a listed path matches any array index.
@@ -328,6 +330,11 @@ func TestAdverseRecordsAreRefused(t *testing.T) {
 // command has no Worker Attempt or Route.
 var provenanceOptional = []string{"/provenance/worker_attempt", "/provenance/route"}
 
+// anyKind are the references that may name a record of any kind.
+var anyKind = strings.Fields("attempt_binding/subject attention_item/parts/what_happened/evidence/* attention_item/scope/* command_result/released/changed/* command_result/target " +
+	"delivery_baseline/members/* finding/subject finding/violated/* ledger_event/subject package_annotation/location/record provider_obligation/source requirement/edges/*/target " +
+	"review_package/files/*/record work_item_blocker/cause work_item_dependency/prerequisite worker_attempt/inputs/* worker_attempt/outputs/* worker_attempt/subject")
+
 func TestSweptRecordsAreRefused(t *testing.T) {
 	s := schemas(t)
 	for kind, fx := range fixtures(t) {
@@ -349,6 +356,18 @@ func TestSweptRecordsAreRefused(t *testing.T) {
 				at := n.ptr
 				if p, _ := get(rec, parent).(map[string]any); p["kind"] != nil && p["id"] != nil {
 					at = parent
+				}
+				if m, ok := n.val.(map[string]any); ok && m["kind"] != nil && m["id"] != nil {
+					other := clone(m).(map[string]any) // no record refers to one of these
+					other["kind"], other["id"] = "storage_grant", id("stg", 1)
+					if v := patch(t, rec, n.ptr, other, false); !listed(kind+n.ptr, anyKind) {
+						refused(t, s, name("another kind in", n.ptr), v, n.ptr)
+					} else if err := s.ValidateRecord(canonical(t, v)); err != nil {
+						t.Errorf("%s: %v", name("a listed reference takes any kind:", n.ptr), err)
+					}
+				}
+				if slices.Contains([]string{"commit", "tree", "base", "before"}, n.ptr[len(parent)+1:]) {
+					refused(t, s, name("no Git object in", n.ptr), patch(t, rec, n.ptr, "main", false), n.ptr)
 				}
 				if _, ok := n.val.(map[string]any); ok {
 					refused(t, s, name("unknown property in", n.ptr), patch(t, rec, n.ptr+"/zz_unknown", "x", false), n.ptr)
@@ -620,7 +639,7 @@ var referenceKinds = map[string]string{
 	"work_item": "wi", "work_item_dependency": "dep", "work_item_blocker": "blk", "worker_attempt": "att",
 	"finding": "fnd", "review_result": "rvr", "validation_target": "vt", "package_annotation": "ann",
 	"verification_evidence": "evd", "command_result": "cmd", "ledger_event": "evt", "attempt_binding": "atb", "attempt_launch": "lch", "validation_run": "vrn", "worker_container": "wct", "worker_job": "job",
-	"attention_item": "atn", "attempt_report": "rpt", "owner_action": "oac", "storage_grant": "stg", "recovery_root": "rrm", "provider_obligation": "pob", "candidate": "cnd", "acceptance_certificate": "crt", "incomplete_review": "irv",
+	"attention_item": "atn", "attempt_report": "rpt", "owner_action": "oac", "storage_grant": "stg", "recovery_root": "rrm", "provider_obligation": "pob", "candidate": "cnd", "acceptance_certificate": "crt", "incomplete_review": "irv", "conversation_entry": "cve",
 	"actor": "act", "route": "rte", "planning_record": "plr", "phase_release": "phr", "review_package": "pkg",
 	"policy": "pol", "rubric_profile": "rbp", "change_request": "chr", "goal": "gol", "constraint": "cst",
 	"validation_environment": "ven", "lane": "lan", "implementation_envelope": "ien", "execution_envelope": "xen",

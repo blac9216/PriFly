@@ -19,7 +19,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "2890eec54e3d9314f773240b2e268bc78b592bcdb22a38778959beef2003ac2b"
+const wantFingerprint = "7c798c6a733e9f486fbbf04b9d42300020395aa3f6d072385612cf867d770eb1"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -147,7 +147,7 @@ func TestFreshCreation(t *testing.T) {
 }
 
 // TestMigrationsKeepTheRows stops before each migration that finds records, fills every table there
-// is, one record with two revisions, and compares the old columns and indexes once the rest is applied. The links must still hold.
+// is, one record with two revisions from two transactions, and compares the old columns and indexes once the rest is applied. The links must still hold.
 func TestMigrationsKeepTheRows(t *testing.T) {
 	l := lineage(t)
 	for n := 2; n < len(l); n++ {
@@ -167,7 +167,8 @@ func TestMigrationsKeepTheRows(t *testing.T) {
 		for _, c := range all {
 			old[c.table] = append(old[c.table], c.name)
 		}
-		stmts := strings.Split(baseData()+lateData()+revision(id("wi", 1), 2, 1), ";\n")
+		stmts := strings.Split(baseData()+lateData()+revision(id("wi", 1), 2, 2)+revision(id("cmd", 2), 1, 2)+
+			"INSERT INTO command_result VALUES ('"+id("cmd", 2)+"', 1, 'import', 1, 'RELEASED');\nINSERT INTO application_transaction VALUES (2, '"+id("cmd", 2)+"')", ";\n")
 		stmts = slices.DeleteFunc(stmts, func(s string) bool {
 			_, table, _ := strings.Cut(s, "INSERT INTO ")
 			table, _, _ = strings.Cut(table, " ")

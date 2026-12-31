@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:conversation_entry:1",
+ "description": "One step of the exchange about a Work Item, immutable. Its text is made from source, which holds all that was said.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "work_item", "entry", "round", "source", "commit", "findings", "evidence", "renderer", "destinations"],
+ "properties": {
+  "kind": {"const": "conversation_entry"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^cve_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "work_item"}}},
+  "entry": {"enum": ["CHANGES_REQUESTED", "CORRECTIONS_SUBMITTED", "APPROVED", "INTEGRATED"]},
+  "round": {"description": "The review that this is, or that it follows.", "type": "integer", "minimum": 1},
+  "source": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"enum": ["review_result", "candidate", "provider_obligation"]}}},
+  "predecessor": {"description": "The step before it. Only a Work Item's first step has none.", "$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "conversation_entry"}}},
+  "before": {"description": "The commit that the step before it was about, if that was another one.", "$ref": "urn:prifly:schema:common:1#/$defs/git_object"},
+  "commit": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"},
+  "author": {"description": "Who said it. An integration is Factory's own.", "type": "object", "additionalProperties": false, "required": ["role", "attempt"], "properties": {
+   "role": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "attempt": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}}}},
+  "findings": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "finding"}}}},
+  "evidence": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}}},
+  "renderer": {"description": "The version of the program that makes the text.", "type": "integer", "minimum": 1},
+  "destinations": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"enum": ["PULL_REQUEST", "ISSUE"]}}
+ },
+ "if": {"properties": {"entry": {"const": "INTEGRATED"}}}, "then": {"not": {"required": ["author"]}}, "else": {"required": ["author"]}
+}

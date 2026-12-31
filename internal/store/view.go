@@ -395,6 +395,11 @@ func (v *View) History(ctx context.Context, conflict string) ([][]byte, error) {
 	return v.records(ctx, "SELECT c.bytes FROM provider_obligation o JOIN record_revision r ON r.record_id = o.id AND r.revision = o.revision JOIN record_content c ON c.digest = r.content WHERE o.conflict = ? ORDER BY r.application_sequence DESC", conflict)
 }
 
+// Conversation returns the bytes of the steps of the exchange about a Work Item, in order.
+func (v *View) Conversation(ctx context.Context, item string) ([][]byte, error) {
+	return v.records(ctx, "SELECT c.bytes FROM conversation_entry e JOIN record_revision r ON r.record_id = e.id JOIN record_content c ON c.digest = r.content WHERE e.work_item_id = ? ORDER BY r.application_sequence", item)
+}
+
 // Body returns the exact bytes that the database holds under digest.
 func (v *View) Body(ctx context.Context, digest string) (b []byte, err error) {
 	err = v.db.QueryRowContext(ctx, "SELECT bytes FROM artifact_blob WHERE digest = ?", digest).Scan(&b)
@@ -591,7 +596,7 @@ func (w WayBack) Warn() error {
 // Commit is a Git commit that a record names, and its repository's record.
 type Commit struct{ Repository, Name string }
 
-// Commits lists the commits that any revision up to a sequence names, a base too. A tree is part of its commit. A record that
+// Commits lists the commits that any revision up to a sequence names, a base and what was there before too. A tree is part of its commit. A record that
 // names no repository means the one of its Work Item.
 func (v *View) Commits(ctx context.Context, through int64) ([]Commit, error) {
 	return list(ctx, v, func(c *Commit) []any { return []any{&c.Repository, &c.Name} }, `SELECT DISTINCT
@@ -599,7 +604,7 @@ func (v *View) Commits(ctx context.Context, through int64) ([]Commit, error) {
 			(SELECT json_extract(CAST(i.bytes AS TEXT), '$.repository.id') FROM record_revision w JOIN record_content i ON i.digest = w.content
 				WHERE w.record_id = json_extract(CAST(c.bytes AS TEXT), '$.work_item.id') AND w.revision = json_extract(CAST(c.bytes AS TEXT), '$.work_item.revision'))), t.atom
 		FROM record_revision r JOIN record_content c ON c.digest = r.content, json_tree(CAST(c.bytes AS TEXT)) t
-		WHERE r.application_sequence <= ? AND t.key IN ('commit', 'base') AND t.type = 'text' ORDER BY 1, 2`, through)
+		WHERE r.application_sequence <= ? AND t.key IN ('commit', 'base', 'before') AND t.type = 'text' ORDER BY 1, 2`, through)
 }
 
 // Artifacts lists everything in the external storage that the commands up to the sequence through need.
