@@ -532,6 +532,19 @@ func TestNoCheckOfTheForm(t *testing.T) {
 	is(t, r.send(t, r.bound(t), r.message(t, 10, `"bad"`)), released(10, 3))
 }
 
+// A size statement uses up no repair. At the storage limit a wrong form is refused as ordinary work is, and not counted.
+func TestWhatUsesUpNoRepair(t *testing.T) {
+	r := begin(t)
+	secret := r.bound(t)
+	is(t, r.send(t, secret, r.sizing(t, 9, 1, 200)), reported(9, 3))
+	r.db.Port.Full.Store(true)
+	if _, _, err := r.Accept(ctx, tid("att", 1), secret, r.message(t, 10, `"bad"`), true, 0); !errors.Is(err, publication.ErrStorageFull) {
+		t.Errorf("at the storage limit: %v", err)
+	}
+	r.db.Port.Full.Store(false)
+	is(t, r.send(t, secret, r.message(t, 11, `"bad"`)), misformed(11, 2, 4))
+}
+
 // What the storage hasn't taken isn't counted twice, and nobody is told that it counts.
 func TestABadFormWaitsForTheStorage(t *testing.T) {
 	r := begin(t)
