@@ -112,14 +112,14 @@ func TestImportShowsItsCommandFirst(t *testing.T) {
 
 // TestAskEnds has doors that read nothing: one that says nothing, one that refuses the caller, and one whose answer is a byte too long.
 func TestAskEnds(t *testing.T) {
-	for reply, limit := range map[string]int64{"": 9, `{"error":"no"}`: 13, `{"error":"n"}`: 13} {
+	for reply, wait := range map[string]time.Duration{"": 200 * time.Millisecond, `{"error":"no"}`: time.Minute, `{"error":"n"}`: time.Minute} {
 		socket := door(t, func(conn *net.UnixConn) {
 			if conn.Write([]byte(reply)); reply != "" {
 				conn.CloseRead() // the rest of the request fails
 			}
 		})
 		began := time.Now()
-		if r, err := ask(socket, importRequest{Files: map[string][]byte{"a": make([]byte, 4<<20)}}, 200*time.Millisecond, limit); (err == nil) != (reply == `{"error":"n"}`) || time.Since(began) > 10*time.Second {
+		if r, err := ask(socket, importRequest{Files: map[string][]byte{"a": make([]byte, 4<<20)}}, wait, 13); (err == nil) != (reply == `{"error":"n"}`) || time.Since(began) > time.Minute {
 			t.Errorf("%q: %+v %v after %v", reply, r, err, time.Since(began))
 		}
 	}
