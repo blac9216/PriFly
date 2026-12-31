@@ -13,12 +13,23 @@ import (
 
 var (
 	// ErrDoubt says that the image or a file that it needs is not what it must be. The image is gone, and only a new one,
-	// restored from the published position, may take its place.
+	// restored from the published position, may take its place. Only a Broken file that Follow meets leaves it.
 	ErrDoubt = errors.New("the verifier image is discarded")
 	// ErrWhole says that a later file holds every page of the database. Litestream makes one from the local file when it
 	// can't prove continuity, so local damage would pass every check here. Only a comparison of all rows may accept it.
 	ErrWhole = errors.New("a later replica file holds the whole database")
 )
+
+// Broken is ErrDoubt about the file of one position alone: it is missing, or it is not what its name says.
+type Broken struct {
+	At  uint64
+	Err error
+}
+
+func (b *Broken) Error() string {
+	return fmt.Sprintf("the replica file of position %d: %v", b.At, b.Err)
+}
+func (b *Broken) Unwrap() []error { return []error{ErrDoubt, b.Err} }
 
 // Image is the verifier image: a database file that only Advance writes. It is what the storage holds at position At, and
 // SHA256 is the digest that was recorded for it there.
@@ -28,6 +39,7 @@ type Image struct {
 	SHA256 string
 
 	files map[string]*file // read and checked, and not applied yet, by their names
+	whole bool             // Follow alone sets it: the digest at the end decides, so nothing else does
 }
 
 // Advance brings the image to position to, by the files that t reads below prefix, and has check look at it there. Every
@@ -35,7 +47,7 @@ type Image struct {
 // error it is as it was, and no file that was read and passed is read again: calling again goes on from there.
 func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string, to uint64, check func(*store.View) error) (err error) {
 	defer func() {
-		if errors.Is(err, ErrDoubt) {
+		if errors.Is(err, ErrDoubt) && !(im.whole && errors.As(err, new(*Broken))) { // then the image is still good
 			err = errors.Join(err, im.Discard())
 		}
 	}()
@@ -56,16 +68,16 @@ func (im *Image) Advance(ctx context.Context, t storage.Transport, prefix string
 		}
 		b, err := storage.Read(ctx, t, key, r2transport.Largest)
 		if errors.Is(err, storage.ErrMissing) {
-			return fmt.Errorf("%w: %w", ErrDoubt, err)
+			return &Broken{at, err}
 		} else if err != nil {
 			return err
 		}
 		f, err := decode(b)
 		if err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrDoubt, key, err)
+			return &Broken{at, fmt.Errorf("%s: %w", key, err)}
 		} else if uint64(f.MinTXID) != at || uint64(f.MaxTXID) != at || f.PageSize != pageSize {
-			return fmt.Errorf("%w: %s holds positions %s to %s, with pages of %d bytes", ErrDoubt, key, f.MinTXID, f.MaxTXID, f.PageSize)
-		} else if at > 1 && len(f.pages) >= int(f.Commit) { // a lineage's first file always does
+			return &Broken{at, fmt.Errorf("%s holds positions %s to %s, with pages of %d bytes", key, f.MinTXID, f.MaxTXID, f.PageSize)}
+		} else if at > 1 && !im.whole && len(f.pages) >= int(f.Commit) { // a lineage's first file always does
 			return fmt.Errorf("%s: %w", key, ErrWhole)
 		}
 		im.files[key], files = f, append(files, f)
@@ -94,7 +106,7 @@ func (im *Image) Discard() (err error) {
 
 // set writes the files' pages and looks at the image then. Once it has begun, only its end leaves an image.
 func (im *Image) set(ctx context.Context, files []*file, check func(*store.View) error) error {
-	if err := im.apply(files); err != nil {
+	if err := im.apply(files); err != nil || im.whole {
 		return err
 	}
 	v, err := store.OpenImage(ctx, im.Path)

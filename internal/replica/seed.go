@@ -44,13 +44,34 @@ func (im *Image) Is(path string) error {
 	return nil
 }
 
+// batch is how many files Follow holds in memory.
+const batch = 64
+
+// Follow brings the image to position to for a recovery: by every file after it, also one that holds the whole database.
+// Nothing looks at the image, so it counts for nothing until its digest is the recorded one. One without a position begins
+// as an empty file. A file that is Broken, or that can't be read now, ends it, and the image keeps what it has till then.
+func (im *Image) Follow(ctx context.Context, t storage.Transport, prefix string, to uint64) (err error) {
+	if im.At == 0 {
+		err = im.empty()
+	}
+	im.whole = true
+	for more := true; more && err == nil; more = im.At < to {
+		err = im.Advance(ctx, t, prefix, min(to, im.At+batch), nil)
+	}
+	im.whole, im.files = false, nil // Advance would take a file from there without asking what it holds
+	return err
+}
+
+func (im *Image) empty() (err error) {
+	if err = errors.Join(im.Discard(), os.WriteFile(im.Path, nil, 0o600)); err == nil {
+		im.SHA256, err = plain(im.Path)
+	}
+	return err
+}
+
 // Rebuild puts a new image in place of this one: an empty file, and every file of a new lineage up to position to.
 func (im *Image) Rebuild(ctx context.Context, t storage.Transport, prefix string, to uint64, check func(*store.View) error) error {
-	err := errors.Join(im.Discard(), os.WriteFile(im.Path, nil, 0o600))
-	if err != nil {
-		return err
-	}
-	if im.SHA256, err = plain(im.Path); err != nil {
+	if err := im.empty(); err != nil {
 		return err
 	}
 	return im.Advance(ctx, t, prefix, to, check)
