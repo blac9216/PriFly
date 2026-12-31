@@ -283,6 +283,11 @@ func TestASizeOverTheLimitBlocksTheItem(t *testing.T) {
 		is(t, l.ask(t, l.sizing(t, 11, 2, 900)), reported(11, 4)) // one blocker is enough
 		is(t, l.blocked(t, 1), want)
 		is(t, l.blocked(t, 2), "")
+		// A status request names the report too, not the blocker that was saved with it.
+		is(t, l.about(t, 11), reported(11, 4))
+		l.restart(t)
+		is(t, l.about(t, 10), reported(10, 4))
+		is(t, l.about(t, 11), reported(11, 4))
 	}
 }
 
@@ -315,6 +320,7 @@ func TestWhatThePlanSaysOfASize(t *testing.T) {
 		"no lines":  {"delivery_baseline", `json_remove(bytes, '$.thresholds[0]')`, no},
 		"higher":    {"delivery_baseline", `json_set(bytes, '$.thresholds[0].value', 900)`, ""},
 		"damaged":   {"delivery_baseline", `'x'`, "an error"},
+		"no item":   {"work_item", `'x'`, "an error"},
 	} {
 		is(t, l.opens(t, name, fmt.Sprintf(set, c.to, c.kind)), c.want)
 	}
@@ -333,6 +339,19 @@ func TestWhatThePlanSaysOfASize(t *testing.T) {
 	is(t, l.opens(t, "active", "SELECT 1"), "")
 	is(t, l.opens(t, "cleared", "UPDATE work_item_blocker SET state = 'CLEARED'"), over)
 	is(t, l.opens(t, "other", fmt.Sprintf(set, "json_remove(bytes, '$.cause')", "work_item_blocker")), over)
+	is(t, l.opens(t, "unreadable", fmt.Sprintf(set, "'x'", "work_item_blocker")), "an error")
+	is(t, l.opens(t, "no cause", fmt.Sprintf(set, "json_set(bytes, '$.cause.id', '"+tid("rpt", 9)+"')", "work_item_blocker")), "an error")
+	// A Worker's own report is the cause of another blocker, which may come before or after the one for the size.
+	const add = `
+		INSERT INTO record_content SELECT '%[1]s', kind, schema_version, CAST(json_set(%[3]s, '$.id', '%[2]s') AS BLOB) FROM record_content WHERE kind = '%[4]s';
+		INSERT INTO record_revision (record_id, revision, kind, content, application_sequence) SELECT '%[2]s', 1, kind, '%[1]s', application_sequence FROM record_revision WHERE kind = '%[4]s';`
+	report := fmt.Sprintf(add, strings.Repeat("d", 64), tid("rpt", 1), "json_remove(json_set(bytes, '$.report_type', 'BLOCKER'), '$.size', '$.work_item')", "attempt_report")
+	reported := "json_set(bytes, '$.cause.id', '" + tid("rpt", 1) + "')"
+	is(t, l.opens(t, "reported", report+fmt.Sprintf(set, reported, "work_item_blocker")), over)
+	for name, id := range map[string]string{"before": "blk_" + strings.Repeat("0", 32), "after": "blk_" + strings.Repeat("f", 32)} {
+		is(t, l.opens(t, name, report+fmt.Sprintf(add, strings.Repeat("e", 64), id, reported, "work_item_blocker")+
+			"INSERT INTO work_item_blocker SELECT '"+id+"', 1, work_item_id, state FROM work_item_blocker"), "")
+	}
 }
 
 // Nobody has judged an attempt's first code until its record says so.
