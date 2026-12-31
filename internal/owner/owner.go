@@ -1,0 +1,112 @@
+// Package owner is priflyd's door for what only the owner decides: one request and one reply on each
+// connection to a Unix socket of its own. The system says who asks, and only the owner's own user may.
+package owner
+
+import (
+	"context"
+	"errors"
+	"net"
+	"regexp"
+	"time"
+
+	"github.com/blac9216/PriFly/internal/admission"
+	"github.com/blac9216/PriFly/internal/launcher"
+	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/store"
+)
+
+// Request asks for one operation. cmd/prifly/release.go writes it.
+type Request struct {
+	Operation  string         `json:"operation"`         // "release.ask", "release.confirm" or "release.list"
+	Command    string         `json:"command,omitempty"` // of the first two
+	Ask        *admission.Ask `json:"ask,omitempty"`
+	Action     string         `json:"action,omitempty"` // what is confirmed
+	Digest     string         `json:"digest,omitempty"` // of what was shown
+	Typed      string         `json:"typed,omitempty"`
+	Initiative string         `json:"initiative,omitempty"` // whose releases are listed
+}
+
+// Reply is the answer. With an Error, no outcome is known, and the same command may be asked again.
+type Reply struct {
+	Error       string              `json:"error,omitempty"`
+	Disposition string              `json:"disposition,omitempty"`
+	Refused     string              `json:"refused,omitempty"` // why
+	Next        string              `json:"next,omitempty"`    // what helps
+	Action      string              `json:"action,omitempty"`
+	Text        string              `json:"text,omitempty"`
+	Digest      string              `json:"digest,omitempty"`
+	Phrase      string              `json:"phrase,omitempty"`
+	Release     string              `json:"release,omitempty"`
+	Releases    []admission.Release `json:"releases,omitempty"`
+}
+
+var commandID = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
+
+// Releases is what a Releaser does.
+type Releases interface {
+	Ask(context.Context, store.Command, admission.Ask) (admission.Asked, error)
+	Confirm(ctx context.Context, c store.Command, action, digest, typed string) (admission.Confirmed, error)
+}
+
+// Server answers the owner.
+type Server struct {
+	User      uint32 // the owner's, on this system
+	Actor     string // and here
+	Releases  Releases
+	Published *query.Snapshot
+	Wait      time.Duration // for the caller, and then for the outcome
+}
+
+// Serve answers each connection until the listener closes.
+func (s *Server) Serve(l net.Listener) error {
+	return launcher.Serve(l, func(conn net.Conn) {
+		reply, err := s.answer(conn)
+		if errors.Is(err, publication.ErrConflict) {
+			reply = Reply{Refused: "this command ID was used for something else", Next: "use a new one"}
+		} else if errors.As(err, new(launcher.Final)) {
+			reply = Reply{Refused: err.Error(), Next: "ask for something else"}
+		} else if err != nil {
+			reply = Reply{Error: err.Error()}
+		}
+		_ = launcher.Send(conn, s.Wait, reply)
+	})
+}
+
+func (s *Server) answer(conn net.Conn) (out Reply, err error) {
+	var r Request
+	if _, err := launcher.Receive(conn, s.Wait, &r, s.User); err != nil {
+		return out, err
+	}
+	ctx, stop := context.WithTimeout(context.Background(), s.Wait)
+	defer stop()
+	c := store.Command{ID: r.Command, Actor: s.Actor, Correlation: r.Command}
+	var a publication.Answer
+	switch {
+	case r.Operation == "release.list":
+		return out, s.Published.Read(func(v *store.View) (err error) {
+			out.Releases, err = admission.Releases(ctx, v, r.Initiative)
+			return err
+		})
+	case !commandID.MatchString(r.Command):
+		return out, launcher.Final("no command ID")
+	case r.Operation == admission.AskType && r.Ask != nil:
+		asked, err := s.Releases.Ask(ctx, c, *r.Ask)
+		if err != nil {
+			return out, err
+		}
+		a, out = asked.Answer, Reply{Action: asked.Action, Text: asked.Text, Digest: asked.Digest, Phrase: asked.Phrase}
+	case r.Operation == admission.ConfirmType:
+		confirmed, err := s.Releases.Confirm(ctx, c, r.Action, r.Digest, r.Typed)
+		if err != nil {
+			return out, err
+		}
+		a, out = confirmed.Answer, Reply{Release: confirmed.Release}
+	default:
+		return out, launcher.Final("unknown operation")
+	}
+	if out.Disposition = string(a.Disposition); a.Rejection != nil {
+		out.Refused, out.Next = a.Rejection.Detail, a.Rejection.NextAction
+	}
+	return out, nil
+}
