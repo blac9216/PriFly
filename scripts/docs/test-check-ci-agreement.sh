@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for check-ci-agreement.sh over scratch copies of the five files it
+# Regression tests for check-ci-agreement.sh over scratch copies of the six files it
 # reads and, for the exemption cases, of the checker itself. Every case asserts both the
 # exit status and the diagnostic, so a checker that started exiting non-zero for the
 # wrong reason would not pass. Each mutation #337 names has a case here, and each
@@ -36,6 +36,7 @@ passed=0
 failed=0
 wf_go="$fixture_dir/.github/workflows/go-checks.yml"
 wf_docs="$fixture_dir/.github/workflows/docs-checks.yml"
+wf_main="$fixture_dir/.github/workflows/main-checks.yml"
 testing="$fixture_dir/docs/process/testing.md"
 manifest="$fixture_dir/docs/doc-manifest.md"
 proof="$fixture_dir/tests/qualification/early_publication/test-probe.sh"
@@ -46,6 +47,7 @@ reset_fixture() {
   mkdir -p "$fixture_dir/.github/workflows" "$fixture_dir/docs/process" "$(dirname "$proof")"
   cp "$REPO/.github/workflows/go-checks.yml" "$wf_go"
   cp "$REPO/.github/workflows/docs-checks.yml" "$wf_docs"
+  cp "$REPO/.github/workflows/main-checks.yml" "$wf_main"
   cp "$REPO/docs/process/testing.md" "$testing"
   cp "$REPO/docs/doc-manifest.md" "$manifest"
   cp "$REPO/tests/qualification/early_publication/test-probe.sh" "$proof"
@@ -245,7 +247,7 @@ edits = [
     ('        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n',
      '        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n        "%s",\n' % name),
     ('then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n',
-     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 21,\n' % name),
+     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 22,\n' % name),
     ('    SUITE_JOB: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
      '    SUITE_JOB: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
      '        "Check out the PR head commit (not the synthetic merge ref)": {\n' % (name, uses)),
@@ -439,13 +441,13 @@ python3 - "$testing" <<'INNER'
 import sys, pathlib
 path = pathlib.Path(sys.argv[1])
 lines = path.read_text().split("\n")
-row = next(line for line in lines if line.startswith("| Migration immutability checker regression tests |"))
+row = next(line for line in lines if line.startswith("| Main comparison regression tests |"))
 lines.remove(row)
 lines.insert(next(i for i, line in enumerate(lines) if line.startswith("| Runner namespace setting |")), row)
 path.write_text("\n".join(lines))
 INNER
-check_case 'a row moved across the table boundary fails' 1 'the qualification local proofs table starts at position 10'
-also_expect 'the moved row names the step the boundary fell on' "runs 'Migration immutability checker regression tests'"
+check_case 'a row moved across the table boundary fails' 1 'the qualification local proofs table starts at position 11'
+also_expect 'the moved row names the step the boundary fell on' "runs 'Main comparison regression tests'"
 also_expect 'the moved row names the step the boundary list declares' "but the checker's table boundary list names 'Allow unprivileged user namespaces (hosted runner AppArmor)'"
 
 reset_fixture
@@ -559,8 +561,8 @@ sed -i 's@^    timeout-minutes: 10$@    timeout-minutes: 10\n    uses: ./.github
 check_case 'a paired job turned into a reusable workflow call fails' 3 "job 'design-docs' carries uses:, which this checker does not recognise at that scope"
 
 reset_fixture
-sed -i 's@^permissions:$@concurrency: one-at-a-time\npermissions:@' "$wf_go"
-check_case 'an unrecognised workflow key fails' 3 'workflow scope carries concurrency:, which this checker does not recognise at that scope'
+sed -i 's@^permissions:$@run-name: one-at-a-time\npermissions:@' "$wf_go"
+check_case 'an unrecognised workflow key fails' 3 'workflow scope carries run-name:, which this checker does not recognise at that scope'
 
 # --- #353 M3: an exempt step is unpaired, not unread ----------------------------------
 reset_fixture
@@ -1337,14 +1339,14 @@ reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)'
 sorted_case 'moving the toolchain install changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 20"
+check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 21"
 also_expect 'the move says what an exempt step loses by moving' 'changes which documented steps it runs before'
 
 reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the go checkout changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 20"
+check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 21"
 
 reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
@@ -1473,9 +1475,9 @@ check_case "q13-probe's toolchain install changed fails" 1 "of .github/workflows
 probe='      - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)'
 reset_fixture
 sed -i "/^$probe\$/,+1d" "$wf_go"
-check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 4) has no step in .github/workflows/go-checks.yml job q13-probe"
+check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 5) has no step in .github/workflows/go-checks.yml job q13-probe"
 printf '%s\n' "$probe" '        run: ONLY="refusals group fixture image damage" bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
-check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 18) has no row"
+check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 19) has no row"
 also_expect 'the move names the row it left behind' "row 'Q13 probe proof' in the Q13 probe job table"
 
 # #743, #753: these proofs run in jobs of their own. Losing one, its row or the job is red.
@@ -1485,7 +1487,7 @@ while IFS='|' read -r job last row step script; do
   sed -i "/^$line/,+1d" "$wf_go"
   check_case "the $row dropped from the workflow fails" 1 "row '${last%:*}' in the ${last#*:} has no step in .github/workflows/go-checks.yml job $job"
   printf '%s\n' "$line" "        run: $script" >>"$wf_go"
-  check_case "the $row moved to go-suite fails" 1 "job go-suite step '$step' (position 18) has no row"
+  check_case "the $row moved to go-suite fails" 1 "job go-suite step '$step' (position 19) has no row"
   reset_fixture
   sed -i "/^| $row |/d" "$testing"
   check_case "the row of the $row deleted fails" 1 "job $job step '$step"
@@ -1541,6 +1543,19 @@ check_case 'a new group that no job names fails' 1 "group 'extra' of $script mus
 reset_fixture
 sed -i '/^if group /d' "$proof"
 check_case 'a script without groups fails' 3 "holds no line of the form 'if group NAME; then'"
+
+# --- #522: the text that decides which runs end, what they may do and what runs on main ----
+# held_case NAME FILE LINE SED-SCRIPT: a changed line of the held text is named.
+held_case() { reset_fixture; sed -i "$4" "$fixture_dir/.github/workflows/$2.yml"; check_case "$1" 1 ".github/workflows/$2.yml line $3 is "; }
+held_case 'a group named by the number alone fails' go-checks 8 "s/ || format('run-{0}', github.run_id)//"
+held_case 'a run that is not ended fails' go-checks 9 's/cancel-in-progress: true/cancel-in-progress: false/'
+held_case 'a right to write in go-checks fails' go-checks 6 's/^  contents: read/  contents: write/'
+held_case 'go-checks on main beside main-checks fails' go-checks 5 's/^permissions:/  push:\n&/'
+held_case 'a right to write in the small job fails' main-checks 13 's/^      actions: read/      actions: write/'
+held_case 'the suite skipped if the small job fails' main-checks 30 's/!cancelled() \&\& //'
+held_case 'the suite told apart by the answer false fails' main-checks 30 "s/!= 'true'/== 'false'/"
+held_case 'another script in the small job fails' main-checks 27 's/main-tested.sh/x.sh/'
+held_case 'a job more in main-checks fails' main-checks 34 '$ a\  extra:'
 
 # The last job's command, taken from the workflow and run on each five results GitHub
 # can report: it exits 0 only when all are success.

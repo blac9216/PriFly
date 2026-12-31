@@ -321,6 +321,8 @@ for p in wfs:
         if v and len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
             v = v[1:-1]
         a = v and re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})", v)
+        if v == "./.github/workflows/go-checks.yml":  # this repository's own, at the same commit (#522)
+            continue
         if not a:
             fail(f"{rel}:{n}: uses: line is not 'uses: owner/repo@<40-hex commit>': {l.strip()}")
             continue

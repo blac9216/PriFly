@@ -544,6 +544,8 @@ CONDITIONAL_STEPS: dict[str, dict[str, list[str]]] = {}
 # Workflow scope, permitted:
 #   name, on           renaming the workflow or narrowing on: withholds the required check
 #                      rather than reporting it green, so branch protection blocks instead.
+#   concurrency        go-checks.yml's is held word for word, further down (#522). An ended
+#                      run leaves the job go red.
 #   permissions        can only take capability away from the token, which fails a step
 #                      loudly; it cannot stop one running or stop its failure blocking.
 #   jobs               holds the job mappings this checker reads.
@@ -556,7 +558,7 @@ CONDITIONAL_STEPS: dict[str, dict[str, list[str]]] = {}
 JOB_LOAD_BEARING = ["if", "needs", "continue-on-error", "env"]
 JOB_PERMITTED = ["runs-on", "timeout-minutes", "steps"]
 WORKFLOW_LOAD_BEARING = ["env"]
-WORKFLOW_PERMITTED = ["name", "on", "permissions", "jobs"]
+WORKFLOW_PERMITTED = ["name", "on", "permissions", "concurrency", "jobs"]
 # The environment a job may set: workflow job, then the exact variables and values.
 # Load-bearing in both directions like the exemption list, so a live block cannot
 # become a way to wave a job through: an entry naming a job with no env: block, or without
@@ -795,6 +797,61 @@ LAST_JOB_LINES = [
     '        run: test "$RESULTS" = "%s"' % " ".join("success" for _ in LAST_JOB_NEEDS),
 ]
 # --- end of the last job ------------------------------------------------------------
+
+# --- the held text (#522) -----------------------------------------------------------
+# What starts go-checks, what it may do and which of its runs a newer one ends; and the whole
+# workflow that runs it on main, or doesn't. Held line for line, blank and comment lines aside.
+MAIN = ".github/workflows/main-checks.yml"
+HELD_LINES = {
+    GO: """
+name: go-checks
+on:
+  pull_request:
+  workflow_call: # by main-checks.yml, after a push to main
+permissions:
+  contents: read
+concurrency:
+  group: go-checks-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+jobs:
+""",
+    MAIN: """
+name: main-checks
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.compare.outputs.tested }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Compare main with the head that was merged
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/main-tested.sh "${{ github.repository }}" "${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+  go-checks:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-checks.yml
+""",
+}
+# --- end of the held text -----------------------------------------------------------
 
 NUMBER_WORDS = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -1592,6 +1649,17 @@ for relative, declared_steps in TABLE_FIRST_STEP.items():
     for table_name in declared_steps:
         if table_name not in known:
             unparsable("table boundary entry names the %s table, which %s is not paired against" % (table_name, relative))
+
+for relative, text in HELD_LINES.items():
+    want = text.strip("\n").split("\n")
+    carried = [line for line in read(relative).split("\n") if line.strip() and not line.lstrip().startswith("#")]
+    if relative == GO:  # the jobs are read above
+        carried = carried[:carried.index("jobs:") + 1]
+    for position in range(max(len(want), len(carried))):
+        pair = [lines[position] if position < len(lines) else None for lines in (want, carried)]
+        if pair[0] != pair[1]:
+            disagree("%s line %d is %r, but the held text of this checker has %r (blank and comment lines aside)" % (relative, position + 1, pair[1], pair[0]))
+            break
 
 # --- the groups of the Q13 probe proof (#753) ----------------------------------------
 # test-probe.sh is divided between jobs by ONLY, so a group that no job names would not run
