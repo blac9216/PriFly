@@ -533,6 +533,36 @@ func (v *View) Links(ctx context.Context, relations, ids []string, limit int) ([
 		WHERE n.place <= ?3 ORDER BY n.of, n.relation, n.place`, string(of), string(sorts), limit)
 }
 
+// Release is the owner's execution release that covers a Work Item.
+type Release struct {
+	Ref      Ref
+	Covers   int64 // the Work Item's revision that the released package holds
+	Sequence int64 // of the transaction that saved the release
+	Place    int64 // the Work Item's place among what the package proposes
+}
+
+// ReleaseOf returns the last execution release that the owner confirmed here up to the sequence at, that no other one had
+// replaced by then, and whose package proposes the Work Item: its own file names it as an input. That its bundle holds the
+// item isn't enough. It has no ID if there is none.
+func (v *View) ReleaseOf(ctx context.Context, item string, at int64) (r Release, err error) {
+	r.Ref = Ref{Kind: "phase_release", Revision: 1}
+	err = v.db.QueryRowContext(ctx, `WITH released AS (SELECT p.id, r.application_sequence AS at, CAST(k.bytes AS TEXT) AS package FROM phase_release p
+			JOIN record_revision r ON r.record_id = p.id JOIN record_content c ON c.digest = r.content
+			JOIN record_revision q ON q.record_id = json_extract(CAST(c.bytes AS TEXT), '$.package.id') AND q.revision = json_extract(CAST(c.bytes AS TEXT), '$.package.revision')
+			JOIN record_content k ON k.digest = q.content
+			WHERE p.owner_action_id IS NOT NULL AND json_extract(CAST(c.bytes AS TEXT), '$.phase') = 'EXECUTION' AND r.application_sequence <= ?2
+				AND NOT EXISTS (SELECT 1 FROM phase_release n JOIN record_revision s ON s.record_id = n.id WHERE n.replaces_id = p.id AND s.application_sequence <= ?2))
+		SELECT released.id, json_extract(f.value, '$.record.revision'), at, i.key FROM released JOIN json_each(package, '$.files') f JOIN json_each(package, '$.files') own
+			JOIN artifact_blob b ON b.digest = json_extract(own.value, '$.artifact.digest') JOIN json_each(CAST(b.bytes AS TEXT), '$.inputs') i
+		WHERE json_extract(f.value, '$.record.id') = ?1 AND json_extract(own.value, '$.source.id') = json_extract(package, '$.source.id')
+			AND json_extract(i.value, '$.id') = ?1 ORDER BY at DESC LIMIT 1`, item, at).
+		Scan(&r.Ref.ID, &r.Covers, &r.Sequence, &r.Place)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Release{}, nil
+	}
+	return r, err
+}
+
 // Root is a published position from which the database can be built again.
 type Root struct {
 	Position uint64
