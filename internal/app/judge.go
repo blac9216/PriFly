@@ -11,12 +11,12 @@ import (
 	"github.com/blac9216/PriFly/internal/candidate"
 )
 
-// Candidates judges what Implementers hand in, once their attempts are over.
-type Candidates struct {
-	By interface { // a candidate.Judge
+// Results judges what Workers hand in, once their attempts are over.
+type Results[Verdict any] struct {
+	By interface { // a candidate.Judge, or a review.Judge
 		Waiting(context.Context) ([]string, error)
-		Judge(ctx context.Context, attempt string) (candidate.Candidate, error)
-		GiveUp(ctx context.Context, attempt string, why error) (candidate.Candidate, error)
+		Judge(ctx context.Context, attempt string) (Verdict, error)
+		GiveUp(ctx context.Context, attempt string, why error) (Verdict, error)
 	}
 	Every time.Duration
 	Log   func(string)
@@ -32,7 +32,7 @@ type failures struct {
 var waits = [...]time.Duration{10 * time.Minute, time.Hour}
 
 // Run judges at once and then at intervals, until ctx ends. What was handed in before a restart is found again.
-func (c *Candidates) Run(ctx context.Context) {
+func (c *Results[Verdict]) Run(ctx context.Context) {
 	c.tried = map[string]failures{}
 	tick := time.NewTicker(c.Every)
 	defer tick.Stop()
@@ -50,7 +50,7 @@ func (c *Candidates) Run(ctx context.Context) {
 // look judges each result that waits. One that can't be checked three times is given up, and that is saved: the owner
 // learns of it from there (#648). It judges one after the other: a folder that makes Git wait until its limit holds up the
 // others for five minutes at each of its three tries.
-func (c *Candidates) look(ctx context.Context) error {
+func (c *Results[Verdict]) look(ctx context.Context) error {
 	waiting, err := c.By.Waiting(ctx)
 	for _, attempt := range waiting {
 		f := c.tried[attempt]
