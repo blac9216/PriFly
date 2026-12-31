@@ -196,7 +196,7 @@ func TestTheSameCommandGetsItsAnswerAfterItsTemplateChanged(t *testing.T) {
 	}
 	first, err := send()
 	i := r.item(t, first, err)
-	templates["factory_check"] = fixed{2, was.source, map[string]string{"what_happened": "{{.found}} {{.more}}"}}
+	templates["factory_check"] = fixed{version: 2, source: was.source, parts: map[string]string{"what_happened": "{{.found}} {{.more}}"}}
 	a, err := send()
 	equal(t, []any{a, err}, []any{first, nil})
 	equal(t, r.item(t, a, err), i)
