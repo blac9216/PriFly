@@ -41,8 +41,13 @@ func (l *Lane) round(ctx context.Context, p *pending) error {
 }
 
 func (l *Lane) stop(p *pending, err error) error {
-	err = fmt.Errorf("%w: %w", ErrStops, err)
 	l.mu.Lock()
+	ends, why := l.ends, ErrStops
+	if ends != nil {
+		why = ErrRecover
+		defer func() { ends(err) }()
+	}
+	err = fmt.Errorf("%w: %w", why, err)
 	p.stops, p.next, p.failed = true, time.Time{}, err // before anyone is told, who may ask Pending at once
 	l.mu.Unlock()
 	if l.OnStop != nil {
@@ -94,7 +99,7 @@ func (g *Grants) Start(ctx context.Context, open func() error, final ...error) e
 		select {
 		case <-time.After(pause):
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 	}
 }

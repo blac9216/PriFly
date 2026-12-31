@@ -37,6 +37,7 @@ type Lane struct {
 	arrived int64
 	runs    bool          // a command has its turn, so nobody else gets one
 	failed  chan struct{} // tells Keep
+	ends    func(error)   // after a restart, until its renewal: no other start can go on if a group stops
 }
 
 // groupMost is how many commands one group may have (D4).
@@ -83,6 +84,24 @@ func New(ctx context.Context, db Local, port Port, snapshot *query.Snapshot, typ
 		l.pending = &pending{group: g, done: make(chan struct{})}
 	}
 	return l, nil
+}
+
+// resume gives the ticket t to what was committed before a restart, and tells ends if it stops. If that is nothing, the
+// lane is held all the same until the storage is proved to hold the published position. Without a ticket that is over.
+func (l *Lane) resume(t *r2transport.Ticket, ends func(error)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ends = ends; t == nil {
+		return
+	}
+	if l.pending == nil {
+		l.mu.Unlock()
+		l.turn <- struct{}{} // whoever has it gets no ticket
+		seq := l.published()
+		l.mu.Lock()
+		l.pending = &pending{group: Group{First: seq + 1, Last: seq}, done: make(chan struct{})}
+	}
+	l.pending.ticket = t
 }
 
 // Decide says what a command changes, from the published state alone. It returns the write

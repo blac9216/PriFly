@@ -2,6 +2,7 @@ package publication
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -40,6 +41,7 @@ type Grants struct {
 	old     []*grant   // replaced, and not known to be retired
 	found   *inventory // for the next renewal
 	claimed string     // the standby grant that this adapter took
+	like    *grant     // after a restart: what the first renewal issues again
 
 	counting sync.Mutex // held during an inventory
 
@@ -240,7 +242,9 @@ func (g *Grants) Take(ctx context.Context, v *store.View, writes store.Size, had
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	live := g.live.Load()
-	if live == nil {
+	if live == nil && g.like != nil { // the renewal after a restart comes first
+		return nil, wait, nil
+	} else if live == nil {
 		return nil, nil, r2transport.ErrNoGrant
 	}
 	g.keeps(next)
@@ -415,8 +419,8 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 	if err = errors.Join(err, err2); err != nil { // the sum comes first, which says that nobody knows how much is stored
 		return w, err
 	}
-	live, room := g.live.Load(), r2transport.Most(class)
-	err = add(live, id, 1, "storage_grant.issued", map[string]any{"adapter": g.Adapter.Name, "class": string(class),
+	live, room := cmp.Or(g.live.Load(), g.like), r2transport.Most(class)
+	err = add(live, id, 1, "storage_grant.issued", map[string]any{"adapter": g.Adapter.Name, "class": string(class), // an earlier process may have had others
 		"bytes": room.Bytes, "writes": room.Writes, "requests": room.Requests})
 	if err != nil || !next {
 		return w, err
