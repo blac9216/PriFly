@@ -171,6 +171,9 @@ func TestWhatAnAnswerProves(t *testing.T) {
 		if is != c.want || len(g.Asked) != asked || strings.Contains(fmt.Sprint(got), "the token") {
 			t.Errorf("%+v: %s %+v, %s", c, is, got, g)
 		}
+		if strings.HasSuffix(c.mode, " reply") && c.mode != "no reply" && !strings.Contains(got.Why, `GitHub answers 201 Created: "{\"`) {
+			t.Errorf("%+v: it doesn't say what came: %s", c, got.Why)
+		}
 		status := strings.TrimPrefix(c.mode, "done, but ")
 		if _, err := strconv.Atoi(status); (err == nil || c.mode == "no token") && is != made {
 			if said := got.Evidence + got.Why; !strings.Contains(said, status) || !strings.Contains(said, strings.Replace(c.then, "endless", "no end", 1)) {
@@ -203,6 +206,9 @@ func TestALongAnswer(t *testing.T) {
 		}
 	}
 	status = 201
+	if got := asks(r, "b"); got.Done || len(got.Why) > 600 || !strings.Contains(got.Why, `answers 201 Created: "{\"node_id\":\"xy [token]\"`) || !strings.Contains(got.Why, "é [cut: it has 5242") {
+		t.Errorf("something else was made: %.900s", fmt.Sprint(got))
+	}
 	says := func(thing) string { return long }
 	got := []providerops.Outcome{r.change(ctx, http.MethodPost, "/pulls", nil, "a", says, func() ([]thing, error) { return nil, errors.New(long) })}
 	for _, all := range [][]thing{{{Body: marker("a")}}, nil} {
@@ -245,6 +251,11 @@ func TestWhichOneItIs(t *testing.T) {
 	g.Pulls = append(g.Pulls, g.Pulls[240])
 	if got, none := look(); none || !got.Done || got.Evidence != "number 241" {
 		t.Error("one is, and it comes twice:", got)
+	}
+	comment := thing{Body: marker("a")} // it has no number
+	comment.User.Login = r.Login
+	if got, none := r.find([]thing{comment, comment}, nil, "a", numbered); none || got.Done || got.Why != "2 have its marker" {
+		t.Error("nobody can tell whether these are one:", got)
 	}
 	for _, reads := range []string{"404", "endless"} {
 		g.Reads = reads

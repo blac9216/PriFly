@@ -113,7 +113,10 @@ func (r *Repo) call(ctx context.Context, method, path string, ask, got any) (sta
 	if one, ok := got.(*thing); ok {
 		one.said = said
 	}
-	return answer.StatusCode, json.Unmarshal(raw, got)
+	if err := json.Unmarshal(raw, got); err != nil {
+		return answer.StatusCode, fmt.Errorf("%s: %w", said, err)
+	}
+	return answer.StatusCode, nil
 }
 
 // all reads every page of a list. One that can't be read whole is an error, because what is missing may be what is asked for.
@@ -153,7 +156,9 @@ func (r *Repo) change(ctx context.Context, method, path string, ask any, id stri
 		return providerops.Outcome{Evidence: err.Error()}
 	case err == nil && r.made(got, id):
 		return providerops.Outcome{Done: true, Evidence: says(got) + "\n" + got.said}
-	case err == nil || !slices.Contains(refusals, status):
+	case err == nil:
+		return providerops.Outcome{Why: "the answer to it doesn't show it: " + got.said}
+	case !slices.Contains(refusals, status):
 		return providerops.Outcome{Why: fmt.Sprintf("the answer to it doesn't show it: %v", err)}
 	}
 	all, unread := list()
@@ -171,8 +176,8 @@ func (r *Repo) change(ctx context.Context, method, path string, ask any, id stri
 func (r *Repo) find(all []thing, err error, id string, says func(thing) string) (seen providerops.Outcome, none bool) {
 	defer func() { seen.Evidence, seen.Why = short(seen.Evidence, limit), short(seen.Why, limit) }()
 	var ours []thing
-	for _, t := range all { // one can come twice: what is made while the pages are read moves the others
-		if r.made(t, id) && !slices.ContainsFunc(ours, func(o thing) bool { return o.Number == t.Number }) {
+	for _, t := range all { // one can come twice: what is made while the pages are read moves the others. Without a number nobody can tell
+		if r.made(t, id) && !slices.ContainsFunc(ours, func(o thing) bool { return o.Number == t.Number && t.Number != 0 }) {
 			ours = append(ours, t)
 		}
 	}
