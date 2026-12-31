@@ -4,6 +4,7 @@ package correction
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/blac9216/PriFly/internal/artifacts"
 	"github.com/blac9216/PriFly/internal/candidate"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/review"
@@ -29,8 +31,8 @@ type starting struct {
 	plan               list     // what attempt 1 was given, and its successors are given too
 }
 
-// Submit is the lane, for which what an attempt is given is stored already.
-func (s *starting) Submit(ctx context.Context, c store.Command, d publication.Decide) (publication.Answer, error) {
+// SubmitStored is the lane, for which what an attempt is given is stored already.
+func (s *starting) SubmitStored(ctx context.Context, c store.Command, _ map[string]publication.Body, _ publication.Uploads, d publication.Decide) (publication.Answer, error) {
 	if s.silent {
 		return publication.Answer{}, nil
 	}
@@ -59,7 +61,7 @@ func starts(r *rig, baseline object) *starting {
 		Equip: func(_ context.Context, id string, step Step) (Equipment, error) {
 			note("equip", step.Job)
 			s.ids = append(s.ids, id)
-			return Equipment{Route: store.Ref{ID: tid("rte", 1)}, Manifest: r.with(att1, nil)["manifest"].(object), Grants: []string{"ReadSource"}, Scope: "one"}, nil
+			return Equipment{Names: []store.Name{{Name: "one Route", Revision: 1, ID: tid("rte", 1)}}, Route: store.Ref{ID: tid("rte", 1)}, Manifest: r.with(att1, nil)["manifest"].(object), Grants: []string{"ReadSource"}, Scope: "one"}, nil
 		},
 		Mendable: func(_ context.Context, _ *store.View, item string) error { note("mendable", item); return s.mend },
 		Afford: func(_ context.Context, _ *store.View, _ *store.Write, id string, _ Step) error {
@@ -331,4 +333,60 @@ func (s *starting) lists(n int) []object {
 func (s *starting) over(id, result string) {
 	s.Helper()
 	s.put(s.with(id, object{"state": "TERMINATED", "terminal_result": result}))
+}
+
+// sending is the real lane, which notes the commands that it was asked for.
+type sending struct {
+	*publication.Lane
+	ids []string
+}
+
+func (l *sending) SubmitStored(ctx context.Context, c store.Command, b map[string]publication.Body, up publication.Uploads, d publication.Decide) (publication.Answer, error) {
+	l.ids = append(l.ids, c.ID)
+	return l.Lane.SubmitStored(ctx, c, b, up, d)
+}
+
+type stored struct {
+	n   int
+	err error
+}
+
+func (s *stored) Put(_ context.Context, _ string, b []byte, _ func(context.Context) error) (artifacts.Proof, error) {
+	s.n++
+	digest := fmt.Sprintf("%x", sha256.Sum256(b))
+	return artifacts.Proof{Digest: digest, Location: "r2:" + digest, Size: int64(len(b))}, s.err
+}
+
+// What an attempt is given is stored before it is ADMITTED, and its Route is asked for again in the lane. Each start is a command of its own.
+func TestWhatAnAttemptIsGivenIsStoredFirst(t *testing.T) {
+	s, digest := starts(begin(t), baseline), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // of "abc"
+	s.judged(1, candidate.Incomplete)
+	with, _ := s.Equip(ctx, "", Step{})
+	with.Artifacts = list{object{"digest": digest, "size": json.Number("3"), "media_type": "text/markdown", "location": "r2:" + digest, "access": "x", "requirement": "REQUIRED", "retention": "x"}}
+	with.Bodies = map[string]publication.Body{digest: {MediaType: "text/markdown", Bytes: []byte("abc")}}
+	free, away := error(candidate.ErrBusy), errors.New("the storage is away")
+	with.Still = func(context.Context, *store.View) error { return free }
+	s.Equip = func(context.Context, string, Step) (Equipment, error) { return with, nil }
+	lane, up := &sending{Lane: s.DB.Lane}, &stored{}
+	s.Lane, s.Uploads = lane, up
+	refused := func(what string, want error, sent int) {
+		t.Helper()
+		if id, err := s.Start(ctx, wi); !errors.Is(err, want) || id != "" || up.n != sent {
+			t.Error(what, id, err, up.n)
+		}
+	}
+	refused("its Route was taken meanwhile", candidate.ErrBusy, 0)
+	free, up.err = nil, away
+	refused("ADMITTED before its instructions are stored", away, 1)
+	up.err = nil
+	id, err := s.Start(ctx, wi)
+	if is := s.with(id, nil); err != nil || is["state"] != "ADMITTED" || !reflect.DeepEqual(is["input_artifacts"], with.Artifacts) || len(lane.ids) != 3 || lane.ids[0] == lane.ids[1] || lane.ids[1] == lane.ids[2] {
+		t.Errorf("%+v %v %q", is, err, lane.ids)
+	}
+	_ = s.Published.Read(func(v *store.View) error {
+		if ref, _, err := v.Named(ctx, "one Route", 1); ref.ID != tid("rte", 1) {
+			t.Error("its Route has no name", ref, err)
+		}
+		return nil
+	})
 }
