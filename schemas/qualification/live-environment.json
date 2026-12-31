@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prifly/qualification/live-environment/v1",
+  "title": "What one live qualification run of a released PriFly may use",
+  "description": "References and numbers only, never secret values. Read by scripts/qualification/preflight/preflight.sh, which also holds which run needs which part.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "prifly/qualification/live-environment/v1"},
+    "run": {"enum": ["durability", "runtime", "github", "recovery"]},
+    "run_id": {"type": "string", "pattern": "^prifly-[0-9]+-[a-z0-9]{1,40}$", "description": "The test resource prefix of docs/process/maintenance.md: everything the run makes is named by it."},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The commit of the released PriFly under test."},
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "reservation_ref", "cpus", "memory_gib", "disk_gib"],
+      "properties": {
+        "ref": {"$ref": "#/$defs/ref"},
+        "reservation_ref": {"$ref": "#/$defs/ref"},
+        "cpus": {"const": "8"},
+        "memory_gib": {"const": "16"},
+        "disk_gib": {"const": "80"}
+      }
+    },
+    "clean_host_ref": {"$ref": "#/$defs/ref", "description": "The second host, which never held this Factory."},
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bucket_ref", "prefix"],
+      "properties": {
+        "bucket_ref": {"$ref": "#/$defs/ref"},
+        "prefix": {"type": "string", "pattern": "^prifly-[0-9]+-[a-z0-9]{1,40}/$"}
+      }
+    },
+    "github": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "app_ref", "installation_ref"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$"},
+        "app_ref": {"$ref": "#/$defs/ref"},
+        "installation_ref": {"$ref": "#/$defs/ref"}
+      }
+    },
+    "bootstrap_ref": {"$ref": "#/$defs/ref", "description": "The repository of the encrypted start secrets."},
+    "bootstrap_digest": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "The first 32 digits of the released prifly-bootstrap's SHA-256, from the release's own list. That program judges the host. A whole digest looks like a secret here."},
+    "subscriptions": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"$ref": "#/$defs/subscription"},
+      "allOf": [
+        {"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "codex-cli"}, "harness_version": {"const": "0.177.4"}}}},
+        {"contains": {"type": "object", "required": ["harness", "harness_version"], "properties": {"harness": {"const": "claude-code"}, "harness_version": {"const": "2.1.346"}}}}
+      ]
+    },
+    "credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Files on this machine. Their content is never read here.",
+      "properties": {
+        "storage": {"$ref": "#/$defs/path"},
+        "github-app": {"$ref": "#/$defs/path"},
+        "bootstrap": {"$ref": "#/$defs/path"},
+        "codex-cli": {"$ref": "#/$defs/path"},
+        "claude-code": {"$ref": "#/$defs/path"}
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bytes", "requests", "harness_seconds"],
+      "properties": {
+        "bytes": {"$ref": "#/$defs/count"},
+        "requests": {"$ref": "#/$defs/count"},
+        "harness_seconds": {"$ref": "#/$defs/count"}
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "run_id", "until", "changes"],
+      "properties": {
+        "ref": {"type": "string", "pattern": "^https://github[.]com/blac9216/PriFly/[a-z]+/[0-9]+#issuecomment-[0-9]+$"},
+        "run_id": {"type": "string", "pattern": "^prifly-[0-9]+-[a-z0-9]{1,40}$"},
+        "until": {"type": "string", "pattern": "^20[0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z$"},
+        "changes": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"enum": ["storage-objects", "containers", "subscription-use", "github-repository", "clean-host"]}}
+      }
+    }
+  },
+  "$defs": {
+    "ref": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/#@-]{0,199}$"},
+    "path": {"type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,255}$"},
+    "count": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,11})$"},
+    "subscription": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "harness_version", "model_id", "effort", "account_ref", "auth_mode"],
+      "properties": {
+        "harness": {"enum": ["codex-cli", "claude-code"]},
+        "harness_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+        "model_id": {"$ref": "#/$defs/ref"},
+        "effort": {"$ref": "#/$defs/ref"},
+        "account_ref": {"$ref": "#/$defs/ref"},
+        "auth_mode": {"const": "subscription"}
+      }
+    }
+  }
+}
