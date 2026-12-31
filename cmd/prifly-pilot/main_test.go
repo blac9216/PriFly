@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -75,17 +76,29 @@ func TestTheOwnerTalksAndLeaves(t *testing.T) {
 		if got := string(next().Keys); got != "stop \x03\r" {
 			t.Errorf("typed %q", got)
 		}
+		const draws = "\x1b[?25l"
+		seen, want := make(chan string, 1), "hello"+after+"$"
+		time.AfterFunc(300*time.Millisecond, func() { got, _ := bufio.NewReader(person).ReadString('$'); seen <- got })
 		if leave == "" {
+			want = "hellobye" + after + "$"
 			must(t, to.Encode(map[string]any{"output": []byte("bye"), "done": true}))
 			must(t, <-done)
-		} else if io.WriteString(person, "x"+leave); <-done != errLeft {
-			t.Errorf("%q didn't leave", leave)
-		} else if n, err := conn.Read(make([]byte, 9)); n > 0 || err != io.EOF {
-			t.Errorf("%q was sent on: %v", leave, err)
+		} else {
+			go func() { // Pilot goes on drawing, more than the terminal takes before the person looks
+				for to.Encode(map[string][]byte{"output": []byte(draws)}) == nil {
+				}
+			}()
+			time.Sleep(100 * time.Millisecond)
+			if io.WriteString(person, "x"+leave); <-done != errLeft {
+				t.Errorf("%q didn't leave", leave)
+			} else if n, err := conn.Read(make([]byte, 9)); n > 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("%q was sent on: %v", leave, err)
+			}
 		}
-		io.WriteString(os.Stdout, "$") // it comes after all that was written
-		if got, err := bufio.NewReader(person).ReadString('$'); !strings.HasPrefix(got, "hello") || !strings.HasSuffix(got, after+"$") {
-			t.Errorf("the person sees %q, %v", got, err)
+		time.Sleep(50 * time.Millisecond) // for what would still be written
+		io.WriteString(os.Stdout, "$")
+		if got := <-seen; !strings.HasSuffix(got, after+"$") || strings.ReplaceAll(got, draws, "") != want || strings.Contains(got, draws) != (leave != "") {
+			t.Errorf("the person sees %.30q to %q", got, got[max(0, len(got)-120):])
 		}
 		if now, _ := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); *now != *before {
 			t.Error("the terminal is left as Pilot needs it")
@@ -113,8 +126,9 @@ func TestWhatPriflydRefusesIsSaid(t *testing.T) {
 	}
 }
 
-// Inside, the AI tool's requests reach the door, and its sign-in is in its own home alone.
+// Inside, the AI tool's requests reach the door, its sign-in is in its own home alone, and a Ctrl-C ends nothing.
 func TestInsideLeadsToTheDoor(t *testing.T) {
+	terminal(t)
 	given := t.TempDir()
 	t.Setenv("HOME", filepath.Join(given, "home"))
 	l, err := net.Listen("unix", given+"/model")
@@ -122,7 +136,7 @@ func TestInsideLeadsToTheDoor(t *testing.T) {
 	defer l.Close()
 	go launcher.Serve(l, func(c net.Conn) { io.Copy(c, c) })
 	at := strings.TrimPrefix(pilot.Address, "127.0.0.1:")
-	b, _ := json.Marshal(pilot.Start{Argv: []string{"bash", "-c", `test "$(stat -c %a $HOME/.x/auth)" = 600 && test "$(cat $HOME/.x/auth)" = signed && exec 3<>/dev/tcp/127.0.0.1/` + at + ` && echo "$ASK" >&3 && read -r got <&3 && test "$got" = asked && echo done > $HOME/did`},
+	b, _ := json.Marshal(pilot.Start{Argv: []string{"bash", "-c", `test -t 0 && test -t 1 && test "$(stat -c %a $HOME/.x/auth)" = 600 && test "$(cat $HOME/.x/auth)" = signed && exec 3<>/dev/tcp/127.0.0.1/` + at + ` && echo "$ASK" >&3 && read -r got <&3 && test "$got" = asked && kill -INT $PPID && sleep 0.1 && echo done > $HOME/did`},
 		Env: []string{"ASK=asked"}, Files: map[string]string{".x/auth": "signed"}})
 	must(t, os.WriteFile(given+"/start.json", b, 0o600))
 	must(t, run([]string{"inside", given}))

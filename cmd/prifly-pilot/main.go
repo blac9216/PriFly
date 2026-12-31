@@ -96,6 +96,8 @@ func open(socket, initiative string, fresh bool) error {
 	case err := <-ended:
 		return err
 	case <-left:
+		conn.Close()
+		<-ended // else what Pilot goes on drawing can still reach the terminal after the reset
 		return errLeft
 	}
 }
