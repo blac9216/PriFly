@@ -64,19 +64,19 @@ func begin(t *testing.T) *factory {
 	t.Cleanup(back.Close)
 	at, _ := url.Parse(back.URL)
 	secret := r2transport.Hide("door")
-	f.tr = r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: map[string]r2transport.Client{"writer": {Secret: secret, Prefix: "db/1/"}, "recovery": {Secret: secret, Prefix: "db/1/"}},
+	f.tr = r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: map[string]r2transport.Client{"writer": {Secret: secret, Prefix: "db/1/"}, "recovery": {Secret: secret, Prefix: "db/1/"}, "roots": {Prefix: RootsPrefix}},
 		Charge: func(c string, q r2transport.Request) (func(r2transport.Record), error) { return f.meter.Charge(c, q) }, Done: func(r2transport.Record) {}}, &http.Transport{})
-	f.open(t, r2transport.Room{Bytes: 768 << 20, Writes: 3072, Requests: 24576})
+	f.open(t, r2transport.Room{Bytes: 768 << 20, Writes: 3072, Requests: 24576}, "db/1/", RootsPrefix)
 	return f
 }
 
 // open charges everything to a new grant.
-func (f *factory) open(t *testing.T, room r2transport.Room) {
+func (f *factory) open(t *testing.T, room r2transport.Room, folders ...string) {
 	t.Helper()
 	var err error
-	f.grant, err = (&r2transport.Adapter{Name: "x", Generation: 1}).Open(r2transport.Grant{ID: "g", Generation: 1, Adapter: "x", Class: r2transport.Control, Prefixes: []string{"db/1/"}, Room: room, Until: time.Now().Add(9 * time.Minute)})
+	f.grant, err = (&r2transport.Adapter{Name: "x", Generation: 1}).Open(r2transport.Grant{ID: "g", Generation: 1, Adapter: "x", Class: r2transport.Control, Prefixes: folders, Room: room, Until: time.Now().Add(9 * time.Minute)})
 	must(t, err)
-	for _, c := range []string{"writer", "recovery"} {
+	for _, c := range []string{"writer", "recovery", "roots"} {
 		f.meter.Use(c, f.grant)
 	}
 }
