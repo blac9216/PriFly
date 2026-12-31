@@ -25,6 +25,9 @@ type github struct {
 	c      *Hub
 	dir    string       // of the repository there
 	pushes atomic.Int32 // the requests that could change something
+	asked  atomic.Int32 // how often somebody was about to send one
+	mode   atomic.Value // what happens to them: "", "lost" on the way, "no reply", "half a reply" with or without ", and lost", or "sent twice" on the way
+	late   atomic.Value // the last one that was lost. It arrives when it is called
 }
 
 // there gives a provider that has what the copy has.
@@ -34,6 +37,7 @@ func there(t *testing.T) (g *github, base string) {
 	top := filepath.Dir(w.tree)
 	g = &github{worker: w, dir: top + "/there/repository.git"}
 	there := worker{t, g.dir}
+	g.mode.Store("")
 	w.git("init", "-q", "--bare", "-b", "main", g.dir)
 	there.git("config", "http.receivepack", "true")
 	w.git("push", "-q", g.dir, "main")
@@ -47,10 +51,36 @@ func there(t *testing.T) (g *github, base string) {
 			http.Redirect(w, r, path+"?"+r.URL.RawQuery, http.StatusFound)
 			return
 		}
+		if r.URL.Query().Get("service") == "git-receive-pack" {
+			g.asked.Add(1)
+		}
 		body, _ := io.ReadAll(r.Body) // CGI has to know how long it is
 		r.Body, r.ContentLength, r.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
 		if strings.HasSuffix(r.URL.Path, "/git-receive-pack") && string(body) != "0000" { // Git asks with that if it may send a large one
 			g.pushes.Add(1)
+			switch g.mode.Load() {
+			case "sent twice":
+				first := r.Clone(ctx)
+				first.Body = io.NopCloser(bytes.NewReader(body))
+				backend.ServeHTTP(httptest.NewRecorder(), first)
+			case "lost":
+				again := r.Clone(ctx)
+				g.late.Store(func() {
+					again.Body = io.NopCloser(bytes.NewReader(body))
+					backend.ServeHTTP(httptest.NewRecorder(), again)
+				})
+				panic(http.ErrAbortHandler)
+			case "no reply":
+				backend.ServeHTTP(httptest.NewRecorder(), r)
+				panic(http.ErrAbortHandler)
+			case "half a reply", "half a reply, and lost":
+				if g.mode.Load() == "half a reply" {
+					backend.ServeHTTP(httptest.NewRecorder(), r)
+				}
+				w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
+				io.WriteString(w, "0017\x01000eunpack ok\n00000000") // it got everything, and says nothing of the branch
+				return
+			}
 		}
 		backend.ServeHTTP(w, r)
 	}))

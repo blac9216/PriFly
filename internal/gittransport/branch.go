@@ -5,8 +5,10 @@ package gittransport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/blac9216/PriFly/internal/providerops"
 	"github.com/blac9216/PriFly/internal/store"
@@ -43,3 +45,79 @@ func (h *Hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Comman
 	}
 	return b.Prepare(ctx, cmd, providerops.Operation{Profile: Branches, Identity: identity, Target: h.Remote, Conflict: h.Remote + " " + branch, Source: source, Payload: string(payload)})
 }
+
+// what reads an obligation, and refuses one that is not for this repository.
+func (h *Hub) what(o providerops.Obligation) (p push, err error) {
+	err = json.Unmarshal([]byte(o.Payload), &p)
+	item, ours := strings.CutPrefix(p.Branch, "prifly/")
+	if err == nil && (o.Target != h.Remote || !ours || !workItem.MatchString(item) || !commitID.MatchString(p.Commit) || p.Before != "" && !commitID.MatchString(p.Before)) {
+		err = errors.New("it is not a change of a candidate branch here")
+	}
+	return p, err
+}
+
+// Allowed is part of providerops.Profile.
+func (h *Hub) Allowed(ctx context.Context, _ *store.View, o providerops.Obligation) error {
+	p, err := h.what(o)
+	if err == nil {
+		_, err = ask(ctx, h.Dir, "cat-file", "-e", "refs/taken/"+p.Commit+"^{commit}") // it passed the checks
+	}
+	return err
+}
+
+// Send is part of providerops.Profile.
+func (h *Hub) Send(ctx context.Context, o providerops.Obligation) providerops.Outcome {
+	p, err := h.what(o)
+	if err != nil {
+		return providerops.Outcome{Evidence: "nothing was sent: " + err.Error()}
+	}
+	no, failed := h.push(ctx, p)
+	if no != "" { // something on the way may have sent it twice. Then this is the answer to the second
+		if at, err := h.at(ctx, p.Branch); err == nil && at != p.Commit {
+			return providerops.Outcome{Evidence: no}
+		}
+	}
+	return h.found(ctx, p, failed)
+}
+
+// Look is part of providerops.Profile. If the branch still holds what it held before, the first request may be lost or
+// still on its way. Then the same one is sent again: whichever arrives first changes the branch, and the provider refuses
+// the other, because each names what the branch must hold.
+func (h *Hub) Look(ctx context.Context, o providerops.Obligation) providerops.Outcome {
+	p, err := h.what(o)
+	if err != nil {
+		return providerops.Outcome{Why: err.Error()}
+	}
+	if at, err := h.at(ctx, p.Branch); err != nil {
+		return providerops.Outcome{Why: err.Error()}
+	} else if at == p.Before {
+		_, err := h.push(ctx, p) // a refusal of this one doesn't prove what became of the first
+		return h.found(ctx, p, err)
+	}
+	return h.found(ctx, p, nil)
+}
+
+// found proves a push by what the branch holds.
+func (h *Hub) found(ctx context.Context, p push, failed error) providerops.Outcome {
+	at, err := h.at(ctx, p.Branch)
+	if err == nil && at == p.Commit {
+		return providerops.Outcome{Done: true, Evidence: p.Branch + " holds " + at}
+	}
+	return providerops.Outcome{Why: fmt.Sprintf("%s holds %q: %v", p.Branch, at, errors.Join(failed, err))}
+}
+
+// push sends the change once. no says why it certainly changed nothing.
+func (h *Hub) push(ctx context.Context, p push) (no string, err error) {
+	ref := "refs/heads/" + p.Branch
+	var out strings.Builder
+	err = h.git(ctx, &out, "push", "--porcelain", "--no-verify", "--no-signed", "--recurse-submodules=no",
+		"--force-with-lease="+ref+":"+p.Before, "--", h.Remote, p.Commit+":"+ref)
+	for line := range strings.Lines(out.String()) {
+		if why, ok := strings.CutPrefix(line, "!\t"+p.Commit+":"+ref+"\t"); ok && (strings.HasPrefix(why, "[rejected]") || strings.HasPrefix(why, "[remote rejected]")) {
+			return fmt.Sprintf("the branch was not changed: %.200q", strings.TrimSpace(why)), err
+		}
+	}
+	return "", err
+}
+
+var _ providerops.Profile = (*Hub)(nil)
