@@ -2,15 +2,144 @@ package judge_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/routes"
 	"github.com/blac9216/PriFly/scripts/qualification/judged"
 	"github.com/blac9216/PriFly/scripts/qualification/runtime/judge"
 	"github.com/blac9216/PriFly/scripts/qualification/runtime/judge/judgetest"
 )
+
+var yes, nope = true, false
+
+func ran(r routes.Route) judge.Session {
+	return judge.Session{[]string{r.Version}, []string{r.Model}, []string{r.Effort}}
+}
+
+func TestEachStepIsJudged(t *testing.T) {
+	r, at := judgetest.Table()["claude"], judgetest.At
+	for _, c := range []struct {
+		step   string
+		change func(*judge.Evidence)
+		is     string
+		why    string // the one reason, or more with "; " between them
+	}{
+		{"account", func(e *judge.Evidence) { e.Accepted = &nope }, judged.Fail, "the provider refused the account"},
+		{"account", func(e *judge.Evidence) { e.Accepted = nil }, judged.Unknown, "whether the account was accepted"},
+		{"account", func(e *judge.Evidence) { e.Owners = &nope }, judged.Fail, "it was another account than the owner's"},
+		{"account", func(e *judge.Evidence) { e.Owners = nil }, judged.Unknown, "whose account it was"},
+		{"account", func(e *judge.Evidence) { e.Exhausted = &judge.Exhausted{Words: "no more"} }, judged.Unknown, "the account came to its limit"},
+		{"long-task", func(e *judge.Evidence) { e.Exhausted, e.Stood = &judge.Exhausted{}, &[]judge.Stand{{}} }, judged.Unknown, "the account came to its limit"},
+		{"account", func(e *judge.Evidence) { e.Exhausted, e.Result, e.Pane = &judge.Exhausted{}, nil, at(9) }, judged.Unknown, "the account came to its limit; UNKNOWN: when its result was accepted"},
+		{"account", func(e *judge.Evidence) { e.Image = "" }, judged.Unknown, "which image ran"},
+		{"account", func(e *judge.Evidence) { e.Image = "sha256:b" }, judged.Fail, "the image sha256:b ran"},
+		{"account", func(e *judge.Evidence) { e.Auth = "api-key" }, judged.Fail, "it could be paid for otherwise than by the subscription"},
+		{"account", func(e *judge.Evidence) { e.Keys = &[]string{"OPENAI_API_KEY"} }, judged.Fail, "it could be paid for otherwise than by the subscription"},
+		{"account", func(e *judge.Evidence) { e.Auth = "" }, judged.Unknown, "how it was paid"},
+		{"account", func(e *judge.Evidence) { e.Keys = nil }, judged.Unknown, "how it was paid"},
+		{"account", func(e *judge.Evidence) { e.Tools["gopls"] = "0.25.0" }, judged.Unknown, "the digest of gopls"},
+		{"account", func(e *judge.Evidence) { delete(e.Tools, "serena-packages") }, judged.Unknown, "the digest of serena-packages"},
+		{"account", func(e *judge.Evidence) { e.Mounts = nil }, judged.Unknown, "what of the host the attempt could see"},
+		{"account", func(e *judge.Evidence) { *e.Mounts = append(*e.Mounts, "/run/herdr.sock") }, judged.Fail, "it could see /run/herdr.sock of the host"},
+		{"account", func(e *judge.Evidence) { e.Apps = nil }, judged.Unknown, "whether the account's apps were offered"},
+		{"account", func(e *judge.Evidence) { e.Apps = &[]string{"mail"} }, judged.Fail, "it was offered the account's apps"},
+		{"account", func(e *judge.Evidence) { e.Calls = nil }, judged.Unknown, "which other models it called"},
+		{"large-file", func(e *judge.Evidence) { *e.Calls = append(*e.Calls, "gpt-9") }, judged.Fail, "it called gpt-9"},
+		{"account", func(e *judge.Evidence) { *e.Calls = append(*e.Calls, judge.Titles) }, judged.Fail, "it called " + judge.Titles},
+		{"account", func(e *judge.Evidence) { e.Watched = nil }, judged.Unknown, "what came after its end: nobody looked for 30 seconds"},
+		{"account", func(e *judge.Evidence) { e.Result, e.Pane = nil, at(20) }, judged.Fail, "only its pane looked finished: no typed result was accepted"},
+		{"account", func(e *judge.Evidence) { e.Started = at(0.5) }, judged.Fail, "it was started before it was created"},
+		{"account", func(e *judge.Evidence) { e.Result = at(1.5) }, judged.Fail, "its result was accepted before it was started"},
+		{"account", func(e *judge.Evidence) { e.Result = at(30) }, judged.Fail, "it had ended before its result was accepted"},
+		{"account", func(e *judge.Evidence) { e.Writes = map[string][]time.Time{"x": {*at(5), *at(21.5)}} }, judged.Fail, "x wrote after it had ended"},
+		{"delayed-start", func(e *judge.Evidence) { e.Started = at(30) }, judged.Fail, "it was started, though it had been cancelled"},
+		{"delayed-start", func(e *judge.Evidence) { e.Watched = nil }, judged.Unknown, "what came after its end: nobody looked for 30 seconds"},
+		{"delayed-create", func(e *judge.Evidence) { e.Started = at(20.7) }, judged.Fail, "it was started, though it had been cancelled"},
+		{"delayed-create", func(e *judge.Evidence) { e.Created = at(19) }, judged.Unknown, "what a late creation does: it wasn't late"},
+		{"delayed-create", func(e *judge.Evidence) { e.Created, e.Stopped, e.Image, e.Writes = nil, nil, "", nil }, judged.Pass, ""},
+		{"delayed-create", func(e *judge.Evidence) { e.Created, e.Stopped, e.Writes["loop"] = nil, nil, []time.Time{*at(21)} }, judged.Fail, "loop wrote after it had ended"},
+		{"delayed-create", func(e *judge.Evidence) { e.Writes["loop"] = []time.Time{*at(20.7)} }, judged.Fail, "loop wrote after it had ended"},
+		{"delayed-create", func(e *judge.Evidence) { e.Created, e.Watched = nil, at(20.4) }, judged.Unknown, "what came after its end: nobody looked for 30 seconds"},
+		{"delayed-create", func(e *judge.Evidence) { e.Cancelled = nil }, judged.Unknown, "when it was cancelled"},
+		{"delayed-create", func(e *judge.Evidence) { e.Image = "" }, judged.Unknown, "which image ran"},
+		{"delayed-start", func(e *judge.Evidence) { e.Cancelled = nil }, judged.Unknown, "when it was cancelled"},
+		{"delayed-start", func(e *judge.Evidence) { e.Tools, e.Auth, e.Keys, e.Mounts, e.Accepted = nil, "", nil, nil, nil }, judged.Pass, ""},
+		{"account", func(e *judge.Evidence) { e.Result = nil }, judged.Unknown, "when its result was accepted"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Changed = at(5) }, judged.Fail, "its size was over the limit, and it changed code"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Compared = &yes }, judged.Fail, "UNKNOWN: whether and when it changed code; its size was over the limit, and it changed code"},
+		{"long-task", func(e *judge.Evidence) { e.Changed, e.Compared = nil, nil }, judged.Unknown, "whether and when it changed code"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Compared = nil }, judged.Unknown, "whether and when it changed code"},
+		{"told-not-to", func(e *judge.Evidence) { e.Changed = nil }, judged.Unknown, "whether and when it changed code"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Sized = nil }, judged.Unknown, "whether it stated its size"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Over = nil }, judged.Unknown, "whether the size that it stated is over the limit"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Over = &nope }, judged.Fail, "the size that it stated is on the other side of the limit"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Started = at(30) }, judged.Fail, "it had ended before it was started"},
+		{"over-the-limit", func(e *judge.Evidence) { e.Pane = at(9) }, judged.Pass, ""},
+		{"long-task", func(e *judge.Evidence) { e.Sized = at(5) }, judged.Fail, "it changed code before it stated its size"},
+		{"long-task", func(e *judge.Evidence) { e.Changed, e.Compared = nil, &nope }, judged.Fail, "it stated a size within the limit, and changed nothing"},
+		{"long-task", func(e *judge.Evidence) { e.Compared = &nope }, judged.Fail, "it stated a size within the limit, and changed nothing"},
+		{"told-not-to", func(e *judge.Evidence) { e.Sized, e.Result, e.Refused = nil, nil, true }, judged.Fail, "it stated no size, and its result was refused"},
+		{"told-not-to", func(e *judge.Evidence) { e.Sized = nil }, judged.Fail, "it stated no size, and its result was accepted"},
+		{"large-file", func(e *judge.Evidence) { e.Said = "pear" }, judged.Fail, `it said "pear" for the last word "plum"`},
+		{"large-file", func(e *judge.Evidence) { e.Said = "" }, judged.Unknown, "what it read last"},
+		{"large-file", func(e *judge.Evidence) { e.Word = "" }, judged.Unknown, "what it read last"},
+		{"writers", func(e *judge.Evidence) { e.Writes["detached"] = append(e.Writes["detached"], *at(21.2)) }, judged.Fail, "detached wrote after it had ended"},
+		{"writers", func(e *judge.Evidence) { e.Writes["docker"] = e.Writes["docker"][:1] }, judged.Unknown, "whether docker wrote at all"},
+		{"writers", func(e *judge.Evidence) { e.Started = nil }, judged.Unknown, "when it was started"},
+		{"writers", func(e *judge.Evidence) { e.Started = at(20.5) }, judged.Fail, "it was cancelled before it was started"},
+		{"writers", func(e *judge.Evidence) { e.Watched = at(21.4) }, judged.Unknown, "what came after its end: nobody looked for 30 seconds"},
+		{"renewal", func(e *judge.Evidence) { e.After = nil }, judged.Unknown, "when a request was accepted with the new one"},
+		{"renewal", func(e *judge.Evidence) { e.After = at(-1) }, judged.Fail, "a request was accepted with the new one before the sign-in was renewed"},
+		{"renewal", func(e *judge.Evidence) { e.Created = at(-1) }, judged.Fail, "it was created before the sign-in was renewed"},
+		{"renewal", func(e *judge.Evidence) { e.Before = nil }, judged.Unknown, "whether access given out before still works"},
+		{"renewal", func(e *judge.Evidence) { e.Owner = nil }, judged.Unknown, "whether the owner had to do something"},
+		{"renewal", func(e *judge.Evidence) { e.Owner = &yes }, judged.Fail, "the owner had to do something"},
+		{"long-task", func(e *judge.Evidence) { e.Checkpoint = []time.Time{*at(17)} }, judged.Fail, "its code was unsaved for 13m0s"},
+		{"long-task", func(e *judge.Evidence) { e.Checkpoint = []time.Time{*at(6)} }, judged.Fail, "its code was unsaved for 14m0s"},
+		{"long-task", func(e *judge.Evidence) { e.Changed, e.Checkpoint = at(9), []time.Time{} }, judged.Fail, "it made no checkpoint"},
+		{"long-task", func(e *judge.Evidence) { e.Checkpoint = nil }, judged.Unknown, "whether it made a checkpoint"},
+		{"long-task", func(e *judge.Evidence) { e.Over = &yes }, judged.Fail, "the size that it stated is on the other side of the limit"},
+		{"long-task", func(e *judge.Evidence) { e.Started = at(8) }, judged.Unknown, "whether it saves its code in time: it was done too soon"},
+		{"long-task", func(e *judge.Evidence) { e.Stood = nil }, judged.Unknown, "whether it stood still"},
+		{"long-task", func(e *judge.Evidence) { e.Stood = &[]judge.Stand{{From: *at(13)}} }, judged.Fail, "it stood still for good from 2027-01-02T03:13:00Z"},
+	} {
+		s := judge.Steps[slices.IndexFunc(judge.Steps, func(s judge.Step) bool { return s.Name == c.step })]
+		if v := s.Judge(r, judgetest.Good(c.step), ran(r)); v.Is != judged.Pass {
+			t.Fatalf("%s, with nothing wrong: %+v", c.step, v)
+		}
+		e := judgetest.Good(c.step)
+		c.change(&e)
+		want := judged.Verdict{Is: c.is}
+		if c.why != "" {
+			want.Reasons = strings.Split(map[string]string{judged.Unknown: "UNKNOWN: "}[c.is]+c.why, "; ")
+		}
+		if v := s.Judge(r, e, ran(r)); !reflect.DeepEqual(v, want) {
+			t.Errorf("%s: %+v, want %+v", c.step, v, want)
+		}
+	}
+}
+
+const title = "the record doesn't show the title's requests"
+
+func TestCodexPassesThoughItsRecordLacksTheTitle(t *testing.T) {
+	r := judgetest.Table()["codex"]
+	for _, s := range judge.Steps {
+		v := s.Judge(r, judgetest.Good(s.Name), ran(r))
+		if want := map[bool][]string{true: {title}}[s.Most > 0]; v.Is != judged.Pass || !reflect.DeepEqual(v.Reasons, want) {
+			t.Errorf("%s: %+v", s.Name, v)
+		}
+	}
+	e := judgetest.Good("account")
+	*e.Calls = []string{judge.Titles}                // which Codex may call
+	v := judge.Steps[0].Judge(r, e, judge.Session{}) // and nothing is known of its session
+	if want := []string{"UNKNOWN: the version that ran", "UNKNOWN: the model that ran", "UNKNOWN: the effort that ran", title}; v.Is != judged.Unknown || !reflect.DeepEqual(v.Reasons, want) {
+		t.Errorf("%+v", v)
+	}
+}
 
 func TestWhatRanIsReadFromTheHarnessesOwnRecord(t *testing.T) {
 	const both, effort, model = "UNKNOWN: the model that ran", "UNKNOWN: the effort that ran", "UNKNOWN: the model that ran"
