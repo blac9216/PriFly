@@ -27,7 +27,6 @@ func Types() map[string]publication.Type {
 }
 
 var (
-	ErrNotYet   = errors.New("this can't be judged yet")
 	errComplete = errors.New("nobody admits a complete result yet") // until #86 does
 	errJudged   = errors.New("this is judged already")
 )
