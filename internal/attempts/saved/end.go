@@ -32,10 +32,11 @@ func (k *Keeper) Cancel(ctx context.Context, c store.Command, attempt, reason st
 var stopped = []string{"CLAIMED", "CREATE_ARMED", "CREATE_OBSERVED", "LAUNCH_UNKNOWN", "PANE_LOST"}
 
 // Close closes an attempt that nobody cancelled, because its launch stopped at this step, one of stopped. It is refused
-// if the launch is at another one by now, because then the attempt may run, and while a message of it is judged.
+// if the launch is at another one by now, because then the attempt may run, and while a message of it is judged. The
+// step "" is that of an attempt which nobody has claimed.
 func (k *Keeper) Close(ctx context.Context, c store.Command, attempt, step string) (publication.Answer, error) {
 	return k.end(ctx, c, EndType, attempt, "close at "+step, func(_ *store.View, l Launch, a looked) (string, map[string]any, error) {
-		if l.Step != step || !slices.Contains(stopped, step) {
+		if l.Step != step || step != "" && !slices.Contains(stopped, step) {
 			return "", nil, store.ErrStep
 		} else if a.State != "ADMITTED" && a.State != "RUNNING" {
 			return "", nil, ErrClosed
@@ -128,7 +129,7 @@ func (k *Keeper) end(ctx context.Context, c store.Command, kind, attempt, reques
 	})
 }
 
-// Unclaimed names the attempts that were cancelled before anybody claimed them, and aren't ended yet.
+// Unclaimed names the attempts that were closed before anybody claimed them, and aren't ended yet.
 func (k *Keeper) Unclaimed(ctx context.Context) (all []string, err error) {
 	err = k.Published.Read(func(v *store.View) error {
 		closed, err := v.List(ctx, "worker_attempt", "DRAINING", "", math.MaxInt)

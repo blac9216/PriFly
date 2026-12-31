@@ -143,6 +143,15 @@ func TestWhatIsNotProvedKeepsEverything(t *testing.T) {
 	r.launch(t, 24)
 }
 
+func TestADropThatIsNotPublished(t *testing.T) {
+	r := begin(t)
+	ctx, leave := context.WithCancel(ctx)
+	r.db.Port.Fail.Store(&leave)
+	if err := r.Drop(ctx, attempttest.ID("att", 3)); err == nil || !strings.Contains(err.Error(), "not published") {
+		t.Error("it is taken for done:", err)
+	}
+}
+
 // A cleanup that fails holds up no other one. An end whose reply was lost is over, and nothing is removed twice for it.
 func TestAnEndThatFails(t *testing.T) {
 	r, one, other := begin(t), attempttest.ID("att", 3), attempttest.ID("att", 4)
@@ -277,6 +286,16 @@ func TestWhatIsLeftAlone(t *testing.T) {
 	r.retire(t)
 	r.ended(t, "it exited", 6, "RELEASED", "FAILED")
 	r.ended(t, "never claimed", 7, "", "CANCELLED")
+	// One that can never be launched is ended without the owner's word. One that is launched goes on.
+	r.world.Is = herdr.StateRunning
+	r.launch(t, 9)
+	if err := errors.Join(r.Drop(ctx, attempttest.ID("att", 8)), r.Drop(ctx, attempttest.ID("att", 9))); !errors.Is(err, store.ErrStep) {
+		t.Error("the launched one:", err)
+	}
+	r.look(t)
+	r.retire(t)
+	r.ended(t, "it can't be launched", 8, "", "INTERRUPTED")
+	r.want(t, "it was launched", 9, running)
 	if err := r.Launch(ctx, r.plan(t, 7)); !errors.Is(err, saved.ErrClaimed) {
 		t.Error(err)
 	}

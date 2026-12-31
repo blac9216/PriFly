@@ -22,6 +22,12 @@ func (a *Arms) Cancel(ctx context.Context, attempt, reason string) error {
 	return released(a.Keeper.Cancel(ctx, a.command(attempt), attempt, reason))
 }
 
+// Drop closes an attempt that was never claimed and never can be. Retire then ends it as interrupted, so that another one
+// can follow it without a word from the owner. One that was claimed meanwhile goes on.
+func (a *Arms) Drop(ctx context.Context, attempt string) error {
+	return released(a.Keeper.Close(ctx, a.command(attempt), attempt, ""))
+}
+
 // Retire ends every attempt that can't go on, each in one order: it is closed, its container is removed and proved gone,
 // its pane is closed, its secret is removed, its folders are given back, and only then its Work Item is free, and after
 // it its Linux user. The caller repeats it at intervals beside Look. Its error names the attempts whose cleanup isn't
