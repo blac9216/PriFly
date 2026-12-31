@@ -35,14 +35,19 @@ func (a *Arms) Retire(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	waits := map[string]string{}
 	for _, h := range all {
 		failed := a.retire(ctx, h, containers)
 		if errors.Is(failed, saved.ErrWaiting) || errors.Is(failed, saved.ErrClosed) || errors.Is(failed, store.ErrStep) {
 			continue // a message is judged, or it is at another step by now. The next time decides anew
 		} else if failed != nil {
+			waits[h.Attempt.ID] = failed.Error()
 			err = errors.Join(err, fmt.Errorf("the cleanup of %s waits: %w", h.Attempt.ID, failed))
 		}
 	}
+	a.mu.Lock()
+	a.waits = waits
+	a.mu.Unlock()
 	never, failed := a.Keeper.Unclaimed(ctx)
 	for _, attempt := range never { // nothing was ever made for it
 		failed = errors.Join(failed, released(a.Keeper.End(ctx, a.command(attempt), attempt, "")))

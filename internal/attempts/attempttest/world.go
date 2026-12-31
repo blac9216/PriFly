@@ -38,6 +38,8 @@ type World struct {
 	Containers   []launcher.Container
 	Panes        []herdr.Pane
 	Is           herdr.State                // what a pane that is known is now
+	Why          string                     // the reason for that
+	Shows        herdr.Untrusted            // what each pane shows, which is the end of more
 	Still        bool                       // a pane doesn't start its container
 	At           func(now string)           // runs before each call, and after it as "made", "shown" and "listed"
 	Places       map[workspaces.Place]int64 // whose the folders are. PriFly's own are 0's
@@ -201,10 +203,10 @@ func (w Terminals) Start(_ context.Context, attempt, id string) (herdr.Pane, err
 	return herdr.Pane{}, err
 }
 
-func (w Terminals) Look(_ context.Context, p herdr.Program) (now herdr.Watched, _ herdr.Untrusted, _ bool, err error) {
+func (w Terminals) Look(_ context.Context, p herdr.Program) (now herdr.Watched, text herdr.Untrusted, cut bool, err error) {
 	err = w.call("look", fmt.Sprint(p))
-	w.Change(func() { now.State = w.Is })
-	return now, "", false, err
+	w.Change(func() { now.State, now.Reason, text = w.Is, w.Why, w.Shows })
+	return now, text, text != "", err
 }
 
 func (w Terminals) List(context.Context) (all []herdr.Pane, _ error) {

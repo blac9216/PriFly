@@ -27,7 +27,9 @@ type Attempts struct {
 	// Deliver is given each accepted message that is not a result, and Log what an operator may want to know.
 	Deliver func(attempt string, m attempts.Message)
 	Log     func(string)
-	Bad     func() string // why nothing may be launched: a Health's
+	Bad     func() string                                 // why nothing may be launched: a Health's
+	Hide    func(context.Context, string) (string, error) // takes secrets out of what is shown: a gittransport.Checker's
+	Saving  func(attempt string) string                   // whether its work is saved, or why not. Nil if nobody knows
 
 	mu        sync.Mutex
 	stopped   bool
@@ -35,6 +37,7 @@ type Attempts struct {
 	busy      map[string]bool // attempts whose launch goes on now
 	sockets   map[string]net.Listener
 	serving   sync.WaitGroup
+	last      map[string]word // of each attempt with a socket
 }
 
 var (
@@ -200,6 +203,7 @@ func (a *Attempts) serve(ctx context.Context) error {
 		if !open[attempt] && !a.busy[attempt] {
 			l.Close()
 			delete(a.sockets, attempt)
+			delete(a.last, attempt)
 			err = errors.Join(err, channel.Forget(a.Arms.Given, attempt)) // the socket may be younger than the cleanup
 		}
 	}
@@ -221,7 +225,7 @@ func (a *Attempts) listen(attempt string) error {
 	a.sockets[attempt] = l
 	s := &channel.Server{Attempt: attempt, Generation: a.Keeper.Generation, Keeper: a.Keeper, Now: a.Keeper.Now,
 		Running:  func(ctx context.Context) (bool, bool) { return a.Arms.Running(ctx, attempt) },
-		Deliver:  func(m attempts.Message) { a.Deliver(attempt, m) },
+		Deliver:  func(m attempts.Message) { a.heard(attempt, m); a.Deliver(attempt, m) },
 		Rejected: func(why attempts.Reason) { a.Log(fmt.Sprintf("a message of %s is rejected: %s", attempt, why)) }}
 	a.serving.Go(func() { channel.Serve(l, readFor, answerIn, s.Answer) })
 	return nil
