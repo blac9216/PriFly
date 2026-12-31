@@ -1,0 +1,14 @@
+{
+ "valid": [
+  {"kind": "owner_action", "schema_version": 1, "id": "oac_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "project": {"kind": "project", "id": "prj_00000000000000000000000000000001"}, "action": "PHASE_RELEASE", "initiative": "ini_00000000000000000000000000000001", "package": {"kind": "review_package", "id": "pkg_00000000000000000000000000000001", "revision": 1}, "source": {"id": "rpk_00000000000000000000000000000001", "revision": 1, "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "bundle": {"id": "bnd_00000000000000000000000000000001", "revision": 1, "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, "planning_record": {"kind": "planning_record", "id": "plr_00000000000000000000000000000001", "revision": 1}, "phase": "EXECUTION", "scope": "s", "budget": {"attempts": 8, "worker_minutes": 720}, "spent": {"attempts": 0, "worker_minutes": 0}, "replaces": {"kind": "phase_release", "id": "phr_00000000000000000000000000000001", "revision": 1}, "expires_at": "2026-12-29T10:15:00Z"}
+ ],
+ "optional": ["/replaces"],
+ "zero": ["/spent/attempts", "/spent/worker_minutes"],
+ "accepted": {"/phase": ["ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION"]},
+ "adverse": [
+  {"name": "another action", "set": "/action", "value": "UPGRADE", "at": "/action"},
+  {"name": "a second revision", "set": "/revision", "value": 2, "at": "/revision"},
+  {"name": "no attempts", "set": "/budget/attempts", "value": 0, "at": "/budget/attempts"},
+  {"name": "an Initiative that is not one", "set": "/initiative", "value": "prj_00000000000000000000000000000001", "at": "/initiative"}
+ ]
+}

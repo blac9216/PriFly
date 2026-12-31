@@ -71,7 +71,7 @@ var recordKinds = map[string]recordKind{
 	"worker_container": {steps: containerSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"container", "container"}}},
 	"recovery_root":    {columns: []field{{"lineage", "lineage"}, {"position", "position"}, {"application_sequence", "application_sequence"}, {"image_digest", "image_digest"}}},
 	// The parts of an imported plan are announced by the event of their package.
-	"review_package": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
+	"review_package": {columns: []field{inProject}}, "owner_action": {columns: []field{inProject}}, "phase_release": {columns: []field{inProject}},
 	"design_baseline": {exempt: true, columns: []field{inProject}},
 	"planning_record": {exempt: true, columns: []field{inProject}}, "constraint": {exempt: true, table: "plan_constraint", columns: []field{inProject}},
 	"implementation_envelope": {exempt: true, columns: []field{inProject}}, "execution_envelope": {exempt: true, columns: []field{inProject}},

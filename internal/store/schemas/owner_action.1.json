@@ -1,0 +1,27 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:owner_action:1",
+ "description": "Owner Action, immutable (schemas.md): one consequential thing that the owner was asked to confirm. The exact package, phase, scope and budget of a release, and when the request ends. It grants nothing: only a Phase Release that names it does.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "action", "initiative", "package", "source", "bundle", "planning_record", "phase", "scope", "budget", "spent", "expires_at"],
+ "properties": {
+  "kind": {"const": "owner_action"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^oac_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "action": {"const": "PHASE_RELEASE"},
+  "initiative": {"type": "string", "pattern": "^ini_[0-9a-f]{32}$"},
+  "package": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "review_package"}}},
+  "source": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "bundle": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "planning_record": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "planning_record"}}},
+  "phase": {"enum": ["ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION"]},
+  "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "budget": {"type": "object", "additionalProperties": false, "required": ["attempts", "worker_minutes"], "properties": {"attempts": {"type": "integer", "minimum": 1}, "worker_minutes": {"type": "integer", "minimum": 1}}},
+  "spent": {"type": "object", "additionalProperties": false, "required": ["attempts", "worker_minutes"], "properties": {"attempts": {"type": "integer", "minimum": 0}, "worker_minutes": {"type": "integer", "minimum": 0}}},
+  "replaces": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "phase_release"}}},
+  "expires_at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}
+ }
+}

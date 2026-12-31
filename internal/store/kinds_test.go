@@ -112,7 +112,7 @@ func everyKind(t *testing.T) Write {
 		pkg[list].([]any)[0].(map[string]any)["artifact"] = evidence(t, tid("evd", 2), body, len(body))["artifact"]
 	}
 	pkg["manifest"] = evidence(t, tid("evd", 2), body, len(body))["artifact"]
-	w := change(1, project(t, 1), repository(t, 1), pkg, sample(t, "phase_release", tid("phr", 1), 1), sample(t, "design_baseline", tid("dsb", 1), 1), sample(t, "constraint", tid("cst", 1), 1),
+	w := change(1, project(t, 1), repository(t, 1), pkg, sample(t, "phase_release", tid("phr", 1), 1), sample(t, "owner_action", tid("oac", 1), 1), sample(t, "design_baseline", tid("dsb", 1), 1), sample(t, "constraint", tid("cst", 1), 1),
 		sample(t, "verification_plan", tid("vpl", 1), 1), sample(t, "implementation_envelope", tid("ien", 1), 1), sample(t, "execution_envelope", tid("xen", 1), 1),
 		fixtureRecord(t, "requirement", 0, tid("req", 1), 1, nil), fixtureRecord(t, "requirement", 0, tid("req", 2), 1, nil),
 		fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 1), 1, map[string]any{"predecessor": nil, "members": []any{exact("requirement", tid("req", 1), 1)}}),

@@ -2,6 +2,7 @@ package admission
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
@@ -22,13 +24,21 @@ type releases struct {
 	*rig
 	*Releaser
 	saved []store.Ref // by the import
+	n     int
+	now   time.Time
 }
 
 func ready(t *testing.T) (r *releases, pkg string) {
 	t.Helper()
 	db, v := begin(t)
-	r = &releases{rig: importer(t, db, v)}
-	r.Releaser = &Releaser{Published: r.rig.Published, Trusted: r.rig.Trusted, Folder: t.TempDir()}
+	r = &releases{rig: importer(t, db, v), n: 200, now: time.Date(2026, 12, 29, 14, 0, 0, 0, time.FixedZone("x", 7200))}
+	r.Releaser = &Releaser{Lane: r.rig.Lane, Published: r.rig.Published, Trusted: r.rig.Trusted, Folder: t.TempDir(), Now: func() time.Time { return r.now },
+		Spent: func(_ context.Context, _ *store.View, initiative string) (Budget, error) {
+			if initiative != bundletest.ID("ini", 1) {
+				return Budget{}, errors.New("spent in " + initiative)
+			}
+			return Budget{3, 270}, nil
+		}}
 	a := r.run(t, 1, bundletest.Plan(t))
 	r.saved = a.Changed
 	return r, a.Package
@@ -202,6 +212,6 @@ func TestAPackageThatIsntHeldWhole(t *testing.T) {
 		if err := errors.Join(copied, err, opened, changed, db.Close()); err != nil {
 			t.Fatal(err)
 		}
-		(&releases{r.rig, &Releaser{Published: query.New(v), Trusted: r.Releaser.Trusted, Folder: r.Folder}, nil}).wrong(t, pkg, want)
+		(&releases{rig: r.rig, Releaser: &Releaser{Published: query.New(v), Trusted: r.Releaser.Trusted, Folder: r.Folder}}).wrong(t, pkg, want)
 	}
 }
