@@ -119,7 +119,7 @@ func TestAskEnds(t *testing.T) {
 			}
 		})
 		began := time.Now()
-		if r, err := ask(socket, importRequest{Files: map[string][]byte{"a": make([]byte, 4<<20)}}, wait, 13); (err == nil) != (reply == `{"error":"n"}`) || time.Since(began) > time.Minute {
+		if r, err := ask[importReply](socket, importRequest{Files: map[string][]byte{"a": make([]byte, 4<<20)}}, wait, 13); (err == nil) != (reply == `{"error":"n"}`) || time.Since(began) > time.Minute {
 			t.Errorf("%q: %+v %v after %v", reply, r, err, time.Since(began))
 		}
 	}

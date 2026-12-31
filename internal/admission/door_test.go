@@ -14,6 +14,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/admission"
 	"github.com/blac9216/PriFly/internal/api"
+	"github.com/blac9216/PriFly/internal/query"
 )
 
 // TestThePriflyCommandImports runs the built command against the door, the import and a database.
@@ -25,6 +26,7 @@ func TestThePriflyCommandImports(t *testing.T) {
 	if err = errors.Join(err, os.Rename(made, dir)); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
+	reader := &query.Reader{Published: importer.Published, Generation: 7, Now: time.Now}
 	hasty := socket + "-hasty" // a door that doesn't wait long for the outcome
 	for path, wait := range map[string]time.Duration{socket: time.Minute, hasty: time.Second} {
 		l, err := net.Listen("unix", path)
@@ -32,13 +34,16 @@ func TestThePriflyCommandImports(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer l.Close()
-		go (&api.Server{Actors: map[uint32]string{uint32(os.Getuid()): "act_" + strings.Repeat("0", 32)}, Import: importer.Import, Folder: t.TempDir(), Wait: wait}).Serve(l)
+		go (&api.Server{Actors: map[uint32]string{uint32(os.Getuid()): "act_" + strings.Repeat("0", 32)}, Import: importer.Import, Query: reader.Ask, Folder: t.TempDir(), Wait: wait}).Serve(l)
 	}
 	t.Setenv("PATH", filepath.Dir(prifly)+":"+os.Getenv("PATH"))
 	run := func(name string, args ...string) (string, int) {
 		c := exec.Command(name, args...)
 		out, _ := c.CombinedOutput()
 		return string(out), c.ProcessState.ExitCode()
+	}
+	if out, code := run("prifly", "work", "list", socket); code != 0 || !strings.HasPrefix(out, "result: 0 shown, ") {
+		t.Errorf("before the import: exit %d: %s", code, out)
 	}
 	if out, code := run("prifly", "bundle", "import", socket+"x", dir); code != 3 || !strings.Contains(out, "no such file") {
 		t.Errorf("without a door: exit %d: %s", code, out)
@@ -62,6 +67,17 @@ func TestThePriflyCommandImports(t *testing.T) {
 			t.Fatalf("exit %d: %s, and before: %s", code, out, first)
 		}
 		first = out
+	}
+	list, code := run("prifly", "work", "list", socket)
+	item := regexp.MustCompile(`"(wi_[0-9a-f]{32})" revision=1 state="PROPOSED": "`).FindStringSubmatch(list)
+	if code != 0 || item == nil {
+		t.Fatalf("exit %d: %s", code, list)
+	}
+	if out, code := run("prifly", "work", "show", socket, item[1]); code != 0 || !strings.HasPrefix(out, `"`+item[1]) || !strings.Contains(out, "result: 1 shown, as published at sequence=") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if out, code := run("prifly", "attention", "show", socket, item[1]); code != 1 || !strings.Contains(out, "nothing published of this kind has this ID: attention_item") {
+		t.Errorf("exit %d: %s", code, out)
 	}
 	if out, code := run("prifly", "bundle", "import", "--command", again[1], socket, large); code != 1 || !strings.Contains(out, "used for another bundle") {
 		t.Errorf("the command of another plan: exit %d: %s", code, out)

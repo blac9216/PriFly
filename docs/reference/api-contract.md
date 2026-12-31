@@ -122,6 +122,14 @@ The door releases and approves nothing: what the owner decides has another one.
 
 The same command with the same bundle gives the first answer.
 
+`prifly <family> list` and `show` read what is published, and nothing else: what is saved and not yet published is not in any answer. The families are `work`, `attempt`, `attention` and `validation`. Every answer names the published sequence and the generation. `--json` prints it whole.
+
+- A list has the records of one kind, the newest first, 50 on a page, and with `--state` those in one state. Each has its state, what it is about, why it waits or ended, and what proves it. An Attention item also has its source, urgency, scope and age.
+- `--after` goes on where a page ended. A place belongs to one list at one sequence and generation. Once anything newer is published, or if another state or family is asked for, the list has to start again, and the answer says so.
+- `show` adds what has to do with the record: active blockers, prerequisites, attempts, unresolved Findings, evidence, and its own earlier revisions. It has the last 50 of each, and says how many there are. A Finding that blocks the record is among its blockers, and its claim is the reason. `attention show` prints the parts of the question with their authors, says which are missing, and gives the ID and digest of the action that can be confirmed.
+
+An empty list is an answer, with exit code 0. A record that doesn't exist, or is of another kind, gives 1, and so does a list that has to start again. No answer, also because this user may ask nothing, gives 3.
+
 ## A project's settings file
 
 The owner describes a project in one JSON object of at most 256 KiB. Every member is required, once, and no
