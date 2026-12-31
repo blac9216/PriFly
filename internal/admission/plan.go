@@ -141,6 +141,7 @@ func (p *plan) save(kind, id string, rec object, says ...string) (int64, bool) {
 			for _, name := range says {
 				now[name] = rec[name]
 			}
+			maps.DeleteFunc(now, func(_ string, v any) bool { return v == nil })
 		}
 		if same(old, now) {
 			return revision, false
