@@ -209,8 +209,7 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 	}
 	must(0, os.Symlink(h.socket, tree+"/out"))
 	must(0, unix.Mkfifo(tree+"/pipe\n", 0o000))
-	must(0, os.Lchown(tree+"/pipe\n", first, first))
-	must(0, os.Lchown(tree+"/out", first, first))
+	must(0, errors.Join(os.Lchown(tree+"/pipe\n", first, first), os.Lchown(tree+"/out", first, first)))
 
 	open := func(user int) { // whoever has the folders may open them to everybody
 		must(0, os.WriteFile(tree+"/open", []byte("open"), 0o666))
@@ -247,21 +246,18 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 			t.Error("the last attempt could still get the folders")
 		}
 	}
-	if must(os.Stat(tree+"/suid")).Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 || must(os.Stat(h.socket)).Sys().(*syscall.Stat_t).Uid != 0 {
-		t.Error("a set-user-ID stayed, or a link was followed")
+	if must(os.Stat(tree+"/suid")).Mode() != 0o700 || must(os.Stat(h.socket)).Sys().(*syscall.Stat_t).Uid != 0 {
+		t.Error("a set-user-ID stayed, a program can't run any more, or a link was followed")
 	}
 	h.owned(h.Root+"/work/i2/tree", third)
 	must(0, os.Chown(tree+"/new", third, first)) // by group only
 	must(0, h.Give(item, third, third))
 	h.owned(tree, third)
-	for _, bad := range [][2]int{{0, third}, {third, 0}, {-1, third}} {
+	must(0, os.WriteFile(tree+"/root", nil, 0o600)) // a file of another user
+	for _, bad := range [][2]int{{0, third}, {third, 0}, {-1, third}, {third, first}} {
 		if h.Give(item, bad[0], bad[1]) == nil {
 			t.Errorf("gave from %d to %d", bad[0], bad[1])
 		}
-	}
-	must(0, os.WriteFile(tree+"/root", nil, 0o600))
-	if err := h.Give(item, third, first); err == nil {
-		t.Error("a file of another user was given")
 	}
 	must(0, os.Remove(tree+"/root"))
 	must(0, os.Mkdir(tree+"/m", 0o700))

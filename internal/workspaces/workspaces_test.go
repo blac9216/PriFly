@@ -3,6 +3,8 @@
 package workspaces
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -102,8 +104,10 @@ func TestAfterBackNothingIsGiven(t *testing.T) {
 	}
 	for _, c := range [][3]string{{"i2", "", "belongs to user"}, {"", "a3", "is not for a2"}, {"i2", "a2", "a Work Item's folders and a view"}, {"../i2", "", "can't name a folder"}} {
 		_, err := h.For(c[0], c[1], "a2", me)
-		if back := h.Back(c[0], c[1], "a2", me); err == nil || !strings.Contains(err.Error(), c[2]) || back == nil || back.Error() != err.Error() {
-			t.Errorf("%v: %v, and back: %v", c, err, back)
+		back := h.Back(c[0], c[1], "a2", me)
+		_, after := h.For(c[0], c[1], "a2", me)
+		if err == nil || !strings.Contains(err.Error(), c[2]) || back == nil || back.Error() != err.Error() || after == nil || !strings.Contains(after.Error(), "gave its folders back") {
+			t.Errorf("%v: %v, and back: %v, and after it: %v", c, err, back, after)
 		}
 		h.back = nil
 	}
@@ -116,5 +120,34 @@ func TestAfterBackNothingIsGiven(t *testing.T) {
 		}
 		h.mu.Unlock()
 		<-passed
+	}
+}
+
+// An attempt can't have anything of it skipped, or use up the launcher's memory and open files.
+func TestGiveStopsAtTheFirstTrouble(t *testing.T) {
+	f, me, calls, fails := Folders{Root: t.TempDir()}, max(os.Getuid(), 1), 0, 0
+	at, was, owns := f.Root+"/view/a1", self, chown
+	defer func() { self, chown = was, owns }()
+	self = func(fd int) string {
+		if calls++; calls == 5 && fails == 5 { // one of the two in the tree is given, and the other one can't be opened then
+			_ = errors.Join(os.Rename(at+"/tree/d", at+"/d"), os.Rename(at+"/tree/e", at+"/e"))
+		} else if calls == fails { // a call for the tree: its two access lists, its mode, its names
+			return at + "/none"
+		}
+		return was(fd)
+	}
+	left := func(depth, n int) *Handover {
+		must(0, errors.Join(os.MkdirAll(at+"/cache", 0o700), os.MkdirAll(at+"/tree/e", 0o700), os.MkdirAll(at+"/tree"+strings.Repeat("/d", depth), 0o700),
+			filepath.WalkDir(at, func(path string, _ fs.DirEntry, _ error) error { return os.Lchown(path, me, -1) })))
+		calls, fails, chown = 0, n, func(int, string, int, int, int) error { return map[bool]error{true: fs.ErrPermission}[n == 6] }
+		return &Handover{Folders: f, Keeper: me}
+	}
+	for n, want := range []error{nil, fs.ErrNotExist, fs.ErrNotExist, fs.ErrNotExist, fs.ErrNotExist, fs.ErrNotExist, fs.ErrPermission} {
+		if err := left(deepest, n).Back("", "a1", "a1", me); !errors.Is(err, want) {
+			t.Error(n, err)
+		}
+	}
+	if _, err := left(deepest+1, 0).For("", "a1", "a1", me); err == nil || !strings.HasPrefix(err.Error(), at+" has folders nested deeper") {
+		t.Error("nested too deep:", err)
 	}
 }
