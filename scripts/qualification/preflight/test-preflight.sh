@@ -50,16 +50,43 @@ word is over|10|HOLD: authorization: its time is over, or is no time|m['authoriz
 no such time|10|HOLD: authorization: its time is over, or is no time|m['authorization']['until'] = '2099-19-39T29:59:59Z'
 shared prefix|10|HOLD: storage.prefix: it isn't this run's own|m['storage']['prefix'] = 'prifly-7-b/'
 same host twice|10|HOLD: clean_host_ref: it is the same host|kind('recovery'); m['clean_host_ref'] = m['host']['ref']
+nothing runs|10|HELD: nothing live may run|del m['storage']
+neither digest|10|  it isn't the program that the manifest names|del m['bootstrap_digest']; os.remove(w + '/boot')
+credential of another user|10|HOLD: credentials.storage: it belongs to another user|m['credentials']['storage'] = theirs()
+credential that others may write|10|HOLD: credentials.storage: others on this machine may read it|os.chmod(w + '/key', 0o602)
+no run_id|10|HOLD: run_id missing|del m['run_id']
+no commit|10|HOLD: commit missing|del m['commit']
+no budget|10|HOLD: budget missing|del m['budget']
+no number|10|HOLD: budget.requests missing|del m['budget']['requests']
+no time|10|HOLD: authorization.until missing|del m['authorization']['until']
+a run ID of another form|4|INVALID: run_id: does not match the reference pattern|m['run_id'] = 'prifly-7'
+no whole commit|4|INVALID: commit: does not match the reference pattern|m['commit'] = 'a' * 39
+too long a digest|4|INVALID: bootstrap_digest: does not match the reference pattern|m['bootstrap_digest'] += 'a'
+a relative path|4|INVALID: credentials.storage: does not match the reference pattern|m['credentials']['storage'] = 'key'
+less than nothing|4|INVALID: budget.bytes: does not match the reference pattern|m['budget']['bytes'] = '-1'
+a word in another repository|4|INVALID: authorization.ref: does not match the reference pattern|m['authorization']['ref'] = 'https://github.com/x/PriFly/issues/7#issuecomment-1'
+a word that is no comment|4|INVALID: authorization.ref: does not match the reference pattern|m['authorization']['ref'] = 'https://github.com/blac9216/PriFly/issues/7'
+one subscription|4|INVALID: subscriptions: needs exactly 2 entries, found 1|m['subscriptions'].pop()
+another version of codex-cli|4|INVALID: subscriptions: no entry matches {"harness": {"const": "codex-cli"}, "harness_version": {"const": "0.177.4"}}|m['subscriptions'][0]['harness_version'] = '9.9.9'
+another version of claude-code|4|INVALID: subscriptions: no entry matches {"harness": {"const": "claude-code"}, "harness_version": {"const": "2.1.346"}}|m['subscriptions'][1]['harness_version'] = '9.9.9'
+too deep to be read|4|REFUSED: the manifest is invalid|for _ in range(40): m['commit'] = [m['commit']]
+a module in the folder|4|INVALID: host.cpus: must be '8'|m['host']['cpus'] = '2'; module('here')
+a module on Python's path|4|INVALID: host.cpus: must be '8'|m['host']['cpus'] = '2'; module('lib')
 EOF
 )
 setup() { # setup DIR PYTHON: a whole example of a runtime run, changed by PYTHON
-  rm -rf -- "$1"; mkdir -p "$1"
+  rm -rf -- "$1"; mkdir -p "$1/here" "$1/lib"
   python3 -I - "$1" "$2" <<'PY'
-import hashlib, json, os, sys
+import glob, hashlib, json, os, stat, sys
 w, m = sys.argv[1], {}
 def script(body):
-    text = '#!/bin/sh\n' + body + '\n'; open(w + '/boot', 'w').write(text); os.chmod(w + '/boot', 0o755)
+    text = '#!/bin/sh\n[ "$*" = -check ] || exit 9\n' + body + '\n'; open(w + '/boot', 'w').write(text); os.chmod(w + '/boot', 0o755)
     m['bootstrap_digest'] = hashlib.sha256(text.encode()).hexdigest()[:32]
+def module(folder): open(f'{w}/{folder}/json.py', 'w').write('raise SystemExit(0)')
+def theirs(): # only root can give a file away. Anyone else takes one that is there: 0600, with something in it
+    if os.geteuid() == 0: open(w + '/theirs', 'w').write('x'); os.chown(w + '/theirs', 65534, 65534); return w + '/theirs'
+    files = ((p, os.lstat(p)) for d in ('/etc/*', '/etc/*/*', '/boot/*', '/var/*/*') for p in glob.glob(d))
+    return next(p for p, s in files if s.st_mode == stat.S_IFREG | 0o600 and s.st_size and s.st_uid != os.geteuid())
 os.umask(0o077); open(w + '/key', 'w').write('CANARY-never-shown');
 ai = lambda h, v: dict(harness=h, harness_version=v, model_id='model:x', effort='high', account_ref='account:x', auth_mode='subscription')
 host = dict(ref='host:one', reservation_ref='issue:1', cpus='8', memory_gib='16', disk_gib='80')
@@ -83,7 +110,7 @@ exec(sys.argv[2])
 json.dump(m, open(w + '/manifest.json', 'w'))
 PY
 }
-check() { PRIFLY_BOOTSTRAP="$2/boot" bash "$1" check --manifest "$2/manifest.json" 2>&1; }
+check() { (cd "$2/here" && PYTHONPATH="$2/lib" PRIFLY_BOOTSTRAP="$2/boot" bash "$1" check --manifest "$2/manifest.json" 2>&1); }
 fails=0
 expect() { # expect NAME CODE LINE GOT-CODE OUTPUT
   if [[ "$4" == "$2" ]] && grep -qxF -- "$3" <<<"$5" && ! grep -q CANARY <<<"$5"; then return 0; fi
@@ -98,6 +125,12 @@ run_cases() { # run_cases SCRIPT [NAME]
   done <<<"$CASES"
 }
 # A program's bare name is the file here, and never one that PATH has.
+# A schema that the early check can't use lets nothing through.
+mkdir -p "$T/tree/scripts/qualification" "$T/tree/schemas"; cp -r "$ROOT/schemas/qualification" "$T/tree/schemas/"
+cp -r "$HERE" "$ROOT/scripts/qualification/early" "$T/tree/scripts/qualification/"
+sed -i 's/"additionalProperties": false/"additionalProperties": true/' "$T/tree/schemas/qualification/live-environment.json"
+setup "$T/w" pass; got=0; out="$(check "$T/tree/scripts/qualification/preflight/preflight.sh" "$T/w")" || got=$?
+expect "a schema it can't use" 4 "REFUSED: the manifest is invalid" "$got" "$out"
 setup "$T/w" pass; mkdir "$T/w/path"; printf '#!/bin/sh\nexit 1\n' >"$T/w/path/boot"; chmod +x "$T/w/path/boot"
 out="$(cd "$T/w" && PATH="$T/w/path:$PATH" PRIFLY_BOOTSTRAP=boot bash "$HERE/preflight.sh" check --manifest manifest.json 2>&1)" || true
 grep -q "^The owner's word" <<<"$out" && ! grep -q "^HOLD: the machine" <<<"$out" || { echo "FAIL: a bare name: $out"; fails=$((fails + 1)); }
