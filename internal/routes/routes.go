@@ -9,6 +9,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/blac9216/PriFly/prompts"
@@ -48,12 +49,23 @@ type Table struct {
 }
 
 var (
-	name    = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9.\[\]-]*$`) // as prifly-worker wants a model and an effort
+	name    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	routeID = regexp.MustCompile(`^rte_[0-9a-f]{32}$`)
-	alias   = regexp.MustCompile(`^(default|best|opus|sonnet|haiku|fable|opusplan)(\[.*)?$|latest`)
 	image   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`) // the engine's own ID, which is all that the launcher takes
 	number  = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 )
+
+// harnesses are the admitted ones, each with its own effort levels and the form of an exact model's name. Any other name may
+// be an alias, whose model changes, and any other effort may send none. Both follow the providers' documentation of 2026-12-31.
+var harnesses = map[string]struct {
+	model   *regexp.Regexp
+	efforts []string
+}{
+	// Up to 4.5 only a name with its date is exact, and from 4.6 on the one without is too.
+	"claude-code": {regexp.MustCompile(`^claude-([a-z0-9-]+-20\d{6}|[a-z]+-(4-([6-9]|\d\d)|([5-9]|\d\d)(-\d{1,2})?))(\[1m\])?$`), []string{"low", "medium", "high", "xhigh", "max"}},
+	// gpt-5.6 alone is an alias of gpt-5.6-sol.
+	"codex-cli": {regexp.MustCompile(`^gpt-\d+(\.\d+)?(-[a-z]+)?-([a-z]+|20\d\d-\d\d-\d\d)$`), []string{"low", "medium", "high", "xhigh", "max", "ultra"}},
+}
 
 // Read reads a table. Whatever it doesn't know, or can't admit, makes it no table.
 func Read(raw []byte) (t Table, err error) {
@@ -71,7 +83,8 @@ func Read(raw []byte) (t Table, err error) {
 	for _, id := range slices.Sorted(maps.Keys(t.Accounts)) {
 		a := t.Accounts[id]
 		no(!name.MatchString(id), "%q can't be the name of an account", id)
-		no(a.Harness != "claude-code" && a.Harness != "codex-cli", "%s: %q isn't an admitted harness", id, a.Harness)
+		_, known := harnesses[a.Harness]
+		no(!known, "%s: %q isn't an admitted harness", id, a.Harness)
 		no(a.Auth != "subscription", "%s isn't a subscription", id)
 		no(a.Overage != "off" && a.Overage != "not offered", "%s could cost more than its subscription", id)
 		no(a.Refresh != "proved" && a.Refresh != "not proved", "%s doesn't say if its sign-in may be renewed by several at once", id)
@@ -84,8 +97,9 @@ func Read(raw []byte) (t Table, err error) {
 		seen[r.ID] = true
 		a, known := t.Accounts[r.Account]
 		no(!known || a.Harness != r.Harness, "%s has no account for %s", id, r.Harness)
-		no(!name.MatchString(r.Model) || alias.MatchString(r.Model), "%s: %q isn't the exact name of a model", id, r.Model)
-		no(!name.MatchString(r.Effort) || r.Effort == "default", "%s: %q isn't an effort", id, r.Effort)
+		h, known := harnesses[r.Harness]
+		no(!known || !h.model.MatchString(r.Model) || strings.HasSuffix(r.Model, "-latest"), "%s: %q isn't the exact name of a model", id, r.Model)
+		no(!slices.Contains(h.efforts, r.Effort), "%s: %q isn't an effort of %s", id, r.Effort, r.Harness)
 		no(!number.MatchString(r.Version) || !image.MatchString(r.Image), "%s doesn't pin its harness", id)
 		no(r.Evidence == "", "nothing admits %s", id)
 	}
@@ -98,5 +112,8 @@ func Read(raw []byte) (t Table, err error) {
 			no(!known || slices.Contains(may[:i], id), "%s: %s is unknown, or there twice", job, id)
 		}
 	}
-	return t, errors.Join(bad...)
+	if len(bad) > 0 {
+		return Table{}, errors.Join(bad...)
+	}
+	return t, nil
 }

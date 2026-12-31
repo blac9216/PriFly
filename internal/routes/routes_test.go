@@ -32,13 +32,13 @@ func TestATableAdmitsOnlyExactSubscriptions(t *testing.T) {
 		{`"not proved", "concurrent": 1`, `"not proved", "concurrent": 0`, "can't run 0"},
 		{`"refresh": "not proved", `, ``, "doesn't say"},
 		{`{"harness": "codex-cli", "auth"`, `{"harness": "other", "auth"`, "isn't an admitted harness"},
-		{`"claude-opus-5-6"`, `"opus"`, "exact name"},
-		{`"claude-opus-5-6"`, `"opus[1m]"`, "exact name"},
-		{`"claude-opus-5-6"`, `"claude-opus-latest"`, "exact name"},
-		{`"claude-opus-5-6"`, `"--model"`, "exact name"},
-		{`"effort": "high"`, `"effort": "default"`, "isn't an effort"},
-		{`"effort": "high"`, `"effort": ""`, "isn't an effort"},
 		{`"2.1.346"`, `"2.1"`, "doesn't pin"},
+		{`"2.1.346"`, `"2.1.346-beta"`, "doesn't pin"},
+		{`"2.1.346"`, `"v2.1.346"`, "doesn't pin"},
+		{pin, pin + "0", "doesn't pin"},
+		{pin, "x" + pin, "doesn't pin"},
+		{one, one + "0", "no ID of its own"},
+		{one, "x" + one, "no ID of its own"},
 		{`"version": "2.1.346", "image": "` + pin, `"version": "2.1.346", "image": "worker:latest`, "doesn't pin"},
 		{one, two, "no ID of its own"},
 		{one, "claude", "no ID of its own"},
@@ -46,6 +46,7 @@ func TestATableAdmitsOnlyExactSubscriptions(t *testing.T) {
 		{`"account": "claude-main"`, `"account": "codex-main"`, "no account"},
 		{`"account": "claude-main"`, `"account": "x"`, "no account"},
 		{`"claude-main": {`, `"-a": {`, "name of an account"},
+		{`"claude-main": {`, `"a b": {`, "name of an account"},
 		{`["claude", "codex"]`, `["claude", "claude"]`, "twice"},
 		{`["claude", "codex"]`, `["x"]`, "unknown"},
 		{build, "implementer.other/v1", "no job"},
@@ -56,8 +57,26 @@ func TestATableAdmitsOnlyExactSubscriptions(t *testing.T) {
 		{`{"id": "` + one, `{"id": "` + two, "codex has no ID of its own"}, // by name, so each reading says the same
 	} {
 		changed := strings.Replace(table, c[0], c[1], 1)
-		if _, err := Read([]byte(changed)); changed == table || err == nil || !strings.Contains(err.Error(), c[2]) {
+		if got, err := Read([]byte(changed)); changed == table || err == nil || got.Policy != "" || !strings.Contains(err.Error(), c[2]) {
 			t.Errorf("%s became %s: %v", c[0], c[1], err)
+		}
+	}
+}
+
+func TestAModelIsExactAndAnEffortIsReal(t *testing.T) {
+	for _, c := range []struct{ is, good, bad string }{
+		{`"claude-opus-5-6"`, "claude-opus-5 claude-fable-5-2 claude-sonnet-4-6 claude-sonnet-4-6[1m] claude-opus-4-10 claude-haiku-4-5-20251001 claude-opus-10-1",
+			"default best opus sonnet haiku fable opusplan opus[1m] claude-haiku-4-5 claude-opus-4-5 claude-opus-4-1 claude-opus-4 claude-opus-latest claude-opus-5-latest claude-opus-5-6x x-claude-opus-5-6 --model gpt-5.6-sol claude-opus-5-6[2m] "},
+		{`"gpt-5.6-sol"`, "gpt-6.3-astra gpt-6-luna gpt-5.1-codex-mini gpt-5.4-2026-03-05", "gpt-5.6 gpt-5 gpt-latest gpt-5.6-latest gpt-5-chat-latest gpt-5.6-sol[1m] xgpt-5.6-sol -m claude-opus-5-6 "},
+		{`"high"`, "low medium high xhigh max", "default auto unset ultracode ultra none hgih High "},
+		{`"xhigh"`, "low medium high xhigh max ultra", "default auto unset none minimal hgih XHigh "},
+	} {
+		for want, names := range map[bool]string{true: c.good, false: c.bad} {
+			for _, name := range strings.Split(names, " ") { // the last bad one is empty
+				if _, err := Read([]byte(strings.Replace(table, c.is, `"`+name+`"`, 1))); (err == nil) != want {
+					t.Errorf("%q in place of %s: %v", name, c.is, err)
+				}
+			}
 		}
 	}
 }
