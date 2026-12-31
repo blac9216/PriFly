@@ -15,10 +15,7 @@ import (
 // The command types of an attempt's end.
 const CancelType, EndType = "attempt.cancel", "attempt.end"
 
-var (
-	ErrOpen = errors.New("the attempt isn't closed: it was not cancelled, and its launch didn't end or stop")
-	ErrKept = errors.New("something that lasts still belongs to the attempt's Linux user")
-)
+var ErrOpen = errors.New("the attempt isn't closed: it was not cancelled, and its launch didn't end or stop")
 
 // Cancel saves that an attempt is cancelled. From then on nothing is created or started for it, and its new messages
 // are refused. It holds its Work Item until it is ended.
@@ -50,8 +47,9 @@ func (k *Keeper) Close(ctx context.Context, c store.Command, attempt, step strin
 }
 
 // End ends a closed attempt for good, and frees its Work Item. The caller has proved that its container removed is gone,
-// and that its secret's file is too. removed is empty if no container of the attempt is saved. After CREATE_ARMED one
-// can still be made, so the launch stays there. Once that container was saved and removed, End is called again.
+// that its secret's file is too, and that its folders were given back. removed is empty if no container of the attempt is
+// saved. After CREATE_ARMED one can still be made, so the launch stays there. Once that container was saved and removed,
+// End is called again.
 func (k *Keeper) End(ctx context.Context, c store.Command, attempt, removed string) (publication.Answer, error) {
 	return k.end(ctx, c, EndType, attempt, "end without "+removed, func(v *store.View, l Launch, a looked) (step string, set map[string]any, err error) {
 		if l.Container != removed {
@@ -86,13 +84,11 @@ func became(b record, l Launch, a looked) string {
 	return "INTERRUPTED"
 }
 
-// Release frees the Linux user of an attempt whose launch is retired, if nothing that lasts belongs to it.
+// Release frees the Linux user of an attempt whose launch is retired: its folders were given back by then.
 func (k *Keeper) Release(ctx context.Context, c store.Command, attempt string) (publication.Answer, error) {
 	return k.end(ctx, c, EndType, attempt, "release", func(_ *store.View, l Launch, _ looked) (string, map[string]any, error) {
 		if l.Step != "RETIRED" {
 			return "", nil, store.ErrStep
-		} else if l.Keeps != nil {
-			return "", nil, ErrKept
 		}
 		return "RELEASED", nil, nil
 	})

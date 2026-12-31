@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"sync"
 	"time"
@@ -44,6 +45,15 @@ type Launcher interface {
 	Permit(ctx context.Context, attempt, id string) error
 	List(ctx context.Context) ([]launcher.Container, error)
 	Remove(ctx context.Context, attempt, id string) error
+	GiveBack(ctx context.Context, attempt, item, view string, user uint32) error
+}
+
+// Folders is what it needs of workspaces.Folders. Its Root is the folder that holds Given, as the engine sees it. What
+// is made there is PriFly's own while no attempt has it.
+type Folders interface {
+	List(p workspaces.Place, attempt string) ([]launcher.Mount, error)
+	Make(ctx context.Context, p workspaces.Place, repo, commit string) error
+	Remove(p workspaces.Place) error
 }
 
 // Panes is what it needs of herdr.Remote.
@@ -64,9 +74,9 @@ type Arms struct {
 	Panes    Panes
 	Users    saved.Users
 	Actor    string
-	Given    string             // the private folder that holds one folder for each attempt
-	Folders  workspaces.Folders // its Root alone: the folder that holds Given, as the engine sees it
-	Settle   time.Duration      // how long a start that got every reply may take to be seen
+	Given    string // the private folder that holds one folder for each attempt
+	Folders  Folders
+	Settle   time.Duration // how long a start that got every reply may take to be seen
 	Now      func() time.Time
 
 	looking sync.Mutex // held during a look, and while an attempt is ended
@@ -84,6 +94,8 @@ type Plan struct {
 	Allowed []attempts.Kind
 	Spec    launcher.Spec // without the container's name, labels, user and mounts
 	View    bool          // it gets clean folders of its own, and not those of its Work Item
+	Repo    string        // PriFly's own copy of the repository
+	Commit  string        // what new folders hold. A Work Item's are made once, and stay as its last attempt left them
 }
 
 // Launch takes an attempt from its claim to the start of its pane. Its error names the step where it stopped.
@@ -114,9 +126,12 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 			}
 			var keeps []string
 			if item != "" {
-				keeps = []string{"work/" + item}
+				keeps, err = []string{"work/" + item}, a.Folders.Make(ctx, workspaces.Work(item), p.Repo, p.Commit)
 			} else if view != "" {
-				keeps = []string{"view/" + view}
+				keeps, err = []string{"view/" + view}, a.Folders.Make(ctx, workspaces.View(view), p.Repo, p.Commit)
+			}
+			if err != nil && (item == "" || !errors.Is(err, fs.ErrExist)) {
+				return err
 			}
 			return save("CREATE_ARMED", saved.Said{Keeps: keeps, Create: &saved.Create{Name: spec.Name, Labels: []string{launcher.AttemptLabel + "=" + p.Attempt}, Settings: settings}})
 		}},

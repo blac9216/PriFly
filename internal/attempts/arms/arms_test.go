@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
 var (
@@ -29,6 +31,8 @@ var (
 	start = attempttest.Start
 	seen  = attempttest.Seen
 	lost  = attempttest.ErrLost
+
+	commit = strings.Repeat("c", 40)
 )
 
 type rig struct {
@@ -50,7 +54,7 @@ func begin(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	r := &rig{keeper: k, db: db, now: start}
-	r.world = &attempttest.World{Is: herdr.StateRunning, Step: func() string { l, _, _ := k.Launch(ctx, r.attempt); return l.Step }}
+	r.world = &attempttest.World{Is: herdr.StateRunning, Places: map[workspaces.Place]int64{}, Step: func() string { l, _, _ := k.Launch(ctx, r.attempt); return l.Step }}
 	r.restart(given)
 	r.look(t)
 	r.world.Calls = nil
@@ -60,30 +64,33 @@ func begin(t *testing.T) *rig {
 // restart is a new controller on what is published. The world goes on.
 func (r *rig) restart(given string) {
 	r.Arms = &Arms{Keeper: r.keeper, Launcher: r.world, Panes: attempttest.Terminals{World: r.world}, Users: saved.Users{First: 20001, Last: 20030}, Actor: r.keeper.Actor, Given: given,
-		Folders: attempttest.Folders, Settle: time.Minute, Now: func() time.Time { return r.now }}
+		Folders: attempttest.Files{World: r.world}, Settle: time.Minute, Now: func() time.Time { return r.now }}
 }
 
 func (r *rig) plan(t *testing.T, n int) Plan {
 	r.attempt = attempttest.ID("att", n)
-	return Plan{Identity: r.db.Who(t, n), Kind: "work_item", Expires: start.Add(time.Hour), Allowed: []attempts.Kind{attempts.Result, attempts.Progress},
+	return Plan{Identity: r.db.Who(t, n), Kind: "work_item", Repo: "/repo", Commit: commit, Expires: start.Add(time.Hour), Allowed: []attempts.Kind{attempts.Result, attempts.Progress},
 		Spec: launcher.Spec{Image: "sha256:" + strings.Repeat("b", 64), Argv: []string{"/worker"}, Env: []string{"HOME=/tmp"}}}
 }
 
 func TestALaunchInOrder(t *testing.T) {
 	r := begin(t)
 	for i, c := range []struct {
-		n             int
-		view          bool
-		places, keeps string
-	}{{3, false, attempttest.ID("wi", 3) + "/", "work/" + attempttest.ID("wi", 3)}, {4, true, "/" + attempttest.ID("att", 4), "view/" + attempttest.ID("att", 4)}, {25, false, "/", ""}} {
+		n      int
+		view   bool
+		places string
+		made   []string
+		keeps  string
+	}{{3, false, attempttest.ID("wi", 3) + "/", []string{"CLAIMED make {work " + attempttest.ID("wi", 3) + "} /repo " + commit}, "work/" + attempttest.ID("wi", 3)},
+		{4, true, "/" + attempttest.ID("att", 4), []string{"CLAIMED make {view " + attempttest.ID("att", 4) + "} /repo " + commit}, "view/" + attempttest.ID("att", 4)}, {25, false, "/", nil, ""}} {
 		p := r.plan(t, c.n)
 		p.View, r.world.Calls = c.view, nil
 		if err := r.Launch(ctx, p); err != nil {
 			t.Fatal(err)
 		}
 		of, user := r.attempt, 20001+i
-		if want := []string{fmt.Sprintf("CREATE_ARMED create prifly-%s %d:%[2]d map[prifly.attempt:%[1]s] [] %[3]s", of, user, c.places),
-			"START_ARMED permit " + of + " " + attempttest.Container(of), "START_ARMED pane " + of + " " + attempttest.Container(of)}; !slices.Equal(r.world.Calls, want) {
+		if want := append(c.made, fmt.Sprintf("CREATE_ARMED create prifly-%s %d:%[2]d map[prifly.attempt:%[1]s] [] %[3]s", of, user, c.places),
+			"START_ARMED permit "+of+" "+attempttest.Container(of), "START_ARMED pane "+of+" "+attempttest.Container(of)); !slices.Equal(r.world.Calls, want) {
 			t.Errorf("%q\nwant %q", r.world.Calls, want)
 		}
 		got, err := channel.ReadCredentials(filepath.Join(r.Given, of, "credentials"))
@@ -96,7 +103,7 @@ func TestALaunchInOrder(t *testing.T) {
 			t.Errorf("%+v", l)
 		}
 		r.now = r.now.Add(time.Minute)
-		if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) || len(r.world.Calls) != 3 {
+		if err := r.Launch(ctx, p); !errors.Is(err, saved.ErrClaimed) || len(r.world.Calls) != 3+len(c.made) {
 			t.Error("the same attempt again:", err)
 		}
 	}
@@ -108,8 +115,8 @@ func TestNoStepBeforeTheOneThatAllowsIt(t *testing.T) {
 	for _, c := range []struct {
 		stop, last string
 		calls      int
-	}{{"CLAIMED", "", 0}, {"the secret's file", "CLAIMED", 0}, {"CREATE_ARMED", "CLAIMED", 0}, {"the create", "CREATE_ARMED", 1}, {"CREATE_OBSERVED", "CREATE_ARMED", 1},
-		{"START_ARMED", "CREATE_OBSERVED", 1}, {"the permit", "START_ARMED", 2}, {"the pane", "START_ARMED", 3}} {
+	}{{"CLAIMED", "", 0}, {"the secret's file", "CLAIMED", 0}, {"CREATE_ARMED", "CLAIMED", 1}, {"the create", "CREATE_ARMED", 2}, {"CREATE_OBSERVED", "CREATE_ARMED", 2},
+		{"START_ARMED", "CREATE_OBSERVED", 2}, {"the permit", "START_ARMED", 3}, {"the pane", "START_ARMED", 4}} {
 		for _, how := range []string{"held back", "refused"} {
 			r := begin(t)
 			p := r.plan(t, 3)
@@ -160,7 +167,7 @@ func (k stopping) Step(ctx context.Context, c store.Command, attempt, step strin
 func TestAnotherContainerIsNotStarted(t *testing.T) {
 	r := begin(t)
 	r.world.User = "20002:20002"
-	if err := r.Launch(ctx, r.plan(t, 3)); err == nil || !strings.Contains(err.Error(), "stopped at the create: container "+attempttest.Container(r.attempt)+" is not") || len(r.world.Calls) != 1 {
+	if err := r.Launch(ctx, r.plan(t, 3)); err == nil || !strings.Contains(err.Error(), "stopped at the create: container "+attempttest.Container(r.attempt)+" is not") || len(r.world.Calls) != 2 {
 		t.Errorf("%v after %q", err, r.world.Calls)
 	}
 }
@@ -175,9 +182,19 @@ func TestAClaimThatCannotBeReadStops(t *testing.T) {
 	if err := r.Launch(ctx, r.plan(t, 3)); !errors.Is(err, lost) || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.Calls) != 0 {
 		t.Errorf("%v after %q", err, r.world.Calls)
 	}
-	r.Keeper, r.Folders.Root = r.keeper, "" // its mounts can't be listed
+	r.Keeper, r.Folders = r.keeper, workspaces.Folders{} // its mounts can't be listed
 	if err := r.Launch(ctx, r.plan(t, 4)); err == nil || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") || len(r.world.Calls) != 0 {
 		t.Errorf("%v after %q", err, r.world.Calls)
 	}
 	r.want(t, "no mounts", 4, "CLAIMED ADMITTED")
+	r.restart(r.Given)
+	r.look(t)
+	for name, how := range map[int]string{5: "make", 6: ""} { // its folders can't be made, or a view is there
+		p := r.plan(t, name)
+		p.View, r.world.Refuse, r.world.Places[workspaces.View(attempttest.ID("att", 6))] = true, how, 0
+		if err := r.Launch(ctx, p); err == nil || errors.Is(err, fs.ErrExist) != (how == "") || !strings.Contains(err.Error(), "stopped at CREATE_ARMED: ") {
+			t.Errorf("%q: %v", how, err)
+		}
+		r.want(t, "no folders", name, "CLAIMED ADMITTED")
+	}
 }

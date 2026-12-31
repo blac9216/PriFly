@@ -187,7 +187,7 @@ func TestWhatHoldsAnEnd(t *testing.T) {
 	r.Generation = 7
 	check("a start", r.step(3, "START_ARMED", Said{}), ErrClosed)
 	check("the end", r.does(3, "end", said(3, "START_ARMED").Container), nil)
-	check("a folder is left", r.does(3, "release", ""), ErrKept)
+	check("the release, with a folder that was given back", r.does(3, "release", ""), nil)
 
 	// Attempt 4 was never claimed, and there is no attempt 99.
 	check("an open one", r.does(4, "end", ""), ErrOpen)

@@ -26,6 +26,7 @@ import (
 	"github.com/blac9216/PriFly/internal/herdr"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
 var (
@@ -52,7 +53,7 @@ func (r *rig) logged(s string) bool {
 
 func begin(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{World: &attempttest.World{Is: herdr.StateRunning, Step: func() string { return "" }}, db: attempttest.Admitted(t, saved.Types()), launcher: &service{build: "v1"}, panes: &service{build: "v1"}, given: t.TempDir()}
+	r := &rig{World: &attempttest.World{Is: herdr.StateRunning, Places: map[workspaces.Place]int64{}, Step: func() string { return "" }}, db: attempttest.Admitted(t, saved.Types()), launcher: &service{build: "v1"}, panes: &service{build: "v1"}, given: t.TempDir()}
 	if err := os.Chmod(r.given, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func (r *rig) start(t *testing.T, generation int64) {
 	now := func() time.Time { return attempttest.Start.Add(2 * time.Second) }
 	k := &saved.Keeper{Lane: r.db.Lane, Published: r.db.Published, Generation: generation, Actor: attempttest.ID("act", 1), Now: now}
 	r.Attempts = &Attempts{Keeper: k, Services: Services{r.launcher, r.panes, "v1"}, Every: 5 * time.Millisecond,
-		Arms:    &arms.Arms{Keeper: k, Launcher: r.World, Panes: attempttest.Terminals{World: r.World}, Users: saved.Users{First: 20001, Last: 20002}, Actor: k.Actor, Now: now, Given: r.given, Folders: attempttest.Folders},
+		Arms:    &arms.Arms{Keeper: k, Launcher: r.World, Panes: attempttest.Terminals{World: r.World}, Users: saved.Users{First: 20001, Last: 20002}, Actor: k.Actor, Now: now, Given: r.given, Folders: attempttest.Files{World: r.World}},
 		Deliver: func(_ string, m attempts.Message) { r.mu.Lock(); r.got = append(r.got, m); r.mu.Unlock() },
 		Log:     func(s string) { r.mu.Lock(); r.log = append(r.log, s); r.mu.Unlock() }}
 }
@@ -99,7 +100,7 @@ func until(t *testing.T, what string, is func() bool) {
 }
 
 func (r *rig) plan(t *testing.T, n int) arms.Plan {
-	return arms.Plan{Identity: r.db.Who(t, n+2), Kind: "work_item", Expires: attempttest.Start.Add(time.Hour), Allowed: []attempts.Kind{attempts.Result, attempts.Progress},
+	return arms.Plan{Identity: r.db.Who(t, n+2), Kind: "work_item", Repo: "/repo", Commit: strings.Repeat("c", 40), Expires: attempttest.Start.Add(time.Hour), Allowed: []attempts.Kind{attempts.Result, attempts.Progress},
 		Spec: launcher.Spec{Image: "sha256:" + strings.Repeat("b", 64), Argv: []string{"/worker"}, Env: []string{"HOME=/tmp"}}}
 }
 
@@ -242,7 +243,7 @@ func TestASocketLastsAsLongAsItsAttempt(t *testing.T) {
 		return r.sockets[att(1)] == nil && r.listen(att(1)) == nil
 	})
 	until(t, "nothing of it is left again", func() bool { return !left() })
-	until(t, "it still holds its user", func() bool { return r.logged("1 of them have ended and wait for their cleanup") })
+	until(t, "its user is given again", func() bool { return r.Launch(ctx, r.plan(t, 3)) == nil }) // there are two
 	if got := r.send(t, 2, 2, 10, attempts.Progress); got != "released" {
 		t.Error("the other one:", got)
 	}

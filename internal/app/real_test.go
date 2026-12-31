@@ -155,7 +155,7 @@ func TestStackWorker(t *testing.T) {
 		t.Error("the attempt is launched again")
 	}
 	launch(3, "/none") // nothing of it ever runs
-	until(t, "it has ended", func() bool { time.Sleep(20 * time.Millisecond); return at(3).Step == "RETIRED" })
+	until(t, "it has ended", func() bool { time.Sleep(20 * time.Millisecond); return at(3).Step == "RELEASED" })
 	if s := r.Arms.Stopped(); s != "" || len(r.Missing(ctx)) != 0 || r.logged("rejected") {
 		t.Error(s, r.Missing(ctx), r.log)
 	}
