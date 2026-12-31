@@ -196,6 +196,14 @@ func (v *View) Testing(ctx context.Context, target Ref) (run string, err error) 
 		WHERE t.target_id = ? AND t.target_revision = ? AND r.step IN ('QUEUED', 'RUNNING')`, target.ID, target.Revision).Scan(&run)
 }
 
+// Sizes returns the bytes of the size statements about a Work Item, in the order they were saved, without those of attempts
+// that were saved at the sequence since or before.
+func (v *View) Sizes(ctx context.Context, item string, since int64) (out [][]byte, err error) {
+	return v.records(ctx, `SELECT c.bytes FROM attempt_report a JOIN record_revision r ON r.record_id = a.id
+		JOIN record_content c ON c.digest = r.content JOIN record_revision f ON f.record_id = a.worker_attempt_id AND f.revision = 1
+		WHERE a.work_item_id = ? AND f.application_sequence > ? ORDER BY r.application_sequence`, item, since)
+}
+
 func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT c.bytes FROM `+table+` a LEFT JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
 		LEFT JOIN record_content c ON c.digest = r.content WHERE `+where, key).Scan(&b)
