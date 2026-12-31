@@ -40,13 +40,17 @@ type proving struct {
 }
 
 func prove(t *testing.T, copier func(p *proving) Replica) *proving {
-	p := &proving{rig: start(t), s3: &replicatest.S3{Objects: map[string][]byte{}, Page: 3}}
+	return proveIn(t, start(t), &replicatest.S3{Objects: map[string][]byte{}, Page: 3}, "db/1/", copier)
+}
+
+func proveIn(t *testing.T, r *rig, s3 *replicatest.S3, lineage string, copier func(p *proving) Replica) *proving {
+	p := &proving{rig: r, s3: s3}
 	back := httptest.NewServer(p.s3)
 	t.Cleanup(back.Close)
 	at, _ := url.Parse(back.URL)
-	clients := map[string]r2transport.Client{ReaderClient: {Prefix: "db/1/"}, LitestreamClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, PlanClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, AuditClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, SeedClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, CoordinationClient: {Prefix: "coordination.json"}}
+	clients := map[string]r2transport.Client{ReaderClient: {Prefix: lineage}, LitestreamClient: {Secret: r2transport.Hide("door"), Prefix: lineage}, PlanClient: {Secret: r2transport.Hide("door"), Prefix: lineage}, AuditClient: {Secret: r2transport.Hide("door"), Prefix: lineage}, SeedClient: {Secret: r2transport.Hide("door"), Prefix: lineage}, CoordinationClient: {Prefix: "coordination.json"}}
 	p.via = r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: clients, Charge: func(c string, r r2transport.Request) (func(r2transport.Record), error) { return p.Charge(c, r) }, Done: func(r2transport.Record) {}}, &http.Transport{})
-	p.Prover = &Prover{Local: p.db, Factory: p.db.Factory(), Reader: p.via.For(ReaderClient), Meter: &r2transport.Meter{}, Image: &replica.Image{Path: filepath.Join(p.dir, "image.db")}, Lineage: "db/1/", Published: func() (uint64, string, error) { return p.pubAt, p.image, nil }}
+	p.Prover = &Prover{Local: p.db, Factory: p.db.Factory(), Reader: p.via.For(ReaderClient), Meter: &r2transport.Meter{}, Image: &replica.Image{Path: filepath.Join(p.dir, "image.db")}, Lineage: lineage, Published: func() (uint64, string, error) { return p.pubAt, p.image, nil }}
 	p.renew(t)
 	p.Replica = copier(p)
 	return p
@@ -120,7 +124,7 @@ func (c *copier) Sync(context.Context) (uint64, error) {
 			c.pages = nil
 		}
 		c.at++
-		b, key := replicatest.File(c.at, c.pages, next), "db/1/"+replicatest.Name(c.at)
+		b, key := replicatest.File(c.at, c.pages, next), c.Lineage+replicatest.Name(c.at)
 		var ended func(r2transport.Record)
 		if ended, err = c.Charge(LitestreamClient, r2transport.Request{Method: "PUT", Key: key, Body: b}); err == nil {
 			ended(r2transport.Record{Status: 200})
@@ -136,7 +140,7 @@ func (c *copier) Sync(context.Context) (uint64, error) {
 
 // Restore is a stock restore. It reads other files than the proof does.
 func (c *copier) Restore(ctx context.Context, client string, at uint64, path string) (err error) {
-	ended, err := c.Meter.Charge(client, r2transport.Request{Method: "GET", Key: "db/1/0009/x.ltx"})
+	ended, err := c.Meter.Charge(client, r2transport.Request{Method: "GET", Key: c.Lineage + "0009/x.ltx"})
 	if err != nil {
 		return err
 	}

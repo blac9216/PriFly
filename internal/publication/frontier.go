@@ -41,6 +41,8 @@ type Frontier struct {
 	mu  sync.Mutex
 	now *Coordination // what is published
 	tag string
+	// opened is where the lineage of a takeover began. No record names it: until this generation publishes, the predecessor's position is what counts.
+	opened *Receipt
 
 	// Of the group that is being published. One call to Publish runs at a time.
 	receipt *Receipt
@@ -114,12 +116,17 @@ func (f *Frontier) Now() Coordination {
 
 // Proven is the published position, and the digest that its receipt records.
 func (f *Frontier) Proven() (at uint64, image string, err error) {
-	c := f.Now()
-	if c.Receipt == nil {
+	f.mu.Lock()
+	r := f.now.Receipt
+	if r == nil {
+		r = f.opened
+	}
+	f.mu.Unlock()
+	if r == nil {
 		return 0, "", errors.New("the lineage is not open: nothing is recorded for it")
 	}
-	at, err = strconv.ParseUint(c.TXID, 16, 64)
-	return at, c.Receipt.Image, err
+	at, err = strconv.ParseUint(r.TXID, 16, 64)
+	return at, r.Image, err
 }
 
 // Replaced is the receipt that the next update replaces: the last one, or the predecessor's after a takeover.

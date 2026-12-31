@@ -2,8 +2,12 @@ package publication
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/storage"
 	"github.com/blac9216/PriFly/internal/store"
@@ -163,6 +168,255 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// taken is a new generation over what a halted one published, on another machine.
+type taken struct {
+	*proving
+	*Takeover
+	c              *copier
+	f              *Frontier
+	lane           *Lane
+	writer, source string
+}
+
+// take prepares a takeover from the published position at, whose bytes are given.
+func (h *halted) take(t *testing.T, shown int64, published []byte) *taken {
+	t.Helper()
+	r, lineage := start(t), fmt.Sprintf("db/%d/", shown+1)
+	n := &taken{writer: filepath.Join(r.dir, "factory.db"), source: filepath.Join(r.dir, "source.db")}
+	var err error
+	must(t, r.db.Close())
+	must(t, errors.Join(os.WriteFile(n.writer, published, 0o600), os.WriteFile(n.source, published, 0o600)))
+	r.db, err = store.Open(t.Context(), n.writer)
+	must(t, err)
+	t.Cleanup(func() { r.db.Close() })
+	n.c = &copier{was: map[uint64][]byte{}}
+	n.proving = proveIn(t, r, h.s3, lineage, func(p *proving) Replica { n.c.proving = p; return n.c })
+	db, err := sql.Open("sqlite", n.writer)
+	must(t, err)
+	t.Cleanup(func() { db.Close() })
+	n.c.db, n.grant = db, nil
+	position := func() uint64 { at, _, _ := n.f.Proven(); return at }
+	plan := &Planner{Position: position, Meter: n.proving.Meter, Plan: func(_ context.Context, client string, _ uint64) (int, error) {
+		ended, err := n.proving.Meter.Charge(client, r2transport.Request{Method: "GET", Query: map[string][]string{"prefix": {lineage}}})
+		if err == nil {
+			ended(r2transport.Record{Status: 200})
+		}
+		return 3, err
+	}}
+	n.Prover.Published = func() (uint64, string, error) { return n.f.Proven() }
+	n.Takeover = &Takeover{Key: "coordination.json", Shown: h.record(t), Lineages: "db/", On: n.coordinates, Proof: n.Prover, Prefixes: []string{"coordination.json", "roots/"}, Left: func(err error) { t.Error(err) },
+		Grants: &Grants{Adapter: &r2transport.Adapter{Name: "new", Generation: shown + 1}, Meter: n.proving.Meter, Clients: []string{LitestreamClient, CompactionClient}, Actor: tid("act", 1),
+			Bound: plan.Bound, Measure: plan.Measure, OnHold: func(err error, _ time.Time) { t.Log(err) }}}
+	return n
+}
+
+// opens makes the lane, once the new lineage is proved.
+func (n *taken) opens(t *testing.T) {
+	t.Helper()
+	v, err := n.Takeover.Prove(t.Context(), n.Prover, n.writer, n.source, n.dir)
+	must(t, err)
+	if at, image, err := n.f.Proven(); err != nil || at != n.Image.At || image != n.Image.SHA256 { // where the audits and the plans begin
+		t.Error(at, image, err)
+	}
+	n.snap = query.New(v)
+	n.lane, err = New(t.Context(), n.db, n.f, n.snap, map[string]Type{"project.change": {Needs: []string{}}, RenewType: {}}, n.Generation(), n.dir, n.Grants)
+	must(t, err)
+	n.lane.Replaced = n.f.Replaced
+}
+
+func (n *taken) grants(t *testing.T) (out []string) {
+	t.Helper()
+	must(t, n.snap.Read(func(v *store.View) error {
+		open, err := v.OpenGrants(t.Context())
+		for _, b := range open {
+			var g struct {
+				Class, Adapter string
+				Generation     int
+				Prefixes       []string
+			}
+			err = errors.Join(err, json.Unmarshal(b, &g))
+			out = append(out, strings.TrimSpace(fmt.Sprint(g.Generation, " ", g.Class, " ", strings.Join(g.Prefixes, " "), " ", g.Adapter)))
+		}
+		return err
+	}))
+	slices.Sort(out)
+	return out
+}
+
+func TestATakeoverIsActiveOnceItPublished(t *testing.T) {
+	t.Parallel()
+	p, c := copied(t)
+	h := halt(t, p)
+	published, before := slices.Clone(c.was[p.pubAt]), h.record(t)
+	h.commit(t) // which nobody publishes
+	died := h.take(t, 7, published)
+	died.Adapter.Name = "died"
+	var err error
+	died.f, err = died.Claim(t.Context())
+	must(t, err)
+	died.opens(t) // and ends there
+
+	n := h.take(t, 8, published)
+	n.f, err = n.Claim(t.Context())
+	must(t, err)
+	n.opens(t)
+	if r := h.record(t); r.Lifecycle != "INITIALIZING" || r.Generation != 9 || r.Predecessor.Update != before.Update || r.Predecessor.Receipt == nil {
+		t.Fatalf("%+v", r)
+	}
+	ready := make(chan Answer, 2)
+	for i := range 2 { // commands that are ready before the first publication
+		go func() {
+			a, err := n.lane.Submit(t.Context(), command(2+i, "project.change", "a"), func(v *store.View) (store.Write, error) {
+				b, _, err := v.Record(t.Context(), tid("prj", 1))
+				var now struct{ Revision int64 }
+				_ = json.Unmarshal(b, &now) // of none, it stays 0
+				w := project(2+i, now.Revision+1)
+				w.Command = store.Command{}
+				return w, err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			ready <- a
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	must(t, n.Finish(t.Context(), n.lane))
+	for range 2 {
+		if a := <-ready; a.Disposition != Released || a.Generation != 9 || a.Sequence < 3 {
+			t.Errorf("%+v", a)
+		}
+	}
+	// The old generation published this one, whether or not it learned that. It isn't carried out twice.
+	if a, err := n.lane.Submit(t.Context(), command(1, "project.change", "a"), func(*store.View) (store.Write, error) { return store.Write{}, errors.New("again") }); err != nil || a.Disposition != Released || len(a.Changed) == 0 || a.Changed[0].ID != tid("stg", 1) {
+		t.Errorf("%+v, %v", a, err)
+	}
+	r := h.record(t)
+	if r.Lifecycle != "ACTIVE" || r.Generation != 9 || r.Predecessor.Receipt != nil || r.Predecessor.Generation != 7 {
+		t.Errorf("%+v", r)
+	}
+	var alone int // the first publication, whose receipt the next commit saved
+	must(t, n.c.db.QueryRowContext(t.Context(), "SELECT count(*) FROM publication_receipt WHERE generation = 9 AND published_sequence = 2").Scan(&alone))
+	if alone != 1 || r.Sequence != 4 || r.Receipt.Lineage != "db/9/" {
+		t.Errorf("%d, %+v", alone, r.Receipt)
+	}
+	want := []string{"7 ORDINARY db/1/ coordination.json x", "7 STANDBY db/1/ coordination.json", "8 CONTROL db/1/ db/8/ coordination.json roots/ died", "9 CONTROL db/1/ db/9/ coordination.json roots/ new",
+		"9 ORDINARY db/9/ coordination.json roots/ db/1/ db/8/ new", "9 STANDBY db/9/ coordination.json roots/ db/1/ db/8/"}
+	if got := n.grants(t); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	if _, err := n.Room.Reserve(r2transport.Room{Requests: 1}, 0); err == nil || !strings.Contains(err.Error(), "it is over") {
+		t.Error("what the takeover had can still be used:", err)
+	}
+	// The room of the one that failed is free again, once its process is proved to have ended.
+	var listed []string
+	kept, err := n.Inventory(t.Context(), n.lane, Gone{SignedFor: 1, Ahead: 1, Ended: func(_, adapter string) (time.Time, error) {
+		if adapter != "died" {
+			return time.Time{}, errors.New("no proof")
+		}
+		return time.Now().Add(-time.Hour), nil
+	}, Stored: func(_ context.Context, prefix string) (int64, error) { listed = append(listed, prefix); return 1, nil }})
+	if err != nil || len(kept) != 2 || !slices.Equal(listed, []string{"coordination.json", "db/1/", "db/8/", "db/9/", "roots/"}) {
+		t.Errorf("%v, %v, %q", err, kept, listed)
+	}
+	// A renewal retires this takeover's own grant, once its time is over. What the other machines could still use counts on.
+	over := n.control.Grant
+	over.Until = time.Now().Add(time.Millisecond)
+	n.control.Account, err = (&r2transport.Adapter{Name: over.Adapter, Generation: over.Generation}).Open(over)
+	must(t, err)
+	time.Sleep(time.Until(over.Until))
+	if err := n.Grants.renew(t.Context(), n.lane, name("stg"), name("cmd")); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{want[0], want[1], want[4], want[4], want[5]} // the last ordinary one counts until its time is over too
+	if got := n.grants(t); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	must(t, n.snap.Read(func(v *store.View) error {
+		open, err := v.OpenGrants(t.Context())
+		if stands, err2 := newest(open, r2transport.Standby); err2 != nil || stands.Generation != 9 {
+			t.Errorf("the next start would find %+v, %v", stands, err2)
+		}
+		return err
+	}))
+}
+
+// What was restored has to be the state that is published, however well it was copied.
+func TestATakeoverOfAnotherState(t *testing.T) {
+	t.Parallel()
+	p, c := copied(t)
+	h := halt(t, p)
+	h.commit(t)
+	at, err := c.Sync(t.Context())
+	must(t, err)
+	n := h.take(t, 7, c.was[at])
+	n.f, err = n.Claim(t.Context())
+	must(t, err)
+	if _, err := n.Takeover.Prove(t.Context(), n.Prover, n.writer, n.source, n.dir); err == nil || !strings.Contains(err.Error(), "begins at sequence") {
+		t.Error(err)
+	}
+}
+
+// The takeover's own grant counts against the storage like any other, so one that doesn't fit publishes nothing.
+func TestATakeoverHasToFit(t *testing.T) {
+	t.Parallel()
+	const most = storageMost - 1<<30 - 768<<20 // what may count beside the old generation's two grants
+	for what, c := range map[string]struct {
+		counts int64
+		failed int
+		want   string // the class of the first grant, if there is room for one
+		spare  bool   // so there is for the next start's
+	}{
+		"below the limit, to the byte":      {most - keptBack - 2560<<20, 0, "ORDINARY", true},
+		"one byte more":                     {most - keptBack - 2560<<20 + 1, 0, "CONTROL", true},
+		"both fit, after three that failed": {most - 4608<<20, 3, "CONTROL", true},
+		"one byte too much for both":        {most - 4608<<20 + 1, 3, "CONTROL", false},
+		"one fits, to the byte":             {most - 1536<<20, 0, "CONTROL", false},
+		"none fits":                         {most - 1536<<20 + 1, 0, "", false},
+		"none fits beside one that failed":  {most - 1536<<20, 1, "", false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			p, copied := copied(t)
+			h := halt(t, p, func(w *store.Write) {
+				for n := 2; c.counts > 0; n++ {
+					more := issue(n, min(c.counts, 1<<30))
+					w.Records, w.Events, c.counts = append(w.Records, more.Records...), append(w.Events, more.Events...), c.counts-min(c.counts, 1<<30)
+				}
+			})
+			published, generation := copied.was[p.pubAt], int64(7)
+			for ; generation < 7+int64(c.failed); generation++ {
+				_, err := h.take(t, generation, published).Claim(t.Context())
+				must(t, err)
+			}
+			n := h.take(t, generation, published)
+			var err error
+			n.f, err = n.Claim(t.Context())
+			must(t, err)
+			n.opens(t)
+			err = n.Finish(t.Context(), n.lane)
+			if c.want == "" {
+				if !errors.Is(err, ErrStorageFull) || h.record(t).Lifecycle != "INITIALIZING" {
+					t.Error(err)
+				}
+				return
+			}
+			must(t, err)
+			if got := string(n.live.Load().Grant.Class); got != c.want || h.record(t).Lifecycle != "ACTIVE" || len(n.grants(t)) < c.failed+2 {
+				t.Error(got, n.grants(t))
+			}
+			must(t, n.snap.Read(func(v *store.View) error {
+				open, err := v.OpenGrants(t.Context())
+				must(t, err)
+				if stands, err := newest(open, r2transport.Standby); err != nil || (stands != nil && stands.Generation > generation) != c.spare {
+					t.Error(stands, err)
+				}
+				return nil
+			}))
+		})
 	}
 }
 
