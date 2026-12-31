@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package prepared is made-up work for whole runs of PriFly: a repository and an approved plan for it.
+// Package prepared is made-up work for whole runs of PriFly: a repository, an approved plan for it, and a GitHub that merges.
 package prepared
 
 import (
