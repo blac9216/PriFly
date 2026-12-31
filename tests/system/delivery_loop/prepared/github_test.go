@@ -5,6 +5,7 @@ package prepared
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -32,8 +33,9 @@ func TestGitHubMergesWhatWasAskedFor(t *testing.T) {
 	defer g.Stop()
 	ca, tree := t.TempDir()+"/ca.pem", t.TempDir()
 	ok(t, os.WriteFile(ca, g.Certificate(), 0o600))
+	head := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:the token"))
 	run := func(args ...string) string {
-		out, err := git(tree, append([]string{"-c", "http.sslCAInfo=" + ca}, args...)...)
+		out, err := git(tree, append([]string{"-c", "http.sslCAInfo=" + ca, "-c", head}, args...)...)
 		ok(t, err)
 		return out
 	}
@@ -72,8 +74,8 @@ func TestGitHubMergesWhatWasAskedFor(t *testing.T) {
 	one := push("one", "1b")
 	ask("POST", "/pulls", object{"head": "one", "base": "main", "title": "One"})
 	run("reset", "-q", "--hard", first)
-	two := push("two", "2")
-	ask("POST", "/pulls", object{"head": "two", "base": "main", "title": "Two"})
+	two := push("feature/two", "2")
+	ask("POST", "/pulls", object{"head": "feature/two", "base": "main", "title": "Two"})
 
 	merge("1", old, "squash", http.StatusConflict) // the branch has moved
 	merge("1", one, "rebase", http.StatusMethodNotAllowed)
@@ -89,9 +91,12 @@ func TestGitHubMergesWhatWasAskedFor(t *testing.T) {
 	is(t, "the pull request", between(shown, `"merge_commit_sha":"`, `"`)+between(shown, `"state":"`, `"`), g.Read("rev-parse", "main")+"closed")
 	_, shown = ask("GET", "/pulls/2", nil)
 	is(t, "what the other one holds", between(shown, `"sha":"`, `"`), two)
-	is(t, "the changes", strings.Join(g.Changes(), ", "), "push refs/heads/one, push refs/heads/one, POST /pulls, push refs/heads/two, POST /pulls, PUT /pulls/1/merge, PUT /pulls/1/merge, PUT /pulls/3/merge, PUT /pulls/1/merge, PUT /pulls/1/merge, PUT /pulls/2/merge")
+	is(t, "the changes", strings.Join(g.Changes(), ", "), "push refs/heads/one, push refs/heads/one, POST /pulls, push refs/heads/feature/two, POST /pulls, PUT /pulls/1/merge, PUT /pulls/1/merge, PUT /pulls/3/merge, PUT /pulls/1/merge, PUT /pulls/1/merge, PUT /pulls/2/merge")
 
 	main := g.Read("rev-parse", "main")
+	if status, _ := ask("DELETE", "/branches/main", nil); status != http.StatusNotFound {
+		t.Errorf("a change that it doesn't know: %d", status)
+	}
 	for path, want := range map[string]string{ // what a client reads before it merges
 		"":                                       `{"allow_squash_merge":true,"id":7}`,
 		"/branches/main":                         `{"commit":{"sha":"` + main + `"},"protection":{"enabled":false}}`,
@@ -100,6 +105,7 @@ func TestGitHubMergesWhatWasAskedFor(t *testing.T) {
 		"/rules/branches/main?page=2":            `[]`,
 		"/pulls/2/reviews":                       `[]`,
 		"/compare/main..." + two:                 `{"behind_by":1}`,
+		"/compare/main...feature/two":            `{"behind_by":1}`,
 		"/compare/" + first + "..." + two:        `{"behind_by":0}`,
 		"/commits/" + two + "/check-runs":        `{"check_runs":[{"app":{"id":1},"conclusion":"success","head_sha":"` + two + `","name":"go","status":"completed"}]}`,
 		"/commits/" + two + "/check-runs?page=2": `{"check_runs":[]}`,
@@ -108,6 +114,20 @@ func TestGitHubMergesWhatWasAskedFor(t *testing.T) {
 		_, got := ask("GET", path, nil)
 		is(t, path, strings.TrimSpace(got), want)
 	}
+	gone := strings.Repeat("d", 40)
+	for path, want := range map[string]int{"/commits/" + gone: 422, "/commits/" + gone + "/check-runs": 422, "/compare/" + gone + "...main": 404, "/compare/main..." + gone: 404,
+		"/pulls/3/reviews": 404, "/pulls/0/reviews": 404, "/pulls/3": 404, "/commits/" + main + "/other": 404} {
+		if status, said := ask("GET", path, nil); status != want {
+			t.Errorf("%s isn't there: %d %s, want %d", path, status, said, want)
+		}
+	}
+	for _, args := range [][]string{{"-c", head, "push", "origin", "HEAD:refs/heads/new", "+HEAD:refs/heads/main"}, {"push", "origin", "HEAD:refs/heads/three"}} {
+		if _, err := git(tree, append([]string{"-c", "http.sslCAInfo=" + ca}, args...)...); err == nil {
+			t.Errorf("GitHub takes %v", args)
+		}
+	}
+	is(t, "main after them", g.Read("rev-parse", "main"), main)
+	is(t, "a branch that was pushed without the token", g.commit("three"), "")
 	r, _ := http.NewRequest("GET", g.URL+"/repos/"+githubtest.Name, nil)
 	r.Header.Set("X-Github-Api-Version", "2022-11-28")
 	if a, err := http.DefaultClient.Do(r); err != nil || a.StatusCode != http.StatusNotFound {
