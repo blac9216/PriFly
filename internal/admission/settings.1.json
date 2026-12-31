@@ -1,0 +1,25 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:project_settings:1",
+ "description": "A project as the owner's settings file describes it. docs/reference/api-contract.md says what each member means.",
+ "type": "object", "additionalProperties": false,
+ "required": ["schema", "name", "system_boundary", "owner", "repositories", "policy", "documentation", "routes", "standards", "validation_places"],
+ "properties": {
+  "schema": {"const": "ProjectSettings/v1"},
+  "name": {"type": "string", "maxLength": 100, "pattern": "^[!-~]([ -~]*[!-~])?$"},
+  "system_boundary": {"type": "string", "pattern": "\\S"},
+  "owner": {"type": "string", "pattern": "^act_[0-9a-f]{32}$"},
+  "repositories": {"type": "array", "minItems": 1, "items": {
+   "type": "object", "additionalProperties": false, "required": ["name", "target_branch"],
+   "properties": {
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$"},
+    "target_branch": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"}
+   }
+  }},
+  "policy": {"type": "string", "pattern": "\\S"},
+  "documentation": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "\\S"}},
+  "routes": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^rte_[0-9a-f]{32}$"}},
+  "standards": {"type": "array", "items": {"type": "string"}},
+  "validation_places": {"type": "array", "items": {"type": "string"}}
+ }
+}
