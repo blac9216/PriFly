@@ -34,7 +34,7 @@ var types = map[string]string{"bsl": "Baseline/v1", "pgr": "PlanningGraph/v1", "
 	"xen": "ExecutionEnvelope/v1", "vt": "ValidationTarget/v1", "qev": "QualityEvaluation/v1", "rel": "PhaseRelease/v1", "ecr": "EstimateCorrection/v1"}
 
 // order is that in which the files are written: each names only earlier ones by digest.
-var order = []string{"ecr1", "pgr1", "pgr2", "pgr3", "rpk1", "rel1", "rpk6", "rel3", "bsl1", "bsl2", "bsl3", "bsl4", "bsl5", "bsl6", "xen1", "xen2", "xen3", "vt1", "wi1", "wi2", "wi3", "est1", "rpk2", "rpk3", "rpk4", "rpk5", "rpk7", "qev1", "qev2", "qev3"}
+var order = []string{"ecr1", "pgr1", "pgr2", "pgr3", "rpk1", "rel1", "rpk6", "rel3", "bsl1", "bsl2", "bsl3", "bsl4", "bsl5", "bsl6", "xen1", "xen2", "xen3", "xen4", "xen5", "vt1", "wi1", "wi2", "wi3", "wi4", "wi5", "est1", "rpk2", "rpk3", "rpk4", "rpk5", "rpk7", "qev1", "qev2", "qev3"}
 
 // Name is the ID of a file of the plan.
 func Name(name string) string { return ID(name[:len(name)-1], int(name[len(name)-1]-'0')) }

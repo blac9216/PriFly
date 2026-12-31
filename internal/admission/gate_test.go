@@ -29,7 +29,9 @@ type releases struct {
 	now   time.Time
 }
 
-func ready(t *testing.T) (r *releases, pkg string) {
+func ready(t *testing.T) (r *releases, pkg string) { return releasable(t, bundletest.Plan(t)) }
+
+func releasable(t *testing.T, d bundletest.Draft) (r *releases, pkg string) {
 	t.Helper()
 	db, v := begin(t)
 	r = &releases{rig: importer(t, db, v), n: 200, now: time.Date(2026, 12, 29, 14, 0, 0, 0, time.FixedZone("x", 7200))}
@@ -40,7 +42,10 @@ func ready(t *testing.T) (r *releases, pkg string) {
 			}
 			return Budget{3, 270}, nil
 		}}
-	a := r.run(t, 1, bundletest.Plan(t))
+	a := r.run(t, 1, d)
+	if a.Package == "" {
+		t.Fatal(a.Findings)
+	}
 	r.saved = a.Changed
 	return r, a.Package
 }
