@@ -226,3 +226,61 @@ func TestWhatHoldsAnEnd(t *testing.T) {
 		t.Error("the end without a binding:", err)
 	}
 }
+
+// Attempts can be stopped and cleaned up on a full storage, and nothing begins there.
+func TestAFullStorageHoldsNoAttempt(t *testing.T) {
+	defer func(was int64) { exit.Code = was }(exit.Code)
+	r := admitted(t)
+	secret, err := r.claim(t, 3, range5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.goes(t, 3, running...)
+	r.goes(t, 4, running...)
+	r.goes(t, 5, "CREATE_ARMED") // its reply is lost
+	r.db.Port.Full.Store(true)
+	before := r.sequence(t)
+	raw := bytes.ReplaceAll(r.message(t, 30, `1`), []byte(tid("att", 1)), []byte(tid("att", 3)))
+	accept := func() (attempts.Outcome, error) {
+		reply, _, err := r.Accept(ctx, tid("att", 3), secret, raw, true, 0)
+		return reply.Outcome, err
+	}
+	if got, err := accept(); !errors.Is(err, publication.ErrStorageFull) || got != "" {
+		t.Error("a result without room:", got, err)
+	}
+	if _, err := r.claim(t, 6, range5); !errors.Is(err, publication.ErrStorageFull) {
+		t.Error("a launch without room:", err)
+	}
+	if taken, err := r.Taken(ctx, tid("att", 3)); r.sequence(t) != before || taken != "" || err != nil {
+		t.Error("it is saved:", taken, err)
+	}
+	r.goes(t, 4, "ENDED") // by itself
+	ends := func(n int, how ...string) {
+		t.Helper()
+		for _, what := range append(how, "end", "release") {
+			if err := r.does(n, what, said(n, "START_ARMED").Container); err != nil {
+				t.Errorf("%s %d: %v", what, n, err)
+			}
+		}
+	}
+	ends(4)
+	if err := r.does(5, "cancel", ""); err != nil {
+		t.Error(err)
+	}
+	r.goes(t, 5, "CREATE_OBSERVED")
+	ends(5)
+	r.db.Port.Full.Store(false)
+	for range 2 {
+		if got, err := accept(); err != nil || got != attempts.Released {
+			t.Error("there is room again:", got, err)
+		}
+	}
+	r.goes(t, 7, running...)
+	r.db.Port.Full.Store(true)
+	ends(7, "cancel")
+	for n, want := range map[int]string{4: "FAILED", 5: "CANCELLED", 7: "CANCELLED"} {
+		if !strings.Contains(r.raw(t, n), `"terminal_result":"`+want+`"`) {
+			t.Errorf("%d: %s", n, r.raw(t, n))
+		}
+	}
+}

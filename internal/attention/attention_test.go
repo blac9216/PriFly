@@ -243,7 +243,7 @@ func TestNothingIsReportedBeforeItIsPublished(t *testing.T) {
 
 func TestEachTypeNeedsAllPublished(t *testing.T) {
 	all := []string{RaiseType, CloseType, NotClearType, RewordType}
-	equal(t, Types(), map[string]publication.Type{RaiseType: {Needs: all}, CloseType: {Needs: all}, NotClearType: {Needs: all}, RewordType: {Needs: all}})
+	equal(t, Types(), map[string]publication.Type{RaiseType: {Needs: all, Control: true}, CloseType: {Needs: all, Control: true}, NotClearType: {Needs: all, Control: true}, RewordType: {Needs: all, Control: true}})
 }
 
 func TestARefusedProblemSavesNothing(t *testing.T) {

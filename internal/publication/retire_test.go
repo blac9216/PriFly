@@ -430,3 +430,27 @@ func TestOneRenewalRetiresFortyGrants(t *testing.T) {
 		}
 	})
 }
+
+// What is committed is stored already, so a restart publishes it however full the storage is.
+func TestARestartAtTheLimitPublishesWhatIsCommitted(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		p.before(t, 2, 31<<30+1, "w", "a/")
+		_, err := p.db.Write(ctx, project(1, 1))
+		l, err2 := New(ctx, p.db, p.port, p.snap, p.lane.types, 7, p.dir, p.Grants)
+		if err := errors.Join(err, err2); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.snap.Read(func(v *store.View) error { return l.admit(ctx, v) }); !errors.Is(err, ErrStorageFull) {
+			t.Fatalf("not at the limit: %v", err)
+		}
+		before := p.shows(t)
+		if err := l.Retry(ctx); err != nil || p.shows(t) == before {
+			t.Errorf("%v, readers see %s", err, p.shows(t))
+		}
+		gone, stop := context.WithCancel(ctx)
+		stop()
+		if err := p.snap.Read(func(v *store.View) error { _, err := p.next(gone, v, tid("stg", 9)); return err }); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrStorageFull) || strings.Contains(err.Error(), "frees space") {
+			t.Errorf("a sum that can't be read: %v", err)
+		}
+	})
+}
