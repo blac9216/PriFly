@@ -130,17 +130,19 @@ other is allowed. A file with a fault is refused whole:
 | Member | Meaning |
 |---|---|
 | `schema` | `ProjectSettings/v1` |
-| `name` | The project's name, in printable ASCII |
-| `system_boundary` | What belongs to the project |
+| `name` | The project's name: 1 to 100 characters of printable ASCII, with no blank at its ends |
+| `system_boundary` | What belongs to the project, not blank |
 | `owner` | The owner's actor ID, who has to be the one that asks |
-| `repositories` | One `{"name": "owner/name", "target_branch": …}` at GitHub: the one that Factory's settings name, in any letters |
-| `policy` | The text of the baseline policy |
-| `documentation` | Folders of the repository, such as `docs`, or `.` for all of it |
-| `routes` | The IDs of the Routes it may use. Without one no worker can start. Whether one may be used is decided at each launch |
+| `repositories` | One `{"name": "owner/name", "target_branch": …}` at GitHub: the one that Factory's settings name, in any letters. The branch is a name that Git can have, of ASCII letters, digits, `.`, `_`, `-` and `/`, and begins with a letter or a digit |
+| `policy` | The text of the baseline policy, not blank |
+| `documentation` | Folders of the repository, such as `docs`, or `.` for all of it, each once |
+| `routes` | The IDs of the Routes it may use, each once. Without one no worker can start. Whether one may be used is decided at each launch |
 | `standards`, `validation_places` | Empty lists, until Factory can store such records |
 
-All faults are named at once. But if the file holds what looks like a secret, only that is said, because
-another fault could repeat it. If it can't be checked for secrets, it is neither used nor called wrong.
+All faults are named at once. A long wrong value is shown shortened. An answer has about 4,096 bytes at most: if
+the faults don't fit, it says how many more there are. But if the file holds what looks like a secret, only that
+is said, because another fault could repeat it. If it can't be checked for secrets, it is neither used nor called
+wrong.
 
 ## Worker messages
 

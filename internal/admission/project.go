@@ -76,10 +76,23 @@ func Refused(err error) (why, next string, is bool) {
 	return r.detail, r.next, true
 }
 
-// unfit refuses a file, with everything that is wrong with it.
+// unfit refuses a file, with everything that is wrong with it. A wrong value can be as long as the file, so a long fault
+// loses its middle: it begins with the place and ends with the reason. If there are too many, it says how many aren't named.
 func unfit(faults ...string) error {
-	all := strings.Join(faults, "; ") // a wrong value can be as long as the file
-	return &refusal{"INVALID_CONTENT", fmt.Sprintf("%d faults: %s", len(faults), strings.ToValidUTF8(all[:min(len(all), 4096)], "")), "correct the settings file, and give it again"}
+	all := fmt.Sprintf("%d faults: ", len(faults))
+	for i, one := range faults {
+		if len(one) > 320 {
+			one = strings.ToValidUTF8(one[:160], "") + "...(shortened)..." + strings.ToValidUTF8(one[len(one)-140:], "")
+		}
+		if len(all)+len(one) > 4096 {
+			all += fmt.Sprintf("; and %d more", len(faults)-i)
+			break
+		} else if i > 0 {
+			all += "; "
+		}
+		all += one
+	}
+	return &refusal{"INVALID_CONTENT", all, "correct the settings file, and give it again"}
 }
 
 // read reads a file, and says what is wrong with it alone. A secret in it is refused before anything can repeat it.
@@ -111,13 +124,19 @@ func (r *Registrar) read(ctx context.Context, file []byte, actor string) (s sett
 	var invalid *jsonschema.ValidationError
 	if errors.As(settingsSchema.Validate(doc), &invalid) {
 		for _, one := range invalid.BasicOutput().Errors {
-			if _, of := one.Error.Kind.(*kind.Group); !of { // it only says that others follow
+			switch is := one.Error.Kind.(type) {
+			case *kind.Group: // it only says that others follow
+			case *kind.AdditionalProperties: // a fault for each, or a long one could hide the next
+				for _, name := range is.Properties {
+					faults = append(faults, strings.TrimSpace(one.InstanceLocation+" the member "+bundle.Quote(name)+" isn't allowed"))
+				}
+			default:
 				faults = append(faults, strings.TrimSpace(one.InstanceLocation+" "+one.Error.String()))
 			}
 		}
 		slices.Sort(faults) // the same file has the same answer
 	}
-	_ = json.Unmarshal(file, &s) // what has another form is a fault already
+	_ = json.Unmarshal(file, &s) // what has another form is a fault already, and empty here
 	add := func(is bool, format string, args ...any) {
 		if is {
 			faults = append(faults, fmt.Sprintf(format, args...))
@@ -126,11 +145,11 @@ func (r *Registrar) read(ctx context.Context, file []byte, actor string) (s sett
 	add(s.Owner != "" && s.Owner != actor, "/owner is %s, and only %s can be the owner here", bundle.Quote(s.Owner), actor)
 	add(len(s.Repositories) > 1, "/repositories has %d, and a project with more than one isn't supported yet", len(s.Repositories))
 	for _, one := range s.Repositories {
-		add(!strings.EqualFold(one.Name, r.Repository), "/repositories has %s, and Factory's settings name %s", bundle.Quote(one.Name), r.Repository)
+		add(one.Name != "" && !strings.EqualFold(one.Name, r.Repository), "/repositories has %s, and Factory's settings name %s", bundle.Quote(one.Name), r.Repository)
 		add(noBranch.MatchString(one.Branch), "/repositories has the target branch %s, which Git can't have", bundle.Quote(one.Branch))
 	}
 	for _, path := range s.Documentation {
-		add(!fs.ValidPath(path), "/documentation has %s, which is no path inside the repository", bundle.Quote(path))
+		add(path != "" && !fs.ValidPath(path), "/documentation has %s, which is no path inside the repository", bundle.Quote(path))
 	}
 	add(len(s.Standards) > 0, "/standards names one, and Factory can't store any yet")
 	add(len(s.Places) > 0, "/validation_places names one, and Factory can't store any yet")
