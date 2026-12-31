@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/blac9216/PriFly/internal/github/githubtest"
+	"github.com/blac9216/PriFly/internal/providerops"
 )
 
 var ctx = context.Background()
@@ -130,5 +133,134 @@ func TestNoErrorHoldsTheToken(t *testing.T) {
 	defer cancel()
 	if _, err := r.call(soon, http.MethodGet, "/pulls", nil, new([]thing)); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errUnsent) || strings.Contains(err.Error(), "secret") {
 		t.Error("it doesn't say what it was:", err)
+	}
+}
+
+func numbered(t thing) string { return fmt.Sprint("number ", t.Number) }
+
+// asks makes a pull request as one obligation would.
+func asks(r *Repo, id string) providerops.Outcome {
+	return r.change(ctx, http.MethodPost, "/pulls", map[string]string{"title": "x", "body": "What it does.\n\n" + marker(id), "head": "h", "base": "main"}, id, numbered, func() ([]thing, error) { return r.all(ctx, every) })
+}
+
+// Whatever comes back, one change is asked for once, and is taken for made or refused only if that is proved.
+func TestWhatAnAnswerProves(t *testing.T) {
+	const made, refused, unknown = "made", "refused", "unknown"
+	type c struct{ mode, then, want string } // the answer, and how reads go from then on
+	all := []c{{"", "", made}, {"lost", "", unknown}, {"no reply", "", unknown}, {"half a reply", "", unknown}, {"an odd reply", "", unknown}, {"500", "", unknown}, {"502", "", unknown}, {"409", "", unknown},
+		{"done, but 422", "", made}, {"done, but 403", "502", unknown}, {"403", "502", unknown}, {"403", "endless", unknown}, {"no token", "", refused}} // the refusal of the second of two proves nothing of the first
+	for _, mode := range []string{"400", "401", "403", "404", "410", "422", "429"} {
+		all = append(all, c{mode, "", refused})
+	}
+	for _, c := range all {
+		g, asked := githubtest.Open(t), 1
+		g.Mode, g.Then = c.mode, c.then
+		r := repo(g)
+		if c.mode == "no token" {
+			asked, r.Token = 0, func(context.Context) (string, error) { return "", errors.New("no token") }
+		}
+		got, is := asks(r, "a"), unknown
+		g.Do(func() {}) // its last answer is over, so its state can be read
+		if got.Done && strings.HasPrefix(got.Evidence, "number 1") && strings.Contains(got.Evidence, "GitHub answers 201 ") == (c.mode == "") && got.Why == "" {
+			is = made
+		} else if !got.Done && got.Evidence != "" && got.Why == "" {
+			is = refused
+		} else if got.Done || got.Evidence != "" || got.Why == "" {
+			t.Errorf("%+v: it says two things: %+v", c, got)
+		}
+		if is != c.want || len(g.Asked) != asked || strings.Contains(fmt.Sprint(got), "the token") {
+			t.Errorf("%+v: %s %+v, %s", c, is, got, g)
+		}
+		if strings.HasSuffix(c.mode, " reply") && c.mode != "no reply" && !strings.Contains(got.Why, `GitHub answers 201 Created: "{\"`) {
+			t.Errorf("%+v: it doesn't say what came: %s", c, got.Why)
+		}
+		status := strings.TrimPrefix(c.mode, "done, but ")
+		if _, err := strconv.Atoi(status); (err == nil || c.mode == "no token") && is != made {
+			if said := got.Evidence + got.Why; !strings.Contains(said, status) || !strings.Contains(said, strings.Replace(c.then, "endless", "no end", 1)) {
+				t.Errorf("%+v: it doesn't say why: %s", c, said)
+			}
+		}
+	}
+}
+
+// The whole answer is read to judge it, and only its start is saved.
+func TestALongAnswer(t *testing.T) {
+	long := strings.Repeat("é", 5<<19)
+	var status int
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, "[]")
+			return
+		}
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"node_id":"xy the token","title":%q,"user":{"login":%q},"body":%q,"number":1}`, long, githubtest.Login, marker("a"))
+	}))
+	defer s.Close()
+	r := &Repo{API: s.URL, Name: githubtest.Name, Login: githubtest.Login, Token: func(context.Context) (string, error) { return "the token", nil }}
+	for _, status = range []int{201, 422, 500} {
+		got := asks(r, "a")
+		said := got.Evidence + got.Why
+		if got.Done != (status == 201) || (got.Why != "") != (status == 500) || len(said) > 600 || !utf8.ValidString(said) || !strings.Contains(said, fmt.Sprintf("answers %d ", status)) ||
+			!strings.Contains(said, `xy [token]\",\"title`) || !strings.Contains(said, "é [cut: it has 5242") {
+			t.Errorf("%d: %.900s", status, fmt.Sprint(got))
+		}
+	}
+	status = 201
+	if got := asks(r, "b"); got.Done || len(got.Why) > 600 || !strings.Contains(got.Why, `answers 201 Created: "{\"node_id\":\"xy [token]\"`) || !strings.Contains(got.Why, "é [cut: it has 5242") {
+		t.Errorf("something else was made: %.900s", fmt.Sprint(got))
+	}
+	says := func(thing) string { return long }
+	got := []providerops.Outcome{r.change(ctx, http.MethodPost, "/pulls", nil, "a", says, func() ([]thing, error) { return nil, errors.New(long) })}
+	for _, all := range [][]thing{{{Body: marker("a")}}, nil} {
+		seen, _ := (&Repo{}).find(all, map[bool]error{true: errors.New(long)}[all == nil], "a", says)
+		got = append(got, seen)
+	}
+	status = 422
+	got = append(got, r.change(ctx, http.MethodPost, "/pulls", nil, "a", says, func() ([]thing, error) { return nil, errors.New(long) }))
+	for i, one := range got {
+		if said := one.Evidence + one.Why; len(said) < 1900 || len(said) > 2100 || !strings.Contains(said, "[cut: it has ") {
+			t.Errorf("%d: %d bytes, %.100s", i, len(said), said)
+		}
+	}
+}
+
+// Many are there, on several pages, and some look like the one that is meant.
+func TestWhichOneItIs(t *testing.T) {
+	g := githubtest.Open(t)
+	r := repo(g)
+	for i := range 250 {
+		g.Pulls = append(g.Pulls, &githubtest.Thing{Number: int64(i + 1), State: "closed", Head: "h", Login: githubtest.Login, Repo: githubtest.Name, Body: marker(fmt.Sprint(i))})
+	}
+	g.Pulls[3].Body, g.Pulls[3].Login = marker("a"), "x"
+	g.Pulls[4].Body = marker("a") + " is what it says"
+	look := func() (providerops.Outcome, bool) {
+		all, err := r.all(ctx, every)
+		return r.find(all, err, "a", numbered)
+	}
+	if got, none := look(); !none || got.Done || got.Evidence != "" || got.Why == "" {
+		t.Error("none is meant:", got)
+	}
+	g.Pulls[7].Body, g.Pulls[240].Body = marker("a"), "Text.\n\n"+marker("a")+"\r\n"
+	if got, none := look(); none || got.Done || got.Why != "2 have its marker" {
+		t.Error("two are:", got)
+	}
+	g.Pulls[7].Body = ""
+	if got, none := look(); none || !got.Done || got.Evidence != "number 241" {
+		t.Error("one is:", got)
+	}
+	g.Pulls = append(g.Pulls, g.Pulls[240])
+	if got, none := look(); none || !got.Done || got.Evidence != "number 241" {
+		t.Error("one is, and it comes twice:", got)
+	}
+	comment := thing{Body: marker("a")} // it has no number
+	comment.User.Login = r.Login
+	if got, none := r.find([]thing{comment, comment}, nil, "a", numbered); none || got.Done || got.Why != "2 have its marker" {
+		t.Error("nobody can tell whether these are one:", got)
+	}
+	for _, reads := range []string{"404", "endless"} {
+		g.Reads = reads
+		if got, none := look(); none || got.Done || got.Why == "" {
+			t.Error(reads, got)
+		}
 	}
 }
