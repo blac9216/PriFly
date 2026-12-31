@@ -102,6 +102,14 @@ func (g *gate) check(ctx context.Context, v *store.View) (graph object, err erro
 			}
 		}
 	}
+	for _, f := range g.b.Files { // a newer revision of any of its files is another package
+		if _, newest := p.newest(name("file", f.ID), f.Revision); newest > f.Revision {
+			return nil, stale("Factory holds revision %d of %s, and the package has %d", newest, f.ID, f.Revision)
+		}
+	}
+	if p.err != nil {
+		return nil, p.err
+	}
 	if g.rec["producer"] == nil {
 		return nil, &refusal{"INVALID_CONTENT", "who made the package isn't known: " + text(g.rec["unknown_producer"]), "import an evaluation of exactly this package, or a new package if its evaluations name different producers"}
 	}

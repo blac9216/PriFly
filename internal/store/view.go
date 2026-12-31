@@ -179,6 +179,27 @@ func (v *View) Repository(ctx context.Context, project, owner, name string) (id 
 	return id, err
 }
 
+// Releases returns the releases of an Initiative that the owner confirmed here, the last first, and the
+// IDs of those that another one replaced.
+func (v *View) Releases(ctx context.Context, initiative string) (out [][]byte, replaced map[string]bool, err error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT c.bytes, coalesce(p.replaces_id, '') FROM phase_release p JOIN record_revision r ON r.record_id = p.id
+		JOIN record_content c ON c.digest = r.content WHERE p.initiative_id = ? ORDER BY r.application_sequence DESC`, initiative)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	replaced = map[string]bool{}
+	for rows.Next() {
+		var b []byte
+		var old string
+		if err := rows.Scan(&b, &old); err != nil {
+			return nil, nil, err
+		}
+		out, replaced[old] = append(out, b), true
+	}
+	return out, replaced, rows.Err()
+}
+
 // Blocking returns the IDs, joined by spaces, of the unresolved Findings that block one of these records, or that are
 // about one and ask for more than a later improvement. A plan's records bring those that only they name: requirements,
 // constraints and implementation envelopes, and each Work Item's verification plan and dependencies.

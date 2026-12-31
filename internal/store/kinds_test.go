@@ -112,7 +112,7 @@ func everyKind(t *testing.T) Write {
 		pkg[list].([]any)[0].(map[string]any)["artifact"] = evidence(t, tid("evd", 2), body, len(body))["artifact"]
 	}
 	pkg["manifest"] = evidence(t, tid("evd", 2), body, len(body))["artifact"]
-	w := change(1, project(t, 1), repository(t, 1), pkg, sample(t, "phase_release", tid("phr", 1), 1), sample(t, "owner_action", tid("oac", 1), 1), sample(t, "design_baseline", tid("dsb", 1), 1), sample(t, "constraint", tid("cst", 1), 1),
+	w := change(1, project(t, 1), repository(t, 1), pkg, sample(t, "phase_release", tid("phr", 1), 1), sample(t, "design_baseline", tid("dsb", 1), 1), sample(t, "constraint", tid("cst", 1), 1),
 		sample(t, "verification_plan", tid("vpl", 1), 1), sample(t, "implementation_envelope", tid("ien", 1), 1), sample(t, "execution_envelope", tid("xen", 1), 1),
 		fixtureRecord(t, "requirement", 0, tid("req", 1), 1, nil), fixtureRecord(t, "requirement", 0, tid("req", 2), 1, nil),
 		fixtureRecord(t, "delivery_baseline", 0, tid("dbl", 1), 1, map[string]any{"predecessor": nil, "members": []any{exact("requirement", tid("req", 1), 1)}}),
@@ -132,6 +132,7 @@ func everyKind(t *testing.T) Write {
 		fixtureRecord(t, "review_result", 0, tid("rvr", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2), "round": 3,
 			"findings": []any{named("finding", tid("fnd", 1)), named("finding", tid("fnd", 3))}}),
 		fixtureRecord(t, "validation_target", 0, tid("vt", 1), 1, nil), fixtureRecord(t, "package_annotation", 0, tid("ann", 1), 1, nil),
+		sample(t, "owner_action", tid("oac", 1), 1), fixtureRecord(t, "phase_release", 1, tid("phr", 2), 1, map[string]any{"replaces/id": tid("phr", 1)}),
 		fixtureRecord(t, "attention_item", 0, tid("atn", 1), 1, nil), fixtureRecord(t, "attention_item", 1, tid("atn", 2), 1, nil),
 		report(t, 0, tid("rpt", 1), 1, body), report(t, 1, tid("rpt", 2), 2, []byte("a blocker")),
 		fixtureRecord(t, "candidate", 3, tid("cnd", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2), "updates": exact("candidate", tid("cnd", 2), 1)}),
@@ -199,7 +200,7 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"validation_target", "id, revision, project_id, state"}:                                                 "vt1 1 prj1 PENDING_VALIDATION",
 		{"package_annotation", "id, revision, project_id"}:                                                       "ann1 1 prj1",
 		{"review_package", "id, revision, project_id"}:                                                           "pkg1 1 prj1",
-		{"phase_release", "id, revision, project_id"}:                                                            "phr1 1 prj1",
+		{"phase_release", "id, revision, project_id, " + n("owner_action_id") + ", " + n("replaces_id")}:         "phr1 1 prj1 - -\nphr2 1 prj1 oac1 phr1",
 		{"design_baseline", "id, revision, project_id"}:                                                          "dsb1 1 prj1",
 		{"verification_evidence", "id, revision, project_id, " + n("work_item_id") + ", " + n("worker_attempt_id") + ", artifact_digest, artifact_size, " + n("inline_digest")}: "evd1 1 prj1 wi1 att2 " + remote +
 			" -\nevd2 1 prj1 wi2 - " + held + "\nevd3 1 prj1 - - " + remote + " -",

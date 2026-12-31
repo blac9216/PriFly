@@ -1,9 +1,9 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:prifly:schema:owner_action:1",
- "description": "Owner Action, immutable (schemas.md): one consequential thing that the owner was asked to confirm. The exact package, phase, scope and budget of a release, and when the request ends. It grants nothing: only a Phase Release that names it does.",
+ "description": "Owner Action, immutable (schemas.md): one consequential thing that the owner was asked to confirm. The exact package, phase, scope and budget of a release; what the owner was shown, word for word; what to type; and when the request ends. shown_digest is the SHA-256 of what was shown. It grants nothing: only a Phase Release that names it does.",
  "type": "object", "additionalProperties": false,
- "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "action", "initiative", "package", "source", "bundle", "planning_record", "phase", "scope", "budget", "spent", "expires_at"],
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "action", "initiative", "package", "source", "bundle", "planning_record", "phase", "scope", "budget", "spent", "expires_at", "shown", "shown_digest", "phrase"],
  "properties": {
   "kind": {"const": "owner_action"},
   "schema_version": {"const": 1},
@@ -20,8 +20,12 @@
   "phase": {"enum": ["ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION"]},
   "scope": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
   "budget": {"type": "object", "additionalProperties": false, "required": ["attempts", "worker_minutes"], "properties": {"attempts": {"type": "integer", "minimum": 1}, "worker_minutes": {"type": "integer", "minimum": 1}}},
+  "budget_basis": {"$comment": "Only for a budget that Factory proposes: what it is made of.", "$ref": "urn:prifly:schema:common:1#/$defs/text"},
   "spent": {"type": "object", "additionalProperties": false, "required": ["attempts", "worker_minutes"], "properties": {"attempts": {"type": "integer", "minimum": 0}, "worker_minutes": {"type": "integer", "minimum": 0}}},
   "replaces": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "phase_release"}}},
-  "expires_at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"}
+  "expires_at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"},
+  "shown": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "shown_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
+  "phrase": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
  }
 }

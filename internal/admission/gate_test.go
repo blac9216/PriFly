@@ -15,6 +15,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -113,6 +114,14 @@ func TestAPackageIsCheckedAgain(t *testing.T) {
 		r.advance(t, 52+3*n, text(f["id"]), object{"treatment": "RESOLVED", "closure": object{"authority": named("actor", command(1).Actor), "rationale": "r", "evidence": f["evidence"]}})
 		r.wrong(t, pkg, "")
 	}
+	d := bundletest.Plan(t)
+	d["rpk3"] = d["rpk2"]
+	bundletest.Without("rpk2", "qev1")(d)
+	revise(d, "vt1", 2, "configuration", "two hosts")
+	if a := r.run(t, 2, d); a.Disposition != publication.Released {
+		t.Fatalf("%+v", a)
+	}
+	r.wrong(t, pkg, "Factory holds revision 2 of "+bundletest.ID("vt", 1))
 }
 
 // A Finding stops the package if it is about a record of its plan, and not if it is about another plan's or the project's.
@@ -214,4 +223,10 @@ func TestAPackageThatIsntHeldWhole(t *testing.T) {
 		}
 		(&releases{rig: r.rig, Releaser: &Releaser{Published: query.New(v), Trusted: r.Releaser.Trusted, Folder: r.Folder}}).wrong(t, pkg, want)
 	}
+}
+
+// revise changes a file of the plan, as its given revision.
+func revise(d bundletest.Draft, name string, revision int, member string, value any) {
+	bundletest.Set(name, bundletest.Revision, revision)(d)
+	bundletest.Set(name, member, value)(d)
 }
