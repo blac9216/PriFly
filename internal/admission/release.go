@@ -289,6 +289,13 @@ func (g *gate) show(ctx context.Context, v *store.View, rec object) error {
 	} else if old := at(rec, "replaces", "id"); old != nil {
 		line("Replaces", "%s", old)
 	}
+	done, err := g.changes(ctx, v, text(rec["phase"]))
+	if err != nil {
+		return err
+	}
+	for _, l := range done.lines {
+		line(l[0], "%s", l[1])
+	}
 	line("Confirm before", "%s", rec["expires_at"])
 	rec["shown"] = b.String()
 	rec["shown_digest"] = fmt.Sprintf("%x", sha256.Sum256([]byte(b.String())))
