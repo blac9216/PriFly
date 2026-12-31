@@ -40,8 +40,37 @@ func TestCheckKeepsTheUsersApart(t *testing.T) {
 		{10, 11, 12, 20, 29, true}, {0, 11, 12, 20, 29, false}, {10, 0, 12, 20, 29, false}, {10, 11, 11, 20, 29, false}, {10, 10, 12, 20, 29, false},
 		{20, 11, 12, 20, 29, false}, {10, 29, 12, 20, 29, false}, {10, 11, 25, 20, 29, false}, {10, 11, 12, 0, 9, false}, {10, 11, 12, 29, 20, false},
 	} {
-		if err := (Users{c.controller, c.herdr, c.first, c.last}).Check(c.own); (err == nil) != c.good {
+		if err := (Users{Controller: c.controller, HerdR: c.herdr, First: c.first, Last: c.last}).Check(c.own); (err == nil) != c.good {
 			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
+func TestWhatPilotGets(t *testing.T) {
+	given := Mount{"/srv/given/p1", "/run/prifly/given", true}
+	for _, c := range []struct {
+		user   string
+		pilot  bool
+		mounts []Mount
+		want   string
+	}{
+		{"6000:6000", true, []Mount{given}, ""}, {"5000:5000", false, []Mount{given, {"/srv/t", "/work/tree", false}}, ""},
+		{"6000:6000", false, nil, "Pilot"}, {"5000:5000", true, nil, "Pilot"}, {"5000:6000", true, nil, "Pilot"}, {"6000:5000", true, nil, "Pilot"},
+		{"6000:6000", true, []Mount{given, {"/srv/t", "/work/tree", true}}, "Mounts"}, {"6000:6000", true, []Mount{{"/srv/given/p1", "/run/prifly/given", false}}, "Mounts"},
+	} {
+		spec := good
+		spec.User, spec.Pilot, spec.Mounts = c.user, c.pilot, c.mounts
+		got := ""
+		if err := (Users{First: 5000, Last: 5009, Pilot: 6000}).allow(spec); err != nil {
+			got = err.(*Error).Setting
+		}
+		if got != c.want {
+			t.Errorf("%+v was refused for %q", c, got)
+		}
+	}
+	for pilot, good := range map[uint32]bool{0: true, 30: true, 10: false, 11: false, 12: false, 25: false} {
+		if err := (Users{Controller: 11, HerdR: 12, First: 20, Last: 29, Pilot: pilot}).Check(10); (err == nil) != good {
+			t.Errorf("Pilot's user is %d: %v", pilot, err)
 		}
 	}
 }

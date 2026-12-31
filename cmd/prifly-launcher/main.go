@@ -68,6 +68,7 @@ func run(args []string) error {
 		var users launcher.Users
 		user(&users.Controller, "controller", "the controller's user")
 		user(&users.HerdR, "herdr", "HerdR's user")
+		user(&users.Pilot, "pilot", "Pilot's user, or nothing")
 		user(&users.First, "first", "the first user for attempts")
 		user(&users.Last, "last", "the last user for attempts")
 		if err := flags.Parse(args[1:]); err != nil {

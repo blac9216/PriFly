@@ -122,7 +122,11 @@ func (c *Client) send(ctx context.Context, call, method, path string, body []byt
 	upgraded := want == http.StatusSwitchingProtocols && reply.StatusCode == want
 	if upgraded && inTime() {
 		kept, limited.N = true, math.MaxInt64
-		return nil, output{reader.Read, conn.Close}, nil
+		write := func(p []byte) (int, error) {
+			conn.SetWriteDeadline(time.Now().Add(c.limit))
+			return conn.Write(p)
+		}
+		return nil, output{reader.Read, write, conn.Close}, nil
 	}
 	data, err := io.ReadAll(reply.Body)
 	if err == nil && limited.N == 0 {

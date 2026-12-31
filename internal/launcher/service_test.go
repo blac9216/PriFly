@@ -43,7 +43,7 @@ func (folders) For(item, view, attempt string, user int) ([]Mount, error) {
 // serve runs a launcher on a fake engine.
 func serve(t *testing.T, controller, herdr uint32, answer http.HandlerFunc) (*engine, *Service, Launcher, net.Listener) {
 	e := fake(t, answer)
-	s := &Service{e.Client, Permits(t.TempDir()), Users{controller, herdr, 5000, 5009}, folders{}}
+	s := &Service{e.Client, Permits(t.TempDir()), Users{Controller: controller, HerdR: herdr, First: 5000, Last: 5009}, folders{}}
 	l := Launcher{strings.TrimSuffix(e.engine, "/e") + "/service", me}
 	listener := must(net.Listen("unix", l.Socket))
 	t.Cleanup(func() { listener.Close() })
@@ -222,5 +222,63 @@ func TestUnknownPermitStaysUnknown(t *testing.T) {
 	defer os.Chmod(string(s.Permits), 0o700)
 	if err := l.Permit(context.Background(), "a1", id); err == nil || err.(*Error).Outcome != Unknown || !strings.Contains(err.Error(), "permission") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// talks answers as an engine with one running container, of this user. attached gets its side of each talk.
+func talks(user string, attached func(net.Conn)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/attach") {
+			conn, _, _ := http.NewResponseController(w).Hijack()
+			io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			attached(conn)
+			return
+		}
+		io.WriteString(w, strings.Replace(running1, `"Config":{`, `"Config":{"User":"`+user+`",`, 1))
+	}
+}
+
+// What the owner types, and all that a talk shows, is in tests/launcher, with a real engine. Here is who is refused.
+func TestNobodyTypesInAnotherContainer(t *testing.T) {
+	for _, c := range []struct {
+		user, attempt, why string
+		pilot, herdr       uint32
+	}{
+		{"6000:6000", "a1", "may still be there", 6000, 1}, // none: the fake engine ends every talk
+		{"5000:5000", "a1", "only Pilot", 6000, 1},
+		{"60000:6000", "a1", "only Pilot", 6000, 1},
+		{"0", "a1", "only Pilot", 0, 1},
+		{"6000:6000", "a2", "not this attempt's", 6000, 1},
+		{"6000:6000", "a1", "may not ask to", 6000, 0},
+	} {
+		e, s, l, _ := serve(t, me+1-c.herdr, me+c.herdr, talks(c.user, func(conn net.Conn) { conn.Close() }))
+		s.Users.Pilot = c.pilot
+		conn := must(l.Talk(t.Context(), c.attempt, id))
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		json.NewEncoder(conn).Encode(Typed{Keys: []byte("k"), Rows: 7, Columns: 9}) // without waiting for an answer
+		if err := Shown(conn, io.Discard, func() {}); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%+v: %v", c, err)
+		}
+		if asked := strings.Contains(e.sent(), "/attach") || strings.Contains(e.sent(), "/resize"); asked != (c.why == "may still be there") {
+			t.Errorf("%+v: the engine was asked: %v", c, e.sent())
+		}
+	}
+}
+
+func TestTalkEndsWhenPilotStopsReading(t *testing.T) {
+	attached := make(chan net.Conn, 1)
+	_, s, l, _ := serve(t, me, me+1, talks("6000:6000", func(conn net.Conn) { attached <- conn }))
+	s.Users.Pilot = 6000
+	conn := must(l.Talk(t.Context(), "a1", id))
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	go json.NewEncoder(conn).Encode(Typed{Keys: make([]byte, 8<<20)})
+	engine := <-attached
+	defer engine.Close()
+	err := Shown(conn, io.Discard, func() {})
+	engine.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, open := io.Copy(io.Discard, engine); err == nil || open != nil {
+		t.Errorf("the talk ended with %v, and its way to the container with %v", err, open)
 	}
 }

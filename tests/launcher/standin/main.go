@@ -75,6 +75,23 @@ func main() {
 			}
 		}()
 		time.Sleep(2 * time.Second)
+	case "pilot": // it shows each key and each size of its terminal, until it gets a q
+		mode, _ := unix.IoctlGetTermios(0, unix.TCGETS)
+		mode.Lflag &^= unix.ICANON | unix.ISIG | unix.ECHO
+		unix.IoctlSetTermios(0, unix.TCSETS, mode)
+		links, _ := net.Interfaces()
+		fmt.Println("I am", os.Getuid(), os.Getgid(), "with", len(links), "way out:", os.WriteFile("/run/prifly/given/x", nil, 0o600))
+		sizes := make(chan os.Signal, 9)
+		signal.Notify(sizes, unix.SIGWINCH)
+		go func() {
+			for range sizes {
+				size, _ := unix.IoctlGetWinsize(0, unix.TIOCGWINSZ)
+				fmt.Println("size", size.Row, size.Col)
+			}
+		}()
+		for b := make([]byte, 1); b[0] != 'q'; fmt.Printf("key %q\n", b) {
+			os.Stdin.Read(b)
+		}
 	case "dial": // it says who answers at each address
 		for _, at := range os.Args[2:] {
 			c, err := net.DialTimeout("tcp", at, 2*time.Second)
