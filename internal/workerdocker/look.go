@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,17 +30,15 @@ func (d *Door) looks(m *http.ServeMux) {
 		say(w, http.StatusOK, object{"ID": d.id, "Name": "prifly", "OSType": "linux", "SecurityOptions": []string{}})
 		return nil
 	})
-	list := func(path string, known ...string) {
+	for path, known := range map[string][]string{"/containers/json": {"filters", "all", "limit", "size"}, "/events": {"filters", "since", "until"}} {
 		d.on(m, "GET "+path, func(w http.ResponseWriter, r *http.Request) error {
 			q, err := d.filtered(r)
 			if err == nil {
 				d.pass(w, r, path, q)
 			}
 			return err
-		}, append(known, "filters")...)
+		}, known...)
 	}
-	list("/containers/json", "all", "limit", "size")
-	list("/events", "since", "until")
 	for call, known := range map[string][]string{"GET json": {"size"}, "GET logs": {"follow", "stdout", "stderr", "since", "until", "timestamps", "tail", "details"}, "GET top": {"ps_args"}, "POST stop": {"signal", "t"}, "POST kill": {"signal"},
 		"POST wait": {"condition"}, "POST attach": {"detachKeys", "logs", "stream", "stdin", "stdout", "stderr"}, "POST resize": {"h", "w"}} {
 		method, action, _ := strings.Cut(call, " ")
@@ -75,7 +76,7 @@ func (d *Door) own(b []byte) []byte {
 	b = bytes.ReplaceAll(b, []byte(d.prefix()), nil)
 	for own, at := range map[string]string{treeAt: d.Tree, cacheAt: d.Cache} {
 		if at != "" {
-			b = bytes.ReplaceAll(b, []byte(`"`+at+`"`), []byte(`"`+own+`"`))
+			b = regexp.MustCompile(regexp.QuoteMeta(at)+`\b`).ReplaceAllLiteral(b, []byte(own))
 		}
 	}
 	return b
@@ -112,10 +113,20 @@ func (d *Door) filtered(r *http.Request) (url.Values, error) {
 			return nil, refused{"filters", "they can't be read"}
 		}
 		for key, names := range older {
-			for name, is := range names {
-				if is {
-					filters[key] = append(filters[key], name)
+			maps.DeleteFunc(names, func(_ string, is bool) bool { return !is })
+			filters[key] = slices.AppendSeq([]string{}, maps.Keys(names))
+		}
+	}
+	for key, names := range filters { // a container has the name that the Worker gave, and another attempt's isn't there
+		for i, name := range names {
+			if slices.Contains([]string{"name", "network", "volume"}, key) {
+				return nil, refused{key, "a list can't be asked for by it"}
+			} else if slices.Contains([]string{"before", "since", "container"}, key) {
+				c, err := d.find(r.Context(), name)
+				if err != nil {
+					return nil, err
 				}
+				names[i] = c.Container
 			}
 		}
 	}

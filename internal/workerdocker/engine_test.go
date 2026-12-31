@@ -32,7 +32,7 @@ type engine struct {
 	lose   string         // calls that begin so are done, and get no answer
 	stays  bool           // nothing is removed, whatever it answers
 	before func(call string)
-	does   map[string]http.HandlerFunc // calls that it answers in another way
+	does   http.HandlerFunc // answers instead
 	calls  []string
 }
 
@@ -48,7 +48,7 @@ func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	call := r.Method + " " + path
 	var before func(string)
 	var does http.HandlerFunc
-	if e.change(func() { before, does = e.before, e.does[call] }); before != nil {
+	if e.change(func() { before, does = e.before, e.does }); before != nil {
 		before(call + "?" + r.URL.RawQuery)
 	}
 	if does != nil {

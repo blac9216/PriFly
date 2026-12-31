@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/launcher"
+	"golang.org/x/sys/unix"
 )
 
 // Access is what an attempt gets of the Workers' engine.
@@ -88,8 +89,21 @@ func (o own) Accept() (net.Conn, error) {
 func (d *Door) serve(l net.Listener) {
 	var ctx context.Context
 	ctx, d.over = context.WithCancel(context.Background())
-	d.server = &http.Server{Handler: d.handler(), MaxHeaderBytes: 16 << 10, ReadHeaderTimeout: timeout, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
+	d.server = &http.Server{Handler: d.handler(), MaxHeaderBytes: 16 << 10, ReadHeaderTimeout: timeout, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: whileThere}
 	go d.server.Serve(own{l, d.User, make(chan struct{}, atOnce)})
+}
+
+// whileThere ends when the client is gone. Only its socket tells that apart from one that has said all, or that nobody reads.
+func whileThere(ctx context.Context, c net.Conn) context.Context {
+	ctx, end := context.WithCancel(ctx)
+	raw, err := c.(held).SyscallConn()
+	go func() {
+		defer end()
+		for p := []unix.PollFd{{}}; err == nil && p[0].Revents&unix.POLLHUP == 0; time.Sleep(time.Second) {
+			err = raw.Control(func(fd uintptr) { p[0].Fd = int32(fd); unix.Poll(p, 0) }) // an error once it is closed
+		}
+	}()
+	return ctx
 }
 
 // shut ends every request. Once it returns, nothing more is made or started: what was asked of the engine has its
@@ -231,13 +245,11 @@ func (d *Door) make(w http.ResponseWriter, r *http.Request, body []byte) error {
 	}
 	ctx := r.Context()
 	return d.alone(func() error {
-		create := func() (Container, error) {
-			return d.keep.Create(ctx, d.Attempt, d.id, name, fmt.Sprintf("%x", sha256.Sum256(settings)))
-		}
-		c, err := create()
+		sum := fmt.Sprintf("%x", sha256.Sum256(settings))
+		c, err := d.keep.Create(ctx, d.Attempt, d.id, name, sum)
 		if errors.Is(err, ErrMost) || errors.Is(err, ErrName) {
 			if err = d.tidy(ctx); err == nil {
-				c, err = create()
+				c, err = d.keep.Create(ctx, d.Attempt, d.id, name, sum)
 			}
 		}
 		if err != nil {
