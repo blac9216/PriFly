@@ -19,6 +19,7 @@ const (
 	cpus   = 2_000_000_000
 	pids   = 256
 	shared = 64 << 20
+	grace  = 10 // seconds until the engine kills it. The engine waits as long before it ends itself, and has 10 if nobody chooses
 )
 
 var short = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
@@ -56,8 +57,32 @@ func asked(body []byte) (*ask, error) {
 	if err := json.Unmarshal(body, &a.from); err != nil {
 		return nil, refused{"the request", "it is no JSON object"}
 	}
-	return a, nil
+	return a, once(json.NewDecoder(bytes.NewReader(body)), "")
 }
+
+// once refuses a name that stands twice in one object, since only the last one would be read. The JSON is known to be well formed.
+func once(d *json.Decoder, at string) (err error) {
+	t, _ := d.Token()
+	open, _ := t.(json.Delim)
+	for seen := map[any]bool{}; open != 0 && d.More() && err == nil; {
+		in := at
+		if open == '{' {
+			name, _ := d.Token()
+			if in += fmt.Sprint(name); seen[name] {
+				return refused{in, "it is there twice"}
+			}
+			seen[name], in = true, in+"."
+		}
+		err = once(d, in)
+	}
+	if open != 0 && err == nil {
+		_, err = d.Token()
+	}
+	return err
+}
+
+// in reads the settings below one, in the same way.
+func (a *ask) in(key string) *ask { return &ask{at: a.at + key + ".", from: take[object](a, key)} }
 
 // take returns a setting of this type, or nothing if it isn't there.
 func take[T any](a *ask, key string) (v T) {
@@ -67,9 +92,7 @@ func take[T any](a *ask, key string) (v T) {
 		return v
 	}
 	b, _ := json.Marshal(raw)
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&v); err != nil {
+	if err := json.Unmarshal(b, &v); err != nil {
 		a.refuse(key, "it can't be read")
 	}
 	return v
@@ -152,19 +175,14 @@ func (d *Door) network(a *ask, key, name string) string {
 	return d.prefix() + name
 }
 
-// health is how the engine asks a container whether it works.
-type health struct {
-	Test                                                   []string
-	Interval, Timeout, StartPeriod, StartInterval, Retries int64
-}
-
 // create makes what is sent to the engine from what a Worker asked for. All that it doesn't name has the engine's own value.
 func (d *Door) create(name string, body []byte) ([]byte, error) {
 	a, err := asked(body)
 	if err != nil {
 		return nil, err
 	}
-	host := &ask{at: "HostConfig.", from: take[object](a, "HostConfig")}
+	host, health, nets := a.in("HostConfig"), a.in("Healthcheck"), a.in("NetworkingConfig")
+	restart, logs := host.in("RestartPolicy"), host.in("LogConfig")
 	if !short.MatchString(name) {
 		a.refuse("the name", "it needs one of letters, digits, '_', '.' and '-', with at most 63 characters")
 	}
@@ -180,27 +198,30 @@ func (d *Door) create(name string, body []byte) ([]byte, error) {
 	pass[[]string](a, out, "Cmd", "Entrypoint", "Env")
 	pass[string](a, out, "WorkingDir", "Hostname", "StopSignal")
 	pass[bool](a, out, "Tty", "OpenStdin", "StdinOnce", "AttachStdin", "AttachStdout", "AttachStderr")
-	pass[uint32](a, out, "StopTimeout") // never without an end
-	pass[health](a, out, "Healthcheck")
+	pass[uint32](a, out, "StopTimeout")
+	if n, _ := out["StopTimeout"].(uint32); n > grace {
+		a.refuse("StopTimeout", fmt.Sprintf("at most %d seconds", grace))
+	}
+	if len(health.from) > 0 {
+		asks := object{}
+		pass[[]string](health, asks, "Test")
+		pass[int64](health, asks, "Interval", "Timeout", "StartPeriod", "StartInterval", "Retries")
+		out["Healthcheck"] = asks
+	}
 	a.any("ExposedPorts") // it only documents
 	if !empty(take[any](host, "PortBindings")) {
 		host.refuse("PortBindings", "no port is opened outside the attempt's networks")
 	}
 	network, points := d.network(host, "NetworkMode", take[string](host, "NetworkMode")), object{}
-	nets := &ask{at: "NetworkingConfig.", from: take[object](a, "NetworkingConfig")}
 	for name, p := range take[map[string]object](nets, "EndpointsConfig") {
 		at := &ask{at: nets.at + "EndpointsConfig.", from: p}
-		if point := (object{"Aliases": take[[]string](at, "Aliases")}); d.network(at, name, name) != "none" {
-			points[d.prefix()+name] = point
+		if d.network(at, name, name) != "none" { // else it has no other names either
+			points[d.prefix()+name] = object{"Aliases": take[[]string](at, "Aliases")}
 		}
 		nets.err = errors.Join(nets.err, at.rest())
 	}
-	if restart := take[object](host, "RestartPolicy"); !empty(restart["Name"]) && restart["Name"] != "no" {
-		host.refuse("RestartPolicy", "nothing starts a container again by itself")
-	}
-	if logs := take[object](host, "LogConfig"); !empty(logs["Type"]) && logs["Type"] != "json-file" || !empty(logs["Config"]) {
-		host.refuse("LogConfig", "it can't be chosen")
-	}
+	restart.only("Name", "no") // nothing starts a container again by itself
+	logs.only("Type", "json-file")
 	for _, o := range take[[]string](host, "SecurityOpt") {
 		if o != "no-new-privileges" && o != "no-new-privileges:true" && o != "no-new-privileges=true" {
 			host.refuse("SecurityOpt", "it can't be weakened")
@@ -230,7 +251,7 @@ func (d *Door) create(name string, body []byte) ([]byte, error) {
 	} else if len(points) > 0 {
 		a.refuse("NetworkingConfig", "it needs NetworkMode to name a network too")
 	}
-	if err := errors.Join(host.rest(), nets.rest(), a.rest()); err != nil {
+	if err := errors.Join(host.rest(), restart.rest(), logs.rest(), health.rest(), nets.rest(), a.rest()); err != nil {
 		return nil, err
 	}
 	return json.Marshal(out)
