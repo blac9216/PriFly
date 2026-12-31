@@ -61,7 +61,7 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		command = "cmd_" + hex.EncodeToString(b[:])
 		fmt.Fprintf(stderr, "prifly: this import is command %s\n", bundle.Quote(command)) // whoever interrupts it can still ask again
 	}
-	r, err := ask(args[0], importRequest{Operation: "bundle.import", Command: command, Files: files}, importWait, replyLimit)
+	r, err := ask[importReply](args[0], importRequest{Operation: "bundle.import", Command: command, Files: files}, importWait, replyLimit)
 	if err != nil || r.Error != "" || r.Disposition != "RELEASED" && r.Disposition != "REJECTED" && (r.Disposition != "" || len(r.Findings) == 0) { // the door itself refuses without a disposition
 		why := r.Error
 		if err != nil {
@@ -103,7 +103,7 @@ func again(all ...string) string {
 }
 
 // ask sends one request to priflyd's socket and reads the reply, of at most limit bytes. It waits no longer than wait.
-func ask(socket string, request importRequest, wait time.Duration, limit int64) (r importReply, err error) {
+func ask[R any](socket string, request any, wait time.Duration, limit int64) (r R, err error) {
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
 		return r, err

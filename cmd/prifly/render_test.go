@@ -52,6 +52,10 @@ func TestCommandArgvRendersASCII(t *testing.T) {
 		args: []string{"bundle", "import", nonASCIIArg},
 		want: `prifly: want bundle import [--command <id>] <socket> <bundle-dir> (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
 	}, {
+		name: "a list with the wrong arguments", // query.go, the usage guard
+		args: []string{"work", nonASCIIArg},
+		want: `prifly: want list or show with its arguments (got ["work" ` + nonASCIIArgEscaped + "])\n\n" + usage,
+	}, {
 		name: "unknown command", // main.go, the dispatch fallthrough
 		args: []string{nonASCIIArg},
 		want: "prifly: unknown command " + nonASCIIArgEscaped + "\n\n" + usage,
@@ -248,7 +252,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"quoteArgs", 3}, {"bundle.Quote", 11}} {
+	}{{"quoteArgs", 4}, {"bundle.Quote", 34}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d: give the new site a case in "+
 				"TestCommandArgvRendersASCII driving a printable non-ASCII character through it, rendering any "+
@@ -320,7 +324,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Fprintf", 13}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 3}} {
+	}{{"fmt.Fprintf", 29}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 4}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d (at %v): give the new site a case in "+
@@ -721,7 +725,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	for _, c := range []struct {
 		why  string
 		want int
-	}{{"as an fmt call's first argument", 19}, {"at an io.Writer parameter of this package", 6}} {
+	}{{"as an fmt call's first argument", 36}, {"at an io.Writer parameter of this package", 11}} {
 		if admitted[c.why] != c.want {
 			t.Errorf("stream expressions admitted %s in cmd/prifly = %d, want %d: a new write of "+
 				"operator-visible text needs a case in TestCommandArgvRendersASCII driving a printable "+

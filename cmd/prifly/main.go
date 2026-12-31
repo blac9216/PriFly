@@ -1,5 +1,5 @@
 // Command prifly is the PriFly owner/operator CLI. This initial cut supports
-// "version", "bundle inspect" and "bundle import"; any other input, including no arguments, fails clearly
+// "version", "bundle inspect", "bundle import" and the lists of what is published; any other input, including no arguments, fails clearly
 // with a non-zero exit and usage text rather than a silent no-op.
 package main
 
@@ -22,6 +22,10 @@ Commands:
   bundle import [--command <id>] <socket> <bundle-dir>
                                         Save a reviewed plan through priflyd's socket; starts nothing.
                                         --command asks again for the outcome of an earlier import.
+  <family> list [--json] [--state <state>] [--after <place>] <socket>
+                                        List what is published, the newest first, 50 at a time.
+                                        A family is work, attempt, attention or validation.
+  <family> show [--json] <socket> <id>  Show one of them, and what has to do with it.
 `
 
 func main() {
@@ -42,6 +46,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	if len(args) >= 1 && families[args[0]] != "" {
+		return runQuery(args, stdout, stderr)
+	}
 	if len(args) >= 2 && args[0] == "bundle" && args[1] == "import" {
 		return runImport(args[2:], stdout, stderr)
 	}
