@@ -1,15 +1,22 @@
 package release
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/blac9216/PriFly/internal/storage"
 )
+
+// Prefix is where releases are stored. Every object below it is named by its own SHA-256, so none is ever replaced.
+const Prefix = "releases/sha256/"
 
 const (
 	archiveFile  = "images.tar"
 	manifestFile = "release.json"
+	manifestMost = 1 << 20
 )
 
 // Make writes a release into a new folder: the archive, the files and the manifest, for which m says the commit, the
@@ -50,4 +57,13 @@ func Make(dir string, m Manifest, layouts, files map[string]string) (digest stri
 		return "", err
 	}
 	return sum(b), os.WriteFile(filepath.Join(dir, manifestFile), b, 0o600)
+}
+
+// get reads one object, which is refused unless its bytes have its name.
+func get(ctx context.Context, t storage.Transport, p Part) ([]byte, error) {
+	b, err := storage.Read(ctx, t, Prefix+p.SHA256, p.Size+1)
+	if err == nil && (int64(len(b)) != p.Size || sum(b) != p.SHA256) {
+		err = fmt.Errorf("%w: %s holds other bytes", ErrNotIt, p.SHA256)
+	}
+	return b, err
 }

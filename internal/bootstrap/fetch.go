@@ -90,6 +90,15 @@ type Manifest struct {
 	SecretsSHA256   string           `json:"secrets_sha256"`
 	RequiredSecrets []RequiredSecret `json:"required_secrets"`
 	SecretSchema    string           `json:"secret_schema"`
+	Release         string           `json:"release"` // the SHA-256 of the manifest of the release that this Factory runs
+	Storage         Storage          `json:"storage"`
+}
+
+// Storage says where the Factory's bucket is. Its key is the secret "r2".
+type Storage struct {
+	Endpoint string `json:"endpoint"`
+	Bucket   string `json:"bucket"`
+	Region   string `json:"region"`
 }
 
 // RequiredSecret names, in the reviewed manifest, a secret the decrypted file must hold at exactly Generation.
@@ -108,6 +117,8 @@ type Verified struct {
 var (
 	commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	digest   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	endpoint = regexp.MustCompile(`^https://[a-z0-9.-]+(:[0-9]+)?$`)
+	label    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 	// refPath is an absolute path with no character the shell or ssh token expansion interprets.
 	refPath = regexp.MustCompile(`^(/[A-Za-z0-9._+-]+)+$`)
 )
@@ -282,7 +293,7 @@ func checkTree(listing []byte) error {
 
 // manifestKeys are the member names parseManifest accepts, spelled exactly (see secretKeys).
 var manifestKeys = map[string]bool{"schema": true, "factory_id": true, "secrets_path": true, "secrets_sha256": true,
-	"required_secrets": true, "id": true, "generation": true, "secret_schema": true}
+	"required_secrets": true, "id": true, "generation": true, "secret_schema": true, "release": true, "storage": true, "endpoint": true, "bucket": true, "region": true}
 
 func parseManifest(data []byte, factoryID string) (Manifest, error) {
 	var m Manifest
@@ -302,6 +313,10 @@ func parseManifest(data []byte, factoryID string) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("%w: secrets_sha256 must be 64 lowercase hex", ErrManifest)
 	case m.SecretSchema == "":
 		return Manifest{}, fmt.Errorf("%w: secret_schema is required", ErrManifest)
+	case !digest.MatchString(m.Release):
+		return Manifest{}, fmt.Errorf("%w: release must be the 64 lowercase hex of a release's manifest", ErrManifest)
+	case !endpoint.MatchString(m.Storage.Endpoint) || !label.MatchString(m.Storage.Bucket) || !label.MatchString(m.Storage.Region):
+		return Manifest{}, fmt.Errorf("%w: storage must have an https endpoint with no path, a bucket and a region", ErrManifest)
 	case len(m.RequiredSecrets) == 0:
 		return Manifest{}, fmt.Errorf("%w: required_secrets must name at least one secret", ErrManifest)
 	}
