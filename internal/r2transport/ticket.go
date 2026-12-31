@@ -46,6 +46,15 @@ func (a *Account) Ticket(bound Room) (*Ticket, error) {
 	return &Ticket{First: first, Retry: later, whole: whole}, errors.Join(err, err2)
 }
 
+// Class is what the grant that pays for the ticket is for.
+func (t *Ticket) Class() Class {
+	a := t.First
+	for a.from != nil {
+		a = a.from
+	}
+	return a.Class
+}
+
 // Round is the ticket for one round: Retry is its own, and nobody else uses the reserve until it ended. End says why no
 // other round can follow, if none can.
 func (t *Ticket) Round() (round *Ticket, end func() error, err error) {

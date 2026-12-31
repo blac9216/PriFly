@@ -274,3 +274,20 @@ func TestOnlyOnePlaceMakesProofs(t *testing.T) {
 		t.Errorf("%v: %q", err, got)
 	}
 }
+
+func TestNothingIsUploadedForWhatTheLimitRefuses(t *testing.T) {
+	storing(t, func(t *testing.T, r *line, b *bucket) {
+		r.lane.types["test.cancel"] = Type{Control: true}
+		decide, held := packaged(1, "one", "two")
+		for writes := range 2 { // it may be reached between two uploads
+			b.writes = 0
+			r.lane.admit = func(context.Context, *store.View) error { return []error{nil, ErrStorageFull}[(b.writes+1)/(writes+1)] }
+			if _, err := r.lane.SubmitStored(bg, command(1, "project.change", "a"), held, b.up, decide); !errors.Is(err, ErrStorageFull) || b.writes != writes || r.shows(t) != nothing {
+				t.Errorf("%v, %d writes, not %d", err, b.writes, writes)
+			}
+		}
+		if a, err := r.lane.SubmitStored(bg, command(1, "test.cancel", "a"), held, b.up, decide); err != nil || a.Disposition != Released {
+			t.Errorf("control work: %+v, %v", a, err)
+		}
+	})
+}

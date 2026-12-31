@@ -97,7 +97,7 @@ func unopened(t *testing.T, test func(t *testing.T, ctx context.Context, p *fund
 		p.Grants = grants(func(later int) (r2transport.Room, error) {
 			return p.plan.Load().(func(int) (r2transport.Room, error))(later)
 		})
-		l, err := New(ctx, r.db, r.port, r.snap, map[string]Type{"project.change": {}, RenewType: {}}, 7, r.dir, p.Grants)
+		l, err := New(ctx, r.db, r.port, r.snap, map[string]Type{"project.change": {}, "test.cancel": {Control: true}, RenewType: {}}, 7, r.dir, p.Grants)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,11 +108,15 @@ func unopened(t *testing.T, test func(t *testing.T, ctx context.Context, p *fund
 			defer p.lock.Unlock()
 			p.holds = append(p.holds, fmt.Errorf("%w, again in %s", err, time.Until(next)))
 		}
-		if _, _, err := p.try(ctx); !errors.Is(err, ErrStorageFull) {
+		admits := func() (err error) {
+			r.snap.Read(func(v *store.View) error { err = p.Admit(ctx, v); return nil })
+			return err
+		}
+		if err := admits(); !errors.Is(err, ErrStorageFull) {
 			t.Fatalf("nobody knows what is stored: %v", err)
 		}
 		r.saves(t, issue(1, 1<<30))
-		if _, _, err := p.try(ctx); !errors.Is(err, r2transport.ErrNoGrant) {
+		if _, _, err := p.try(ctx); !errors.Is(err, r2transport.ErrNoGrant) || admits() != nil {
 			t.Fatalf("no grant is open: %v", err)
 		}
 		p.port.set(func(Group) error {
@@ -174,7 +178,7 @@ func TestOnlyAPublishedGrantOpens(t *testing.T) {
 		if err := r.opens(other, 1); err == nil {
 			t.Error("another adapter's grant opens")
 		}
-		if err := lacks(control(t, other)); !errors.Is(err, r2transport.ErrNoRoom) { // before any grant is live
+		if err := lacks(standby(t, other)); !errors.Is(err, r2transport.ErrNoRoom) { // before any grant is live
 			t.Error(err)
 		}
 		time.Sleep(10*time.Minute - time.Second)
@@ -203,9 +207,9 @@ func TestOnlyAPublishedGrantOpens(t *testing.T) {
 	})
 }
 
-// control opens a grant of another class with g's adapter.
-func control(t *testing.T, g *Grants) *r2transport.Account {
-	a, err := g.Adapter.Open(r2transport.Grant{ID: "c", Generation: 7, Adapter: g.Adapter.Name, Class: r2transport.Control, Prefixes: []string{"a/"}, Until: time.Now().Add(time.Minute)})
+// standby opens a standby grant with g's adapter.
+func standby(t *testing.T, g *Grants) *r2transport.Account {
+	a, err := g.Adapter.Open(r2transport.Grant{ID: "c", Generation: 7, Adapter: g.Adapter.Name, Class: r2transport.Standby, Prefixes: []string{"a/"}, Until: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +264,7 @@ func TestTheRenewalsTicketIsSetAside(t *testing.T) {
 	opens(3)
 	both.Wait()
 	<-g.asked
-	for _, other := range []*r2transport.Account{live.Account, control(t, g)} { // it says nothing of the live grant
+	for _, other := range []*r2transport.Account{live.Account, standby(t, g)} { // it says nothing of the live grant
 		if err := lacks(other); !errors.Is(err, r2transport.ErrTooLarge) || len(g.asked) != 0 || g.live.Load().lacks.Load() {
 			t.Error("another grant lacks room: ", err)
 		}
@@ -735,13 +739,13 @@ func TestARenewalThatFailsIsTriedAgain(t *testing.T) {
 		if len(renewals) != 3 || len(slices.Compact(renewals)) != 1 {
 			t.Errorf("a renewal could be saved twice, under other IDs: %v", renewals)
 		}
-		w := issue(2, 30<<30-1) // one byte is left, and not the next 1 GiB
+		w := issue(2, 39<<30-768*mib+1) // one byte too much even for a control grant
 		p.submit(t, ctx, w.Command, func(*store.View) (store.Write, error) { return store.Write{Records: w.Records, Events: w.Events}, nil })
 		time.Sleep(time.Hour)
 		if p.live.Load().Reserve(r2transport.Room{Bytes: 1}, 0); len(p.port.groups) != 3 {
 			t.Fatal(len(p.port.groups))
 		}
-		holds(6, ErrStorageFull.Error())
+		holds(6, "until the owner frees space or raises the limit. Nothing is deleted: "+ErrStorageFull.Error())
 	})
 }
 
@@ -760,7 +764,7 @@ func TestALargerRenewalGetsItsGrant(t *testing.T) {
 }
 
 // Who still asks an earlier grant is sent to the live one at once, and can't hide that a renewal is due. Nobody waits for
-// a control grant.
+// a standby grant.
 func TestAnotherGrantHidesNothing(t *testing.T) {
 	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
 		before, room := p.live.Load(), r2transport.Room{Bytes: 100 * mib}
@@ -788,10 +792,10 @@ func TestAnotherGrantHidesNothing(t *testing.T) {
 		asks(live.Account, room, false, false)
 		asks(before.Account, room, false, true)
 		asks(before.Account, r2transport.Room{Bytes: 811 * mib}, true, false)
-		asks(control(t, p.Grants), room, true, false)
+		asks(standby(t, p.Grants), room, true, false)
 		go p.Run(ctx, p.lane)
-		if synctest.Wait(); p.live.Load() == live || p.all.Bytes != 1023*mib || len(p.port.groups) != 3 {
-			t.Fatal("not renewed, or not by one like it")
+		if synctest.Wait(); p.live.Load() == live || p.all.Bytes != 1024*mib || len(p.port.groups) != 3 {
+			t.Fatal("not renewed, or not by the largest")
 		}
 		if _, err := p.live.Load().Reserve(room, 0); err != nil {
 			t.Error(err)

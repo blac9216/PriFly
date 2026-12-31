@@ -46,7 +46,7 @@ func (l *Lane) SubmitStored(ctx context.Context, c store.Command, bodies map[str
 	var proofs []store.Artifact
 	for {
 		proved := proofs // a question that was given up may still read it
-		need, err := l.missing(ctx, decide, proved)
+		need, err := l.missing(ctx, c, decide, proved)
 		if errors.Is(err, errRejected) || err == nil && need == nil {
 			break // the lane decides again, and saves the rejection if it stands
 		} else if err != nil {
@@ -57,7 +57,7 @@ func (l *Lane) SubmitStored(ctx context.Context, c store.Command, bodies map[str
 			return fail(fmt.Errorf("%w: artifact %s was not handed over with its type, or has not %d bytes", store.ErrUnproved, need.Digest, need.Size))
 		}
 		p, err := up.Put(ctx, body.MediaType, body.Bytes, func(ctx context.Context) error {
-			still, err := l.missing(ctx, decide, proved)
+			still, err := l.missing(ctx, c, decide, proved)
 			if err == nil && (still == nil || *still != *need) {
 				err = errRejected // it needs something else by now
 			}
@@ -86,7 +86,7 @@ func (l *Lane) SubmitStored(ctx context.Context, c store.Command, bodies map[str
 }
 
 // missing is the first artifact that the command needs as things are published, and that nobody has proved yet.
-func (l *Lane) missing(ctx context.Context, decide Decide, proofs []store.Artifact) (*store.Artifact, error) {
+func (l *Lane) missing(ctx context.Context, c store.Command, decide Decide, proofs []store.Artifact) (*store.Artifact, error) {
 	found := make(chan *store.Artifact, 1)
 	err := artifacts.Ask(ctx, func(ctx context.Context) error {
 		return l.snapshot.Read(func(v *store.View) error {
@@ -103,6 +103,9 @@ func (l *Lane) missing(ctx context.Context, decide Decide, proofs []store.Artifa
 				if there, err := v.Proved(ctx, need.Location); err != nil {
 					return err
 				} else if !there {
+					if err := l.admits(ctx, v, c); err != nil {
+						return err
+					}
 					found <- &need
 					return nil
 				}

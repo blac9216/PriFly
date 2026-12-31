@@ -113,9 +113,12 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 		}
 		found.sum += n
 	}
+	full := l.snapshot.Read(func(v *store.View) error { return g.refuses(ctx, v, g.live.Load()) })
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.found = &found
+	if g.found = &found; full != nil { // there may be room for all work again
+		g.ask(g.live.Load())
+	}
 	return kept, nil
 }
 

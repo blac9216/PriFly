@@ -21,6 +21,9 @@ type Type struct {
 	// remembered: a Worker's messages. They are answered Declined and not stored. Every other
 	// rejection is stored, uses a sequence number and is final.
 	ForgetsRejections bool
+	// Control is set for a type that goes on at the storage limit: cancelling and ending, saving what is seen of an
+	// attempt, repair, recovery, an audit, an inventory, and telling the owner. A type that says nothing is refused there.
+	Control bool
 }
 
 // Shares reports whether a command of this type may be published together with earlier ones
