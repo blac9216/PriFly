@@ -43,7 +43,7 @@ const (
 // 2: usage error; 3: not known, so ask again with the command's ID.
 func runImport(args []string, stdout, stderr io.Writer) int {
 	command := ""
-	if len(args) == 4 && args[0] == "--command" {
+	if len(args) == 4 && args[0] == "--command" && args[1] != "" {
 		command, args = args[1], args[2:]
 	}
 	if len(args) != 2 || strings.HasPrefix(args[0], "-") {
@@ -59,14 +59,15 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		var b [16]byte
 		rand.Read(b[:]) // never fails
 		command = "cmd_" + hex.EncodeToString(b[:])
+		fmt.Fprintf(stderr, "prifly: this import is command %s\n", bundle.Quote(command)) // whoever interrupts it can still ask again
 	}
 	r, err := ask(args[0], importRequest{Operation: "bundle.import", Command: command, Files: files}, importWait, replyLimit)
-	if err != nil || r.Error != "" || r.Disposition != "RELEASED" && r.Disposition != "REJECTED" && len(r.Findings) == 0 {
+	if err != nil || r.Error != "" || r.Disposition != "RELEASED" && r.Disposition != "REJECTED" && (r.Disposition != "" || len(r.Findings) == 0) { // the door itself refuses without a disposition
 		why := r.Error
 		if err != nil {
 			why = err.Error()
 		}
-		fmt.Fprintf(stderr, "prifly: no outcome is known: %s\nTo ask again: prifly bundle import --command %s %s\n", bundle.Quote(why+r.Disposition), bundle.Quote(command), quoteArgs(args))
+		fmt.Fprintf(stderr, "prifly: no outcome is known: %s\nTo ask again: %s\n", bundle.Quote(why+r.Disposition), again(command, args[0], args[1]))
 		return 3
 	}
 	for _, list := range []struct {
@@ -87,6 +88,18 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "result: saved command=%s package=%s sequence=%d generation=%d producer=%s\n", bundle.Quote(command), bundle.Quote(r.Package), r.Sequence, r.Generation, producer)
 	return 0
+}
+
+// again is what asks for the outcome of the same import, as a shell takes it. If it can't be shown as it is, it is only described.
+func again(all ...string) string {
+	line := "prifly bundle import --command"
+	for _, one := range all {
+		if strings.ContainsFunc(one, func(r rune) bool { return r < ' ' || r > '~' }) {
+			return "use the same socket and folder, with --command " + bundle.Quote(all[0])
+		}
+		line += " '" + strings.ReplaceAll(one, "'", `'\''`) + "'"
+	}
+	return line
 }
 
 // ask sends one request to priflyd's socket and reads the reply, of at most limit bytes. It waits no longer than wait.

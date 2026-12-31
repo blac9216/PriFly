@@ -1084,7 +1084,7 @@ func TestTamperedArtifactIsWhitespaceOnly(t *testing.T) {
 
 func TestBundleUsageErrors(t *testing.T) {
 	for _, args := range [][]string{{"bundle"}, {"bundle", "inspect"}, {"bundle", "import", "x"}, {"bundle", "inspect", "a", "b"},
-		{"bundle", "inspect", "--json"}, {"bundle", "inspect", "--json", "a", "b"}, {"bundle", "inspect", "a", "--json"}, {"bundle", "import", "--json", "x"}, {"bundle", "import", "--command", "a", "b"}, {"bundle", "import", "a", "b", "c"}, {"bundle", "import", "a", "b", "c", "d"}} {
+		{"bundle", "inspect", "--json"}, {"bundle", "inspect", "--json", "a", "b"}, {"bundle", "inspect", "a", "--json"}, {"bundle", "import", "--json", "x"}, {"bundle", "import", "--command", "a", "b"}, {"bundle", "import", "--command", "", "a", "b"}, {"bundle", "import", "a", "b", "c"}, {"bundle", "import", "a", "b", "c", "d"}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "\n  bundle inspect [--json] <bundle-dir>  ") {
 			t.Errorf("%q: exit=%d stdout=%q stderr=%q, want 2, empty stdout, usage", args, code, stdout.String(), stderr.String())
@@ -1095,8 +1095,7 @@ func TestBundleUsageErrors(t *testing.T) {
 // TestBundleImportsNoNetworkOrProcess parses every non-test Go file of this
 // package and, transitively, of each module package it imports. It fails on a dot
 // import (its names would not be selectors), an import outside a standard-library
-// allowlist (so no os/exec, syscall, unsafe or reflect in Go source, and no net but
-// import.go's call to a Unix socket) and on
+// allowlist (so no os/exec, syscall, unsafe or reflect, and net only in import.go, for a Unix socket) and on
 // any selector that writes files or starts processes. A file that is not Go
 // source makes no import this can read, and assembly can make a system call
 // with none: measured, a .s file opening a socket, with a body-less Go
