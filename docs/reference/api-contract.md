@@ -111,14 +111,14 @@ one reply, both JSON. The operating system says which user asks, and the door kn
 each user may ask, so a request carries no credential. A request is at most 12 MiB with 10,000 files.
 The door releases and approves nothing: what the owner decides has another one.
 
-`prifly bundle import [--command <id>] <socket> <bundle-dir>` sends a bundle and prints the answer:
+`prifly bundle import [--command <id>] <socket> <bundle-dir>` sends a bundle and prints the answer. Without `--command` it makes a command ID, and shows it before it sends:
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Saved. The answer names the package, its producer if that is known, and what was checked and not saved. |
 | 1 | Refused, with every finding, and nothing of the plan is saved. A request that the door itself can never take is refused too, and so is a command ID that was used for another bundle. |
 | 2 | Usage error. |
-| 3 | No outcome is known. Ask again with the command ID that the message names. |
+| 3 | No outcome is known. The message shows the command that asks again, for a shell. |
 
 The same command with the same bundle gives the first answer.
 
