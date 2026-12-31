@@ -568,6 +568,16 @@ func (v *View) ReleaseOf(ctx context.Context, item string, at int64) (r Release,
 	return r, err
 }
 
+// Owned returns the current records of a kind that belong to a project, or to a Work Item, in the order of their IDs.
+func (v *View) Owned(ctx context.Context, kind, by string) ([][]byte, error) {
+	column := map[string]string{"work_item": "project_id", "validation_target": "project_id", "worker_attempt": "work_item_id",
+		"work_item_blocker": "work_item_id", "work_item_dependency": "work_item_id", "verification_plan": "work_item_id"}[kind]
+	if column == "" {
+		return nil, fmt.Errorf("nothing lists each %q of a record", kind)
+	}
+	return v.records(ctx, "SELECT c.bytes FROM "+kind+" o JOIN record_revision r ON r.record_id = o.id AND r.revision = o.revision JOIN record_content c ON c.digest = r.content WHERE o."+column+" = ? ORDER BY o.id", by)
+}
+
 // Root is a published position from which the database can be built again.
 type Root struct {
 	Position uint64
