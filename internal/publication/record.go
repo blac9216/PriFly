@@ -38,6 +38,13 @@ type Coordination struct {
 	Replaces    *string      `json:"replaces"`
 	Receipt     *Receipt     `json:"receipt"`
 	Predecessor *Predecessor `json:"predecessor"`
+	Claim       *Claim       `json:"claim"`
+}
+
+// Claim says which adapter took the standby grant. A grant is claimed once, ever.
+type Claim struct {
+	Grant   string `json:"grant"`
+	Adapter string `json:"adapter"`
 }
 
 // Predecessor is where the generation before ended. Its whole receipt stays there until its successor publishes.

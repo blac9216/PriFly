@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -49,7 +50,9 @@ type Frontier struct {
 	unclear bool  // an update of this group was not simply answered
 	refused error // another record is in place, and was not read yet
 	stopped bool
-	sure    bool // an update of this process was answered, so nothing of an earlier one is under way
+	claim   *storage.Update // whose outcome isn't known
+	claims  Claim           // what that one says
+	sure    bool            // an update of this process was answered, so nothing of an earlier one is under way
 	wrote   time.Time
 }
 
@@ -64,6 +67,41 @@ func OpenFrontier(ctx context.Context, key string, generation int64, proof Proof
 	}
 	f.now, f.tag = now, tag
 	return f, nil
+}
+
+// ErrClaimed says that another adapter has the standby grant.
+var ErrClaimed = errors.New("the standby grant is claimed already")
+
+// Claim takes the standby grant for one adapter, by an update that changes nothing else of the record. So whoever read the
+// record before can't write it any more. After storage.ErrLost or storage.ErrOvertaken the record has to be opened again.
+// After any other error but ErrClaimed the same claim may be tried again, and no other one before its outcome is known.
+func (f *Frontier) Claim(ctx context.Context, grant, adapter string, a *r2transport.Account) error {
+	next := *f.now
+	if next.Claim != nil && next.Claim.Grant == grant {
+		return fmt.Errorf("%w: %s, by %s", ErrClaimed, grant, next.Claim.Adapter)
+	}
+	next.Claim = &Claim{grant, adapter}
+	if f.claim != nil && f.claims != *next.Claim {
+		return fmt.Errorf("the claim of %s by %s is still open", f.claims.Grant, f.claims.Adapter)
+	} else if f.claim == nil {
+		b, err := next.encode()
+		if err != nil {
+			return err
+		}
+		f.claim, f.claims = &storage.Update{Key: f.key, MediaType: recordType, Body: b, On: f.tag}, *next.Claim
+	}
+	if err := f.pace(ctx); err != nil {
+		return err
+	}
+	tag, err := f.claim.Round(ctx, f.storage(a))
+	f.wrote = time.Now() // also of what failed
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now, f.tag, f.claim, f.sure = &next, tag, nil, true
+	return nil
 }
 
 // Now is the published record.
@@ -142,10 +180,8 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 		}
 		f.next, f.update = next, &storage.Update{Key: f.key, MediaType: recordType, Body: b, On: f.tag, Sent: !f.sure}
 	}
-	select {
-	case <-time.After(time.Until(f.wrote.Add(samePace))):
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := f.pace(ctx); err != nil {
+		return err
 	}
 	tag, err := f.update.Round(ctx, f.storage(round(&f.sending)))
 	f.wrote = time.Now()
@@ -161,6 +197,16 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 	return nil
 }
 
+// pace waits until the record may be written again.
+func (f *Frontier) pace(ctx context.Context) error {
+	select {
+	case <-time.After(time.Until(f.wrote.Add(samePace))):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // other reads the record that is in place of an update. An update of an earlier process of this generation may have
 // published the same group.
 func (f *Frontier) other(ctx context.Context, a *r2transport.Account) error {
@@ -169,7 +215,9 @@ func (f *Frontier) other(ctx context.Context, a *r2transport.Account) error {
 		return errors.Join(f.refused, err)
 	}
 	f.refused = nil
-	if f.stopped = err != nil || !now.holds(f.now.Generation, f.receipt); !f.stopped { // with a tag, the error is of what is there
+	// With a tag, the error is of what is there. After another adapter's claim this one is over, also if that one has published
+	// the same group.
+	if f.stopped = err != nil || !now.holds(f.now.Generation, f.receipt) || !reflect.DeepEqual(now.Claim, f.now.Claim); !f.stopped {
 		f.done(now, tag)
 	}
 	return nil

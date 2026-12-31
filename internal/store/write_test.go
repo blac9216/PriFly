@@ -607,7 +607,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Blockers Blocking Body Candidate Close Discard EndedBlocked Events Factory Filed GrantPrefixes LastAudit Launch Launches Links List Named Obligations OpenGrants Prerequisites Proved Record Reports Repository Result Revision SameRows Sequence Size Sizes Stopped Storage Testing Unjudged UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Blockers Blocking Body Candidate Close Copy Discard EndedBlocked Events Factory Filed GrantPrefixes LastAudit Launch Launches Links List Named Obligations OpenGrants Prerequisites Proved Record Reports Repository Result Revision SameRows Sequence Size Sizes Stopped Storage Testing Unjudged UserHeld Whole "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "
@@ -628,6 +628,41 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 				t.Errorf("the %s handle ran %s", name, stmt)
 			}
 		}
+	}
+}
+
+// An image is copied too, and still nobody can write it. A copy that opens may be damaged.
+func TestACopyOfAnImage(t *testing.T) {
+	d, path := opened(t)
+	d.Close()
+	v, err := OpenImage(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	v.db.SetMaxOpenConns(1)
+	copied := filepath.Join(t.TempDir(), "copy")
+	if err := v.Copy(ctx, copied); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.db.Exec("DELETE FROM project"); err == nil {
+		t.Error("the image can be written after it was copied")
+	}
+	page := 0
+	for _, torn := range []bool{false, true} {
+		if b, _ := os.ReadFile(copied); torn { // a page that nothing reads when it opens
+			clear(b[(page-1)*4096 : page*4096])
+			os.WriteFile(copied, b, 0o600)
+		}
+		c, err := OpenView(ctx, copied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Whole(ctx); (err != nil) != torn {
+			t.Errorf("torn %t: %v", torn, err)
+		}
+		c.db.QueryRow("SELECT rootpage FROM sqlite_schema WHERE name = 'finding'").Scan(&page)
+		c.Close()
 	}
 }
 

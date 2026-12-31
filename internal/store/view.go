@@ -36,7 +36,25 @@ func (d *DB) After(ctx context.Context, after int64) (out []Pending, err error) 
 
 // Copy writes a copy of the database, as it is now, to a new file at path. Like the database,
 // only its owner can read it. If it fails, it leaves nothing of the copy.
-func (d *DB) Copy(ctx context.Context, path string) error {
+func (d *DB) Copy(ctx context.Context, path string) error { return copyTo(ctx, d.read, path) }
+
+// Copy is DB.Copy, of what v reads. SQLite makes no copy on a connection that may only query, as an image's.
+func (v *View) Copy(ctx context.Context, path string) error {
+	c, err := v.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, "PRAGMA query_only(0)"); err != nil {
+		return err
+	}
+	defer c.ExecContext(context.WithoutCancel(ctx), "PRAGMA query_only(1)") // others use this connection again
+	return copyTo(ctx, c, path)
+}
+
+func copyTo(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, path string) error {
 	path, err := absolute(path) // SQLite would read "file:x" and ":memory:" in its own way
 	if err != nil {
 		return err
@@ -46,7 +64,7 @@ func (d *DB) Copy(ctx context.Context, path string) error {
 		return err
 	}
 	if err = f.Close(); err == nil {
-		_, err = d.read.ExecContext(ctx, "VACUUM INTO ?", path) // it accepts an empty file
+		_, err = db.ExecContext(ctx, "VACUUM INTO ?", path) // it accepts an empty file
 	}
 	if err != nil {
 		os.Remove(path)
@@ -100,6 +118,16 @@ func (d *DB) Now(ctx context.Context, f func(*View) error) error {
 
 // Discard closes the copy and deletes its file.
 func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.path)) }
+
+// Whole reads the whole copy, and reports whether something of it is damaged.
+func (v *View) Whole(ctx context.Context) error {
+	var says string
+	err := v.db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&says)
+	if err == nil && says != "ok" {
+		err = fmt.Errorf("integrity check: %s", says)
+	}
+	return err
+}
 
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }

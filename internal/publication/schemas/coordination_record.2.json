@@ -3,7 +3,7 @@
  "$id": "urn:prifly:schema:coordination_record:2",
  "description": "The coordination record (PRD 23.2 and 23.4, ADR-0006): the one object that says what of a Factory is published, and by which generation. Every update names the tag of the object that it replaces, so the body doesn't repeat it. Version 1 is the storage test's, which has no Factory. A receipt is null only while a generation has published nothing itself; its predecessor's receipt is there then.",
  "type": "object", "additionalProperties": false,
- "required": ["kind", "schema_version", "factory", "generation", "lifecycle_state", "published_application_sequence", "txid", "lineage", "prefix", "update_id", "replaces", "receipt", "predecessor"],
+ "required": ["kind", "schema_version", "factory", "generation", "lifecycle_state", "published_application_sequence", "txid", "lineage", "prefix", "update_id", "replaces", "receipt", "predecessor", "claim"],
  "$defs": {
   "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
   "txid": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
@@ -24,6 +24,8 @@
    "if": {"properties": {"kind": {"const": "FULL"}}}, "then": {"properties": {"members": {"maxItems": 0}}}, "else": {"properties": {"members": {"minItems": 1}}}}
  },
  "properties": {
+  "claim": {"description": "Who claimed the standby storage grant, once. A claim changes nothing else here, and is no publication.", "oneOf": [{"type": "null"},
+   {"type": "object", "additionalProperties": false, "required": ["grant", "adapter"], "properties": {"grant": {"type": "string", "pattern": "^stg_[0-9a-f]{32}$"}, "adapter": {"$ref": "#/$defs/text"}}}]},
   "kind": {"const": "coordination_record"}, "schema_version": {"const": 2},
   "factory": {"type": "string", "pattern": "^fac_[0-9a-f]{32}$"},
   "generation": {"$ref": "#/$defs/count"},
