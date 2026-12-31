@@ -192,10 +192,9 @@ func TestWhatTheEngineDoesNotDo(t *testing.T) {
 	s, e := doors(t, r.Keeper)
 	s.mine(t, 3)
 	s.mine(t, 4)
-	create, start, remove := "POST /containers/create?name=", "POST /containers/web/start", "DELETE /containers/web"
+	create, start, remove, id := "POST /containers/create?name=", "POST /containers/web/start", "DELETE /containers/web", ""
 	s.want(t, 4, create+"web", image, 201, "")
-	id := e.boxes[0].ID
-	e.change(func() { e.boxes = append(e.boxes, &box{Name: att(4) + ".z"}) })
+	e.change(func() { id, e.boxes = e.boxes[0].ID, append(e.boxes, &box{Name: att(4) + ".z"}) })
 	for _, what := range []string{"web", id, id[:12], "x%2Fweb"} { // another attempt's
 		s.want(t, 3, "POST /containers/"+what+"/start", nil, 404, "No such container")
 		s.want(t, 3, "DELETE /containers/"+what, nil, 404, "No such container")
@@ -233,7 +232,8 @@ func TestWhatTheEngineDoesNotDo(t *testing.T) {
 	s.want(t, 3, create+"c", image, 500, "EOF")
 	s.want(t, 3, create+"c", image, 409, "of this name") // it isn't asked for again
 	s.want(t, 3, "POST /containers/c/start", nil, 404, "No such container")
-	if all, err := r.Live(ctx); err != nil || len(all) != 4 || len(e.boxes) != 3 || !strings.Contains(fmt.Sprint(e.calls), "?force=false&v=1") {
+	all, err := r.Live(ctx)
+	if e.change(func() {}); err != nil || len(all) != 4 || len(e.boxes) != 3 || !strings.Contains(fmt.Sprint(e.calls), "?force=false&v=1") { // what got no answer is done once its lock is free
 		t.Error(all, err, e.boxes, e.calls)
 	}
 }
