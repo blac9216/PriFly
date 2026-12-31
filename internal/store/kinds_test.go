@@ -469,7 +469,7 @@ func TestListsAndLinks(t *testing.T) {
 }
 
 // oddCommits names each Git object of a schema that Commits doesn't list: one that is no commit, base or tree, or has no
-// repository beside it or at the record's top, and no Work Item there. A tree is part of its commit.
+// repository beside it or at the record's top, and no exact Work Item there. A tree is part of its commit.
 func oddCommits(schema []byte) (odd []string) {
 	var top map[string]any
 	if err := json.Unmarshal(schema, &top); err != nil {
@@ -480,6 +480,10 @@ func oddCommits(schema []byte) (odd []string) {
 		return slices.Contains(l, any(name))
 	}
 	has := func(o map[string]any) bool { return needs(o, "repository") }
+	members, _ := top["properties"].(map[string]any)
+	item, _ := members["work_item"].(map[string]any)
+	ref, _ := item["$ref"].(string)
+	exactly := needs(top, "work_item") && strings.HasSuffix(ref, "/ref") // by its ID alone, no revision says which repository
 	var walk func(name string, v any, repository bool)
 	walk = func(name string, v any, repository bool) {
 		l, _ := v.([]any)
@@ -491,7 +495,7 @@ func oddCommits(schema []byte) (odd []string) {
 			odd = append(odd, name)
 		}
 		for name, v := range o {
-			walk(name, v, has(top) || needs(top, "work_item") || name == "properties" && has(o) || name != "properties" && repository)
+			walk(name, v, has(top) || exactly || name == "properties" && has(o) || name != "properties" && repository)
 		}
 	}
 	walk("", top, false)
@@ -500,26 +504,27 @@ func oddCommits(schema []byte) (odd []string) {
 
 func TestEveryCommitIsListed(t *testing.T) {
 	files, _ := filepath.Glob("schemas/*.json")
-	named := 0
+	objects := 0
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if odd := oddCommits(b); err != nil || len(odd) != 0 {
 			t.Errorf("%s: %q, %v", f, odd, err)
 		}
-		named += strings.Count(string(b), "/git_object\"")
+		objects += strings.Count(string(b), "/git_object\"")
 	}
-	if named == 0 {
+	if objects == 0 {
 		t.Error("no schema names a Git object")
 	}
-	const object = `{"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}`
+	const object, ref = `{"$ref": "urn:prifly:schema:common:1#/$defs/git_object"}`, `{"$ref": "urn:prifly:schema:common:1#/$defs/ref"}`
 	for schema, want := range map[string]string{
 		`{"required": ["repository"], "properties": {"head": ` + object + `}}`:                                                                     "[head]",
 		`{"required": ["repository"], "properties": {"commit": {"type": "array", "items": ` + object + `}}}`:                                       "[items]",
 		`{"properties": {"repository": {}, "commit": ` + object + `}}`:                                                                             "[commit]",
 		`{"properties": {"a": {"required": ["repository"], "properties": {"repository": {}}}, "b": {"properties": {"base": ` + object + `}}}}`:     "[base]",
 		`{"required": ["repository"], "properties": {"a": {"items": {"properties": {"commit": ` + object + `}}}}}`:                                 "[]",
-		`{"required": ["work_item"], "properties": {"base": ` + object + `}}`:                                                                      "[]",
-		`{"properties": {"work_item": {}, "base": ` + object + `}}`:                                                                                "[base]",
+		`{"required": ["work_item"], "properties": {"work_item": ` + ref + `, "base": ` + object + `}}`:                                            "[]",
+		`{"required": ["work_item"], "properties": {"work_item": ` + strings.Replace(ref, "/ref", "/id_ref", 1) + `, "base": ` + object + `}}`:     "[base]",
+		`{"properties": {"work_item": ` + ref + `, "base": ` + object + `}}`:                                                                       "[base]",
 		`{"properties": {"a": {"items": {"required": ["repository", "tree"], "properties": {"commit": ` + object + `, "tree": ` + object + `}}}}}`: "[]",
 	} {
 		if odd := oddCommits([]byte(schema)); fmt.Sprint(odd) != want {
@@ -531,13 +536,19 @@ func TestEveryCommitIsListed(t *testing.T) {
 	item := workItem(t, 2)
 	size := fixtureRecord(t, "work_item.2", 0, tid("wi", 1), 2, nil)["predicted_size"]
 	item["schema_version"], item["predicted_size"] = 2, size
-	must(t, d, change(2, item, fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil)))
+	item["repository"] = named("repository", tid("repo", 2)) // what names revision 1 stays in the first repository
+	run := fixtureRecord(t, "validation_run", 1, tid("vrn", 1), 1, map[string]any{"targets": []any{exact("validation_target", tid("vt", 1), 1)}})
+	run["version_set"].([]any)[1].(map[string]any)["repository"] = item["repository"]
+	must(t, d, change(2, item, run, fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil), fixtureRecord(t, "repository", 0, tid("repo", 2), 1, nil),
+		fixtureRecord(t, "candidate", 0, tid("cnd", 3), 1, map[string]any{"work_item": exact("work_item", tid("wi", 1), 2), "attempt": named("worker_attempt", tid("att", 1))})))
 	if err := d.Now(ctx, func(v *View) error {
-		for seq, want := range []string{"", "540 a40 b64 e40 f40", "540 a40 b40 b64 c40 e40 f40"} {
+		for seq, want := range []string{"", "540 a40 b64 e40 f40", "540 a40 b64 e40 f40 a40+ b40+ b64+ c40+ e40+"} {
 			got, err := v.Commits(ctx, int64(seq))
 			names := make([]string, len(got))
 			for i, c := range got {
-				if names[i] = fmt.Sprintf("%c%d", c.Name[0], len(c.Name)); c.Repository != tid("repo", 1) {
+				if names[i] = fmt.Sprintf("%c%d", c.Name[0], len(c.Name)); c.Repository == tid("repo", 2) {
+					names[i] += "+"
+				} else if c.Repository != tid("repo", 1) {
 					t.Errorf("%+v", c)
 				}
 			}
