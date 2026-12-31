@@ -3,6 +3,7 @@ package packets
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -145,6 +146,38 @@ func TestTools(t *testing.T) {
 			}
 		}
 		everythingIsThere(t, who, given)
+	}
+}
+
+// Every job has the tool for separate files exactly if its result contract asks for them.
+func TestSeparateFiles(t *testing.T) {
+	for _, job := range prompts.Jobs() {
+		for _, files := range []bool{true, false} {
+			for _, has := range []bool{true, false} {
+				given := complete(t, job)
+				j, _ := prompts.ForJob(job)
+				if i := slices.Index(j.Tools, "ArtifactWrite"); i >= 0 {
+					rename(given, "tool_"+strconv.Itoa(i), "")
+				}
+				want := map[bool]string{true: "packets: tools.ArtifactWrite: missing"}[files]
+				if has {
+					for name, in := range complete(t, job) {
+						if field, ok := strings.CutPrefix(name, "tools.tool_0."); ok {
+							given["tools.files."+field] = in
+						}
+					}
+					given["tools.files.category"] = Input{Text: "ArtifactWrite"}
+					want = map[bool]string{false: "packets: tools.files.category: undeclared"}[files]
+				}
+				got := ""
+				if _, err := ForJob(inAttempt, job, given, records, plenty, files); err != nil {
+					got = err.Error()
+				}
+				if got != want {
+					t.Errorf("%s: asked for %v, there %v: %q, want %q", job, files, has, got, want)
+				}
+			}
+		}
 	}
 }
 

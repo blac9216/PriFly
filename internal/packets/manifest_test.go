@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -43,7 +44,7 @@ func formats(t *testing.T, schema string, test bool) *results.Registry {
 // assigned returns an assignment for who that lacks nothing.
 func assigned(t *testing.T, who string) Assignment {
 	t.Helper()
-	a := Assignment{Given: complete(t, who), Readers: records, Limit: plenty,
+	a := Assignment{Given: complete(t, who), Readers: records, Limit: plenty, Files: writes(who),
 		Harness: &Pin{"hc_1", 2, digestOf("harness")}, Fixtures: &Pin{"ev_1", 1, digestOf("fixtures")}}
 	for name, in := range a.Given { // once is enough for a snapshot
 		if short := " <" + name + "> "; strings.Count(in.Text, short) > 1 {
@@ -125,6 +126,76 @@ func TestSnapshots(t *testing.T) {
 	}
 	if want, err := os.ReadFile(snapshots); err != nil || !bytes.Equal(want, lines) {
 		t.Errorf("a manifest is not its snapshot (%v). If that is meant, run this test with -update", err)
+	}
+}
+
+// A digest is of the bytes that a stored record would have, also of a text that encoding/json would escape.
+func TestTextsStayAsTheyAre(t *testing.T) {
+	const odd = "a <b> && c"
+	for _, who := range everyone() {
+		a := assigned(t, who)
+		a.Harness.ID, a.Given["tools.records.purpose"] = odd, Input{Text: odd}
+		for name, in := range a.Given {
+			if strings.HasPrefix(name, "io.") && strings.HasSuffix(name, ".schema") {
+				in.References[0].Scope = odd
+			}
+		}
+		m := built(t, who, a, formats(t, contentsA, false))
+		var top map[string]json.RawMessage
+		_ = json.Unmarshal(m.JSON, &top)
+		for name, digest := range map[string]string{"prompt": m.Sections.Prompt, "tool": m.Sections.Tool, "output": m.Sections.Output, "harness": digestOf(string(top["harness"]))} {
+			if digest != digestOf(string(top[name])) || !strings.Contains(string(top[name]), odd) {
+				t.Errorf("%s: %s is %s", who, name, top[name])
+			}
+		}
+	}
+}
+
+// The schema refuses every member that it doesn't know, that is missing, or that has a wrong value.
+func TestTheManifestsSchema(t *testing.T) {
+	var top map[string]any
+	d := json.NewDecoder(bytes.NewReader(built(t, reviewer, assigned(t, reviewer), formats(t, contentsA, false)).JSON))
+	d.UseNumber()
+	if err := d.Decode(&top); err != nil {
+		t.Fatal(err)
+	}
+	tried := map[string]bool{}
+	try := func(what string, fits bool) {
+		if tried[what] = true; (manifestSchema().Validate(top) == nil) != fits {
+			t.Errorf("%s: it fits: %t", what, !fits)
+		}
+	}
+	hex, null := strings.Repeat("a", 64), words("subject harness fixtures contents arguments")
+	wrong := map[string][]any{"digest": {hex[1:], hex + "a", strings.ToUpper(hex)}, "revision": {json.Number("0"), "0", "01", "x"}, "authority": {"owner"}, "commit": {hex[1:], hex[:39]}, "schema_version": {json.Number("2")}, "test": {"true"}, "texts": {[]any{}}}
+	wrong["instructions"] = wrong["digest"]
+	var walk func(string, map[string]any)
+	walk = func(path string, o map[string]any) {
+		open := slices.Contains(words("tools readers scope arguments schemas artifacts"), path[strings.LastIndex(path, "/")+1:])
+		o["another"] = json.Number("1")
+		try(path+" with another", false)
+		delete(o, "another")
+		for _, name := range slices.Sorted(maps.Keys(o)) {
+			was, at := o[name], path+"/"+name
+			delete(o, name)
+			try(at+" missing", open || name == "revision" && strings.Contains(path, ".") || name == "commit")
+			for _, bad := range append([]any{"", nil, json.Number("-1"), []any{"x"}}, wrong[name]...) {
+				o[name] = bad
+				try(fmt.Sprintf("%s as %v", at, bad), bad == nil && slices.Contains(null, name))
+			}
+			o[name] = was
+			if all, is := was.([]any); is {
+				was = all[0]
+			}
+			if inner, is := was.(map[string]any); is {
+				walk(at, inner)
+			}
+		}
+	}
+	artifact := top["prompt"].(map[string]any)["artifacts"].(map[string]any)["assignment.subject.1"].(map[string]any)
+	artifact["commit"] = hex[:40]
+	walk("", top)
+	if try("the whole", true); !tried["/prompt/artifacts/assignment.subject.1/commit as "] || !tried["/output/contents/test as true"] || !tried["/tool/readers/assignment.subject.2/arguments/first missing"] {
+		t.Error("it didn't go everywhere")
 	}
 }
 
@@ -294,12 +365,55 @@ func TestAContentsSchemaWithAFormatsName(t *testing.T) {
 	}
 }
 
+func TestForDispatch(t *testing.T) {
+	if err := (Manifest{}).ForDispatch(); err == nil || err.Error() != "packets: manifest: missing" {
+		t.Error("no manifest at all:", err)
+	}
+	for _, who := range everyone() {
+		for name, c := range map[string]struct {
+			want string
+			r    *results.Registry
+			do   func(*Assignment)
+		}{
+			"complete":                           {"", formats(t, contentsA, false), func(*Assignment) {}},
+			"no harness":                         {"packets: harness: missing", formats(t, contentsA, false), func(a *Assignment) { a.Harness = nil }},
+			"no fixtures":                        {"packets: fixtures: missing", formats(t, contentsA, false), func(a *Assignment) { a.Fixtures = nil }},
+			"no harness, and a test schema":      {"packets: harness: missing", formats(t, contentsA, true), func(a *Assignment) { a.Harness = nil }},
+			"neither":                            {"packets: harness: missing", formats(t, contentsA, false), func(a *Assignment) { a.Harness, a.Fixtures = nil, nil }},
+			"no fixtures and no contents schema": {"packets: fixtures: missing", new(results.Registry), func(a *Assignment) { a.Fixtures = nil }},
+			"a test schema":                      {"packets: io.result.schema: test_schema", formats(t, contentsA, true), func(*Assignment) {}},
+			"no contents schema":                 {"packets: io.result.schema: missing", new(results.Registry), func(*Assignment) {}},
+		} {
+			if who == pilot && strings.HasPrefix(c.want, "packets: io.") {
+				c.want = "" // Pilot returns no result
+			}
+			a := assigned(t, who)
+			c.do(&a)
+			got := ""
+			if err := built(t, who, a, c.r).ForDispatch(); err != nil {
+				got = err.Error()
+			}
+			if got != c.want {
+				t.Errorf("%s: %s: %q, want %q", who, name, got, c.want)
+			}
+			m := built(t, who, a, c.r)
+			for how, other := range map[string]Manifest{"put together again": {JSON: m.JSON, Digest: m.Digest, Sections: m.Sections, Instructions: m.Instructions},
+				"with other bytes": {JSON: []byte("{}"), Digest: m.Digest, checked: m.checked}, "with another digest": {JSON: m.JSON, Digest: digestOf("x"), checked: m.checked},
+				"with both": {JSON: []byte("{}"), Digest: digestOf("{}"), checked: m.checked}} {
+				if err := other.ForDispatch(); err == nil || err.Error() != "packets: manifest: not_as_built" {
+					t.Errorf("%s: %s, %s: %v", who, name, how, err)
+				}
+			}
+		}
+	}
+}
+
 // What can't be resolved builds nothing at all.
 func TestNothingIsBuilt(t *testing.T) {
 	r := formats(t, contentsA, false)
 	refused := func(who, name string, a Assignment, r *results.Registry, want string) {
 		t.Helper()
-		if m, err := build(who, a, r); err == nil || err.Error() != "packets: "+want || m.JSON != nil || m.Instructions != nil {
+		if m, err := build(who, a, r); err == nil || err.Error() != "packets: "+want || m.JSON != nil || m.Instructions != nil || m.ForDispatch() == nil {
 			t.Errorf("%s: %s: %v, want %s", who, name, err, want)
 		}
 	}
@@ -315,7 +429,8 @@ func TestNothingIsBuilt(t *testing.T) {
 		a = assigned(t, who)
 		delete(a.Given, "tools.records.input")
 		refused(who, "a tool with no schema", a, r, "tools.records.input: missing")
-		for name, p := range map[string]*Pin{"no ID": {"", 1, digestOf("x")}, "no revision": {"x", 0, digestOf("x")}, "a negative one": {"x", -1, digestOf("x")}, "no digest": {"x", 1, ""}} {
+		for name, p := range map[string]*Pin{"no ID": {"", 1, digestOf("x")}, "no revision": {"x", 0, digestOf("x")}, "a negative one": {"x", -1, digestOf("x")}, "no digest": {"x", 1, ""},
+			"a placeholder": {"{{x}}", 1, digestOf("x")}, "a short digest": {"x", 1, digestOf("x")[1:]}, "in capitals": {"x", 1, strings.ToUpper(digestOf("x"))}} {
 			a = assigned(t, who)
 			a.Harness = p
 			refused(who, name, a, r, "harness: malformed")
@@ -350,5 +465,43 @@ func TestNothingIsBuilt(t *testing.T) {
 			refused(who, "another "+name, a, r, "assignment.subject: not_the_assigned_subject")
 		}
 		refused(who, "nothing", Assignment{Subject: a.Subject, Limit: plenty}, r, "assignment.deliverable: missing")
+	}
+}
+
+func TestResultIsHeldToItsManifest(t *testing.T) {
+	body, err := os.ReadFile("../../schemas/worker/examples/result_body.1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := formats(t, contentsA, false)
+	implementer, a := prompts.Jobs()[0], assigned(t, reviewer)
+	m := built(t, reviewer, a, r)
+	message := func(job string, m Manifest, s attempts.Subject) attempts.Message {
+		return attempts.Message{Kind: attempts.Result, Body: body, Identity: attempts.Identity{Job: job, Subject: s, Manifests: m.Sections}}
+	}
+	own := message(reviewer, m, a.Subject)
+	if got, err := r.Parse(m.Promise(), own); err != nil || got.Test {
+		t.Errorf("its own result: %v", err)
+	}
+	another := a
+	another.Given = maps.Clone(a.Given)
+	another.Given["assignment.subject"] = Input{References: []Reference{about("another", 1)}}
+	another.Subject = attempts.Subject{ID: "another", Revision: 3, Digest: another.Given["assignment.subject"].References[0].Digest}
+	for name, c := range map[string]struct {
+		m    Manifest
+		r    *results.Registry
+		msg  attempts.Message
+		want results.Refusal
+	}{
+		"another job":            {m, r, message(implementer, built(t, implementer, assigned(t, implementer), r), a.Subject), results.WrongJob},
+		"another subject":        {built(t, reviewer, another, r), r, own, results.WrongSubject},
+		"another format":         {built(t, reviewer, a, formats(t, contentsB, false)), r, own, results.WrongOutput},
+		"another registered one": {m, formats(t, contentsB, false), own, results.OtherContents},
+		"none was listed":        {built(t, reviewer, a, new(results.Registry)), r, message(reviewer, built(t, reviewer, a, new(results.Registry)), a.Subject), results.OtherContents},
+		"Pilot's":                {built(t, pilot, assigned(t, pilot), r), r, own, results.WrongJob},
+	} {
+		if _, err := c.r.Parse(c.m.Promise(), c.msg); err != error(c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
 	}
 }

@@ -2,8 +2,10 @@ package candidate
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -51,7 +53,8 @@ func complete(t *testing.T, body object) (Submission, results.Body, []string) {
 	if err := errors.Join(err, Register(r, job)); err != nil {
 		t.Fatal(err)
 	}
-	return Complete(r, results.Promise{Job: job}, attempts.Message{Kind: attempts.Result, Identity: attempts.Identity{Job: job}, Body: raw}, []string{"O1", "O2"})
+	schema, _ := r.Contents(job)
+	return Complete(r, results.Promise{Job: job, Contents: fmt.Sprintf("%x", sha256.Sum256(schema))}, attempts.Message{Kind: attempts.Result, Identity: attempts.Identity{Job: job}, Body: raw}, []string{"O1", "O2"})
 }
 
 func TestTheExampleIsComplete(t *testing.T) {

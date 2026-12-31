@@ -18,8 +18,12 @@ import (
 	"github.com/blac9216/PriFly/schemas/worker"
 )
 
-// WrongSubject is a subject that the packet doesn't name.
-const WrongSubject Reason = "not_the_assigned_subject"
+// The reasons that concern a manifest.
+const (
+	WrongSubject Reason = "not_the_assigned_subject" // one that the packet doesn't name
+	TestSchema   Reason = "test_schema"
+	NotBuilt     Reason = "not_as_built" // a manifest that was put together or changed outside Build
+)
 
 // Pin names one exact revision of something that a manifest covers and doesn't hold.
 type Pin struct {
@@ -37,13 +41,14 @@ type Assignment struct {
 	Given   map[string]Input
 	Readers map[string]Reader
 	Limit   int
+	// Files says whether the job's result contract asks for separate files, as for ForJob.
+	Files bool
 	// Harness is the harness configuration, and Fixtures the evidence from the test runs of
-	// these instructions. Nil is missing. The manifest says so.
+	// these instructions. Nil is missing. The manifest says so and can't be dispatched.
 	Harness, Fixtures *Pin
 }
 
-// Manifest pins everything that one attempt is given. It doesn't say yet whether it may start a
-// real Worker, so nothing may use it for that.
+// Manifest pins everything that one attempt is given.
 type Manifest struct {
 	// JSON is the canonical encoding, as schemas/worker/manifest.1.json defines it, and
 	// Digest its SHA-256. Only that digest covers the harness configuration and the fixtures.
@@ -53,7 +58,28 @@ type Manifest struct {
 	Sections attempts.Manifests
 	// Instructions is the exact text that the Worker or Pilot is started with.
 	Instructions []byte
+
+	promise results.Promise
+	gap     error
+	checked string // the digest that gap was found for
 }
+
+// ForDispatch returns nil if the manifest may start a real Worker, or the first gap. Only the one that
+// Build or BuildForPilot returned may, or a copy of it. One that was put together again from its fields
+// is refused, even if it has no gap, because nobody checked it.
+func (m Manifest) ForDispatch() error {
+	if m.Digest == "" {
+		return refuse("manifest", Missing)
+	}
+	if m.checked != m.Digest || digestOf(string(m.JSON)) != m.Digest {
+		return refuse("manifest", NotBuilt)
+	}
+	return m.gap
+}
+
+// Promise is what the attempt's result is held to: hand it to results.Parse, or to what reads
+// that job's results. No result fits Pilot's.
+func (m Manifest) Promise() results.Promise { return m.promise }
 
 // reports holds the reports whose formats this repository defines, with their files.
 var reports = map[string]string{"result": "result_body.1.json", "context_request": "context_request.1.json",
@@ -61,7 +87,7 @@ var reports = map[string]string{"result": "result_body.1.json", "context_request
 
 // Build puts together the instructions and the manifest of the job that planning bundles call
 // name. The same assignment always gives the same bytes. A job whose contents schema formats
-// doesn't hold gets a manifest that says so.
+// doesn't hold gets a manifest that says so and can't be dispatched.
 func Build(ctx context.Context, name string, a Assignment, formats *results.Registry) (Manifest, error) {
 	j, err := prompts.ForJob(name)
 	if err != nil {
@@ -87,7 +113,7 @@ func Build(ctx context.Context, name string, a Assignment, formats *results.Regi
 		given["io.result.schema"] = Input{References: append(given["io.result.schema"].References, r)}
 		contents = map[string]any{"id": r.ID, "digest": r.Digest, "test": test}
 	}
-	p, err := ForJob(ctx, name, given, a.Readers, a.Limit)
+	p, err := ForJob(ctx, name, given, a.Readers, a.Limit, a.Files)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -96,7 +122,22 @@ func Build(ctx context.Context, name string, a Assignment, formats *results.Regi
 	}) {
 		return Manifest{}, refuse("assignment.subject", WrongSubject)
 	}
-	return pin(name, []prompts.Text{j.Shared, j.Role, j.Module}, "job_context", p, a, contents)
+	m, err := pin(name, []prompts.Text{j.Shared, j.Role, j.Module}, "job_context", p, a, contents)
+	if err != nil {
+		return Manifest{}, err
+	}
+	m.promise = results.Promise{Job: name, Subject: a.Subject, Output: m.Sections.Output}
+	if contents != nil {
+		m.promise.Contents = contents["digest"].(string)
+	}
+	switch {
+	case m.gap != nil: // the first one is named
+	case contents == nil:
+		m.gap = refuse("io.result.schema", Missing)
+	case test:
+		m.gap = refuse("io.result.schema", TestSchema)
+	}
+	return m, nil
 }
 
 // BuildForPilot does the same for Pilot, which has no subject and returns no result. The
@@ -205,6 +246,13 @@ func pin(job string, texts []prompts.Text, heading string, p Packet, a Assignmen
 		return Manifest{}, err
 	}
 	m.JSON, m.Digest = b, digestOf(string(b))
+	m.checked = m.Digest
+	switch {
+	case a.Harness == nil:
+		m.gap = refuse("harness", Missing)
+	case a.Fixtures == nil:
+		m.gap = refuse("fixtures", Missing)
+	}
 	return m, nil
 }
 

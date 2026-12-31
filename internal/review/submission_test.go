@@ -2,6 +2,7 @@ package review
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,7 +62,8 @@ func read(t *testing.T, body object) (*results.Registry, results.Promise, attemp
 	if err := errors.Join(err, err2); err != nil {
 		t.Fatal(err)
 	}
-	return r, results.Promise{Job: job}, attempts.Message{Kind: attempts.Result, Identity: attempts.Identity{Job: job}, Body: raw}
+	schema, _ := r.Contents(job)
+	return r, results.Promise{Job: job, Contents: fmt.Sprintf("%x", sha256.Sum256(schema))}, attempts.Message{Kind: attempts.Result, Identity: attempts.Identity{Job: job}, Body: raw}
 }
 
 func TestTheExampleIsRead(t *testing.T) {

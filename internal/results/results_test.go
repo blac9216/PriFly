@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -21,7 +22,9 @@ const (
 	schema = `{"type": "object", "additionalProperties": false, "required": ["example"], "properties": {"example": {"type": "boolean"}, "n": {"type": "integer"}}}`
 )
 
-var promise = Promise{job, attempts.Subject{ID: "wi_" + hexes("c3"), Revision: 3, Digest: hexes("d4d4")}, hexes("0707")}
+var promise = Promise{job, attempts.Subject{ID: "wi_" + hexes("c3"), Revision: 3, Digest: hexes("d4d4")}, hexes("0707"), digestOf(schema)}
+
+func digestOf(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 
 func hexes(s string) string { return strings.Repeat(s, 16) }
 
@@ -280,11 +283,16 @@ func TestJobsAreSeparate(t *testing.T) {
 	if add(job, second, false) || add("job 2", schema, true) || add("job 3", `{}`, true) || add("job 3", `{"$ref": "#/$defs/none"}`, true) {
 		t.Error("a second schema for a job, or a bad one, was registered")
 	}
+	p := promise
+	p.Contents = digestOf(second)
+	if got, err := r.Parse(p, message(example(t))); err != OtherContents || err.Error() != "worker message refused: contents_schema" || !reflect.DeepEqual(got, Result{}) {
+		t.Errorf("another schema than the promised one: %v", err)
+	}
 	for c, want := range map[[2]string]error{{job, "example"}: nil, {job, "other"}: WrongContents, {"job 2", "other"}: nil, {"job 2", "example"}: WrongContents, {"job 3", "example"}: NoContents} {
 		p, m := promise, message(edit(t, example(t), `{"example"`, `{"`+c[1]+`"`))
 		p.Job, m.Job = c[0], c[0]
 		of, test := r.Contents(c[0])
-		if test != (c[0] == job) || (of == nil) != (want == NoContents) {
+		if p.Contents = digestOf(string(of)); test != (c[0] == job) || (of == nil) != (want == NoContents) {
 			t.Errorf("%s: its schema is %s, test %v", c, of, test)
 		}
 		if got, err := r.Parse(p, m); err != want || got.Test != (want == nil && c[0] == job) {
