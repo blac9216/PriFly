@@ -5,6 +5,7 @@ package prepared
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,6 +95,79 @@ func TestPriFlyAcceptsThePlan(t *testing.T) {
 	}
 	if err := Plan(t.TempDir()+"/nowhere", project, "some/where", commit, nil); err == nil {
 		t.Error("a folder that isn't there gave no error")
+	}
+}
+
+// The plan holds what the package says of it.
+func TestThePlansWorkItems(t *testing.T) {
+	dir := t.TempDir()
+	ok(t, Plan(dir, bundletest.ID("prj", 0xabc), "some/where", strings.Repeat("7", 40), nil))
+	proposed := read(dir + "/rpk2")
+	if !strings.Contains(proposed, `"proposed_release":"`+Phase+`"`) {
+		t.Errorf("the plan doesn't ask to release %s", Phase)
+	}
+	for file, id := range map[string]string{"greeting.txt": Greeting, "parting.txt": Parting, "story.txt": Large} {
+		item := read(dir + "/wi" + id[len(id)-1:])
+		for _, want := range []string{`"goal":"Write ` + file + `"`, `"implementation_envelope":["` + file + `"]`, `"initiative":"` + Initiative + `"`} {
+			if !strings.Contains(item, want) || !strings.Contains(proposed, id) {
+				t.Errorf("%s isn't proposed, or lacks %s", file, want)
+			}
+		}
+	}
+	if !strings.Contains(read(dir+"/vt1"), `\nCostly: no"`) {
+		t.Error("PriFly would refuse to validate it")
+	}
+}
+
+// What a caller changes in one record, however deep, changes no other.
+func TestTheRecordsShareNothing(t *testing.T) {
+	var spoil func(any)
+	spoil = func(v any) {
+		switch v := v.(type) {
+		case object:
+			for _, one := range v {
+				spoil(one)
+			}
+			clear(v)
+		case []any:
+			for _, one := range v {
+				spoil(one)
+			}
+			clear(v)
+		}
+	}
+	_ = Plan(t.TempDir(), bundletest.ID("prj", 0xabc), "some/where", strings.Repeat("7", 40), func(d Records) {
+		for name := range d {
+			before := maps.Clone(d)
+			delete(before, name)
+			want := fmt.Sprint(before)
+			if spoil(d[name]); fmt.Sprint(before) != want {
+				t.Errorf("a change of %s changed another record too", name)
+			}
+		}
+	})
+}
+
+// Git's own variables, which it sets for a hook, lead to no other repository.
+func TestOnlyItsOwnRepositoryIsWritten(t *testing.T) {
+	other, _ := begin(t)
+	files := func() (all string) {
+		ok(t, filepath.WalkDir(other, func(path string, _ os.DirEntry, err error) error { all += path + read(path); return err }))
+		return all
+	}
+	before := files()
+	for name, value := range map[string]string{"GIT_DIR": other, "GIT_WORK_TREE": other, "GIT_INDEX_FILE": other + "/index", "GIT_OBJECT_DIRECTORY": other + "/objects", "GIT_COMMON_DIR": other, "GIT_NAMESPACE": "x"} {
+		t.Setenv(name, value)
+	}
+	home := t.TempDir() // nor do the settings of whoever runs it
+	ok(t, os.WriteFile(home+"/.gitconfig", []byte("not a setting"), 0o600))
+	t.Setenv("HOME", home)
+	dir, commit := begin(t)
+	if !strings.Contains(read(dir+"/packed-refs")+read(dir+"/refs/heads/main"), commit) {
+		t.Errorf("its own repository doesn't have %s", commit)
+	}
+	if files() != before {
+		t.Error("the other repository changed")
 	}
 }
 

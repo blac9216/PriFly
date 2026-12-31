@@ -42,7 +42,7 @@ case "$1" in greeting.txt) want="Good morning";; parting.txt) want="Good night";
 if [ "$(cat "$1" 2>/dev/null)" = "$want" ]; then echo "$1 is right"; else echo "$1 is wrong"; exit 1; fi
 `)}
 
-// Repository makes a bare repository in the folder dir, which isn't there yet, and returns its first commit on main, which has
+// Repository makes a bare repository in dir, the full path of a folder that isn't there yet, and returns its first commit on main, which has
 // the files first.
 func Repository(dir string, first map[string][]byte) (commit string, err error) {
 	tree, err := os.MkdirTemp("", "prepared")
@@ -81,9 +81,10 @@ func commits(tree string, files map[string][]byte, message string) (commit strin
 	return git(tree, "rev-parse", "HEAD")
 }
 
+// git runs Git in dir. It gets none of the caller's environment, where GIT_DIR could name another repository.
 func git(dir string, args ...string) (string, error) {
 	c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=worker", "-c", "user.email=worker@example.invalid", "-c", "safe.directory=*"}, args...)...)
-	c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1"}
 	out, err := c.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, out)
@@ -111,14 +112,15 @@ func Plan(dir, project, repository, commit string, change func(Records)) (err er
 	}()
 	t := writes{dir}
 	d := bundletest.Plan(t)
-	d["wi3"], d["xen3"] = maps.Clone(d["wi1"]), d["xen2"]
+	own := bundletest.Plan(t) // so that the third Work Item shares nothing with another
+	d["wi3"], d["xen3"] = own["wi1"], own["xen2"]
 	d["wi3"]["dependencies"] = []any{}
 	for name, file := range map[string]string{"wi1": "parting.txt", "wi2": "greeting.txt", "wi3": "story.txt"} {
 		maps.Copy(d[name], object{"goal": "Write " + file, "implementation_envelope": []any{file}, "predicted_footprint": []any{file}, "collision_keys": []any{}, "execution_envelope": "#xen" + name[2:]})
 	}
 	d["rpk2"]["inputs"] = append(d["rpk2"]["inputs"].([]any), "@wi3")
 	d["est1"]["work_items"] = append(d["est1"]["work_items"].([]any), "@wi3")
-	d["vt1"]["configuration"] = "one host\nCostly: no"
+	d["vt1"]["configuration"] = "one host\nCostly: no" // without that line, PriFly refuses to validate it
 	if change != nil {
 		change(d)
 	}
