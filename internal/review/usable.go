@@ -66,7 +66,7 @@ func Usable(ctx context.Context, v *store.View, certificate, commit string, aske
 			say("%s in revision %d is asked now, and wasn't then", p.ID, p.Revision)
 		}
 	}
-	blockers, e3 := v.Blockers(ctx, item)
+	blockers, e3 := v.ActiveBlockers(ctx, item)
 	for _, id := range blockers {
 		say("%s blocks it", id)
 	}

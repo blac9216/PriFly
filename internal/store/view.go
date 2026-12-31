@@ -228,8 +228,8 @@ func (v *View) Certificate(ctx context.Context, item string) (b []byte, found bo
 	return v.of(ctx, "acceptance_certificate", "a.work_item_id = ? ORDER BY r.application_sequence DESC LIMIT 1", item)
 }
 
-// Blockers returns the IDs of the active blockers of a Work Item.
-func (v *View) Blockers(ctx context.Context, item string) ([][]byte, error) {
+// ActiveBlockers returns the IDs of the active blockers of a Work Item.
+func (v *View) ActiveBlockers(ctx context.Context, item string) ([][]byte, error) {
 	return v.records(ctx, "SELECT id FROM work_item_blocker WHERE state = 'ACTIVE' AND work_item_id = ? ORDER BY id", item)
 }
 
