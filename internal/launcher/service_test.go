@@ -14,9 +14,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/blac9216/PriFly/internal/buildinfo"
 )
 
 var me = uint32(os.Getuid())
+
+func init() { buildinfo.Commit = "c1" }
 
 // folders stands in for the check of the host's folders.
 func folders(item, view, attempt string, user int) ([]Mount, error) {
@@ -58,6 +62,9 @@ func TestOnlyTheRightUserGetsAnAnswer(t *testing.T) {
 			if (refused(err, ask) && strings.Contains(err.Error(), c.why) && (err.(*Error).ID == id) == (ask == "permit")) == allowed {
 				t.Errorf("%s, %s: got %v", name, ask, err)
 			}
+		}
+		if build, err := l.About(context.Background()); (build == "version=dev commit=c1 schema=v1") != (c.controller == me) || (err == nil) != (c.controller == me) {
+			t.Errorf("%s: it was built from %q, %v", name, build, err)
 		}
 		if permit, _ := os.ReadFile(string(s.Permits) + "/" + id); (string(permit) == "a1") != (c.controller == me) || (e.sent() == "") == (c.controller == me) {
 			t.Errorf("%s: permit %q, sent %q", name, permit, e.sent())

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"time"
+
+	"github.com/blac9216/PriFly/internal/buildinfo"
 )
 
 // Service is the launcher: the only program that reaches the engine. It starts nothing by itself.
@@ -60,6 +62,8 @@ func (s *Service) answer(conn net.Conn) reply {
 		}
 	case r.Do == "list":
 		done.Containers, err = s.Engine.List(context.Background())
+	case r.Do == "about":
+		done.Build = buildinfo.Current().Exact()
 	case r.Do == "permit":
 		err = s.Permits.Grant(r.Attempt, r.ID)
 	case r.Do == "remove":

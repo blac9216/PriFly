@@ -6,6 +6,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/runtime/herdr.Dockerfile
+      args: ["COMMIT=${PRIFLY_COMMIT:?}"] # "git rev-parse HEAD" of a tree without changes. The controller's build gets it too
       additional_contexts: ["program=${LAUNCHER_BUILD:?}"] # each pane runs the launcher's attach mode, from the same build
     user: "10001:10001" # HerdR's own; no other service may use it
     init: true # collects what the programs in the panes leave behind
@@ -21,7 +22,8 @@ services:
       - {type: bind, source: "${PRIFLY_HOME:?}/launcher", target: /run/launcher, read_only: true, bind: {create_host_path: false}}
   # The only service that reaches the container engine. Before it starts, build its program and make its folders, all
   # out of every attempt's reach. The commands are only for a build from source: a release brings the image by digest.
-  #   CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/prifly-launcher" ./cmd/prifly-launcher
+  #   CGO_ENABLED=0 go build -ldflags "-X github.com/blac9216/PriFly/internal/buildinfo.Commit=$PRIFLY_COMMIT" \
+  #     -o "$LAUNCHER_BUILD/prifly-launcher" ./cmd/prifly-launcher
   #   install -d -m 0700 "$LAUNCHER_BUILD/serve"   # whoever can run the copy in it may look past every permission
   #   install -t "$LAUNCHER_BUILD/serve" "$LAUNCHER_BUILD/prifly-launcher"
   #   sudo setcap cap_dac_read_search+ep "$LAUNCHER_BUILD/serve/prifly-launcher"

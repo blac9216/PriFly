@@ -17,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/buildinfo"
 	"github.com/blac9216/PriFly/internal/launcher"
 )
+
+func init() { buildinfo.Commit = "c1" }
 
 var (
 	me       = uint32(os.Getuid())
@@ -208,6 +211,9 @@ func TestServiceLimits(t *testing.T) {
 			t.Errorf("a reply that was not taken in time: %d bytes, %v", len(said), err)
 		}
 		never := Remote{r.Socket + "2", me}
+		if _, err := never.About(t.Context()); err == nil {
+			t.Error("a server that isn't there says what it was built from")
+		}
 		defer must(net.Listen("unix", never.Socket)).Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 9*step)
 		defer cancel()
@@ -232,6 +238,9 @@ func TestServiceList(t *testing.T) {
 		{"unreadable", after(0, 7, unreadable), Pane{Watched: Watched{Observation: Observation{State: StateUnknown}}}},
 	} {
 		remote(me, "", nil, c.inspect, func(r Remote) {
+			if build, err := r.About(t.Context()); build != "version=dev commit=c1 schema=v1" {
+				t.Errorf("it was built from %q, %v", build, err)
+			}
 			got, err := r.List(t.Context())
 			if err != nil || len(got) != 1 || got[0].PaneID != "w2:p2" || got[0].Server != begun.Server {
 				t.Fatalf("%s: %+v, %v", c.name, got, err)

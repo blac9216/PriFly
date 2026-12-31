@@ -23,6 +23,7 @@ type reply struct {
 	Panes  []Pane    `json:",omitempty"`
 	Text   Untrusted `json:",omitempty"`
 	Cut    bool      `json:",omitempty"`
+	Build  string    `json:",omitempty"` // about
 	Failed *Error    `json:",omitempty"`
 	Why    string    `json:",omitempty"` // Failed.Err
 }
@@ -91,6 +92,12 @@ func (r Remote) Look(ctx context.Context, p Program) (now Watched, text Untruste
 func (r Remote) List(ctx context.Context) ([]Pane, error) {
 	got, err := r.call(ctx, request{Do: "list"})
 	return got.Panes, err
+}
+
+// About is what prifly-herdr was built from, as buildinfo says it. It is empty if that build wasn't given its commit.
+func (r Remote) About(ctx context.Context) (string, error) {
+	got, err := r.call(ctx, request{Do: "about"})
+	return got.Build, err
 }
 
 // Close closes p's pane, whatever runs in it, if it still has p's server and terminal.

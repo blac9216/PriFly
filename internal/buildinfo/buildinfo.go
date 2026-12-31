@@ -38,6 +38,14 @@ func Current() Info {
 	return Info{Version: Version, Commit: Commit, Schema: SchemaVersion}
 }
 
+// Exact is String, or empty if the build wasn't given its commit: then nobody can say whether another build is the same.
+func (i Info) Exact() string {
+	if i.Commit == "unknown" || i.Commit == "" {
+		return ""
+	}
+	return i.String()
+}
+
 // String renders a deterministic, single-line human-readable form, e.g.
 // "version=dev commit=unknown schema=v1".
 func (i Info) String() string {

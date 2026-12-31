@@ -11,7 +11,7 @@ sudo=; [ "$(id -u)" = 0 ] || sudo="sudo -n"
 # no variable on, so the test's are named below.
 # PriFly's folder can't be below /tmp: the launcher would refuse every attempt.
 PRIFLY_HOME="$($sudo mktemp -d /srv/prifly-test-XXXXXX)"
-export PRIFLY_HOME LAUNCHER_BUILD="$work/build" ATTEMPT_FIRST=64100 ATTEMPT_LAST=64109 ENGINE_GROUP
+export PRIFLY_COMMIT=test PRIFLY_HOME LAUNCHER_BUILD="$work/build" ATTEMPT_FIRST=64100 ATTEMPT_LAST=64109 ENGINE_GROUP
 stack() { docker --host "unix://$ENGINE" compose --project-name "prifly-test-$RUN" --file deploy/runtime/compose.yaml "$@"; }
 trap 'stack down --volumes --rmi local >/dev/null 2>&1 || true
   $sudo rm -rf "$work" "$PRIFLY_HOME"
