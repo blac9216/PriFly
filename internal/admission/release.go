@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/bundle"
@@ -14,11 +17,13 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// AskType is the command type of what the owner is asked to release.
-const AskType = "release.ask"
+// The command types of a release: what the owner is asked, and what they confirm.
+const AskType, ConfirmType = "release.ask", "release.confirm"
 
-// askedFor is how long the owner may take to confirm it.
+// askedFor is how long the owner may take to confirm what they were shown.
 const askedFor = 15 * time.Minute
+
+const execution = "EXECUTION"
 
 // Budget is what a release allows. That of an execution release is the cap of its whole Initiative (P9).
 type Budget struct {
@@ -37,10 +42,16 @@ type Ask struct {
 	Budget  Budget `json:"budget"`
 }
 
-// Asked is the answer to an Ask.
+// Asked is the answer to an Ask: what to show the owner, and what they type to confirm it.
 type Asked struct {
 	publication.Answer
-	Action string // its ID, when it is saved
+	Action, Text, Digest, Phrase string
+}
+
+// Confirmed is the answer to a confirmation.
+type Confirmed struct {
+	publication.Answer
+	Release string // its ID, when it is saved
 }
 
 // Releaser saves the owner's phase releases. Only the owner's own door may reach it.
@@ -51,6 +62,33 @@ type Releaser struct {
 	Folder    string // for a package's files while they are checked
 	Now       func() time.Time
 	Spent     func(ctx context.Context, v *store.View, initiative string) (Budget, error) // under all its releases
+}
+
+// Release is one that the owner confirmed, as it is saved.
+type Release struct {
+	ID      string
+	Phase   string
+	Package string
+	Budget  Budget
+	Open    bool // no other one has replaced it
+}
+
+// Releases lists an Initiative's releases, the last confirmed first. Those that a bundle brought are history,
+// and aren't among them.
+func Releases(ctx context.Context, v *store.View, initiative string) (out []Release, err error) {
+	list, replaced, err := v.Releases(ctx, initiative)
+	for _, b := range list {
+		var r struct {
+			ID, Phase string
+			Package   struct{ ID string }
+			Budget    Budget
+		}
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, err
+		}
+		out = append(out, Release{r.ID, r.Phase, r.Package.ID, r.Budget, !replaced[r.ID]})
+	}
+	return out, err
 }
 
 // refused saves a refusal, and passes on any other error.
@@ -85,12 +123,81 @@ func (r *Releaser) Ask(ctx context.Context, c store.Command, ask Ask) (out Asked
 			return store.Write{}, err
 		}
 		rec["id"], rec["spent"], rec["expires_at"] = newID("oac"), budget(spent), r.Now().Add(askedFor).UTC().Format(time.RFC3339)
+		gate.show(rec)
 		return saved("release.asked", rec), nil
 	})
 	if err != nil || out.Disposition != publication.Released {
 		return out, err
 	}
-	out.Action = out.Changed[0].ID
+	return out, r.Published.Read(func(v *store.View) error {
+		out.Action = out.Changed[0].ID
+		rec, err := current(ctx, v, out.Action)
+		out.Text, out.Digest, out.Phrase = text(rec["shown"]), text(rec["shown_digest"]), text(rec["phrase"])
+		return err
+	})
+}
+
+// Confirm saves the release that action is of. digest is of what the owner was shown, and typed is what they typed.
+// Everything is worked out again: if it isn't what was shown any more, nothing is released.
+func (r *Releaser) Confirm(ctx context.Context, c store.Command, action, digest, typed string) (out Confirmed, err error) {
+	raw, _ := json.Marshal([]string{action, digest, typed})
+	c.Type, c.TypeVersion, c.RequestDigest = ConfirmType, 1, fmt.Sprintf("%x", sha256.Sum256(raw))
+	var pkg string
+	err = r.Published.Read(func(v *store.View) error {
+		rec, err := current(ctx, v, action)
+		pkg = text(at(rec, "package", "id"))
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	gate, err := r.gate(ctx, pkg)
+	if err != nil {
+		return out, err
+	}
+	out.Answer, err = r.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+		rec, err := gate.confirmed(ctx, v, c, action, digest, typed, r.Now())
+		if err != nil {
+			return refused(c, err)
+		}
+		return saved("release.confirmed", rec), nil
+	})
+	if err == nil && out.Disposition == publication.Released {
+		out.Release = out.Changed[0].ID
+	}
+	return out, err
+}
+
+// confirmed is the release that the owner confirms.
+func (g *gate) confirmed(ctx context.Context, v *store.View, c store.Command, action, digest, typed string, now time.Time) (object, error) {
+	old, err := current(ctx, v, action)
+	if err != nil {
+		return nil, err
+	} else if old["kind"] != "owner_action" {
+		return nil, invalid("there is no request %s", bundle.Quote(action))
+	}
+	if digest != old["shown_digest"] || typed != old["phrase"] {
+		return nil, invalid("this confirms something else than request %s", action)
+	}
+	if ends, err := time.Parse(time.RFC3339, text(old["expires_at"])); err != nil || !now.Before(ends) {
+		return nil, stale("request %s ended at %s", action, old["expires_at"])
+	}
+	ask := Ask{Package: text(at(old, "package", "id")), Phase: text(old["phase"]), Budget: budgetOf(old["budget"])}
+	rec, err := g.action(ctx, v, ask)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"id", "spent", "expires_at", "budget_basis"} { // what is spent meanwhile changes nothing that is released
+		rec[name] = old[name]
+	}
+	if g.show(rec); rec["shown"] != old["shown"] {
+		return nil, stale("request %s shows what is no longer so", action)
+	}
+	out := object{"kind": "phase_release", "schema_version": 1, "id": newID("phr"), "revision": 1, "limitations": []any{}, "baselines": []any{},
+		"owner_action": exact(store.Ref{Kind: "owner_action", ID: action, Revision: 1}), "confirmation": object{"by": c.Actor, "at": now.UTC().Format(time.RFC3339), "locator": c.ID}}
+	for _, name := range []string{"project", "initiative", "package", "planning_record", "phase", "scope", "budget"} {
+		out[name] = rec[name]
+	}
 	return out, nil
 }
 
@@ -112,11 +219,52 @@ func (g *gate) action(ctx context.Context, v *store.View, ask Ask) (object, erro
 	if err = errors.Join(err, json.Unmarshal(b, &plan)); err != nil {
 		return nil, err
 	}
-	return object{"kind": "owner_action", "schema_version": 1, "revision": 1, "action": "PHASE_RELEASE", "project": g.rec["project"], "initiative": g.b.Initiative,
+	rec := object{"kind": "owner_action", "schema_version": 1, "revision": 1, "action": "PHASE_RELEASE", "project": g.rec["project"], "initiative": g.b.Initiative,
 		"package": object{"kind": "review_package", "id": g.rec["id"], "revision": g.rec["revision"]}, "source": g.rec["source"], "bundle": g.rec["bundle"], "planning_record": graph,
-		"phase": ask.Phase, "scope": plan.Scope, "budget": budget(ask.Budget)}, nil
+		"phase": ask.Phase, "scope": plan.Scope, "budget": budget(ask.Budget)}
+	all, err := Releases(ctx, v, g.b.Initiative)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(all, func(r Release) bool { return r.Package == g.rec["id"] }) {
+		return nil, invalid("the package is released already")
+	}
+	return rec, nil
+}
+
+// show writes into rec what the owner is shown of it, and what they are to type.
+func (g *gate) show(rec object) {
+	var b strings.Builder
+	line := func(name, format string, args ...any) {
+		fmt.Fprintf(&b, "%-17s"+format+"\n", append([]any{name + ":"}, args...)...)
+	}
+	src, bnd, now := rec["source"].(object), rec["bundle"].(object), budgetOf(rec["budget"])
+	line("Release", "%s, asked for as %s", rec["phase"], rec["id"])
+	line("Project", "%s, Initiative %s", at(rec, "project", "id"), rec["initiative"])
+	line("Package", "%s revision %v", at(rec, "package", "id"), at(rec, "package", "revision"))
+	line("Its file", "%s revision %v, SHA-256 %s", src["id"], src["revision"], src["digest"])
+	line("Its bundle", "%s revision %v, SHA-256 %s", bnd["id"], bnd["revision"], bnd["digest"])
+	line("Made by", "%s", strconv.Quote(text(g.rec["producer"]))) // whole, and on one line
+	line("Scope", "%s", strconv.Quote(text(rec["scope"])))
+	line("Budget", "%s", now)
+	if of := text(rec["budget_basis"]); of != "" {
+		line("Its basis", "PriFly's own proposal, and nobody's decision yet: %s", of)
+	}
+	if rec["phase"] == execution {
+		line("Spent already", "%s, under all releases of this Initiative", budgetOf(rec["spent"]))
+	}
+	line("Confirm before", "%s", rec["expires_at"])
+	rec["shown"] = b.String()
+	rec["shown_digest"] = fmt.Sprintf("%x", sha256.Sum256([]byte(b.String())))
+	rec["phrase"] = fmt.Sprintf("release %s %s", rec["phase"], text(rec["shown_digest"])[:8])
 }
 
 func budget(b Budget) object {
 	return object{"attempts": json.Number(fmt.Sprint(b.Attempts)), "worker_minutes": json.Number(fmt.Sprint(b.Minutes))}
+}
+
+func budgetOf(v any) (b Budget) {
+	raw, _ := json.Marshal(v)
+	_ = json.Unmarshal(raw, &b) // the schema has two whole numbers here
+	return b
 }

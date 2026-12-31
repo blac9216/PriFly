@@ -1,9 +1,10 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:prifly:schema:phase_release:1",
- "description": "Phase Release, immutable (schemas.md): the exact package, the Planning Record, the phase and scope, the budget, the limitations and baselines, and the owner's confirmation with where it is. It records a release that was made elsewhere, and grants nothing by itself.",
+ "description": "Phase Release, immutable (schemas.md): the exact package, the Planning Record, the phase and scope, the budget, the limitations and baselines, and the owner's confirmation with where it is. One with a source came in a bundle: it was made elsewhere, is history, and grants nothing. Only one with an owner_action was confirmed by the owner here.",
  "type": "object", "additionalProperties": false,
- "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "source", "package", "planning_record", "phase", "scope", "budget", "limitations", "baselines", "confirmation"],
+ "oneOf": [{"required": ["source"], "not": {"anyOf": [{"required": ["owner_action"]}, {"required": ["initiative"]}, {"required": ["replaces"]}]}}, {"required": ["owner_action", "initiative"], "not": {"required": ["supersedes"]}}],
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "package", "planning_record", "phase", "scope", "budget", "limitations", "baselines", "confirmation"],
  "properties": {
   "kind": {"const": "phase_release"},
   "schema_version": {"const": 1},
@@ -12,6 +13,9 @@
   "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
   "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
   "source": {"$ref": "urn:prifly:schema:common:1#/$defs/source"},
+  "owner_action": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "owner_action"}}},
+  "initiative": {"type": "string", "pattern": "^ini_[0-9a-f]{32}$"},
+  "replaces": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "phase_release"}}},
   "package": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "review_package"}}},
   "planning_record": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "planning_record"}}},
   "phase": {"enum": ["ARCHITECTURE", "DELIVERY_PLANNING", "EXECUTION"]},
