@@ -94,6 +94,9 @@ type Held struct {
 	over     bool
 }
 
+// Over says that the attempt is ended for good.
+func (h Held) Over() bool { return h.over }
+
 // Launches is every published launch whose attempt holds its Linux user.
 func (k *Keeper) Launches(ctx context.Context) (all []Held, err error) {
 	err = k.Published.Read(func(v *store.View) (err error) { all, err = launches(ctx, v); return err })
