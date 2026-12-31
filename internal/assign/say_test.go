@@ -14,6 +14,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/candidate"
+	"github.com/blac9216/PriFly/internal/correction"
 	"github.com/blac9216/PriFly/internal/packets"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/routes"
@@ -54,7 +55,7 @@ func saying(t *testing.T, job string, continues bool, phase string) *filling {
 		}
 		f.identity(tid("fac", 1), tid("att", 2), 7, recs[tid("prj", 1)])
 		f.assignment(recs[tid("wi", 1)], recs[tid("dbl", 1)], job)
-		f.authority(at("phase_release", tid("phr", 1)), job != review, time.Hour)
+		f.authority(at("phase_release", tid("phr", 1)), job != correction.Review, time.Hour)
 		f.environment(routes.Route{Harness: "codex-cli", Version: "0.177.4", Model: "gpt-6-luna", Image: "sha256:aa"}, commit("e"), commit("a"), continues)
 		return nil
 	}); err != nil {
@@ -64,7 +65,7 @@ func saying(t *testing.T, job string, continues bool, phase string) *filling {
 }
 
 func TestWhatIsSaidOfAJob(t *testing.T) {
-	f := saying(t, newWork, true, "EXECUTION")
+	f := saying(t, correction.Again, true, "EXECUTION")
 	for field, want := range map[string]string{"identity.factory": tid("fac", 1), "identity.project": tid("prj", 1), "identity.job_id": tid("job", 2), "identity.attempt": tid("att", 2), "identity.run": tid("run", 2),
 		"identity.generation": "7", "identity.snapshot": "published sequence ", "assignment.goal": "- O2: Each schema has fixtures", "assignment.scope": "- internal/", "assignment.success_conditions": "O1",
 		"assignment.deliverable": "PR Draft", "assignment.parent_scope": "Milestone 2 delivery", "authority.allowed_actions": "change files in /work/tree", "authority.cancellation": "after 1h0m0s", "environment.baseline_and_head": "base " + commit("e") + "\nhead " + commit("a"),
@@ -83,12 +84,12 @@ func TestWhatIsSaidOfAJob(t *testing.T) {
 	if r := about("file", "x", "s", "a", 0, commit("a"), []byte("hello")); r.Digest != digest || r.Revision != "" || r.Commit != commit("a") || r.Attached.Revision != commit("a") {
 		t.Errorf("%+v %+v", r, r.Attached)
 	}
-	if f = saying(t, newWork, false, ""); !errors.Is(f.err, candidate.ErrNotYet) || !strings.Contains(f.err.Error(), tid("phr", 1)+", revision 1, isn't saved") {
+	if f = saying(t, correction.Again, false, ""); !errors.Is(f.err, candidate.ErrNotYet) || !strings.Contains(f.err.Error(), tid("phr", 1)+", revision 1, isn't saved") {
 		t.Error("a release that isn't saved allows a start", f.err)
 	}
 	// What a Delivery Baseline names is the release for planning. It is always saved, and allows no work.
 	for _, phase := range []string{"ARCHITECTURE", "DELIVERY_PLANNING"} {
-		f = saying(t, newWork, false, phase)
+		f = saying(t, correction.Again, false, phase)
 		if !errors.Is(f.err, candidate.ErrNotYet) || !strings.Contains(f.err.Error(), tid("phr", 1)+" is a release for "+phase) {
 			t.Error("a release for another phase allows a start:", f.err)
 		}
@@ -108,7 +109,7 @@ func TestWhatIsSaidOfAJob(t *testing.T) {
 	if strings.Contains(f.given["environment.expected_state"].Text, "left it") {
 		t.Error("nobody worked there before")
 	}
-	f = saying(t, review, false, "EXECUTION")
+	f = saying(t, correction.Review, false, "EXECUTION")
 	if may := f.given["authority.allowed_actions"].Text; !strings.Contains(may, "only outside the repository") || !strings.HasSuffix(may, "never change anything at a provider.") || strings.Contains(f.given["environment.expected_state"].Text, "left it") {
 		t.Error("a Reviewer is told what an Implementer is", may)
 	}
@@ -119,10 +120,10 @@ func TestTheToolsThatEachHas(t *testing.T) {
 		job, harness, reads, edits string
 		shown                      []string
 	}{
-		{newWork, "claude-code", "Read", "Edit, Write", []string{"implementer"}},
-		{correct, "codex-cli", "exec_command", "apply_patch", []string{"implementer", "correction"}},
-		{rebase, "codex-cli", "exec_command", "apply_patch", []string{"implementer", "rebaser"}},
-		{review, "claude-code", "Read", "", []string{"reviewer"}},
+		{correction.Again, "claude-code", "Read", "Edit, Write", []string{"implementer"}},
+		{correction.Correct, "codex-cli", "exec_command", "apply_patch", []string{"implementer", "correction"}},
+		{correction.Rebase, "codex-cli", "exec_command", "apply_patch", []string{"implementer", "rebaser"}},
+		{correction.Review, "claude-code", "Read", "", []string{"reviewer"}},
 	} {
 		f := &filling{given: map[string]packets.Input{}}
 		f.tools(c.harness, c.job)
@@ -136,7 +137,7 @@ func TestTheToolsThatEachHas(t *testing.T) {
 				t.Errorf("%s, %s doesn't say %q: %q", c.job, field, want, in.Text)
 			}
 		}
-		if _, edits := f.given["tools.edit.need"]; edits != (c.job != review) || f.given["tools.edit.exposed_name"].Text != c.edits || f.given["tools.given.exposed_name"].Text != c.reads {
+		if _, edits := f.given["tools.edit.need"]; edits != (c.job != correction.Review) || f.given["tools.edit.exposed_name"].Text != c.edits || f.given["tools.given.exposed_name"].Text != c.reads {
 			t.Errorf("%s has %+v", c.job, f.given)
 		}
 		says("tools.send.invocation", "prifly-worker send KIND BODY.json")
@@ -148,7 +149,7 @@ func TestTheToolsThatEachHas(t *testing.T) {
 		}
 		says("tools.send.effects", "Saves a result and a blocker.")
 		for field, told := range map[string]string{"effects": "Progress is saved if it is a size statement", "invocation": "progress, with -number N", "errors": "old_progress"} {
-			if strings.Contains(f.given["tools.send."+field].Text, told) != (c.job == newWork) {
+			if strings.Contains(f.given["tools.send."+field].Text, told) != (c.job == correction.Again) {
 				t.Errorf("%s is told of progress: %s", c.job, f.given["tools.send."+field].Text)
 			}
 		}
@@ -167,7 +168,7 @@ func TestTheToolsThatEachHas(t *testing.T) {
 		if got := ids(f.given, "io.result.example"); f.err != nil || !slices.Equal(got, c.shown) {
 			t.Error(c.job, "has another job's example", got, f.err)
 		}
-		if got := ids(f.given, "io.progress.example"); slices.Equal(got, []string{"size_statement"}) != (c.job == newWork) || (f.given["io.progress.receipt"].Text != "") != (c.job == newWork) {
+		if got := ids(f.given, "io.progress.example"); slices.Equal(got, []string{"size_statement"}) != (c.job == correction.Again) || (f.given["io.progress.receipt"].Text != "") != (c.job == correction.Again) {
 			t.Error(c.job, "states a size:", got)
 		}
 		for _, name := range []string{"result", "context_request", "blocker", "contract_error", "submission_status"} {

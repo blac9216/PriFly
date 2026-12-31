@@ -21,6 +21,7 @@ const (
 	Again   = "implementer.implementation/v1"     // the same work once more, because its last attempt gave nothing to review
 	Correct = "implementer.current-correction/v1" // an answer to the open Findings about one candidate
 	Review  = "reviewer.implementation/v1"
+	Rebase  = "rebaser.semantic-conflict-correction/v1" // joins the target branch's commit where Git can't do that by itself
 )
 
 // Step is the next attempt of a Work Item.

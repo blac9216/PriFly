@@ -8,6 +8,7 @@ import (
 	"io/fs"
 
 	"github.com/blac9216/PriFly/internal/candidate"
+	"github.com/blac9216/PriFly/internal/correction"
 	"github.com/blac9216/PriFly/schemas/worker"
 )
 
@@ -46,9 +47,9 @@ var tools = []tool{
 
 func (f *filling) tools(harness, job string) {
 	for _, t := range tools {
-		if t.writes && job == review {
+		if t.writes && job == correction.Review {
 			continue
-		} else if t.name == "send" && job == newWork { // no other job has io.progress
+		} else if t.name == "send" && job == correction.Again { // no other job has io.progress
 			t.effects += " Progress is saved if it is a size statement."
 			t.invocation += " KIND may also be progress, with -number N before send, higher each time."
 			t.errors += " After old_progress, give a higher number."
@@ -67,13 +68,13 @@ func (f *filling) tools(harness, job string) {
 }
 
 // shown names the examples of each job's result. The second one shows only what is added to the contents of the first.
-var shown = map[string][]string{newWork: {"implementer"}, correct: {"implementer", "correction"}, rebase: {"implementer", "rebaser"}, review: {"reviewer"}}
+var shown = map[string][]string{correction.Again: {"implementer"}, correction.Correct: {"implementer", "correction"}, correction.Rebase: {"implementer", "rebaser"}, correction.Review: {"reviewer"}}
 
 // reports fills in how the Worker reports. packets.Build adds the schemas.
 func (f *filling) reports(job string) {
 	receipts := map[string]string{"result": "released: it is saved, and this attempt is over. That says nothing of whether it is right.", "context_request": "released: PriFly has it. No answer comes in this attempt.",
 		"blocker": "released: it is saved. End with a result all the same.", "contract_error": "released: PriFly has it. Do nothing in the repository then."}
-	if job == newWork {
+	if job == correction.Again {
 		receipts["progress"] = "released: your size statement is saved, and you may change files. Anything else says that it isn't."
 	}
 	for name, receipt := range receipts {
