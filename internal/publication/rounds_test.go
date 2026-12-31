@@ -141,7 +141,12 @@ func TestTheRoundsEnd(t *testing.T) {
 			t.Parallel()
 			kept(t, func(_ *away, send func(string, int, int) error, round int) error { return c.each(send, round) }, func(t *testing.T, a *away) {
 				var stops []error
-				a.lane.Helpless, a.lane.OnStop = []error{ErrStopped, odd}, func(err error) { a.lane.Next(); stops = append(stops, err) } // it may ask the lane
+				a.lane.Helpless, a.lane.OnStop = []error{ErrStopped, odd}, func(err error) {
+					if _, why, _ := a.lane.Pending(); why != err { // it may ask the lane, which knows the reason by then
+						t.Errorf("told of %v, and the lane says %v", err, why)
+					}
+					stops = append(stops, err)
+				}
 				want(t, a.asks(t, 1, time.Second), Unresolved, 0, 0)
 				if next := a.lane.Next(); next.IsZero() != (c.rounds == 1) || c.rounds > 1 && time.Until(next).Round(time.Second) != 29*time.Second {
 					t.Errorf("the next round is at %v", next)

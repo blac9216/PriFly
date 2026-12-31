@@ -240,12 +240,15 @@ func TestNothingIsSentAfterAStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
-		l.Helpless, l.OnStop = []error{ErrStopped, replica.ErrMismatch}, func(error) { p.Silence(); stop() }
+		l.Helpless, l.OnStop = []error{ErrStopped, replica.ErrMismatch}, func(error) {
+			if _, err, _ := l.Pending(); !errors.Is(err, ErrStops) { // whoever is told may ask at once
+				t.Error(what, err)
+			}
+			p.Silence()
+			stop()
+		}
 		happens(p, c)
 		l.Submit(ctx, command(2, "project.change", "a"), change(2, 2))
-		if _, err, _ := l.Pending(); !errors.Is(err, ErrStops) {
-			t.Fatal(what, err)
-		}
 		p.s3.Answer, p.s3.Seen = nil, nil
 		for _, body := range []string{"x", "y"} { // the first refusal doesn't end it, and a renewal neither
 			_, err := reserved.Send(t.Context(), storage.Request{Create: true, Key: "db/1/a/" + body, MediaType: "x/y", Body: []byte(body)})
