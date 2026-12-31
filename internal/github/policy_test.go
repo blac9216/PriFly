@@ -56,7 +56,7 @@ func rules(t *testing.T) (*Repo, map[string]string, *sync.Mutex) {
 	}))
 	t.Cleanup(s.Close)
 	return &Repo{API: s.URL, Name: "one/two", Login: "app[bot]", Token: func(context.Context) (string, error) { return "the token", nil },
-		AppID: 42, Installation: 9, Permissions: map[string]string{"contents": "write", "pull_requests": "write", "checks": "read"}}, all, &mu
+		AppID: 42, Installation: 9, Permissions: map[string]string{"contents": "write", "pull_requests": "write", "checks": "read"}, Reviewers: []string{"ann"}}, all, &mu
 }
 
 // change is one difference from the answers above.
@@ -75,7 +75,7 @@ const setA, setB, set = "/rulesets/5", "/rulesets/6", "/rules/branches/main"
 func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 	r, all, _ := rules(t)
 	p, holds, err := r.ReadPolicy(ctx, "main")
-	if err != nil || holds != main || len(p.Rules) != 5 || p.RepositoryID != 77 || p.Permissions["checks"] != "read" || p.AppID != 42 || p.Branch != "main" || p.Admit() != nil {
+	if err != nil || holds != main || len(p.Rules) != 5 || p.RepositoryID != 77 || p.Permissions["checks"] != "read" || p.Login != r.Login || p.AppID != 42 || p.Installation != 9 || !slices.Equal(p.Reviewers, r.Reviewers) || p.Branch != "main" || p.Admit() != nil {
 		t.Fatalf("%+v %s %v %v", p, holds, err, p.Admit())
 	}
 	for one, two := range map[string]string{`{"context":"docs","integration_id":15368}`: `{"context":"go","integration_id":15368}`,
@@ -94,6 +94,14 @@ func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 		}
 		all[path] = was
 	}
+	for _, c := range []change{{"no number", "", `"id"`, `"x"`, ""}, {"no word of a squash", "", "allow_squash_merge", "x", ""}, {"no commit", "/branches/main", `"sha"`, `"x"`, ""}} {
+		was := all[c.path]
+		c.in(t, all)
+		if _, _, err := r.ReadPolicy(ctx, "main"); err == nil || errors.Is(err, ErrPolicy) {
+			t.Errorf("%s: %v", c.what, err)
+		}
+		all[c.path] = was
+	}
 	for _, c := range []change{
 		{"the App may pass by", setB, "never", "always", "may pass by ruleset 6"},
 		{"it may, for a pull request", setA, "never", "pull_requests_only", "may pass by ruleset 5"},
@@ -103,6 +111,8 @@ func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 		{"no squash", "", "true", "false", "doesn't allow a squash"},
 		{"no squash in a rule", set, `"squash",`, "", "ruleset 5 doesn't allow a squash"},
 		{"a rule it doesn't know", set, `"deletion"`, `"merge_queue"`, `the rule "merge_queue"`},
+		{"a setting of a rule that has none", set, `"non_fast_forward"`, `"non_fast_forward","parameters":{"except":["x"]}`, `settings of the rule "non_fast_forward"`},
+		{"another of them", set, `"deletion"`, `"deletion","parameters":{"except":["x"]}`, `settings of the rule "deletion"`},
 		{"a setting it doesn't know", set, "require_last_push_approval", "require_a_song", "require_a_song"},
 		{"a setting of checks it doesn't know", set, "do_not_enforce_on_create", "enforce_at_night", "enforce_at_night"},
 		{"open threads", set, `"required_review_thread_resolution":false`, `"required_review_thread_resolution":true`, "closed threads"},
@@ -112,9 +122,8 @@ func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 		{"a check from PriFly itself", set, `"docs","integration_id":15368`, `"docs","integration_id":42`, `that "docs" passed`},
 		{"an old branch may do", set, `"strict_required_status_checks_policy":true`, `"strict_required_status_checks_policy":false`, "up-to-date branch (false)"},
 		{"no checks", set, `[{"context":"docs","integration_id":15368},{"context":"go","integration_id":15368}]`, "[]", "up-to-date branch (false)"},
-		{"no pull requests", set, `"pull_request"`, `"creation"`, "for pull requests (false)"},
 		{"the branch may be rewritten", set, `"non_fast_forward"`, `"creation"`, "rewriting (false)"},
-		{"an approval that nobody can give", set, `count":0`, `count":1`, "1 must approve at GitHub, and 0 may"},
+		{"an approval that nobody can give", set, `count":0`, `count":2`, "2 must approve at GitHub, and 1 may"},
 	} {
 		was := all[c.path]
 		c.in(t, all)
@@ -127,10 +136,16 @@ func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 		}
 		all[c.path] = was
 	}
-	for what, how := range map[string]string{"administration": "write", "workflows": "write", "checks": "write", "statuses": "write", "contents": "admin"} {
+	for what, how := range map[string]string{"administration": "write", "workflows": "write", "checks": "write", "statuses": "write", "contents": "admin", "metadata": "admin"} {
 		bad := p
-		if bad.Permissions = map[string]string{"pull_requests": "write", what: how}; !errors.Is(bad.Admit(), ErrPolicy) {
+		if bad.Permissions = map[string]string{"contents": "write", "pull_requests": "write", what: how}; !errors.Is(bad.Admit(), ErrPolicy) {
 			t.Error("it may", how, what)
+		}
+	}
+	for _, may := range []map[string]string{nil, {"contents": "write"}, {"contents": "read", "pull_requests": "write"}} {
+		bad := p
+		if bad.Permissions = may; !errors.Is(bad.Admit(), ErrPolicy) {
+			t.Error("nobody says that it may write both:", may)
 		}
 	}
 	twice := p
@@ -138,11 +153,14 @@ func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 	if n, err := twice.needs(); err != nil || len(n.checks) != 2 {
 		t.Errorf("two rule sets ask for the same: %+v %v", n, err)
 	}
-	unknown := p
-	if unknown.AppID = 0; !errors.Is(unknown.Admit(), ErrPolicy) {
-		t.Error("nobody knows which App it is")
+	unknown, nowhere, open := p, p, p
+	unknown.AppID, nowhere.Installation = 0, 0
+	open.Rules = slices.DeleteFunc(slices.Clone(p.Rules), func(rule Rule) bool { return rule.Type == "pull_request" })
+	if a, b, c := unknown.Admit(), nowhere.Admit(), open.Admit(); !errors.Is(a, ErrPolicy) || !errors.Is(b, ErrPolicy) || !errors.Is(c, ErrPolicy) || !strings.Contains(c.Error(), "for pull requests (false)") {
+		t.Error("an unknown App or installation, or no pull requests:", a, b, c)
 	}
-	for _, who := range [][]string{{"app[bot]"}, {"a", "b", "a"}} {
+	p.Login = "App[bot]"
+	for _, who := range [][]string{{"App[bot]"}, {"app[bot]"}, {"a", "b", "a"}, {"a", "b", "A"}} {
 		if p.Reviewers = who; !errors.Is(p.Admit(), ErrPolicy) {
 			t.Error("reviewers:", who)
 		}

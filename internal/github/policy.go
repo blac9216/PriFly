@@ -57,7 +57,7 @@ type needs struct {
 func (r *Repo) ReadPolicy(ctx context.Context, branch string) (p Policy, holds string, err error) {
 	var repo struct {
 		ID     int64 `json:"id"`
-		Squash bool  `json:"allow_squash_merge"`
+		Squash *bool `json:"allow_squash_merge"`
 	}
 	var at struct {
 		Commit struct {
@@ -70,6 +70,8 @@ func (r *Repo) ReadPolicy(ctx context.Context, branch string) (p Policy, holds s
 	_, err = r.call(ctx, http.MethodGet, "", nil, &repo)
 	if _, e := r.call(ctx, http.MethodGet, "/branches/"+url.PathEscape(branch), nil, &at); err != nil || e != nil {
 		return p, "", errors.Join(err, e)
+	} else if repo.ID == 0 || repo.Squash == nil || at.Commit.SHA == "" {
+		return p, "", fmt.Errorf("GitHub's answers about %s lack the repository's number, whether it allows a squash merge, or the commit", branch)
 	}
 	if at.Protection.Enabled == nil || *at.Protection.Enabled {
 		return p, "", fmt.Errorf("%w: %s has a branch protection of the old kind, and its rules can't be read", ErrPolicy, branch)
@@ -99,7 +101,7 @@ func (r *Repo) ReadPolicy(ctx context.Context, branch string) (p Policy, holds s
 	slices.SortStableFunc(rules, func(a, b Rule) int {
 		return cmp.Or(cmp.Compare(a.Ruleset, b.Ruleset), cmp.Compare(a.Type, b.Type))
 	})
-	return Policy{r.Name, repo.ID, branch, r.Login, r.AppID, r.Installation, r.Permissions, r.Reviewers, repo.Squash, rules}, at.Commit.SHA, nil
+	return Policy{r.Name, repo.ID, branch, r.Login, r.AppID, r.Installation, r.Permissions, r.Reviewers, *repo.Squash, rules}, at.Commit.SHA, nil
 }
 
 // needs says what the rules ask, or why PriFly can't merge under them. A rule or a setting that it doesn't know is such a
@@ -109,11 +111,13 @@ func (p Policy) needs() (n needs, err error) {
 		return needs{}, fmt.Errorf("%w: %s", ErrPolicy, fmt.Sprintf(format, a...))
 	}
 	for what, how := range p.Permissions {
-		if how != "read" && (how != "write" || what != "contents" && what != "pull_requests") {
+		if how != "read" && what != "contents" && what != "pull_requests" {
 			return bad("%s has %q for %q, by which it could change what holds it", p.Login, how, what)
 		}
 	}
-	if !p.Squash {
+	if p.Installation <= 0 || p.Permissions["contents"] != "write" || p.Permissions["pull_requests"] != "write" {
+		return bad("nothing says that installation %d of %s may write contents and pull requests", p.Installation, p.Login)
+	} else if !p.Squash {
 		return bad("the repository doesn't allow a squash merge")
 	}
 	var reviewed, strict, grows bool
@@ -122,9 +126,11 @@ func (p Policy) needs() (n needs, err error) {
 			return bad("%s may pass by ruleset %d (%q)", p.Login, rule.Ruleset, rule.Bypass)
 		}
 		switch rule.Type {
-		case "non_fast_forward":
-			grows = true
-		case "deletion", "creation", "required_linear_history": // a squash merge does none of what they forbid
+		case "non_fast_forward", "deletion", "creation", "required_linear_history": // a squash merge does none of what they forbid
+			if len(rule.Parameters) > 0 {
+				return bad("it doesn't know the settings of the rule %q: %v", rule.Type, rule.Parameters)
+			}
+			grows = grows || rule.Type == "non_fast_forward"
 		case "pull_request":
 			var a struct {
 				Methods      []string `json:"allowed_merge_methods"`
@@ -165,9 +171,14 @@ func (p Policy) needs() (n needs, err error) {
 			return bad("it doesn't know the rule %q", rule.Type)
 		}
 	}
+	var seen []string
+	for _, who := range p.Reviewers { // GitHub's names ignore upper and lower case
+		seen = append(seen, strings.ToLower(who))
+	}
+	slices.Sort(seen)
 	if !reviewed || !strict || !grows {
 		return bad("the branch needs rules for pull requests (%t), for checks of an up-to-date branch (%t), and against rewriting (%t)", reviewed, strict, grows)
-	} else if seen := slices.Sorted(slices.Values(p.Reviewers)); slices.Contains(seen, p.Login) || len(slices.Compact(seen)) != len(p.Reviewers) {
+	} else if slices.Contains(seen, strings.ToLower(p.Login)) || len(slices.Compact(seen)) != len(p.Reviewers) {
 		return bad("the reviewers are not distinct from each other and from the App: %q", p.Reviewers)
 	} else if n.approvals > len(p.Reviewers) {
 		return bad("%d must approve at GitHub, and %d may", n.approvals, len(p.Reviewers))
