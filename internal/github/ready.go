@@ -69,12 +69,12 @@ func (r *Repo) Ready(ctx context.Context, admitted Policy, number int64, head st
 	}
 	var p struct {
 		thing
-		Draft bool `json:"draft"`
+		Draft *bool `json:"draft"`
 	}
 	if _, err := r.call(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &p); err != nil {
 		return out, err
-	} else if p.State != "open" || p.Draft || p.User.Login != r.Login || p.Head.Repo.FullName != r.Name || p.Base.Ref != admitted.Branch || p.Head.SHA != head {
-		return not("number %d is %q (a draft: %t), by %q, and has %s of %q for %q", number, p.State, p.Draft, p.User.Login, p.Head.SHA, p.Head.Repo.FullName, p.Base.Ref)
+	} else if draft := p.Draft == nil || *p.Draft; p.State != "open" || draft || p.User.Login != r.Login || p.Head.Repo.FullName != r.Name || p.Base.Ref != admitted.Branch || p.Head.SHA != head {
+		return not("number %d is %q (a draft: %t), by %q, and has %s of %q for %q", number, p.State, draft, p.User.Login, p.Head.SHA, p.Head.Repo.FullName, p.Base.Ref)
 	}
 	var to struct {
 		Behind *int `json:"behind_by"`

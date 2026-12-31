@@ -23,6 +23,7 @@ func TestReadyToMerge(t *testing.T) {
 	for _, c := range []change{
 		{"it was closed", pr, "open", "closed", `"closed"`},
 		{"a draft", pr, `"draft":false`, `"draft":true`, "a draft: true"},
+		{"nobody says whether it is a draft", pr, `"draft":false,`, "", "a draft: true"},
 		{"somebody else's", pr, "app[bot]", "x", `by "x"`},
 		{"from another repository", pr, "one/two", "x/two", `"x/two"`},
 		{"into another branch", pr, `"main"`, `"x"`, `for "x"`},
@@ -94,6 +95,16 @@ func TestAnApprovalAtGitHub(t *testing.T) {
 		got, err := r.Ready(ctx, admitted, 3, here)
 		if c.ok && (err != nil || len(got.Approvals) != 1 || !strings.EqualFold(got.Approvals[0].User.Login, "ann")) || !c.ok && !errors.Is(err, ErrNotReady) {
 			t.Errorf("%s: %+v %v", what, got, err)
+		}
+	}
+	change{"none must approve", set, `count":1`, `count":0`, ""}.in(t, all)
+	if admitted, _, err = r.ReadPolicy(ctx, "main"); err != nil || admitted.Admit() != nil {
+		t.Fatal(err, admitted.Admit())
+	}
+	for reviews, ok := range map[string]bool{"": true, by("bob", "CHANGES_REQUESTED", main): false} {
+		all["/pulls/3/reviews"] = "[" + reviews + "]"
+		if _, err := r.Ready(ctx, admitted, 3, here); ok && err != nil || !ok && (!errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), "bob asks for changes")) {
+			t.Errorf("no approval is needed, and the reviews are %q: %v", reviews, err)
 		}
 	}
 }
