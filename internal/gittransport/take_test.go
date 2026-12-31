@@ -150,8 +150,14 @@ func TestWhatIsTaken(t *testing.T) {
 		"a commit missing":    {"Could not read", func(w worker) string { return w.damaged("HEAD^", "") }},
 		"a file damaged":      {"is corrupt", func(w worker) string { return w.damaged("HEAD:src/a.go", "x") }},
 		"a link to nowhere, too": {"is corrupt", func(w worker) string {
-			w.must(errors.Join(os.Symlink("nowhere", w.tree+"/.git/x"), os.Symlink("nowhere", w.tree+"/.git/objects/"+strings.Repeat("a", 40)[:2])))
-			return w.damaged("HEAD:src/a.go", "x")
+			at := w.damaged("HEAD:src/a.go", "x")
+			w.must(os.Symlink("nowhere", w.tree+"/.git/x"))
+			for i := 0; ; i++ { // a commit's ID differs from run to run, and with it which of Git's folders are there
+				if err := os.Symlink("nowhere", fmt.Sprintf("%s/.git/objects/%02x", w.tree, i)); !errors.Is(err, os.ErrExist) {
+					w.must(err)
+					return at
+				}
+			}
 		}},
 		"a file for another": {"did not receive expected object", func(w worker) string { return w.damaged("HEAD:src/a.go", "x\x9cK\xca\xc9OR0`\x00\x00\x09\xb0\x01\xf0") }}, // an empty one
 		"a commit by nobody": {"fsck error", func(w worker) string {
