@@ -2,6 +2,7 @@ package routes
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -83,4 +84,50 @@ func TestWhatIsKnownOfAnAccount(t *testing.T) {
 	is("codex", "UNKNOWN: it was reset at 2026-12-28T03:00:00Z")
 	see("claude-main", "AVAILABLE", 2*time.Minute, 0)
 	is("claude", "AVAILABLE at 2026-12-28T01:02:00Z, says OWNER", "claude comes first")
+}
+
+// Waiting is enough only if everything that is in the way passes by itself, and the project allows the Route.
+func TestAnAccountThatIsUsedUpAndMore(t *testing.T) {
+	r := begin(t)
+	reset, renewed := start.Add(time.Hour), fmt.Errorf("it is being renewed: %w", candidate.ErrBusy)
+	if err := r.see(Seen{Account: "claude-main", State: "EXHAUSTED", Source: "HARNESS", At: start, Until: reset, Detail: "weekly limit"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Chooser.Now = func() time.Time { return start }
+	r.Table.Jobs[build] = []string{"claude"}
+	for _, c := range []struct {
+		signIn error
+		passes bool
+		words  []string
+	}{
+		{nil, true, []string{"is used up until"}},
+		{renewed, true, []string{"is used up until", "; it is being renewed"}},
+		{errors.New("sign in again"), false, []string{"is used up until", "; sign in again"}},
+	} {
+		r.Lasts = func(string, time.Time) error { return c.signIn }
+		r.is("", c.words...)
+		if _, err := r.choose(start); errors.Is(err, candidate.ErrBusy) != c.passes {
+			t.Errorf("%v: it passes by itself: %t: %v", c.signIn, !c.passes, err)
+		}
+	}
+	r.Lasts = func(string, time.Time) error { return nil }
+	r.change(tid("prj", 1), "allowed_routes", []any{r.ref("codex")})
+	r.is("", "the project doesn't allow it")
+	if _, err := r.choose(start); errors.Is(err, candidate.ErrBusy) {
+		t.Error("the project doesn't allow the one that comes free:", err)
+	}
+	r.change(tid("prj", 1), "allowed_routes", []any{r.ref("claude")})
+	if err := r.see(Seen{Account: "claude-main", State: "AVAILABLE", Source: "HARNESS", At: start.Add(time.Minute), Detail: "it worked"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.is("claude"); c.Quota != "AVAILABLE at 2026-12-28T01:01:00Z, says HARNESS" {
+		t.Error("the owner didn't say it:", c.Quota)
+	}
+	if err := r.see(Seen{Account: "claude-main", State: "EXHAUSTED", Source: "HARNESS", At: start.Add(2 * time.Minute), Detail: "no word of a reset"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Lasts = func(string, time.Time) error { return renewed }
+	if _, err := r.choose(start); err == nil || errors.Is(err, candidate.ErrBusy) {
+		t.Error("nobody knows until when, whatever the renewal does:", err)
+	}
 }

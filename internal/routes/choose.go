@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,6 +70,19 @@ type Chooser struct {
 	Lasts func(account string, until time.Time) error
 }
 
+// held joins what keeps an account from being used, or is "". It passes by itself only if each of them does: after a reset the
+// owner would still have to sign in.
+func held(all ...error) (why string, passes bool) {
+	passes = true
+	for _, err := range all {
+		if err != nil {
+			why += "; " + err.Error()
+			passes = passes && errors.Is(err, candidate.ErrBusy)
+		}
+	}
+	return strings.TrimPrefix(why, "; "), passes
+}
+
 // Choose gives the first Route of the job that can run until then, as the records are in v. If there is none, the error is a
 // candidate.ErrNotYet that says for each what would have to change, and an ErrBusy if one of them only has to be waited for.
 func (c Chooser) Choose(ctx context.Context, v *store.View, project, job string, until time.Time) (Choice, error) {
@@ -96,9 +108,9 @@ func (c Chooser) Choose(ctx context.Context, v *store.View, project, job string,
 		}
 		if !slices.Contains(allowed, c.Table.ID(id)) {
 			got.Others[id] = "the project doesn't allow it"
-		} else if err := cmp.Or(used, c.Lasts(r.Account, until)); err != nil {
-			got.Others[id] = err.Error()
-			if errors.Is(err, candidate.ErrBusy) {
+		} else if why, passes := held(used, c.Lasts(r.Account, until)); why != "" {
+			got.Others[id] = why
+			if passes {
 				none = candidate.ErrBusy
 			}
 		} else if got.Name != "" {
