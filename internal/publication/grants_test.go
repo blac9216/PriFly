@@ -115,7 +115,10 @@ func unopened(t *testing.T, test func(t *testing.T, ctx context.Context, p *fund
 		if err := admits(); !errors.Is(err, ErrStorageFull) {
 			t.Fatalf("nobody knows what is stored: %v", err)
 		}
-		r.saves(t, issue(1, 1<<30))
+		w := issue(1, 1<<30)
+		w.Records = append(w.Records, StandbyGrant(tid("stg", 90), 7, []string{"a/"}))
+		w.Events = append(w.Events, store.Event{ID: tid("evt", 990), Type: "storage_grant.issued", TypeVersion: 1, Subject: store.Ref{Kind: "storage_grant", ID: tid("stg", 90), Revision: 1}})
+		r.saves(t, w)
 		if _, _, err := p.try(ctx); !errors.Is(err, r2transport.ErrNoGrant) || admits() != nil {
 			t.Fatalf("no grant is open: %v", err)
 		}
@@ -456,7 +459,7 @@ func TestNothingCommitsWithoutRoom(t *testing.T) {
 			t.Error("a new grant is asked for, though there was room")
 		}
 		p.port.set(nil)
-		p.saves(t, issue(2, 31<<30)) // the last that the storage has room for
+		p.saves(t, issue(2, 31<<30-768*mib)) // the last that the storage has room for
 		p.take(t, true)
 		p.needs(always(r2transport.Room{Requests: 4808})) // the last that fits a new grant twice
 		p.take(t, false)
@@ -807,11 +810,11 @@ func TestAnotherGrantHidesNothing(t *testing.T) {
 	})
 }
 
-// counts checks what counts against the storage: so many MiB that old grants stored, and the open grants in full.
+// counts checks what counts against the storage: so many MiB that old grants stored, and the open grants in full, beside the one for a restart.
 func (p *funds) counts(t *testing.T, stored, grants int64) {
 	t.Helper()
 	p.snap.Read(func(v *store.View) error {
-		if s, open, err := v.Storage(bg); s != stored*mib || open != grants || err != nil {
+		if s, open, err := v.Storage(bg); s != stored*mib || open != grants+768*mib || err != nil {
 			t.Errorf("%d MiB stored and %d MiB open: %v", s/mib, open/mib, err)
 		}
 		return nil
@@ -877,14 +880,14 @@ func TestOrdinaryWorkGoesOnGrantAfterGrant(t *testing.T) {
 
 func TestARenewalMayFreeWhatItNeeds(t *testing.T) {
 	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
-		w := issue(2, 30<<30-1<<29) // beside two more, the next 1 GiB only fits once an old one is retired
+		w := issue(2, 30<<30-1<<29-768*mib) // beside two more and the one for a restart, the next 1 GiB only fits once an old one is retired
 		p.submit(t, ctx, w.Command, func(*store.View) (store.Write, error) { return store.Write{Records: w.Records, Events: w.Events}, nil })
 		go p.Run(ctx, p.lane)
 		for range 2 {
 			time.Sleep(time.Hour)
 			p.renews(t)
 		}
-		if p.counts(t, 200, 63<<29); len(p.held()) != 0 {
+		if p.counts(t, 200, 63<<29-768*mib); len(p.held()) != 0 {
 			t.Error(p.held())
 		}
 	})
@@ -1014,7 +1017,7 @@ func TestALargeGroupIsRefusedBeforeItIsCommitted(t *testing.T) {
 		w := project(1, 1)
 		w.Command = command(1, "project.change", "a")
 		most, err := w.Most()
-		if err := errors.Join(err, p.renew(ctx, p.lane, tid("stg", 90), tid("cmd", 990))); err != nil {
+		if err := errors.Join(err, p.renew(ctx, p.lane, tid("stg", 91), tid("cmd", 990))); err != nil {
 			t.Fatal(err)
 		}
 		n := len(asked) - 1 // what the renewal asked for

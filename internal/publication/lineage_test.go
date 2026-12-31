@@ -156,7 +156,7 @@ func TestOnlyTheRecordedCopyIsASeed(t *testing.T) {
 	}
 	os.RemoveAll(filepath.Dir(left))
 	none, _ := p.grant.Reserve(r2transport.Room{}, 0)
-	if _, err := p.Prove(t.Context(), g, none); !errors.Is(err, r2transport.ErrNoRoom) {
+	if _, err := p.Prove(t.Context(), g, none, none); !errors.Is(err, r2transport.ErrNoRoom) {
 		t.Error("the restore isn't the round's:", err)
 	}
 	if err := p.restore(p.grant)(t.Context(), 1, filepath.Join(p.dir, "x")); err != nil {
@@ -164,6 +164,24 @@ func TestOnlyTheRecordedCopyIsASeed(t *testing.T) {
 	}
 	if err := c.Restore(t.Context(), SeedClient, 1, filepath.Join(p.dir, "x")); !errors.Is(err, r2transport.ErrNoGrant) {
 		t.Error("a restore outside a round:", err)
+	}
+}
+
+// D4 amendment 1: a restore is tried again only while the ticket has room for a whole one.
+func TestTheReseedRoom(t *testing.T) {
+	p, c, g := waiting(t, 503)
+	p.Discard()
+	away := errors.New("away")
+	c.stock = func([]byte) ([]byte, error) { return nil, away }
+	p.Whole = func() r2transport.Room { return r2transport.Room{Requests: 2} }
+	restores, err := p.grant.Reserve(r2transport.Room{Requests: 3}, 0) // each here takes one request
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range [][2]bool{{true, false}, {true, true}, {false, true}} {
+		if _, err := p.Prove(t.Context(), g, p.grant, restores); errors.Is(err, away) != want[0] || errors.Is(err, ErrNoRestore) != want[1] || len(c.seeds) != min(i+1, 2) {
+			t.Errorf("try %d: %v, %d restores", i, err, len(c.seeds))
+		}
 	}
 }
 

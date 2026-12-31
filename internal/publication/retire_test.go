@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/url"
 	"slices"
@@ -351,7 +352,7 @@ func TestARefusalLooksForRoomOnceTheGrantIsOver(t *testing.T) {
 		p.sends = func(k *r2transport.Ticket) error { return pay(k.First, 1) }
 		go p.Run(ctx, p.lane)
 		p.renews(t) // two of its grants count in full, and hardly anything was sent
-		p.before(t, 3, 30<<30+1, "w", "a/")
+		p.before(t, 3, 30<<30-768*mib+1, "w", "a/")
 		live := p.live.Load()
 		if p.refused(t); p.live.Load() != live {
 			t.Fatal("the grant isn't over")
@@ -372,18 +373,18 @@ func TestARefusalLooksForRoomOnceTheGrantIsOver(t *testing.T) {
 
 func TestWhatIsKeptBackIsUsedUpToo(t *testing.T) {
 	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
-		p.before(t, 2, 39<<30-768*mib, "w", "a/")
+		p.before(t, 2, 39<<30-1536*mib, "w", "a/")
 		go p.Run(ctx, p.lane)
 		p.renews(t) // the last byte of the 40 GiB is granted
 		p.is(t, r2transport.Control)
-		p.counts(t, 0, 40<<30)
+		p.counts(t, 0, 40<<30-768*mib)
 		live, n := p.live.Load(), 1
 		for ; n < 20 && p.asks(t, "test.cancel", n) == Released; n++ { // what is left is used first
 		}
 		if n < 3 || n == 20 || p.live.Load() != live || len(p.held()) == 0 || !errors.Is(p.held()[0], ErrStorageFull) {
 			t.Errorf("after %d, holds %v", n, p.held())
 		}
-		p.counts(t, 0, 40<<30)
+		p.counts(t, 0, 40<<30-768*mib)
 		s := p.after()
 		s.ended["w"] = time.Now().Add(-2 * time.Hour)
 		for _, size := range []int64{39 << 30, 36 << 30} { // by an inventory it is as full, and then not
@@ -421,12 +422,31 @@ func TestOneRenewalRetiresFortyGrants(t *testing.T) {
 		old.ID = tid("stg", 100)
 		old.Account, _ = p.Adapter.Open(old.Grant)
 		p.old = append(p.old, old)
+		p.claimed = tid("stg", 90) // so the next one for a restart is in it too
 		time.Sleep(time.Hour)
 		var w store.Write
 		err = p.snap.Read(func(v *store.View) (err error) { w, err = p.next(ctx, v, tid("stg", 99)); return err })
 		most, err2 := w.Most()
-		if err := errors.Join(err, err2); err != nil || len(w.Records) != 41 || len(p.old) != 1 || most.New > renewalWrites.New || most.Old > renewalWrites.Old {
+		if err := errors.Join(err, err2); err != nil || len(w.Records) != 42 || len(p.old) != 1 || most.New > renewalWrites.New || most.Old > renewalWrites.Old {
 			t.Errorf("%d records, %+v, %v", len(w.Records), most, err)
+		}
+		stands, live := &grant{}, p.live.Load()
+		for _, r := range w.Records {
+			if b, _ := json.Marshal(r); r["class"] == "STANDBY" {
+				err = json.Unmarshal(b, stands)
+			}
+		}
+		if err != nil || stands.Generation != 7 || !slices.Equal(stands.Prefixes, live.Prefixes) {
+			t.Error("the next one for a restart:", stands, err)
+		}
+		none := start(t) // no grant for a restart is saved there
+		none.saves(t, issue(1, 1<<30))
+		p.old, p.found, p.claimed = nil, nil, ""
+		if err := none.snap.Read(func(v *store.View) (err error) {
+			w, err = p.next(ctx, v, tid("stg", 98))
+			return errors.Join(err, v.Discard())
+		}); err != nil || len(w.Records) != 2 {
+			t.Error("the first one for a restart:", err, len(w.Records))
 		}
 	})
 }
@@ -453,4 +473,91 @@ func TestARestartAtTheLimitPublishesWhatIsCommitted(t *testing.T) {
 			t.Errorf("a sum that can't be read: %v", err)
 		}
 	})
+}
+
+func TestNoInventoryForTheSpareGrant(t *testing.T) {
+	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+		var asked []string
+		ask := func() {
+			asked = nil
+			if _, err := p.Inventory(ctx, p.lane, Gone{Ended: func(grant, _ string) (time.Time, error) {
+				asked = append(asked, grant)
+				return time.Time{}, errors.New("unknown")
+			}}); err != nil {
+				t.Error(err)
+			}
+		}
+		p.Adapter.Name = "y" // the live grant is another's then
+		if ask(); fmt.Sprint(asked) != fmt.Sprint([]string{tid("stg", 1)}) {
+			t.Error(asked)
+		}
+		p.Adapter.Name, p.claimed = "x", tid("stg", 90)
+		if ask(); len(asked) != 0 {
+			t.Error("its own:", asked)
+		}
+		go p.Run(ctx, p.lane)
+		for range 2 { // the first issues the next one, so that its own isn't the last any more. The second issues none
+			p.renews(t)
+		}
+		if ask(); len(asked) != 0 {
+			t.Error("its own, once there is another:", asked)
+		}
+		p.claimed = ""
+		if ask(); fmt.Sprint(asked) != fmt.Sprint([]string{tid("stg", 90)}) {
+			t.Error("claimed by an earlier process:", asked)
+		}
+	})
+}
+
+// The next one for a restart has to fit too, beside the ordinary one. A control grant goes first.
+func TestARenewalNeedsRoomForTheSpareGrant(t *testing.T) {
+	for _, c := range []struct {
+		claimed string
+		left    int64             // below the 32 GiB for ordinary work. 8 GiB more are kept back
+		class   r2transport.Class // none: not renewed
+		next    bool              // for a restart
+		freed   bool              // and renewed once more, when the first grant is over
+	}{
+		{"", 1024 * mib, r2transport.Ordinary, false, false}, {tid("stg", 90), 1792*mib - 1, r2transport.Control, true, false}, {tid("stg", 90), 1792 * mib, r2transport.Ordinary, true, false},
+		{tid("stg", 90), 1536*mib - 8<<30, r2transport.Control, true, false}, {tid("stg", 90), 1536*mib - 8<<30 - 1, r2transport.Control, false, false},
+		{tid("stg", 90), 1536*mib - 8<<30 - 1, r2transport.Control, true, true},
+		{tid("stg", 90), 768*mib - 8<<30, r2transport.Control, false, false}, {tid("stg", 90), 768*mib - 8<<30 - 1, "", false, false},
+	} {
+		funded(t, func(t *testing.T, ctx context.Context, p *funds) {
+			p.claimed = c.claimed
+			go p.Run(ctx, p.lane)
+			w, live := issue(2, 30<<30+256*mib-c.left), p.live.Load()
+			p.submit(t, ctx, w.Command, func(*store.View) (store.Write, error) { return store.Write{Records: w.Records, Events: w.Events}, nil })
+			p.ask(live)
+			if synctest.Wait(); (p.live.Load() != live) != (c.class != "") || c.class != "" && p.live.Load().Grant.Class != c.class || (c.class == "") == (len(p.held()) == 0) {
+				t.Errorf("%+v: %+v, %v", c, p.live.Load().Grant, p.held())
+			}
+			if c.freed {
+				time.Sleep(time.Hour)
+				p.renews(t)
+			}
+			p.snap.Read(func(v *store.View) error {
+				open, err := v.OpenGrants(ctx)
+				if last, err2 := newest(open, r2transport.Standby); err != nil || err2 != nil || (last.ID != tid("stg", 90)) != c.next {
+					t.Errorf("%+v: %+v, %v, %v", c, last, err, err2)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+func TestTheNewestGrantOfAClass(t *testing.T) {
+	var open [][]byte // in the order of their IDs
+	for i, at := range []int64{4, 7, 5, 9} {
+		g := StandbyGrant(tid("stg", i), 7, nil)
+		if g["provenance"] = map[string]any{"application_sequence": at}; i == 3 {
+			g["class"] = "ORDINARY"
+		}
+		b, _ := json.Marshal(g)
+		open = append(open, b)
+	}
+	if g, err := newest(open, r2transport.Standby); err != nil || g.ID != tid("stg", 1) {
+		t.Error(g, err)
+	}
 }

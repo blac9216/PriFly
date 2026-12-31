@@ -22,8 +22,8 @@ var ErrNotNamed = errors.New("the live grant doesn't name every prefix that an e
 
 // Gone is what is known of the adapters before this one.
 type Gone struct {
-	// Ended says when the process that used a grant was proved to have ended. No proof is an error, and
-	// so is no time. A standby grant names no adapter: only its claim says who used it, and one without a claim has no proof.
+	// Ended says when the process that used a grant was proved to have ended. No proof is an error, and so is no time. A
+	// standby grant names no adapter: only its claim says who used it. The one that nobody claimed yet isn't asked for.
 	Ended func(grant, adapter string) (time.Time, error)
 	// SignedFor is how long the storage takes a request after the date in it, and Ahead how far the clock that wrote the
 	// date may have been ahead. Zero means that nobody knows, and then no grant is over.
@@ -61,10 +61,17 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 	var prefixes []string // a grant that is opened later counts in full, whatever it names
 	if err := l.snapshot.Read(func(v *store.View) error {
 		open, err := v.OpenGrants(ctx)
+		stands, err2 := newest(open, r2transport.Standby)
+		if err = errors.Join(err, err2); err != nil {
+			return err
+		}
 		for _, b := range open {
 			s := &grant{record: b}
 			if err := json.Unmarshal(b, &s.Grant); err != nil {
 				return err
+			}
+			if s.Adapter == g.Adapter.Name || s.ID == g.claimed || stands != nil && s.ID == stands.ID {
+				continue
 			}
 			ended, err := gone.Ended(s.ID, s.Adapter)
 			since := time.Since(ended) // below zero for a time to come. The other two aren't added: a sum may pass an int64
@@ -72,7 +79,6 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 				err = fmt.Errorf("its process ended at %s, and the storage takes a signed request for %s, by a clock up to %s ahead", ended, gone.SignedFor, gone.Ahead)
 			}
 			switch {
-			case s.Adapter == g.Adapter.Name:
 			case err != nil:
 				kept = append(kept, fmt.Errorf("%w: %s: %w", ErrStillOpen, s.ID, err))
 			case len(found.gone) == mostRetired:
@@ -81,9 +87,7 @@ func (g *Grants) Inventory(ctx context.Context, l *Lane, gone Gone) (kept []erro
 				found.gone = append(found.gone, s)
 			}
 		}
-		if err == nil {
-			prefixes, err = v.GrantPrefixes(ctx)
-		}
+		prefixes, err = v.GrantPrefixes(ctx)
 		return err
 	}); err != nil || len(found.gone) == 0 {
 		return kept, err

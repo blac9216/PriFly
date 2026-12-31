@@ -1,6 +1,7 @@
 package publication
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -87,7 +88,7 @@ func (p *proving) round(t *testing.T, g Group) (*Receipt, error) {
 		t.Fatal(err)
 	}
 	defer part.Release()
-	return p.Prove(t.Context(), g, part)
+	return p.Prove(t.Context(), g, part, part)
 }
 
 // copier copies the database's file as Litestream does: one file for each position, with the pages that changed.
@@ -289,7 +290,7 @@ func TestACallerWhoGivesUpIsNoDoubt(t *testing.T) {
 	p, c := copied(t)
 	p.next(t)
 	ctx := leaving{t.Context(), &replica.Image{Path: p.Image.Path, SHA256: p.Image.SHA256}}
-	if r, err := p.Prove(ctx, Group{1, 1, []string{tid("cmd", 1)}}, p.grant); ctx.Err() == nil || err != nil || r.Last != 1 || p.Image.At != c.at {
+	if r, err := p.Prove(ctx, Group{1, 1, []string{tid("cmd", 1)}}, p.grant, p.grant); ctx.Err() == nil || err != nil || r.Last != 1 || p.Image.At != c.at {
 		t.Errorf("%+v, %v; the image is at %d", r, err, p.Image.At)
 	}
 }
@@ -330,14 +331,14 @@ func TestWhoIsCharged(t *testing.T) {
 	round, _ := p.grant.Reserve(r2transport.Room{Bytes: 1 << 20, Writes: 5, Requests: 5}, 0)
 	p.next(t)
 	g := Group{1, 1, []string{tid("cmd", 1)}}
-	if _, err := p.Prove(t.Context(), g, round); err != nil || len(round.Ends()) != 2 {
+	if _, err := p.Prove(t.Context(), g, round, round); err != nil || len(round.Ends()) != 2 {
 		t.Errorf("the round's account sent %v, %v", round.Ends(), err)
 	}
 	// A round with no room sends nothing, and Litestream is back on the grant after it.
 	none, _ := p.grant.Reserve(r2transport.Room{}, 0)
 	p.next(t)
 	g = Group{2, 2, []string{tid("cmd", 2)}}
-	if _, err := p.Prove(t.Context(), g, none); !errors.Is(err, r2transport.ErrNoRoom) {
+	if _, err := p.Prove(t.Context(), g, none, none); !errors.Is(err, r2transport.ErrNoRoom) {
 		t.Error(err)
 	}
 	put := r2transport.Request{Method: "PUT", Key: "db/1/0000/x"}
@@ -490,7 +491,7 @@ func TestWithLitestream(t *testing.T) {
 	}
 	away(0)
 	round, _ := p.grant.Reserve(r2transport.Room{Bytes: 100 << 20, Writes: 100, Requests: 200}, 0)
-	r, err := p.Prove(t.Context(), g, round)
+	r, err := p.Prove(t.Context(), g, round, round)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,4 +546,91 @@ func TestFiveHundredGroupsWithLitestream(t *testing.T) {
 		}
 	}
 	t.Log(len(images), "positions,", levels)
+}
+
+// commit saves one more command, which nobody publishes. The first saved the grants, and the project too.
+func (h *halted) commit(t *testing.T) {
+	t.Helper()
+	h.n++
+	if _, err := h.db.Write(t.Context(), project(h.n, int64(h.n))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheServedCopyIsTheOnlyOne(t *testing.T) {
+	const long = "what the owner reads. "
+	for name, damage := range map[string]func(t *testing.T, path string, h *halted){
+		"sound": func(*testing.T, string, *halted) {},
+		"cut":   func(t *testing.T, path string, _ *halted) { os.Truncate(path, 5*4096) },
+		"torn": func(t *testing.T, path string, _ *halted) { // it still opens, and has the right sequence
+			b, _ := os.ReadFile(path)
+			os.WriteFile(path, append(b[:len(b)-4096], make([]byte, 4096)...), 0o600)
+		},
+		"a page is empty": func(t *testing.T, path string, _ *halted) { // the last of the long record. SQLite's check passes it
+			whole, _ := os.ReadFile(path)
+			for at := 0; at < len(whole); at += 4096 {
+				b := bytes.Clone(whole)
+				if clear(b[at : at+4096]); !bytes.Contains(whole[at:at+4096], []byte(long)) {
+					continue
+				}
+				os.WriteFile(path, b, 0o600)
+				if v, err := store.OpenView(t.Context(), path); err == nil {
+					b, _, err := v.Record(t.Context(), tid("prj", 1))
+					if err = errors.Join(err, v.Whole(t.Context()), v.Close()); err == nil && bytes.Count(b, []byte(long)) < 1000 {
+						return
+					}
+				}
+			}
+			t.Fatal("no page is missed by the check")
+		},
+		"gone": func(t *testing.T, path string, _ *halted) { os.Remove(path) },
+		"of another sequence": func(t *testing.T, path string, h *halted) {
+			os.Remove(path)
+			if err := h.db.Copy(t.Context(), path); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, _ := copied(t)
+			h := halt(t, p, func(w *store.Write) {
+				more := project(1, 1)
+				more.Records[0]["system_boundary"] = strings.Repeat(long, 1000)
+				w.Records, w.Events = append(w.Records, more.Records...), append(w.Events, more.Events...)
+			})
+			h.commit(t) // it is ahead of what readers may see
+			path := filepath.Join(h.dir, "published-1.db")
+			damage(t, path, h)
+			for _, n := range []string{"published-0.db", "published-2.db", "published-2.db-journal", "published-x.db", "my-published-2.db", "published-2.db.bak", "other"} {
+				os.WriteFile(filepath.Join(h.dir, n), []byte("x"), 0o600)
+			}
+			stays, want := 0, "[my-published-2.db other published-1.db published-2.db.bak published-x.db]"
+			if name == "gone" { // and one can't be deleted
+				os.MkdirAll(filepath.Join(h.dir, "published-9.db", "x"), 0o700)
+				stays, want = 1, "[my-published-2.db other published-1.db published-2.db.bak published-9.db published-x.db]"
+			}
+			var left []error
+			v, err := serve(t.Context(), h.dir, h.Image.Path, 1, func(err error) { left = append(left, err) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer v.Discard()
+			b, _, err := v.Record(t.Context(), tid("prj", 1))
+			if err = errors.Join(err, v.Whole(t.Context())); err != nil || bytes.Count(b, []byte(long)) != 1000 || v.Sequence() != 1 || len(left) != stays {
+				t.Error(err, len(b), v.Sequence(), left)
+			}
+			files, _ := filepath.Glob(filepath.Join(h.dir, "*"))
+			for i := range files {
+				files[i] = filepath.Base(files[i])
+			}
+			files = slices.DeleteFunc(files, func(n string) bool { return n != "other" && !strings.Contains(n, "published-") })
+			if fmt.Sprint(files) != want {
+				t.Error(files)
+			}
+			if _, err := serve(t.Context(), h.dir, h.Image.Path, 2, func(error) {}); err == nil {
+				t.Error("an image of another position is served")
+			}
+		})
+	}
 }

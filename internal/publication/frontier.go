@@ -26,7 +26,8 @@ var ErrStopped = errors.New("this generation has stopped publishing")
 
 // Proof proves a group from what the storage holds: *Prover.
 type Proof interface {
-	Prove(ctx context.Context, g Group, round *r2transport.Account) (*Receipt, error)
+	// Prove charges round, and a whole restore restores.
+	Prove(ctx context.Context, g Group, round, restores *r2transport.Account) (*Receipt, error)
 	Discard() // what it holds of the storage: the next proof reads the published position again
 }
 
@@ -151,7 +152,7 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 		return fmt.Errorf("sequence %d is published, and the group begins at %d", f.now.Sequence, g.First)
 	}
 	if f.receipt == nil {
-		if f.receipt, err = f.proof.Prove(ctx, g, round(&f.proving)); err != nil {
+		if f.receipt, err = f.proof.Prove(ctx, g, round(&f.proving), t.First); err != nil {
 			f.receipt = nil
 			return err
 		}
