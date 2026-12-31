@@ -5,9 +5,12 @@ package gittransport
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"sync"
 )
 
 // Hub is a copy together with the repository at the provider that it is a copy of.
@@ -36,11 +39,23 @@ func (h *Hub) git(ctx context.Context, out io.Writer, args ...string) error {
 	return run(ctx, h.Dir, nil, out, more, args...)
 }
 
-// Refresh takes what a branch of the provider holds now into the copy, and says which commit that is. It makes the copy
-// if there is none yet.
+// reading is held by the one read at a time: Git refuses to change a ref that another one has just changed.
+var reading sync.Mutex
+
+// Refresh takes what a branch of the provider holds now into the copy, and says which commit that is. It waits for any
+// other read, and makes the copy if there is none yet. One that is there stays as it is: Git would lock its settings to
+// write them anew, and that lock stays if Git is killed. A new one gets its place once it is whole.
 func (h *Hub) Refresh(ctx context.Context, branch string) (commit string, err error) {
-	if err := empty(ctx, h.Dir); err != nil { // changes nothing in one that is there
-		return "", err
+	reading.Lock()
+	defer reading.Unlock()
+	if _, err := os.Stat(h.Dir + "/HEAD"); err != nil {
+		half := h.Dir + ".new" // and what is left of an earlier one
+		if err = errors.Join(os.RemoveAll(half), empty(ctx, half)); err == nil {
+			err = os.Rename(half, h.Dir)
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	ref := "refs/provider/" + branch
 	if err := h.git(ctx, io.Discard, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", h.Remote, "+refs/heads/"+branch+":"+ref); err != nil {

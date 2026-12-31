@@ -108,20 +108,47 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
+// A read that was cut off, and those at the same moment, stop no other.
+func TestReadsThatMeet(t *testing.T) {
+	g, base := there(t)
+	heads := []string{base, g.commit("src/a.go", "x\n")}
+	g.git("push", "-q", g.dir, "main")
+	g.write("../copy.git/config.lock", "") // as a killed Git leaves it
+	ended := make(chan error)
+	read := func() { _, err := g.c.Refresh(ctx, "main"); ended <- err }
+	for i := range 20 {
+		worker{t, g.dir}.git("update-ref", "refs/heads/main", heads[i%2])
+		go read()
+		go read()
+		g.must(errors.Join(<-ended, <-ended))
+	}
+	g.c.Dir += ".other"
+	g.gits(`[ -e "$0.cut" ] || { >"$0.cut"; $real "$@"; cd "${1#--git-dir=}"; >config.lock; rm -r refs; exit 1; }`) // while it makes the copy
+	_, cut := g.c.Refresh(ctx, "main")
+	if at, err := g.c.Refresh(ctx, "main"); err != nil || at != heads[1] || cut == nil {
+		t.Error("after one that was cut off:", cut, at, err)
+	}
+}
+
+// gits has PriFly run first in place of Git, with Git's arguments. Git comes after it.
+func (g *github) gits(first string) {
+	real, err := exec.LookPath("git")
+	g.must(err)
+	g.write("../bin/git", "#!/bin/sh\nreal="+real+"\n"+first+"\nexec $real \"$@\"\n")
+	g.Setenv("PATH", filepath.Dir(g.tree)+"/bin:"+os.Getenv("PATH"))
+}
+
 // Others can read what a program was called with.
 func TestTheCredentialIsNoArgument(t *testing.T) {
 	g, _ := there(t)
-	real, err := exec.LookPath("git")
+	g.gits(`echo "$GIT_TERMINAL_PROMPT $@" >>"$0.called"; env >>"$0.env"`)
+	_, err := g.c.Refresh(ctx, "main")
 	g.must(err)
-	g.write("../bin/git", "#!/bin/sh\necho \"$GIT_TERMINAL_PROMPT $@\" >>"+g.tree+"/../called\nenv >>"+g.tree+"/../env\nexec "+real+" \"$@\"\n")
-	t.Setenv("PATH", filepath.Dir(g.tree)+"/bin:"+os.Getenv("PATH"))
-	_, err = g.c.Refresh(ctx, "main")
-	g.must(err)
-	called, err := os.ReadFile(g.tree + "/../called")
-	if g.must(err); !strings.Contains(string(called), "\n0 --git-dir=") || strings.Contains(string(called), "the token") || strings.Contains(string(called), "Authorization") {
+	called, err := os.ReadFile(g.tree + "/../bin/git.called")
+	if g.must(err); !strings.HasPrefix(string(called), "0 --git-dir=") || strings.Contains(string(called), "the token") || strings.Contains(string(called), "Authorization") {
 		t.Errorf("%s", called)
 	}
-	env, err := os.ReadFile(g.tree + "/../env")
+	env, err := os.ReadFile(g.tree + "/../bin/git.env")
 	if g.must(err); !strings.Contains(string(env), "_4=http."+g.c.Remote+".extraHeader\n") || !strings.Contains(string(env), "=Connection: close\n") {
 		t.Error("the credential is not for this repository alone, or a connection is used again")
 	}

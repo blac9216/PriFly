@@ -5,6 +5,7 @@ package gittransport
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
@@ -39,11 +40,13 @@ func (k *desk) prepare(item, at, before string, paths ...string) (id string, err
 func TestWhatIsPrepared(t *testing.T) {
 	k := onDesk(t)
 	at := k.commit("src/a.go", "x\n")
-	if _, err := k.prepare(item, at, "", "docs/"); !errors.Is(err, ErrRefused) {
-		t.Error("outside its files:", err)
-	}
-	if _, err := k.prepare("main", at, "", "src/"); err == nil || errors.Is(err, ErrRefused) {
-		t.Error("no Work Item:", err)
+	next := k.commit("src/a.go", "y\n")
+	worker{t, k.c.Dir}.git("fetch", "-q", k.tree, next+":refs/provider/next")
+	for _, c := range [][3]string{{item, "", "docs/"}, {item, next, "src/"}, // not its files, or not what comes after the branch
+		{"main", "", "src/"}, {"x" + item, "", "src/"}, {item + "0", "", "src/"}, {item + "/x", "", "src/"}, {"wi_" + strings.Repeat("A", 32), "", "src/"}} {
+		if _, err := k.prepare(c[0], at, c[1], c[2]); err == nil || errors.Is(err, ErrRefused) != (c[0] == item) {
+			t.Error(c, err)
+		}
 	}
 	id, err := k.prepare(item, at, "", "src/")
 	k.must(err)
