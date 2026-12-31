@@ -16,6 +16,9 @@ var unsaved = map[string]string{"Baseline/v1 PRODUCT": "a product baseline", "Es
 // kept are the files that become records, or part of their package's. A plan with any other is refused, and none is dropped in silence.
 var kept = []string{"PlanningGraph/v1", "ReviewPackage/v1", "PhaseRelease/v1", "Baseline/v1 DESIGN", "Baseline/v1 DELIVERY", "ValidationTarget/v1", "QualityEvaluation/v1", "WorkItem/v1", "ExecutionEnvelope/v1"}
 
+// sizeLimit names the threshold that a change of code may not pass.
+const sizeLimit = "change size limit"
+
 func typeOf(f bundle.File) string {
 	return strings.TrimSpace(f.Type + " " + text(f.Content["baseline_kind"]))
 }
@@ -122,7 +125,7 @@ func (p *plan) target(f bundle.File) {
 func (p *plan) delivery(f, imported bundle.File, held object) {
 	c, thresholds := f.Content, slices.Clone(f.Content["thresholds"].([]any))
 	if limit, ok := imported.Content["change_size_limit"].(object); ok {
-		thresholds = append(thresholds, object{"name": "change size limit", "value": limit["net_lines"], "unit": "net lines"}, object{"name": "change size limit", "value": limit["files"], "unit": "files"})
+		thresholds = append(thresholds, object{"name": sizeLimit, "value": limit["net_lines"], "unit": "net lines"}, object{"name": sizeLimit, "value": limit["files"], "unit": "files"})
 	}
 	if thresholds = each(thresholds, itself); held != nil {
 		if !same(held["thresholds"], thresholds) {
