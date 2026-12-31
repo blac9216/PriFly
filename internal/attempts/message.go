@@ -53,6 +53,7 @@ const (
 	NotRunning  Reason = "not_running"
 	Ended       Reason = "already_ended"
 	OldProgress Reason = "old_progress"
+	NoRepairs   Reason = "no_repairs_left"
 )
 
 // Receipt is the answer to the sender. Reason is set only when Outcome is Rejected.
@@ -75,7 +76,8 @@ type Reply struct {
 	Provisional bool   `json:"provisional,omitempty"` // of a kind that nothing is saved of. It then holds only this and the receipt
 	Command     string `json:"command_id,omitempty"`
 	Changed     *Ref   `json:"changed,omitempty"` // the binding, or a size statement's report, only when released
-	Next        string `json:"next,omitempty"`    // what the sender does, only when unresolved
+	Next        string `json:"next,omitempty"`    // what the sender does, when unresolved or when a form is wrong
+	Wrong       string `json:"wrong,omitempty"`   // what is wrong with a result's form
 	// The published sequence that the answer was given at, and the Factory generation.
 	Sequence   *int64 `json:"published_sequence,omitempty"`
 	Generation int64  `json:"generation,omitempty"`

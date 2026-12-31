@@ -117,7 +117,7 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 | Receipt | Meaning |
 |---|---|
 | `released` | The right attempt delivered the message. It is never evidence that the content is right. |
-| `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended`, `old_progress` and `too_many`. |
+| `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended`, `old_progress`, `too_many` and `no_repairs_left`. |
 | `unresolved` | A result or a size statement was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
 
 A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. The other kinds are `provisional`, as their receipts say, and carry none of these.
@@ -133,13 +133,13 @@ A result's receipt also carries `published_sequence` and `generation`, its `comm
 | `old_progress` | Send a higher number. |
 | `not_running` | Nothing now. The attempt is not known to run. |
 | `too_many` | Send no more of this kind. After 1,000 messages that are not results, `progress` and `context_request` get this, and after 1,100 the others too. A result is still taken. |
-| `refused`, `not_allowed`, `expired`, `already_ended`, `command_conflict` | Stop. Sending it again changes nothing. |
+| `refused`, `not_allowed`, `expired`, `already_ended`, `command_conflict`, `no_repairs_left` | Stop. Sending it again changes nothing. |
 
-Factory remembers accepted messages, not rejected ones. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.
+Factory remembers accepted messages, not rejected ones. Of a result with a wrong form it keeps only that there was one, by its digest. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.
 
 ### The body of a result
 
-[`result_body.1.json`](../../schemas/worker/result_body.1.json) defines the body, the same for every job, and [an example](../../schemas/worker/examples/result_body.1.json) shows it. `internal/results` reads it once the message is accepted. An accepted body is well formed and from the right job. It is never evidence that the work is right.
+[`result_body.1.json`](../../schemas/worker/result_body.1.json) defines the body, the same for every job, and [an example](../../schemas/worker/examples/result_body.1.json) shows it. `internal/results` checks its form before the result is saved. One with a wrong form is `malformed`: the receipt says in `wrong` what is wrong and where, and in `next` how many repairs are left. The attempt may repair it twice. Each different wrong form is saved as a rejected command, without what the Worker wrote, so a restart gives no new repairs. After that every other result is `no_repairs_left`. An accepted body is well formed and from the right job. It is never evidence that the work is right.
 
 - **Promise.** The message's job, exact subject and output manifest digest must be the ones Factory asked for. The body doesn't repeat them.
 - **Items.** Artifacts, evidence and proposed Findings have local IDs. No two items share one, and every reference from evidence to an artifact, or from a Finding to evidence, resolves. References inside `contents` are not checked here. A record ID for a new item is refused, and so are Factory's `provenance` and any member the schema doesn't name. A Worker's account of where evidence comes from is its `basis` and `source`.

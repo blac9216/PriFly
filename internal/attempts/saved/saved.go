@@ -25,9 +25,10 @@ import (
 
 // The command types, for the lane.
 const (
-	BindType   = "attempt.bind"
-	AcceptType = "attempt.accept_result"
-	SizeType   = "attempt.state_size"
+	BindType      = "attempt.bind"
+	AcceptType    = "attempt.accept_result"
+	SizeType      = "attempt.state_size"
+	MisformedType = "attempt.refuse_form" // always rejected: it saves what was wrong, and counts
 )
 
 // Types is what the lane must know of them. A message that is rejected is not stored: whether it
@@ -35,7 +36,8 @@ const (
 // for what its attempt published before. The others are gates, so each publishes alone.
 func Types() map[string]publication.Type {
 	ends := publication.Type{Control: true} // else no attempt could be stopped or cleaned up at the storage limit
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: ends, CancelType: ends, EndType: ends, AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: ends, CancelType: ends, EndType: ends, MisformedType: {},
+		AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType, MisformedType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}}
 }
 
 // ErrNotResult is returned for an authenticated message of which nothing is saved.
@@ -52,11 +54,92 @@ type Keeper struct {
 	Generation int64 // Factory's current one
 	Actor      string
 	Now        func() time.Time
+	// Wrong says what is wrong with the form of a result's body, or "" if nothing is. It says nothing
+	// about whether the work is right. Without it no form is checked here.
+	Wrong func(attempts.Message) string
 
 	mu       sync.Mutex
 	arrived  map[string][]note // by attempt
 	received map[string]int    // by attempt, how many messages wait for their answer
 }
+
+func (k *Keeper) wrong(m attempts.Message) string {
+	if k.Wrong == nil {
+		return ""
+	}
+	return k.Wrong(m)
+}
+
+// repairs is how often an attempt may hand in its result again because of its form (P9).
+const repairs = 2
+
+// errKnown stops a command that would save nothing new.
+var errKnown = errors.New("known already")
+
+// misformed saves that a result had a wrong form, once for each different one, and answers its sender. A restart
+// gives no new repairs, because what counts is what is saved. This waits for the lane, as a result does.
+func (k *Keeper) misformed(ctx context.Context, attempt, by string, presented, raw []byte, m attempts.Message, wrong string, running bool) (reply attempts.Reply, why attempts.Reason, err error) {
+	sum := digestOf(raw)
+	c := store.Command{ID: newID("cmd"), Type: MisformedType, TypeVersion: 1, Actor: k.Actor, Attempt: attempt, Route: by, Correlation: m.Run, RequestDigest: sum}
+	var d attempts.Decision
+	left := 0
+	a, err := k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+		if _, d, err = k.decide(ctx, v, attempt, presented, raw, k.Now(), running, 0); err != nil {
+			return store.Write{}, err
+		}
+		before, err := v.Requests(ctx, MisformedType, attempt)
+		if err != nil {
+			return store.Write{}, err
+		}
+		known := slices.Contains(before, sum)
+		if left = repairs + 1 - len(before); known || d.Message == nil {
+			return store.Write{}, errKnown
+		} else if left <= 0 {
+			d.Message, d.Why = nil, attempts.NoRepairs
+			return store.Write{}, errKnown
+		}
+		left--
+		return store.Write{Rejected: &store.Rejection{Reason: "UNSUPPORTED_SCHEMA", Detail: "a result had a wrong form", NextAction: todo(left)},
+			Events: []store.Event{{ID: newID("evt"), Type: "attempt.form_refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
+	})
+	if errors.Is(err, errKnown) {
+		err = k.Published.Read(func(v *store.View) error { a.Sequence = v.Sequence(); return nil })
+	} else if err == nil && a.Disposition == publication.Unresolved {
+		err = ErrNotSaved
+	}
+	if err != nil {
+		return attempts.Reply{}, "", err
+	}
+	reply = attempts.Reply{Receipt: d.Receipt, Command: m.CommandID, Sequence: &a.Sequence, Generation: k.Generation}
+	if d.Message == nil {
+		reply.Outcome, reply.Reason = attempts.Rejected, d.Why
+		return reply, d.Why, nil
+	}
+	// What is wrong may quote the Worker, so only the Worker gets it, and it isn't saved.
+	reply.Receipt = attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Malformed}
+	reply.Wrong, reply.Next = wrong, todo(left)
+	return reply, attempts.Malformed, nil
+}
+
+func todo(left int) string {
+	if left == 0 {
+		return "stop: no repair is left, and no other result is taken"
+	}
+	return fmt.Sprintf("correct the form alone, not the facts, and send the result with a new command ID; repairs left: %d", left)
+}
+
+// Spent reports whether an attempt has used up its repairs. It can't give a result any more, so the controller ends it.
+func (k *Keeper) Spent(ctx context.Context, attempt string) (spent bool, err error) {
+	err = k.Published.Read(func(v *store.View) (err error) { spent, err = used(ctx, v, attempt); return err })
+	return spent, err
+}
+
+func used(ctx context.Context, v *store.View, attempt string) (bool, error) {
+	before, err := v.Requests(ctx, MisformedType, attempt)
+	return len(before) > repairs, err
+}
+
+func digestOf(raw []byte) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) }
 
 // note is when the message with this digest first came.
 type note struct {
@@ -276,7 +359,7 @@ func (k *Keeper) arrive(ctx context.Context, attempt string, presented, raw []by
 		}
 		return err
 	})
-	if err != nil || d.Message == nil || d.Message.Kind != attempts.Result {
+	if err != nil || d.Message == nil || d.Message.Kind != attempts.Result || k.wrong(*d.Message) != "" {
 		return by, d, err
 	}
 	if _, noted := k.first(attempt, d.Digest); !noted && len(k.arrived[attempt]) < remembered {
@@ -338,6 +421,11 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 	} else if m.Kind != attempts.Result && size == nil {
 		return attempts.Reply{}, "", ErrNotResult
 	}
+	if size == nil && d.Message != nil {
+		if wrong := k.wrong(*d.Message); wrong != "" {
+			return k.misformed(ctx, attempt, by, presented, raw, m, wrong, running)
+		}
+	}
 	typ, kind := AcceptType, "attempt_binding"
 	if size != nil {
 		typ, kind = SizeType, "attempt_report"
@@ -357,6 +445,12 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 		} else if d.Message == nil || size != nil {
 			why = d.Why
 			return store.Write{Rejected: &store.Rejection{Reason: string(d.Receipt.Reason)}}, nil
+		}
+		if spent, err := used(ctx, v, attempt); err != nil {
+			return store.Write{}, err
+		} else if spent {
+			why = attempts.NoRepairs
+			return store.Write{Rejected: &store.Rejection{Reason: string(why)}}, nil
 		}
 		r.Revision, r.Result = 2, &result{ref{"command_result", m.CommandID}, c.RequestDigest, len(raw)}
 		return written([][]byte{raw}, change{"attempt_binding.result_accepted", r})

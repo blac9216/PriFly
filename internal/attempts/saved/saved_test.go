@@ -45,7 +45,13 @@ func admitted(t *testing.T) *rig               { return on(attempttest.Admitted(
 
 func on(db *attempttest.DB) *rig {
 	r := &rig{db: db, now: start}
-	r.Keeper = &Keeper{Lane: db.Lane, Published: db.Published, Generation: 7, Actor: tid("act", 1), Now: func() time.Time { return r.now }}
+	r.Keeper = &Keeper{Lane: db.Lane, Published: db.Published, Generation: 7, Actor: tid("act", 1), Now: func() time.Time { return r.now },
+		Wrong: func(m attempts.Message) string {
+			if m.Kind != attempts.Result {
+				return "it is no result"
+			}
+			return map[string]string{`"bad"`: "it is bad"}[string(m.Body)]
+		}}
 	return r
 }
 
@@ -112,6 +118,8 @@ func (r *rig) sendIn(t *testing.T, wait context.Context, secret, raw []byte) str
 	reply, _, err := r.Accept(wait, tid("att", 1), secret, raw, !r.gone, 0)
 	if errors.Is(err, ErrNotSaved) {
 		return notSaved
+	} else if errors.Is(err, ErrNotResult) {
+		return "not a result"
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -449,6 +457,93 @@ func TestNotesAreDroppedOnceTheResultIsPublished(t *testing.T) {
 	}
 }
 
+// misformed is the answer to a result whose form is wrong, when so many repairs are left.
+func misformed(cmd, left, sequence int) string {
+	todo := fmt.Sprintf("correct the form alone, not the facts, and send the result with a new command ID; repairs left: %d", left)
+	if left == 0 {
+		todo = "stop: no repair is left, and no other result is taken"
+	}
+	return fmt.Sprintf(`{"outcome":"rejected","reason":"malformed","command_id":"cmd%d","next":%q,"wrong":"it is bad","published_sequence":%d,"generation":7}`, cmd, todo, sequence)
+}
+
+func (r *rig) spent(t *testing.T, attempt int) bool {
+	t.Helper()
+	spent, err := r.Spent(ctx, tid("att", attempt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spent
+}
+
+// A wrong form costs no attempt: it is counted and saved, but it isn't the result.
+func TestABadFormCanBeRepairedTwice(t *testing.T) {
+	r := begin(t)
+	secret := r.bound(t)
+	bad := func(n int) string { return r.send(t, secret, r.message(t, n, `"bad"`)) }
+	is(t, r.send(t, secret, progress(r.message(t, 9, `"bad"`))), "not a result")
+	is(t, bad(10), misformed(10, 2, 3))
+	is(t, bad(10), misformed(10, 2, 3)) // the same bytes are no other try
+	r.gone = true
+	is(t, bad(11), rejected("not_running", 11, 3))
+	r.gone = false
+	is(t, bad(11), misformed(11, 1, 4))
+	is(t, bad(10), misformed(10, 1, 4))
+	if r.spent(t, 1) || r.waiting() != 0 {
+		t.Error("two wrong forms are the end, or were noted as results")
+	}
+	is(t, r.send(t, secret, r.message(t, 12, `1`)), released(12, 5)) // the second repair
+	is(t, bad(13), rejected("already_ended", 13, 5))
+	b, err := os.ReadFile(filepath.Join(r.db.Dir, "factory.db"))
+	wal, _ := os.ReadFile(filepath.Join(r.db.Dir, "factory.db-wal"))
+	if b = append(b, wal...); err != nil || !bytes.Contains(b, []byte("a result had a wrong form")) || bytes.Contains(b, []byte("it is bad")) {
+		t.Errorf("a wrong form isn't saved, or what is wrong with it is: %v", err)
+	}
+	is(t, r.send(t, secret, r.message(t, 12, `1`)), released(12, 5))
+}
+
+// After two repairs no result is taken, also after a restart. Another attempt has its own two.
+func TestNoResultAfterTheLastRepair(t *testing.T) {
+	r := begin(t)
+	secret := r.bound(t)
+	for n := range 3 {
+		if r.spent(t, 1) {
+			t.Error("spent too early")
+		}
+		is(t, r.send(t, secret, r.message(t, 10+n, `"bad"`)), misformed(10+n, 2-n, 3+n))
+	}
+	for i := range 2 {
+		is(t, r.send(t, secret, r.message(t, 20, `1`)), rejected("no_repairs_left", 20, 5))
+		is(t, r.send(t, secret, r.message(t, 21, `"bad"`)), rejected("no_repairs_left", 21, 5))
+		is(t, r.send(t, secret, r.message(t, 12, `"bad"`)), misformed(12, 0, 5))
+		if ended, err := r.Ended(ctx, tid("att", 1)); ended || err != nil || !r.spent(t, 1) || r.spent(t, 2) {
+			t.Errorf("a result was saved, or the wrong attempt has none left: %t %v", ended, err)
+		}
+		if err := r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, fmt.Sprint("after", i))); err != nil {
+			t.Fatal(err)
+		}
+		r = open(t, r.db.Dir, fmt.Sprint("after", i))
+	}
+}
+
+// Without a check every form is taken, as before there was one.
+func TestNoCheckOfTheForm(t *testing.T) {
+	r := begin(t)
+	r.Wrong = nil
+	is(t, r.send(t, r.bound(t), r.message(t, 10, `"bad"`)), released(10, 3))
+}
+
+// What the storage hasn't taken isn't counted twice, and nobody is told that it counts.
+func TestABadFormWaitsForTheStorage(t *testing.T) {
+	r := begin(t)
+	secret := r.bound(t)
+	r.db.Port.Fail.Store(new(context.CancelFunc))
+	is(t, r.send(t, secret, r.message(t, 10, `"bad"`)), notSaved)
+	is(t, r.send(t, secret, r.message(t, 11, `1`)), notSaved)
+	r.works(t)
+	is(t, r.send(t, secret, r.message(t, 10, `"bad"`)), misformed(10, 2, 3))
+	is(t, r.send(t, secret, r.message(t, 11, `1`)), released(11, 4))
+}
+
 // An attempt that is closed gets no result accepted, however early it came.
 func TestAClosedAttemptTakesNoResult(t *testing.T) {
 	for _, set := range []map[string]any{{"state": "ADMITTED"}, {"state": "DRAINING"}, {"state": "TERMINATED", "terminal_result": "COMPLETED"}, {"cancellation": map[string]any{"command": attempttest.At("command_result", "cmd", 1), "reason": "test"}},
@@ -570,7 +665,7 @@ func TestABindingSurvivesARestart(t *testing.T) {
 	if _, err := r.Bind(ctx, command(3), "work_item", b); err == nil {
 		t.Fatal("an attempt has two bindings")
 	}
-	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || Types()[SizeType].Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) || accept.Shares(CancelType) || accept.Shares(EndType) {
+	if alone, accept := Types()[BindType], Types()[AcceptType]; alone.Shares() || Types()[SizeType].Shares() || alone.ForgetsRejections || accept.Shares(BindType) || accept.Shares(ClaimType) || accept.Shares(StepType) || accept.Shares(CancelType) || accept.Shares(EndType) || accept.Shares(MisformedType) {
 		t.Error("a binding may be published with others, or before a result that needs it, or a binding's rejection forgotten")
 	}
 	if err := errors.Join(r.db.Store.Copy(ctx, filepath.Join(r.db.Dir, "later")), r.db.Store.Close()); err != nil {
