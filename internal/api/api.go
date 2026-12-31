@@ -66,19 +66,23 @@ type Server struct {
 	Query  func(context.Context, query.Ask) (query.Answer, error)                 // a Reader's
 	Folder string                                                                 // for the files of a running request
 	Wait   time.Duration                                                          // for the caller, and then for the outcome
+	Refuse func() string                                                          // is set while the program isn't active, and says why
 }
 
 // Serve answers each connection until the listener closes.
 func (s *Server) Serve(l net.Listener) error {
-	return launcher.Serve(l, func(conn net.Conn) {
-		reply, err := s.answer(conn)
-		if errors.As(err, new(launcher.Final)) {
-			reply = Reply{Findings: []string{err.Error()}}
-		} else if err != nil {
-			reply = Reply{Error: err.Error()}
-		}
-		_ = launcher.Send(conn, s.Wait, reply) // a caller that has gone repeats its command
-	})
+	return launcher.Serve(l, s.Answer)
+}
+
+// Answer answers one connection.
+func (s *Server) Answer(conn net.Conn) {
+	reply, err := s.answer(conn)
+	if errors.As(err, new(launcher.Final)) {
+		reply = Reply{Findings: []string{err.Error()}}
+	} else if err != nil {
+		reply = Reply{Error: err.Error()}
+	}
+	_ = launcher.Send(conn, s.Wait, reply) // a caller that has gone repeats its command
 }
 
 func (s *Server) answer(conn net.Conn) (out Reply, err error) {
@@ -87,8 +91,14 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 	if err != nil {
 		return out, err
 	}
+	if s.Refuse != nil {
+		return out, errors.New(s.Refuse())
+	}
 	ctx, stop := context.WithTimeout(context.Background(), s.Wait)
 	defer stop()
+	if r.Operation == "query" && s.Query == nil {
+		return out, launcher.Final("this PriFly answers no queries")
+	}
 	if r.Operation == "query" && r.Query != nil {
 		a, err := s.Query(ctx, *r.Query)
 		out.Sequence, out.Generation = a.Sequence, a.Generation

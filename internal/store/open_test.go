@@ -143,6 +143,9 @@ func TestOpenRefusesEachSettingAndVersion(t *testing.T) {
 		p := approvedProfile(t)
 		change(&p)
 		refuses(t, p, path, want)
+		if _, err := p.open(ctx, path); errors.Is(err, ErrVersion) == strings.HasPrefix(want, "PRAGMA") {
+			t.Errorf("%q: %v", want, err)
+		}
 	}
 }
 
@@ -156,7 +159,7 @@ func TestOpenChecksTheSchema(t *testing.T) {
 		d.Close()
 	}
 	for stmt, want := range map[string]string{
-		"CREATE TABLE extra (a)": `"table extra"`,
+		"CREATE TABLE extra (a)": `"table extra"`, "DROP TABLE schema_migration": "no migration ledger",
 		"CREATE TRIGGER t AFTER INSERT ON project BEGIN SELECT 1; END":             `"trigger t"`,
 		"CREATE INDEX i ON project (revision)":                                     `"index i"`,
 		"DROP INDEX finding_by_item":                                               `no "index finding_by_item"`,
@@ -171,7 +174,24 @@ func TestOpenChecksTheSchema(t *testing.T) {
 		"PRAGMA writable_schema = ON; INSERT INTO sqlite_schema VALUES ('view', 'sqlite_autoindex_project_1', 'project', 2, '')":               `"view sqlite_autoindex_project_1"`,
 		"PRAGMA writable_schema = ON; INSERT INTO sqlite_schema SELECT * FROM sqlite_schema WHERE name = 'sqlite_autoindex_project_1' LIMIT 1": "twice",
 	} {
-		refuses(t, approvedProfile(t), made(t, stmt), want)
+		path := made(t, stmt)
+		refuses(t, approvedProfile(t), path, want)
+		if _, err := Open(ctx, path); errors.Is(err, ErrVersion) {
+			t.Errorf("%s: a schema that isn't approved counts as another version: %v", stmt, err)
+		}
+	}
+}
+
+// Damage isn't another version: no other program helps then, and the database has to be restored.
+func TestADamagedFileIsNoOtherVersion(t *testing.T) {
+	for lost, at := range map[string]int{"the first page": 0, "the list of migrations": 4096} {
+		path := made(t, "")
+		file, _ := os.ReadFile(path)
+		clear(file[at : at+4096])
+		wrote := os.WriteFile(path, file, 0o600)
+		if _, err := Open(ctx, path); wrote != nil || err == nil || errors.Is(err, ErrVersion) {
+			t.Errorf("without %s: %v %v", lost, wrote, err)
+		}
 	}
 }
 
@@ -187,7 +207,11 @@ func TestOpenRefusesAnyOtherMigrationHistory(t *testing.T) {
 		"UPDATE schema_migration SET checksum = '" + p.lineage[0].Checksum + "' WHERE id = '" + last.ID + "'":                                         "has checksum",
 		"UPDATE schema_migration SET baseline = 'other'":                                                                                              "under baseline",
 	} {
-		refuses(t, p, madeFrom(t, p, stmt), want)
+		path := madeFrom(t, p, stmt)
+		refuses(t, p, path, want)
+		if _, err := p.open(ctx, path); errors.Is(err, ErrVersion) != (want != "holds no layout") {
+			t.Errorf("%q: %v", want, err)
+		}
 	}
 }
 

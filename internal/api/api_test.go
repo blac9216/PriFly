@@ -185,6 +185,33 @@ func TestAQueryIsAnswered(t *testing.T) {
 	}
 }
 
+// TestNothingWhileNotActive refuses all that the door takes, with the reason, and only to somebody who may ask.
+func TestNothingWhileNotActive(t *testing.T) {
+	for user, want := range map[uint32]string{uint32(os.Getuid()): "it isn't active", uint32(os.Getuid()) + 1: "may ask nothing here"} {
+		l, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		go (&Server{Actors: map[uint32]string{user: "act_1"}, Wait: time.Minute, Refuse: func() string { return "it isn't active" }}).Serve(l)
+		for _, r := range []Request{{Operation: "query", Query: &query.Ask{}}, {Operation: "bundle.import", Command: id}, {Operation: "x"}} {
+			if got := ask(t, l.Addr().String(), r); !strings.Contains(fmt.Sprint(got.Error, got.Findings), want) {
+				t.Errorf("%s: %+v", r.Operation, got)
+			}
+		}
+	}
+}
+
+// TestWithoutAReaderNoQueryIsAnswered refuses it in words, and goes on.
+func TestWithoutAReaderNoQueryIsAnswered(t *testing.T) {
+	socket, _ := door(t, time.Minute, uint32(os.Getuid()), nil)
+	for range 2 {
+		if r := ask(t, socket, Request{Operation: "query", Query: &query.Ask{}}); !strings.Contains(fmt.Sprint(r.Findings), "answers no queries") {
+			t.Errorf("%+v", r)
+		}
+	}
+}
+
 func TestNothingElseIsAsked(t *testing.T) {
 	never := func(context.Context, store.Command, string) (admission.Answer, error) {
 		t.Error("the import ran")

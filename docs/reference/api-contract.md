@@ -234,6 +234,20 @@ If it isn't known who made a package, an item says so, and nothing of the packag
 
 `prifly attention not-clear`, `reword`, `allow`, `observe` and `end` send the owner's commands of the next section, in the owner's name.
 
+`prifly status <socket>` tells the owner which state PriFly is in, why, and what helps. It also shows what isn't published yet, what is held, which commands wait for a file, and what keeps attempts from starting. What it says is provisional, and may be old by the time it is read. The exit code is 0 only if a status is shown. It is 1 if the question is refused, as for a user who isn't the owner, 2 for wrong use, and 3 if there is no answer or none with a status that can be shown.
+
+| State | Meaning |
+|---|---|
+| `ACTIVE` | It works. In every other state it answers only this question, at this door, and refuses everything else at both doors. |
+| `STARTING` | Nothing is wrong. |
+| `NO_SECRETS` | It has no key for the storage. |
+| `UNREACHABLE` | The storage can't be asked. |
+| `NO_FACTORY`, `OTHER_FACTORY` | The storage has no Factory, or another one. |
+| `INITIALIZING` | A takeover began and hasn't ended. |
+| `OTHER_MACHINE` | Another generation than this machine's is active. |
+| `NEEDS_REPAIR` | Something else on this machine is in the way. |
+| `RECOVERY_HOLD` | The local state isn't proved to be the published one. |
+
 ## Attention items
 
 `internal/attention` records what the owner has to know or decide, as [`attention_item.1.json`](../../internal/store/schemas/attention_item.1.json). A problem counts as reported only once its command is answered `RELEASED`. A refused command saves nothing. Each type needs the earlier ones of all four published.

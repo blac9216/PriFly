@@ -33,6 +33,10 @@ const (
 	sqliteVersion = "3.54.1"
 )
 
+// ErrVersion says that the database may be sound, and that this program is not the one for it: it knows other migrations, or it
+// was built with another SQLite. The right program or an upgrade helps, and nothing has to be restored.
+var ErrVersion = errors.New("this program and the database are of different versions")
+
 // litestream holds the tables that the pinned Litestream makes in a database it copies, by
 // their exact text. Each may be there or not.
 var litestream = map[string]string{
@@ -96,7 +100,7 @@ func (p profile) open(ctx context.Context, path string) (_ *DB, err error) {
 		}
 	}()
 	if err := p.checkDriver(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrVersion, err)
 	}
 	schemas, err := RecordSchemas()
 	if err != nil {
@@ -145,7 +149,7 @@ func (p profile) connect(path, mode, journal string) (*sql.DB, error) {
 	}
 	name := "file:" + (&url.URL{Path: abs}).EscapedPath() + "?mode=" + mode + "&" + p.settings
 	return sql.OpenDB(connector{name, [][3]string{
-		{"SELECT sqlite_version()", p.sqlite}, {"PRAGMA journal_mode", journal, cutShort},
+		{askVersion, p.sqlite}, {"PRAGMA journal_mode", journal, cutShort},
 		{"PRAGMA synchronous", "2"}, {"PRAGMA foreign_keys", "1"},
 		{"PRAGMA busy_timeout", fmt.Sprint(busyTimeout.Milliseconds())},
 	}}), nil
@@ -157,6 +161,8 @@ func absolute(path string) (string, error) {
 	}
 	return filepath.Abs(path)
 }
+
+const askVersion = "SELECT sqlite_version()"
 
 // cutShort is added to the refusals that a killed creation's file gets.
 const cutShort = ": if its creation was cut short, remove it"
@@ -187,7 +193,11 @@ func (c connector) Connect(ctx context.Context) (_ driver.Conn, err error) {
 		err = rows.Next(got)
 		rows.Close()
 		if err != nil || fmt.Sprint(got[0]) != w[1] {
-			return nil, fmt.Errorf("%s answers %v (%v), not %s%s", w[0], got[0], err, w[1], w[2])
+			err = fmt.Errorf("%s answers %v (%v), not %s%s", w[0], got[0], err, w[1], w[2])
+			if w[0] == askVersion {
+				err = fmt.Errorf("%w: %w", ErrVersion, err)
+			}
+			return nil, err
 		}
 	}
 	return conn, nil
@@ -203,17 +213,17 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB, factory *string)
 	}
 	defer conn.Close()
 	recorded, err := readLedger(ctx, conn)
-	if err == nil {
-		err = orderedPrefix(recorded, p.lineage)
-	}
 	if err != nil {
 		return err
+	}
+	if err := orderedPrefix(recorded, p.lineage); err != nil {
+		return fmt.Errorf("%w: %w", ErrVersion, err)
 	}
 	if len(recorded) == 0 {
 		return errors.New("it holds no layout" + cutShort)
 	}
 	if n := len(recorded); n < len(p.lineage) {
-		return fmt.Errorf("migration %s is pending, and opening never upgrades", p.lineage[n].ID)
+		return fmt.Errorf("%w: migration %s is pending, and opening never upgrades", ErrVersion, p.lineage[n].ID)
 	}
 	want, err := layoutOf(ctx, p.lineage)
 	if err != nil {

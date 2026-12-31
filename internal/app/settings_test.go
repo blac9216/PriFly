@@ -1,0 +1,33 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const good = `{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "b", "storage": "https://s", "actors": {"8": "a"}}`
+
+func TestSettings(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	if _, err := Read(file); err == nil {
+		t.Error("it reads what isn't there")
+	}
+	cases := map[string]string{good: "", strings.Replace(good, "actors", "actor", 1): `unknown field "actor"`, "{": "unexpected EOF", good + " {}": "more follows", good + "]": "more follows"}
+	for name, value := range map[string]string{"dir": `"/d"`, "owner_socket": `"/o"`, "work_socket": `"/w"`, "owner_user": "7", "owner_actor": `"b"`, "storage": `"https://s"`} {
+		cases[strings.Replace(good, `"`+name+`": `+value+", ", "", 1)] = name + " is missing"
+		cases[strings.Replace(good, value, "null", 1)] = name + " is missing"
+	}
+	cases[strings.Replace(good, `"b"`, `""`, 1)] = "owner_actor is missing"
+	cases[strings.Replace(good, "https", "http", 1)] = "begin with https://"
+	for text, want := range cases {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Read(file)
+		if want != "" && (err == nil || !strings.Contains(err.Error(), want)) || want == "" && (err != nil || s.Dir != "/d" || s.User != 7 || s.Actors[8] != "a" || s.Storage != "https://s") {
+			t.Errorf("%s: %+v, %v", text, s, err)
+		}
+	}
+}
