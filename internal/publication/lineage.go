@@ -20,13 +20,23 @@ const seedWait = 5 * time.Minute // for one restore
 // stays so, only explicit recovery from the published position goes on.
 var ErrDamaged = errors.New("new files in the storage are damaged or missing, and if they stay so, the way out is an explicit recovery from the published position")
 
-// seed restores the published position in place of the image, and charges round.
-func (p *Prover) seed(ctx context.Context, round *r2transport.Account) error {
+// ErrNoRestore says that the ticket has no room for one more whole restore, so no later round can help.
+var ErrNoRestore = errors.New("no room is left for another restore of the published position")
+
+// seed restores the published position in place of the image, and charges a. It begins only if a has room for all of it.
+func (p *Prover) seed(ctx context.Context, a *r2transport.Account) error {
 	at, recorded, err := p.Published()
 	if err != nil {
 		return err
 	}
-	return p.Image.Seed(ctx, p.restore(round), at, recorded)
+	room := func() bool { return p.Whole == nil || a.Holds(p.Whole()) }
+	if !room() {
+		return ErrNoRestore
+	}
+	if err = p.Image.Seed(ctx, p.restore(a), at, recorded); err != nil && !room() {
+		err = fmt.Errorf("%w: %w", ErrNoRestore, err)
+	}
+	return err
 }
 
 func (p *Prover) restore(round *r2transport.Account) func(context.Context, uint64, string) error {

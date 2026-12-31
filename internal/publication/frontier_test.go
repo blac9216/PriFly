@@ -26,6 +26,7 @@ type one struct {
 	proofs   int
 	discards int
 	paid     *r2transport.Account // for the last proof
+	restores *r2transport.Account // for a restore in it
 	fails    error
 	image    string
 	t        *r2transport.Ticket
@@ -77,8 +78,8 @@ func (c charged) Send(_ context.Context, r storage.Request) (storage.Answer, err
 	return storage.Answer{Status: map[string]int{"503": 503, "403": 403}[do]}, nil
 }
 
-func (o *one) Prove(_ context.Context, g Group, a *r2transport.Account) (*Receipt, error) {
-	if o.proofs, o.paid = o.proofs+1, a; o.fails != nil {
+func (o *one) Prove(_ context.Context, g Group, a, restores *r2transport.Account) (*Receipt, error) {
+	if o.proofs, o.paid, o.restores = o.proofs+1, a, restores; o.fails != nil {
 		return &Receipt{}, o.fails
 	}
 	r := &Receipt{Kind: "INCREMENTAL", Lineage: "l", TXID: fmt.Sprintf("%016x", 100+g.Last), First: g.First, Last: g.Last, Image: digest(o.image + fmt.Sprint(g.Last)), Tools: Tools{digest("a"), digest("b"), "r v1"}}
@@ -214,7 +215,7 @@ func TestARoundOfThePublicationGoesOn(t *testing.T) {
 		g := members(6, 6)
 		o.fails = errors.New("away")
 		for _, pays := range []*r2transport.Account{o.t.First, o.t.Retry, o.t.Retry} {
-			if err := f.Publish(t.Context(), g, o.t); !errors.Is(err, o.fails) || o.paid != pays {
+			if err := f.Publish(t.Context(), g, o.t); !errors.Is(err, o.fails) || o.paid != pays || o.restores != o.t.First { // a restore has the first room in every round
 				t.Fatalf("%v; the retry part paid: %t", err, o.paid == o.t.Retry)
 			}
 		}

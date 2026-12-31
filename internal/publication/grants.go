@@ -37,6 +37,7 @@ type Grants struct {
 	begun   *grant     // the first one, while nothing is planned
 	old     []*grant   // replaced, and not known to be retired
 	found   *inventory // for the next renewal
+	claimed string     // the standby grant that this adapter took
 
 	counting sync.Mutex // held during an inventory
 
@@ -385,9 +386,18 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 		}
 	}
 	g.old = old
+	open, err := v.OpenGrants(ctx)
+	stands, err2 := newest(open, r2transport.Standby)
+	beside := int64(0)
+	next := stands == nil || stands.ID == g.claimed // else it is still there for whoever starts next
+	if next {
+		beside = standbyRoom.Bytes
+	}
 	class := r2transport.Ordinary
-	if admit(ctx, v, r2transport.Most(class).Bytes, keptBack, freed, g.found) != nil {
+	if admit(ctx, v, beside+r2transport.Most(class).Bytes, keptBack, freed, g.found) != nil {
 		class = r2transport.Control
+		// Stopping and repair come before the next start: without room for both, a later renewal issues the standby grant.
+		next = next && admit(ctx, v, beside+r2transport.Most(class).Bytes, 0, freed, g.found) == nil
 		if err := admit(ctx, v, r2transport.Most(class).Bytes, 0, freed, g.found); err != nil {
 			if _, _, unread := v.Storage(ctx); unread == nil { // else no space that is freed helps
 				err = fmt.Errorf("not even control work goes on, until the owner frees space or raises the limit. Nothing is deleted: %w", err)
@@ -395,9 +405,18 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 			return w, err
 		}
 	}
-	room := r2transport.Most(class)
-	return w, add(g.live.Load(), id, 1, "storage_grant.issued", map[string]any{"adapter": g.Adapter.Name, "class": string(class),
+	if err = errors.Join(err, err2); err != nil { // the sum comes first, which says that nobody knows how much is stored
+		return w, err
+	}
+	live, room := g.live.Load(), r2transport.Most(class)
+	err = add(live, id, 1, "storage_grant.issued", map[string]any{"adapter": g.Adapter.Name, "class": string(class),
 		"bytes": room.Bytes, "writes": room.Writes, "requests": room.Requests})
+	if err != nil || !next {
+		return w, err
+	}
+	spare := name("stg")
+	b, err := json.Marshal(StandbyGrant(spare, live.Generation, live.Prefixes))
+	return w, errors.Join(err, add(&grant{record: b}, spare, 1, "storage_grant.issued", nil))
 }
 
 // name is a new ID.

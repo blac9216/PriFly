@@ -135,7 +135,8 @@ func TestTheRoundsEnd(t *testing.T) {
 			}
 			return send("x", 0, []int{404, 412}[round%2])
 		}, 25, 1, r2transport.ErrNoRoom},
-		"what no round helps": {func(send func(string, int, int) error, _ int) error { return odd }, 1, 0, odd},
+		"no room for a restore": {func(send func(string, int, int) error, _ int) error { return ErrNoRestore }, 1, 0, ErrNoRestore},
+		"what no round helps":   {func(send func(string, int, int) error, _ int) error { return odd }, 1, 0, odd},
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()

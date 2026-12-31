@@ -29,7 +29,7 @@ func (l *Lane) round(ctx context.Context, p *pending) error {
 	if err == nil {
 		return nil
 	}
-	helpless := over != nil || ticket.Refused()
+	helpless := over != nil || ticket.Refused() || errors.Is(err, ErrNoRestore)
 	for _, e := range l.Helpless {
 		helpless = helpless || errors.Is(err, e)
 	}

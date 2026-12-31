@@ -45,7 +45,9 @@ type Prover struct {
 	Image   *replica.Image // at the published position, or none yet
 	// Published is the published position, with the digest that was recorded for it.
 	Published func() (at uint64, image string, err error)
-	Lineage   string // the replica's prefix. It ends in "/"
+	// Whole is what one restore needs: a Planner's. Without it, no restore is refused for lack of room before it begins.
+	Whole   func() r2transport.Room
+	Lineage string // the replica's prefix. It ends in "/"
 
 	synced int64  // the last sequence that was copied
 	at     uint64 // the position that this left. No new image goes on with it, because it may be the reason for the doubt
@@ -68,10 +70,11 @@ func (p *Prover) Charge(client string, r r2transport.Request) (func(r2transport.
 	return p.Meter.Charge(CompactionClient, r)
 }
 
-// Prove proves that g, which is everything that is committed and not published, is stored, and charges round. After
+// Prove proves that g, which is everything that is committed and not published, is stored, and charges round. A
+// restore of the published position is charged to restores, in a later round too. After
 // an error it may be called again with g, and does not repeat what was reached. The group stays unresolved then, and
 // after ErrDamaged, replica.ErrMismatch and replica.ErrWhole that may need more than another round.
-func (p *Prover) Prove(ctx context.Context, g Group, round *r2transport.Account) (*Receipt, error) {
+func (p *Prover) Prove(ctx context.Context, g Group, round, restores *r2transport.Account) (*Receipt, error) {
 	program, config := p.Replica.Digests()
 	r := &Receipt{Kind: "INCREMENTAL", Lineage: p.Lineage, First: g.First, Last: g.Last, Tools: Tools{program, config, reader()}}
 	if int64(len(g.Commands)) != g.Last-g.First+1 {
@@ -122,7 +125,7 @@ func (p *Prover) Prove(ctx context.Context, g Group, round *r2transport.Account)
 		err = advance()
 	}
 	if seeded || errors.Is(err, replica.ErrDoubt) { // only an image of the published position may take its place, and once in a round
-		if err = p.seed(ctx, round); err != nil {
+		if err = p.seed(ctx, restores); err != nil {
 			return nil, err
 		}
 		if err = advance(); errors.Is(err, replica.ErrDoubt) {
