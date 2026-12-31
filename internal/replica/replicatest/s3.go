@@ -23,9 +23,13 @@ type S3 struct {
 }
 
 func (s *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		panic(http.ErrAbortHandler) // an upload that breaks off stores nothing and gets no answer, as at the real storage
+	}
 	s.Lock()
-	defer s.Unlock()
+	unlock := sync.OnceFunc(s.Unlock)
+	defer unlock()
 	key, q := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/b"), "/"), r.URL.Query()
 	s.Seen = append(s.Seen, r.Method+" "+key)
 	status := 0
@@ -66,6 +70,7 @@ func (s *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 		io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
 	default:
+		unlock() // a client that reads several files at once may take this one last
 		http.ServeContent(w, r, "", time.Unix(1, 0), strings.NewReader(string(object)))
 	}
 }

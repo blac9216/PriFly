@@ -505,6 +505,8 @@ func TestWithLitestream(t *testing.T) {
 	exec.Command("pkill", "-KILL", "-f", l.Dir).Run()
 	time.Sleep(200 * time.Millisecond)
 	groups(1) // it is started again
+	p.s3.Lock()
+	defer p.s3.Unlock()
 	for _, k := range p.s3.Seen {
 		if !strings.HasPrefix(k, "GET ") && !strings.HasPrefix(k, "PUT ") {
 			t.Errorf("sent %s", k)
