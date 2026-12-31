@@ -17,6 +17,8 @@ done
 case "$MODE:$(printf '%s\n' "${!A[@]}" | sort | tr -d '\n')" in check:--manifest) ;; *) usage ;; esac
 WORK="$(mktemp -d)"; trap 'rm -rf -- "$WORK"' EXIT
 
+cat -- "${A[--manifest]}" >"$WORK/manifest.json" || exit 2
+A[--manifest]="$WORK/manifest.json" # one copy is read from here on
 # What each run needs is added to the schema; its form and its secret-looking values are the early check's rules.
 python3 -I - "$HERE/../../../schemas/qualification/live-environment.json" "${A[--manifest]}" "$WORK/schema.json" >"$WORK/digest" <<'PY' || exit 2
 import json, sys
@@ -44,10 +46,11 @@ for part in {'host', 'bootstrap_digest', 'clean_host_ref', 'storage', 'github', 
 for c in set(schema['properties']['credentials']['properties']) - set(credentials):
     del schema['properties']['credentials']['properties'][c]
 json.dump(schema, open(sys.argv[3], 'w', encoding='utf-8'))
-if 'host' in parts: print(named.get('bootstrap_digest') or 'none')
+if 'host' in parts: print(named.get('bootstrap_digest') or 'not named')
 PY
 held=0
-bash "$HERE/../early/preflight.sh" --manifest "${A[--manifest]}" --schema "$WORK/schema.json" >"$WORK/form" || held=$?
+# It looks for Python's modules in the folder that it stands in, so that is ours, and it gets nothing of the environment.
+(cd "$WORK" && env -i PATH="$PATH" PYTHONNOUSERSITE=1 bash "$HERE/../early/preflight.sh" --manifest "${A[--manifest]}" --schema "$WORK/schema.json" >"$WORK/form") || held=$?
 grep -v '^VERDICT' "$WORK/form" || true
 case "$held" in 0 | 1[0-3]) ;; *) echo "REFUSED: the manifest is invalid"; exit 4 ;; esac
 # The machine: the released program's own check. Without it, or if it refuses, the machine isn't fit.
@@ -92,6 +95,7 @@ for name, path in sorted((m.get('credentials') or {}).items()):
     try:
         s = os.lstat(path or '')
         if not stat.S_ISREG(s.st_mode) or s.st_size == 0: held.append(f'credentials.{name}: no file with something in it')
+        elif s.st_uid != os.geteuid(): held.append(f'credentials.{name}: it belongs to another user')
         elif s.st_mode & 0o077: held.append(f'credentials.{name}: others on this machine may read it')
     except OSError: held.append(f'credentials.{name}: the file is missing')
 if held: end()
