@@ -26,6 +26,8 @@
  "properties": {
   "claim": {"description": "Who claimed the standby storage grant, once. A claim changes nothing else here, and is no publication.", "oneOf": [{"type": "null"},
    {"type": "object", "additionalProperties": false, "required": ["grant", "adapter"], "properties": {"grant": {"type": "string", "pattern": "^stg_[0-9a-f]{32}$"}, "adapter": {"$ref": "#/$defs/text"}}}]},
+  "takeovers": {"description": "The generations that were claimed since the last publication, this one too, each with its grant and the process that uses it. The first publication saves these grants.", "type": "array", "minItems": 1,
+   "items": {"type": "object", "additionalProperties": false, "required": ["generation", "grant", "adapter"], "properties": {"generation": {"$ref": "#/$defs/count"}, "grant": {"type": "string", "pattern": "^stg_[0-9a-f]{32}$"}, "adapter": {"$ref": "#/$defs/text"}}}},
   "kind": {"const": "coordination_record"}, "schema_version": {"const": 2},
   "factory": {"type": "string", "pattern": "^fac_[0-9a-f]{32}$"},
   "generation": {"$ref": "#/$defs/count"},
@@ -40,5 +42,6 @@
     "properties": {"update_id": {"$ref": "#/$defs/update"}, "generation": {"$ref": "#/$defs/count"}, "published_application_sequence": {"$ref": "#/$defs/count"}, "txid": {"$ref": "#/$defs/txid"}, "lineage": {"$ref": "#/$defs/text"}, "prefix": {"$ref": "#/$defs/text"},
      "receipt": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/receipt"}]}}}]}
  },
+ "dependentSchemas": {"takeovers": {"properties": {"lifecycle_state": {"const": "INITIALIZING"}, "receipt": {"type": "null"}}}},
  "anyOf": [{"properties": {"receipt": {"type": "object"}}}, {"properties": {"predecessor": {"type": "object", "properties": {"receipt": {"type": "object"}}}}}]
 }

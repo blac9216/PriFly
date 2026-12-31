@@ -39,6 +39,7 @@ type Coordination struct {
 	Receipt     *Receipt     `json:"receipt"`
 	Predecessor *Predecessor `json:"predecessor"`
 	Claim       *Claim       `json:"claim"`
+	Takeovers   []Taken      `json:"takeovers,omitempty"`
 }
 
 // Claim says which adapter took the standby grant. A grant is claimed once, ever.
@@ -75,6 +76,11 @@ func (c *Coordination) succeeds(p *Predecessor) error {
 		return errors.New("it still has its predecessor's receipt beside its own")
 	} else if c.Receipt == nil && (c.Lifecycle == "ACTIVE" || c.Sequence != p.Sequence || c.TXID != p.TXID) {
 		return fmt.Errorf("it is %s at sequence %d and %s with no receipt of its own, and its predecessor ended at %d and %s", c.Lifecycle, c.Sequence, c.TXID, p.Sequence, p.TXID)
+	}
+	for i, by := range c.Takeovers {
+		if by.Generation != p.Generation+1+int64(i) || c.Generation != p.Generation+int64(len(c.Takeovers)) {
+			return fmt.Errorf("its takeovers are not of each generation from %d to %d", p.Generation+1, c.Generation)
+		}
 	}
 	return nil
 }
@@ -149,6 +155,7 @@ func ReadRecord(ctx context.Context, t storage.Transport, key string) (*Coordina
 func (c *Coordination) after(r *Receipt) *Coordination {
 	n := *c
 	n.Lifecycle, n.Sequence, n.TXID, n.Receipt, n.Replaces, n.Update = "ACTIVE", r.Last, r.TXID, r, &c.Update, newUpdateID()
+	n.Takeovers = nil // the publication holds their grants
 	if n.Predecessor != nil {
 		p := *n.Predecessor
 		p.Receipt = nil // the next commit stores it
