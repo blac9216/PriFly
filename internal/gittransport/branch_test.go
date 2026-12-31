@@ -3,6 +3,8 @@
 package gittransport
 
 import (
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -26,15 +28,49 @@ type desk struct {
 func onDesk(t *testing.T) *desk {
 	g, base := there(t)
 	d := attempttest.Begin(t, providerops.Types())
-	b := &providerops.Broker{Book: &providerops.Book{Lane: d.Lane, Published: d.Published, Generation: 7, Actor: "act_00000000000000000000000000000001"}}
+	b := &providerops.Broker{Book: &providerops.Book{Lane: d.Lane, Published: d.Published, Generation: 7, Actor: "act_00000000000000000000000000000001"},
+		Profiles: map[providerops.ProfileID]providerops.Profile{Branches: g.c}}
 	return &desk{github: g, b: b, d: d, base: base}
 }
+
+// there runs Git in the provider's repository.
+func (k *desk) there(args ...string) string { return worker{k.T, k.dir}.git(args...) }
 
 // prepare prepares the publication of a commit as an item's branch, which is said to hold before.
 func (k *desk) prepare(item, at, before string, paths ...string) (id string, err error) {
 	k.n++
 	return k.c.Publish(ctx, k.b.Book, store.Command{ID: attempttest.ID("cmd", 100+k.n), Actor: k.b.Actor, Correlation: "x"}, "app", item,
 		source, k.tree, Candidate{at, k.base, before, paths})
+}
+
+// work commits a change and prepares its publication.
+func (k *desk) work(before string) (id, at string) {
+	k.Helper()
+	at = k.commit("src/a.go", strings.Repeat("x\n", k.n+1))
+	id, err := k.prepare(item, at, before, "src/")
+	k.must(err)
+	return id, at
+}
+
+// want says what the branch must hold, which step the obligation has, and how many changes were sent.
+func (k *desk) want(id, holds, step string, pushes int32) (now providerops.Obligation) {
+	k.Helper()
+	at, others := "", 0
+	for line := range strings.Lines(k.there("for-each-ref", "--format=%(objectname) %(refname)") + "\n") {
+		if commit, ok := strings.CutSuffix(line, " refs/heads/prifly/"+item+"\n"); ok {
+			at = commit
+		} else if others++; line != k.base+" refs/heads/main\n" || others > 1 {
+			k.Error("something else was changed:", line)
+		}
+	}
+	err := k.b.Published.Read(func(v *store.View) error {
+		raw, _, err := v.Record(ctx, id)
+		return errors.Join(err, json.Unmarshal(raw, &now))
+	})
+	if err != nil || at != holds || now.Step != step || k.pushes.Load() != pushes {
+		k.Errorf("it holds %q, not %q; it is %q, not %q; %d were sent, not %d; %v", at, holds, now.Step, step, k.pushes.Load(), pushes, err)
+	}
+	return now
 }
 
 func TestWhatIsPrepared(t *testing.T) {
@@ -72,5 +108,172 @@ func TestWhatIsPrepared(t *testing.T) {
 	}
 	if k.pushes.Load() != 0 {
 		t.Error("something was sent")
+	}
+}
+
+func TestABranchIsPublished(t *testing.T) {
+	k := onDesk(t)
+	id, one := k.work("")
+	k.want(id, "", providerops.Prepared, 0)
+	k.write("../copy.git/hooks/pre-push", "#!/bin/sh\nexit 1\n") // Git's own hooks have no say
+	k.must(k.b.Send(ctx, id))
+	if o := k.want(id, one, providerops.Succeeded, 1); o.Evidence != "prifly/"+item+" holds "+one {
+		t.Error(o.Evidence)
+	}
+	id, two := k.work(one) // a correction
+	k.must(k.b.Send(ctx, id))
+	k.want(id, two, providerops.Succeeded, 2)
+	id, _ = k.work("") // it is said not to exist
+	k.must(k.b.Send(ctx, id))
+	k.want(id, two, providerops.Failed, 2)
+}
+
+func TestAPushWithNoAnswer(t *testing.T) {
+	for _, mode := range []string{"no reply", "half a reply", "lost"} {
+		k := onDesk(t)
+		id, at := k.work("")
+		k.mode.Store(mode)
+		token := k.c.Token
+		k.c.Token = func(c context.Context) (string, error) {
+			if k.pushes.Load() > 0 { // nor can anybody ask what became of it
+				return "", errors.New("gone")
+			}
+			return token(c)
+		}
+		k.must(errors.Join(k.b.Send(ctx, id), k.b.Reconcile(ctx)))
+		holds := map[string]string{"no reply": at, "half a reply": at}[mode]
+		if o := k.want(id, holds, providerops.Unknown, 1); !strings.Contains(o.Unknown, "gone") || !strings.Contains(k.c.Look(ctx, o).Why, "gone") {
+			t.Error("it doesn't say why:", o.Unknown)
+		}
+		k.c.Token = token
+		k.must(k.b.Reconcile(ctx))
+		if mode != "lost" { // it is there
+			k.want(id, at, providerops.Succeeded, 1)
+			continue
+		}
+		if k.want(id, "", providerops.Unknown, k.pushes.Load()); k.pushes.Load() == 1 {
+			t.Error("it was not sent again")
+		}
+		k.mode.Store("")
+		k.must(k.b.Reconcile(ctx))
+		k.want(id, at, providerops.Succeeded, k.pushes.Load())
+	}
+}
+
+// Something on the way sends the request twice, and only the answer to the second comes back: refused.
+func TestAPushThatIsRepeated(t *testing.T) {
+	k := onDesk(t)
+	id, at := k.work("")
+	k.mode.Store("sent twice")
+	k.must(k.b.Send(ctx, id))
+	k.want(id, at, providerops.Succeeded, 1)
+	id, _ = k.work(at)
+	k.mode.Store("half a reply, and lost") // it doesn't say that the branch was refused
+	k.must(k.b.Send(ctx, id))
+	if o := k.want(id, at, providerops.Unknown, 2); !strings.Contains(o.Unknown, at) || !strings.Contains(o.Unknown, "exit status") {
+		t.Error("it doesn't say why:", o.Unknown)
+	}
+}
+
+// A request that arrives late changes nothing any more, once the branch has gone on. Else it couldn't be sent again.
+func TestALateRequest(t *testing.T) {
+	k := onDesk(t)
+	id, one := k.work("")
+	k.mode.Store("lost")
+	k.must(k.b.Send(ctx, id))
+	k.mode.Store("")
+	late := k.late.Load().(func())
+	k.must(k.b.Reconcile(ctx))
+	id, two := k.work(one)
+	k.must(k.b.Send(ctx, id))
+	late()
+	k.want(id, two, providerops.Succeeded, k.pushes.Load())
+	k.there("update-ref", "-d", "refs/heads/prifly/"+item)
+	late() // as a control: it is a whole request
+	k.want(id, one, providerops.Succeeded, k.pushes.Load())
+}
+
+func TestSomebodyElseChangedIt(t *testing.T) {
+	k := onDesk(t)
+	id, _ := k.work("")
+	k.there("update-ref", "refs/heads/prifly/"+item, k.base)
+	k.must(k.b.Send(ctx, id))
+	k.want(id, k.base, providerops.Failed, 0) // refused before it was sent
+	id, _ = k.work(k.base)
+	k.mode.Store("lost")
+	k.must(k.b.Send(ctx, id))
+	k.mode.Store("")
+	k.there("update-ref", "-d", "refs/heads/prifly/"+item)
+	k.must(k.b.Reconcile(ctx))
+	if k.want(id, "", providerops.Unknown, 1); k.asked.Load() != 2 { // one for each that was sent
+		t.Error("it holds neither the new commit nor the old one, and it was tried again")
+	}
+}
+
+// large is more than Git keeps before it sends. It asks first then, with a request that changes nothing.
+func TestALargePush(t *testing.T) {
+	k := onDesk(t)
+	content := make([]byte, 3<<20)
+	_, _ = rand.Read(content)
+	at := k.commit("src/a", string(content))
+	id, err := k.prepare(item, at, "", "src/")
+	k.must(errors.Join(err, k.b.Send(ctx, id)))
+	k.want(id, at, providerops.Succeeded, 1)
+}
+
+func TestGitHubRefuses(t *testing.T) {
+	for how, want := range map[string]string{"": providerops.Failed, "nobody can ask then": providerops.Unknown, "the second time": providerops.Unknown} {
+		k := onDesk(t)
+		id, _ := k.work("")
+		pushes, token := int32(1), k.c.Token
+		if how == "the second time" { // that says nothing of the first, which may still arrive
+			pushes = 2
+			k.mode.Store("lost")
+			k.must(k.b.Send(ctx, id))
+			k.mode.Store("")
+		}
+		k.write("../there/repository.git/hooks/pre-receive", "#!/bin/sh\necho no; exit 1\n")
+		k.c.Token = func(c context.Context) (string, error) {
+			if how == "nobody can ask then" && k.pushes.Load() > 0 {
+				return "", errors.New("gone")
+			}
+			return token(c)
+		}
+		if k.b.Send(ctx, id); how == "the second time" { // it isn't sent this way
+			k.must(k.b.Reconcile(ctx))
+		}
+		if o := k.want(id, "", want, pushes); how == "" && !strings.Contains(o.Evidence, "pre-receive hook declined") {
+			t.Error("it doesn't say why:", o.Evidence)
+		}
+	}
+}
+
+func TestNoOtherBranch(t *testing.T) {
+	k := onDesk(t)
+	at, own := k.commit("src/a.go", "x\n"), worker{t, k.c.Dir}
+	for i, c := range []struct{ target, taken, payload string }{
+		{k.c.Remote, at, `"branch":"main","commit":"` + at + `"`},
+		{k.c.Remote, at, `"branch":"prifly/main","commit":"` + at + `"`},
+		{"https://example.com/x.git", at, `"branch":"prifly/` + item + `","commit":"` + at + `"`},
+		{k.c.Remote, "x", `"branch":"prifly/` + item + `","commit":"x"`},
+		{k.c.Remote, at, `"branch":"prifly/` + item + `","commit":"` + at + `","before":"main"`},
+		{k.c.Remote, "x", `"branch":"prifly/` + item + `","commit":"` + at + `"`}, // it was never checked
+	} {
+		id, err := k.b.Prepare(ctx, store.Command{ID: attempttest.ID("cmd", 100+i), Actor: k.b.Actor, Correlation: "x"},
+			providerops.Operation{Profile: Branches, Identity: "app", Target: c.target, Conflict: c.target + c.taken + c.payload, Source: source, Payload: "{" + c.payload + "}"})
+		k.must(err)
+		own.git("fetch", "-q", k.tree, at+":refs/taken/"+c.taken)
+		if err := k.b.Send(ctx, id); err == nil {
+			t.Error("it was sent:", c)
+		}
+		o := k.want(id, "", providerops.Prepared, 0)
+		if _, err := k.c.what(o); err != nil { // the profile alone would refuse it too
+			if sent, seen := k.c.Send(ctx, o), k.c.Look(ctx, o); sent.Done || sent.Evidence != "nothing was sent: "+err.Error() || seen.Evidence != "" || seen.Why != err.Error() {
+				t.Error(sent, seen)
+			}
+		} else if i != 5 {
+			t.Error("it is taken for one of ours:", c)
+		}
+		own.git("update-ref", "-d", "refs/taken/"+c.taken)
 	}
 }
