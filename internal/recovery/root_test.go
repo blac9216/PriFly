@@ -25,6 +25,7 @@ type lane struct {
 	fails error // after the upload
 	ends  publication.Disposition
 	first func() // before it decides
+	then  func() // before it saves
 }
 
 func (l *lane) SubmitStored(ctx context.Context, c store.Command, bodies map[string]publication.Body, up publication.Uploads, decide publication.Decide) (publication.Answer, error) {
@@ -39,6 +40,9 @@ func (l *lane) SubmitStored(ctx context.Context, c store.Command, bodies map[str
 		w, err := decide(v)
 		if err != nil {
 			return err
+		}
+		if l.then != nil {
+			l.then()
 		}
 		for _, need := range w.Needs() {
 			b := bodies[need.Digest]
@@ -320,6 +324,44 @@ func TestARootIsRecordedOnce(t *testing.T) {
 	earlier, _ := recorder(f)
 	l.first = func() { must(t, earlier.Refresh(t.Context())) }
 	if err := r.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "is a recovery root already") || len(f.roots(t, "db/1/")) != 1 {
+		t.Errorf("%v, roots %v", err, f.roots(t, "db/1/"))
+	}
+}
+
+// Whenever nothing was recorded, Refresh says so, and the next call records the root.
+func TestNoRootIsMissedInSilence(t *testing.T) {
+	f := begin(t)
+	r, l := recorder(f)
+	r.Every = 1
+	db, err := sql.Open("sqlite", f.path)
+	must(t, err)
+	defer db.Close()
+	rename := func(from, to string) func() {
+		return func() {
+			_, err := db.Exec("ALTER TABLE " + from + " RENAME TO " + to)
+			must(t, err)
+		}
+	}
+	f.commit(t, store.Write{})
+	f.copy(t, false)
+	f.audited(t, "db/1/")
+	fails := func(what, says string) {
+		t.Helper()
+		if err := r.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	l.ends = publication.Unresolved // so the lane ends, without an error, when its caller's time does
+	fails("no outcome", string(publication.Unresolved))
+	l.ends = publication.Released
+	rename("publication_audit", "away")()
+	fails("the published state can't be read", "publication_audit")
+	rename("away", "publication_audit")()
+	l.first, l.then = rename("recovery_root", "away"), rename("away", "recovery_root")
+	fails("the roots can't be read in the lane", "recovery_root")
+	l.first, l.then = nil, nil
+	rename("away", "recovery_root")()
+	if err := r.Refresh(t.Context()); err != nil || len(f.roots(t, "db/1/")) != 1 {
 		t.Errorf("%v, roots %v", err, f.roots(t, "db/1/"))
 	}
 }
