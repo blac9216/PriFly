@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -28,6 +29,29 @@ func main() {
 			fmt.Println("tick", i)
 			time.Sleep(100 * time.Millisecond)
 		}
+	case "talk": // a Worker that sends progress at intervals, with the real command
+		os.WriteFile("/tmp/1", []byte("1"), 0o600)
+		for i := 1; ; i++ {
+			out, err := exec.Command("/prifly-worker", "-number", strconv.Itoa(i), "send", "progress", "/tmp/1").CombinedOutput()
+			fmt.Printf("%s%v\n", out, err)
+			time.Sleep(200 * time.Millisecond)
+		}
+	case "work": // a Worker: it reports what it was given, with the real command
+		var file struct{ Identity json.RawMessage } // never the secret
+		if all, err := os.ReadFile("/run/prifly/given/credentials"); err == nil {
+			json.Unmarshal(all, &file)
+		}
+		mounts, _ := os.ReadFile("/proc/self/mounts")
+		given, _ := os.ReadDir("/run/prifly/given")
+		b, _ := json.Marshal(map[string]any{"env": os.Environ(), "mounts": string(mounts), "given": fmt.Sprint(given), "tree": fmt.Sprint(os.WriteFile("/work/tree/x", nil, 0o600)),
+			"identity": file.Identity, "over": fmt.Sprint(os.WriteFile("/run/prifly/given/credentials", nil, 0o600))})
+		os.WriteFile("/tmp/1", []byte("1"), 0o600)
+		os.WriteFile("/tmp/body", b, 0o600)
+		for _, args := range [][]string{{"-number", "1", "send", "progress", "/tmp/1"}, {"-status", "completed", "send", "result", "/tmp/body"}} {
+			out, err := exec.Command("/prifly-worker", args...).CombinedOutput()
+			fmt.Printf("%s%v\n", out, err)
+		}
+		time.Sleep(time.Hour)
 	case "kill":
 		pid, _ := strconv.Atoi(os.Args[2])
 		syscall.Kill(pid, syscall.SIGKILL)
