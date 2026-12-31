@@ -48,11 +48,16 @@ func (t *tail) Write(b []byte) (int, error) {
 // git runs Git in a repository of PriFly's own, with nothing from PriFly's environment. It reaches no other host. No
 // process of it gets more than 1 GiB of memory: some files of a tree are read whole. A file of 128 MiB needs less than half.
 func git(ctx context.Context, dir string, in io.Reader, out io.Writer, args ...string) error {
+	return run(ctx, dir, in, out, nil, args...)
+}
+
+// run is git with more of an environment. A setting that Git finds there is in nobody's list of programs.
+func run(ctx context.Context, dir string, in io.Reader, out io.Writer, more []string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, slow)
 	defer cancel()
 	git := exec.CommandContext(ctx, "sh", append([]string{"-c", `ulimit -d 1048576 && exec git "$@"`, "sh", "--git-dir=" + dir, "-c", "maintenance.auto=false", "-c", "fetch.fsckObjects=true",
 		"-c", "protocol.allow=never", "-c", "protocol.file.allow=always"}, args...)...)
-	git.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"}
+	git.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"}, more...)
 	var said tail
 	git.Stdin, git.Stdout, git.Stderr = in, out, &said
 	git.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Git starts others, and all of them end with it
@@ -122,8 +127,11 @@ func refused(format string, args ...any) error {
 // needs is missing or damaged. Anything else, also a tree that Git can't open, isn't called the Worker's fault.
 var theirs = regexp.MustCompile(`not our ref|(unable to|Could not) read [0-9a-f]{40}|bad tree object|is corrupt|did not receive expected object|fsck error`)
 
+// turn is held by the one check that PriFly makes at a time. With Git and the scanner beside it, it may need over 2 GiB.
+var turn = make(chan struct{}, 1)
+
 // Take brings a commit from a Worker's tree into the copy, with all that it needs, if it passes every check, and
-// returns how many bytes a pack of what is new takes. The tree must have been given back, so that nothing can write to it.
+// returns how many bytes a pack of what is new takes. It waits while another commit is checked. The tree must have been given back, so that nothing can write to it.
 func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, err error) {
 	if !commitID.MatchString(k.Commit) || !commitID.MatchString(k.Base) || k.Before != "" && !commitID.MatchString(k.Before) {
 		return 0, fmt.Errorf("not full commit IDs: %q", []string{k.Commit, k.Base, k.Before})
@@ -131,6 +139,12 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, 
 	tree, err = filepath.Abs(tree) // the links to its files lead there from anywhere
 	if err != nil {
 		return 0, err
+	}
+	select {
+	case turn <- struct{}{}:
+		defer func() { <-turn }()
+	case <-ctx.Done():
+		return 0, fmt.Errorf("another commit is being checked: %w", ctx.Err())
 	}
 	dir, err := os.MkdirTemp(filepath.Dir(c.Dir), ".taken-")
 	if err != nil {
