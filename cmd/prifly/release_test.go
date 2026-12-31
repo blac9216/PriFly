@@ -28,11 +28,11 @@ func TestReleaseShowsOnlyWhatCanBeShown(t *testing.T) {
 		{"other words", "release\n", []string{asked}, 1, "result: not confirmed, so nothing is released\n"},
 		{"a phrase that hides something", "\u0430\n", []string{`{"disposition":"RELEASED","text":"T","phrase":"\u0430"}`}, 1, "prifly: what priflyd shows can't be shown safely, so nothing is released\n"},
 		{"refused", "", []string{`{"refused":"\u0430","next":"\u0431"}`}, 1, "prifly: refused: \"\\u0430\"\nWhat helps: \"\\u0431\"\n"},
-		{"refused, and saved nothing it knows of", "", []string{`{"refused":"r","disposition":"OUTCOME_UNRESOLVED"}`}, 3, "prifly: no outcome is known: \"OUTCOME_UNRESOLVED\"\n"},
+		{"refused, and saved nothing it knows of", "", []string{`{"refused":"r","disposition":"OUTCOME_UNRESOLVED"}`}, 3, "prifly: no outcome is known: \"OUTCOME_UNRESOLVED\"\nNothing is released by this, and asking again at the owner's socket does no harm.\n"},
 		{"no outcome", "release it\n", []string{asked, `{"disposition":"OUTCOME_UNRESOLVED"}`}, 3, "prifly: no outcome is known: \"OUTCOME_UNRESOLVED\"\n\"prifly release list\" shows whether it is released. Asking again can't release it twice.\n"},
-		{"refused with an error", "", []string{`{"refused":"r","error":"e"}`}, 3, "prifly: no outcome is known: \"e\"\n"},
-		{"a refusal that can't be read whole", "", []string{`{"refused":"r","releases":1}`}, 3, "Open bool }\"\n"},
-		{"an error", "", []string{`{"error":"\u0430"}`}, 3, "prifly: no outcome is known: \"\\u0430\"\n"},
+		{"refused with an error", "", []string{`{"refused":"r","error":"e"}`}, 3, "prifly: no outcome is known: \"e\"\nNothing is released by this, and asking again at the owner's socket does no harm.\n"},
+		{"a refusal that can't be read whole", "", []string{`{"refused":"r","releases":1}`}, 3, "Open bool }\"\nNothing is released by this, and asking again at the owner's socket does no harm.\n"},
+		{"an error", "", []string{`{"error":"\u0430"}`}, 3, "prifly: no outcome is known: \"\\u0430\"\nNothing is released by this, and asking again at the owner's socket does no harm.\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			socket, got := answers(t, c.replies...)
@@ -54,12 +54,13 @@ func TestReleaseShowsOnlyWhatCanBeShown(t *testing.T) {
 	}
 }
 
-// An error isn't an empty list.
+// An error isn't an empty list, and neither is an answer without one, as the socket for imports gives it.
 func TestNoListIsKnown(t *testing.T) {
-	socket := door(t, func(conn *net.UnixConn) { conn.Write([]byte(`{"error":"no database"}`)) })
-	var out bytes.Buffer
-	if code := runRelease([]string{"list", socket, "i"}, nil, &out, &out); code != 3 || out.String() != "prifly: no outcome is known: \"no database\"\n" {
-		t.Errorf("exit %d: %s", code, &out)
+	for _, c := range [][3]string{{"list", `{"error":"no database"}`, "no database"}, {"list", `{"findings":["unknown operation"]}`, ""}, {"confirm", `{"error":"no database"}`, "no database"}} {
+		var out bytes.Buffer
+		if code := runRelease([]string{c[0], door(t, func(conn *net.UnixConn) { conn.Write([]byte(c[1])) }), "i"}, nil, &out, &out); code != 3 || out.String() != "prifly: no outcome is known: \""+c[2]+"\"\nNothing is released by this, and asking again at the owner's socket does no harm.\n" {
+			t.Errorf("exit %d: %s", code, &out)
+		}
 	}
 }
 

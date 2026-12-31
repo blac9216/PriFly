@@ -7,24 +7,28 @@ import (
 	"errors"
 	"net"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/admission"
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // Request asks for one operation. cmd/prifly/release.go writes it.
 type Request struct {
-	Operation  string         `json:"operation"`         // "release.ask", ".confirm", ".show" or ".list"
+	Operation  string         `json:"operation"`         // "release.ask", ".confirm", ".show" or ".list", or one of question.go's
 	Command    string         `json:"command,omitempty"` // of what saves something
 	Ask        *admission.Ask `json:"ask,omitempty"`
 	Action     string         `json:"action,omitempty"` // what is confirmed
 	Digest     string         `json:"digest,omitempty"` // of what was shown
 	Typed      string         `json:"typed,omitempty"`
 	Initiative string         `json:"initiative,omitempty"` // whose releases are listed
+	Question   *Words         `json:"question,omitempty"`
 }
 
 // Reply is the answer. With an Error, no outcome is known, and the same command may be asked again.
@@ -38,7 +42,7 @@ type Reply struct {
 	Digest      string              `json:"digest,omitempty"`
 	Phrase      string              `json:"phrase,omitempty"`
 	Release     string              `json:"release,omitempty"`
-	Releases    []admission.Release `json:"releases,omitempty"`
+	Releases    []admission.Release `json:"releases,omitzero"` // empty and not left out if there are none
 }
 
 var commandID = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
@@ -55,6 +59,7 @@ type Server struct {
 	User      uint32 // the owner's, on this system
 	Actor     string // and here
 	Releases  Releases
+	Desk      *attention.Desk
 	Published *query.Snapshot
 	Wait      time.Duration // for the caller, and then for the outcome
 }
@@ -69,6 +74,8 @@ func (s *Server) Serve(l net.Listener) error {
 			reply = Reply{Refused: why, Next: next}
 		} else if errors.As(err, new(launcher.Final)) {
 			reply = Reply{Refused: err.Error(), Next: "ask for something else"}
+		} else if errors.As(err, new(*jsonschema.ValidationError)) || slices.ContainsFunc(refusals, func(one error) bool { return errors.Is(err, one) }) {
+			reply = Reply{Refused: err.Error(), Next: "look at the question as it is now"}
 		} else if err != nil {
 			reply = Reply{Error: err.Error()}
 		}
@@ -87,8 +94,9 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 	var a publication.Answer
 	switch {
 	case r.Operation == "release.list":
-		return out, s.Published.Read(func(v *store.View) (err error) {
-			out.Releases, err = admission.Releases(ctx, v, r.Initiative)
+		return out, s.Published.Read(func(v *store.View) error {
+			all, err := admission.Releases(ctx, v, r.Initiative)
+			out.Releases = append([]admission.Release{}, all...)
 			return err
 		})
 	case r.Operation == "release.show":
@@ -109,7 +117,9 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 		}
 		a, out = confirmed.Answer, Reply{Release: confirmed.Release}
 	default:
-		return out, launcher.Final("unknown operation")
+		if a, err = s.say(ctx, c, r); err != nil {
+			return out, err
+		}
 	}
 	if out.Disposition = string(a.Disposition); a.Rejection != nil {
 		out.Refused, out.Next = a.Rejection.Detail, a.Rejection.NextAction

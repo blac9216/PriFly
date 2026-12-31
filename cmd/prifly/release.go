@@ -22,6 +22,7 @@ type releaseRequest struct {
 	Digest     string      `json:"digest,omitempty"`
 	Typed      string      `json:"typed,omitempty"`
 	Initiative string      `json:"initiative,omitempty"`
+	Question   any         `json:"question,omitempty"`
 }
 
 type releaseAsk struct {
@@ -59,12 +60,19 @@ func newCommand() string {
 	return "cmd_" + hex.EncodeToString(b[:])
 }
 
-// runRelease implements "release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes>"
-// and "release list <socket> <initiative>". Exit 0: released or listed; 1: refused, or not confirmed; 2: usage
-// error; 3: not known.
+// runRelease implements "release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes>",
+// "release confirm <socket> <action>" for what an open question asks, and "release list <socket> <initiative>".
+// Exit 0: released or listed; 1: refused, or not confirmed; 2: usage error; 3: not known.
 func runRelease(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 3 && args[0] == "list" {
 		return listReleases(args[1], args[2], stdout, stderr)
+	}
+	if len(args) == 3 && args[0] == "confirm" {
+		asked, code := askOwner(args[1], releaseRequest{Operation: "release.show", Action: args[2]}, stderr)
+		if code != 0 {
+			return code
+		}
+		return confirmRelease(args[1], asked, stdin, stdout, stderr)
 	}
 	replaces, given := "", args
 	if len(args) == 7 && args[0] == "--replace" {
@@ -103,9 +111,6 @@ func confirmRelease(socket string, asked releaseReply, stdin io.Reader, stdout, 
 		return 1
 	}
 	r, code := askOwner(socket, releaseRequest{Operation: "release.confirm", Command: newCommand(), Action: asked.Action, Digest: asked.Digest, Typed: typed}, stderr)
-	if code == 3 {
-		fmt.Fprintln(stderr, "\"prifly release list\" shows whether it is released. Asking again can't release it twice.")
-	}
 	if code == 0 {
 		fmt.Fprintf(stdout, "result: released %s\n", bundle.Quote(r.Release))
 	}
@@ -135,8 +140,12 @@ func askOwner(socket string, request releaseRequest, stderr io.Writer) (r releas
 	case err == nil && r.Refused != "" && r.Error == "" && (r.Disposition == "" || r.Disposition == "REJECTED"): // the door itself refuses without a disposition
 		fmt.Fprintf(stderr, "prifly: refused: %s\nWhat helps: %s\n", bundle.Quote(r.Refused), bundle.Quote(r.Next))
 		return r, 1
-	case err != nil || r.Error != "" || r.Disposition != "RELEASED" && request.Operation != "release.list":
-		fmt.Fprintf(stderr, "prifly: no outcome is known: %s\n", bundle.Quote(cause(err, r.Error+r.Disposition)))
+	case err != nil || r.Error != "" || r.Disposition != "RELEASED" && request.Operation != "release.show" && (request.Operation != "release.list" || r.Releases == nil): // these two save nothing, and have no disposition
+		now := "Nothing is released by this, and asking again at the owner's socket does no harm."
+		if request.Operation == "release.confirm" {
+			now = "\"prifly release list\" shows whether it is released. Asking again can't release it twice."
+		}
+		fmt.Fprintf(stderr, "prifly: no outcome is known: %s\n%s\n", bundle.Quote(cause(err, r.Error+r.Disposition)), now)
 		return r, 3
 	}
 	return r, 0

@@ -29,7 +29,15 @@ Commands:
   release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes>
                                         Show the owner exactly what they would release, and release it
                                         once they have typed the words it asks for.
+  release confirm <socket> <action>     Do the same for what an open question asks.
   release list <socket> <initiative>    List an Initiative's releases, the last confirmed first.
+  attention not-clear <socket> <item> <revision> <what>
+                                        Say what isn't clear in a question. That is no answer: it stays open.
+  attention reword <socket> <item> <revision>
+                                        Put the parts on standard input, as JSON, in place of the same ones.
+  attention observe <socket>            Record the observation on standard input, as JSON.
+  attention end <socket> <item> <revision> <why>
+                                        End an observation.
 `
 
 func main() {
@@ -50,6 +58,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	if len(args) >= 2 && args[0] == "attention" && args[1] != "list" && args[1] != "show" {
+		return runQuestion(args[1:], os.Stdin, stdout, stderr)
+	}
 	if len(args) >= 1 && families[args[0]] != "" {
 		return runQuery(args, stdout, stderr)
 	}

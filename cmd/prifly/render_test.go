@@ -60,6 +60,10 @@ func TestCommandArgvRendersASCII(t *testing.T) {
 		args: []string{"release", nonASCIIArg},
 		want: `prifly: want release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes> (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
 	}, {
+		name: "attention with the wrong arguments", // question.go, the usage guard
+		args: []string{"attention", nonASCIIArg},
+		want: `prifly: want attention not-clear, end, reword or observe with its arguments (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
+	}, {
 		name: "unknown command", // main.go, the dispatch fallthrough
 		args: []string{nonASCIIArg},
 		want: "prifly: unknown command " + nonASCIIArgEscaped + "\n\n" + usage,
@@ -256,7 +260,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"quoteArgs", 5}, {"bundle.Quote", 41}} {
+	}{{"quoteArgs", 6}, {"bundle.Quote", 42}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d: give the new site a case in "+
 				"TestCommandArgvRendersASCII driving a printable non-ASCII character through it, rendering any "+
@@ -328,7 +332,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Fprintf", 36}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 7}} {
+	}{{"fmt.Fprintf", 38}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 7}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d (at %v): give the new site a case in "+
@@ -734,7 +738,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	for _, c := range []struct {
 		why  string
 		want int
-	}{{"as an fmt call's first argument", 46}, {"at an io.Writer parameter of this package", 20}, {"read at an io.Reader parameter of this package", 1}} {
+	}{{"as an fmt call's first argument", 48}, {"at an io.Writer parameter of this package", 26}, {"read at an io.Reader parameter of this package", 2}} {
 		if admitted[c.why] != c.want {
 			t.Errorf("stream expressions admitted %s in cmd/prifly = %d, want %d: a new write of "+
 				"operator-visible text needs a case in TestCommandArgvRendersASCII driving a printable "+

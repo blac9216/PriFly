@@ -141,34 +141,64 @@ func (g *gate) ref() attention.Ref {
 	return attention.Ref{Kind: "review_package", ID: text(g.rec["id"]), Revision: n}
 }
 
-// wanted is the release that the package itself asks for, if it can be asked for and never was released, and what its
-// budget is made of: Factory proposes the last one that the owner gave this phase. Else it is what P9 allows the
-// package's Work Items and its tests of integrated work, or early.
+// wanted is the release that the package itself asks for, if it can be asked for and never was released, and where its budget comes
+// from: the last one that the owner gave this phase, else the package.
 func (g *gate) wanted(ctx context.Context, v *store.View) (Ask, string, error) {
-	of, ask := "the limits of one Work Item, because the package states none for this phase", Ask{Package: text(g.rec["id"]), Phase: text(g.rec["proposed_release"]), Budget: early}
+	of, work, ask := "the limits of one Work Item, because the package states none for this phase", "", Ask{Package: text(g.rec["id"]), Phase: text(g.rec["proposed_release"]), Budget: early}
+	if ask.Phase == execution {
+		ask.Budget, of, work = g.proposes()
+	}
 	all, err := Releases(ctx, v, g.b.Initiative)
 	if err != nil {
 		return ask, of, err
 	}
-	i := slices.IndexFunc(all, func(r Release) bool { return r.Phase == ask.Phase })
-	if i >= 0 {
+	if i := slices.IndexFunc(all, func(r Release) bool { return r.Phase == ask.Phase }); i >= 0 {
 		of, ask.Budget = "the last budget that the owner gave this phase", all[i].Budget
-	} else if ask.Phase == execution {
-		ask.Budget = Budget{}
-		n := map[string]int{}
-		for _, f := range g.b.Files {
-			one := map[string]Budget{"ExecutionEnvelope/v1": budgetOf(f.Content["bounds"]), "ValidationTarget/v1": test}[f.Type]
-			ask.Budget = Budget{ask.Budget.Attempts + one.Attempts, ask.Budget.Minutes + one.Minutes}
-			n[f.Type]++
-		}
-		of = fmt.Sprintf("what its %d Execution Envelopes allow, and %s for each of its %d tests of integrated work. A test that has to be repeated after a correction needs more",
-			n["ExecutionEnvelope/v1"], test, n["ValidationTarget/v1"])
 	}
+	of += work
 	if slices.ContainsFunc(all, func(r Release) bool { return r.Package == ask.Package }) {
 		return ask, of, invalid("the package was released")
 	}
 	_, err = g.action(ctx, v, ask)
 	return ask, of, err
+}
+
+// proposes is the cap that the package states for its whole Initiative, or what P9 allows its own work if it states none. It says
+// which one it is, and what the work comes to.
+func (g *gate) proposes() (b Budget, of, work string) {
+	var own, cap Budget
+	n := map[string]int{}
+	for _, f := range g.b.Files {
+		one := map[string]Budget{"ExecutionEnvelope/v1": budgetOf(f.Content["bounds"]), "ValidationTarget/v1": test}[f.Type]
+		own = Budget{own.Attempts + one.Attempts, own.Minutes + one.Minutes}
+		n[f.Type]++
+	}
+	for _, f := range (&plan{b: g.b}).of("Baseline/v1 DELIVERY") {
+		thresholds, _ := f.Content["thresholds"].([]any)
+		for _, one := range thresholds {
+			value, _ := at(one, "value").(json.Number) // a package that no longer passes its checks can hold anything
+			switch n, _ := value.Int64(); text(at(one, "name")) + ", " + text(at(one, "unit")) {
+			case "Initiative cap, attempts":
+				cap.Attempts = n
+			case "Initiative cap, Worker minutes":
+				cap.Minutes = n
+			}
+		}
+	}
+	work = fmt.Sprintf(". The package's own work comes to %s: what its %d Execution Envelopes allow, and %s for each of its %d tests of integrated work. A test that has to be repeated after a correction needs more",
+		own, n["ExecutionEnvelope/v1"], test, n["ValidationTarget/v1"])
+	switch {
+	case cap.Attempts > 0 && cap.Minutes > 0:
+		if own.Attempts > cap.Attempts || own.Minutes > cap.Minutes {
+			work += fmt.Sprintf(". That doesn't fit into the cap of %s", cap)
+		}
+		return cap, "the cap that the package states for its whole Initiative", work
+	case cap.Attempts > 0:
+		return own, "the package's own work, because its Initiative cap has no Worker minutes", work
+	case cap.Minutes > 0:
+		return own, "the package's own work, because its Initiative cap has no attempts", work
+	}
+	return own, "the package's own work, because it states no Initiative cap", work
 }
 
 // asks is a package's question, as its maker wrote it.

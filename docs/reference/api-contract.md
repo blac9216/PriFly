@@ -223,13 +223,16 @@ A source has a name and a revision, commit or digest, or `UNKNOWN` if the Worker
 What only the owner decides goes through a Unix socket of its own, in the same way, and only the owner's own user may use it. A release is first asked for, then confirmed:
 
 - `prifly release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes>` checks the package again and saves the exact Owner Action. It shows the action whole, with what else it holds for, and the words to type. It can be confirmed for 15 minutes.
+- `prifly release confirm <socket> <action>` does the same for the action that an open question asks for.
 - `prifly release list <socket> <initiative>` lists the confirmed releases. What an import brought is history, and isn't among them.
 
 Everything is worked out again at the confirmation: if it isn't what was shown any more, it is refused. The cap of an Initiative is the budget of its last confirmed execution release, and only a release that replaces another one changes it.
 
-Factory raises the package's own question once the package is ready to confirm, with an action that holds for a week. Its budget is the last one that the owner gave this phase. Else it is the sum of the package's envelopes, or 8 attempts and 720 Worker minutes for a phase before execution. The open question names one action, and only that one can be confirmed.
+Factory raises the package's own question once the package is ready to confirm, with an action that holds for a week. Its budget is the last one that the owner gave this phase. Else it is the cap that the package states for its whole Initiative, or the sum of its own envelopes if it states none, or 8 attempts and 720 Worker minutes for a phase before execution. A package states the cap in its delivery baseline, with two thresholds that are both named `Initiative cap`, one with the unit `attempts` and one with the unit `Worker minutes`. Any other spelling, or one without the other, is no cap. The question says where its budget comes from, which of the two is missing, and what the package's own work comes to. The open question names one action, and only that one can be confirmed.
 
 If it isn't known who made a package, an item says so, and nothing of the package can be confirmed but another budget for its own open release. That is asked for and confirmed without a question. A package that no longer passes its checks, can't be put together whole or offers nothing to confirm gets an item that says why. A question is withdrawn when its package was released, has a newer revision, no longer passes its checks or has an unresolved Finding that blocks it. One about another budget for the package's open release stays in the last three cases. New words of the owner or Pilot stay only while the package file is the same one.
+
+`prifly attention not-clear`, `reword`, `observe` and `end` send the owner's commands of the next section, in the owner's name.
 
 ## Attention items
 
