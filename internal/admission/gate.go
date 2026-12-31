@@ -30,7 +30,7 @@ type gate struct {
 func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 	const bring = "Import a corrected package."
 	g = &gate{}
-	files, saved := map[string][]byte{}, map[string][]byte{}
+	files, all := map[string][]byte{}, []bundle.File{}
 	err = r.Published.Read(func(v *store.View) (err error) {
 		if g.rec, err = current(ctx, v, id); err != nil || g.rec["kind"] != "review_package" {
 			g.rec = nil
@@ -48,14 +48,19 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 			return err
 		}
 		var manifest struct {
-			Artifacts []struct{ Path, SHA256 string }
+			Artifacts []struct {
+				ID, Schema, Path, SHA256 string
+				Revision                 int64
+			}
 		}
 		if err := json.Unmarshal(files["bundle.json"], &manifest); err != nil {
 			return err
 		}
 		for _, a := range manifest.Artifacts {
 			body(a.Path, a.SHA256)
-			saved[a.SHA256] = files[a.Path]
+			f := bundle.File{ID: a.ID, Revision: a.Revision, Type: a.Schema}
+			_ = json.Unmarshal(files[a.Path], &f.Content) // it could be read when it was imported
+			all = append(all, f)
 		}
 		return err
 	})
@@ -75,12 +80,7 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 	}
 	b, found, _ := bundle.Read(dir, r.Trusted)
 	if g.b = b; len(found) > 0 {
-		for _, one := range g.rec["files"].([]any) { // Read gives no files then, but the package's record names them
-			n, _ := at(one, "source", "revision").(json.Number).Int64()
-			f := bundle.File{ID: text(at(one, "source", "id")), Revision: n, Type: text(at(one, "schema"))}
-			_ = json.Unmarshal(saved[text(at(one, "artifact", "digest"))], &f.Content) // it could be read when it was imported
-			g.b.Files = append(g.b.Files, f)
-		}
+		g.b.Files = all // Read gives none then
 	}
 	if own := brought(g.b); len(own) > 0 && own[0].ID != at(g.rec, "source", "id") {
 		g.refusal = invalid("the package is only the history of %s", own[0].ID)
