@@ -14,6 +14,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/admission"
@@ -30,7 +31,8 @@ type Request struct {
 	Files     map[string][]byte `json:"files"` // bundle.json, and each file that it names, by path
 }
 
-// Reply is the answer. With an Error, no outcome is known.
+// Reply is the answer. With an Error, no outcome is known, and the same command may be asked again. With Findings and
+// no Disposition, the door itself refused: it did nothing, and asking the same again never helps.
 type Reply struct {
 	Error       string   `json:"error,omitempty"`
 	Disposition string   `json:"disposition,omitempty"`
@@ -51,6 +53,9 @@ const (
 
 var commandID = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
 
+// badPath are the errors of unpack that a file's path causes, and not the disk.
+var badPath = []error{syscall.EINVAL, syscall.ENOTDIR, syscall.EISDIR, syscall.EEXIST, syscall.ENAMETOOLONG}
+
 // Server answers requests.
 type Server struct {
 	Actors map[uint32]string                                                      // the actor that each user of the system may ask as
@@ -63,7 +68,9 @@ type Server struct {
 func (s *Server) Serve(l net.Listener) error {
 	return launcher.Serve(l, func(conn net.Conn) {
 		reply, err := s.answer(conn)
-		if err != nil {
+		if errors.As(err, new(launcher.Final)) {
+			reply = Reply{Findings: []string{err.Error()}}
+		} else if err != nil {
 			reply = Reply{Error: err.Error()}
 		}
 		_ = launcher.Send(conn, s.Wait, reply) // a caller that has gone repeats its command
@@ -77,21 +84,23 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 		return out, err
 	}
 	if r.Operation != "bundle.import" || !commandID.MatchString(r.Command) {
-		return out, errors.New("unknown operation, or no command ID")
+		return out, launcher.Final("unknown operation, or no command ID")
 	}
 	dir, err := os.MkdirTemp(s.Folder, "import-")
 	if err != nil {
 		return out, err
 	}
 	defer os.RemoveAll(dir)
-	if err := unpack(dir, r.Files); err != nil {
+	if err := unpack(dir, r.Files); slices.ContainsFunc(badPath, func(bad error) bool { return errors.Is(err, bad) }) {
+		return out, launcher.Final(err.Error())
+	} else if err != nil {
 		return out, err
 	}
 	ctx, stop := context.WithTimeout(context.Background(), s.Wait)
 	defer stop()
 	a, err := s.Import(ctx, store.Command{ID: r.Command, Actor: s.Actors[user], Correlation: r.Command}, dir)
 	if errors.Is(err, publication.ErrConflict) {
-		return Reply{Findings: []string{"this command ID was used for another bundle: import this one with a new command"}}, nil
+		return out, launcher.Final("this command ID was used for another bundle: import this one with a new command")
 	} else if err != nil {
 		return out, err
 	}
@@ -113,7 +122,7 @@ func said(list []bundle.Diagnostic) (out []string) {
 // unpack writes the files into dir, and nowhere else.
 func unpack(dir string, files map[string][]byte) error {
 	if len(files) > maxFiles {
-		return fmt.Errorf("a bundle has at most %d files", maxFiles)
+		return launcher.Final(fmt.Sprintf("a bundle has at most %d files", maxFiles))
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -122,7 +131,7 @@ func unpack(dir string, files map[string][]byte) error {
 	defer root.Close()
 	for name, b := range files {
 		if !fs.ValidPath(name) {
-			return fmt.Errorf("%q is no path in a bundle", name)
+			return fmt.Errorf("%q is no path in a bundle: %w", name, syscall.EINVAL)
 		}
 		if err := errors.Join(root.MkdirAll(path.Dir(name), 0o700), root.WriteFile(name, b, 0o600)); err != nil {
 			return err

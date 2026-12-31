@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,7 +45,14 @@ func ask(t *testing.T, socket string, request any) (r Reply) {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(time.Minute))
-	go json.NewEncoder(conn).Encode(request) // a refused request is not read to its end
+	go func() { // a refused request is not read to its end
+		if text, ok := request.(string); ok {
+			io.WriteString(conn, text)
+			conn.(*net.UnixConn).CloseWrite()
+		} else {
+			json.NewEncoder(conn).Encode(request)
+		}
+	}()
 	if err := json.NewDecoder(conn).Decode(&r); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +93,24 @@ func TestAnImportGetsItsFilesAndItsAnswer(t *testing.T) {
 	}
 }
 
+// The second of two users is not taken for the first. Root asks as another user, because none comes before it.
+func TestEachUserIsTheirOwnActor(t *testing.T) {
+	user, actor := uint32(os.Getuid()), ""
+	if user == 0 {
+		user = 1
+		runtime.LockOSThread() // only this thread asks as user 1, and it ends with the test
+		syscall.RawSyscall(syscall.SYS_SETRESUID, ^uintptr(0), 1, ^uintptr(0))
+		syscall.RawSyscall(syscall.SYS_SETFSUID, 0, 0, 0) // the socket is root's
+	}
+	socket, _ := door(t, time.Minute, user-1, func(_ context.Context, c store.Command, _ string) (admission.Answer, error) {
+		actor = c.Actor
+		return admission.Answer{}, nil
+	})
+	if r := ask(t, socket, Request{"bundle.import", id, nil}); actor != "act_2" {
+		t.Errorf("%q %+v", actor, r)
+	}
+}
+
 func TestARefusalSaysWhy(t *testing.T) {
 	var answer admission.Answer
 	var fail error
@@ -119,16 +146,19 @@ func TestNothingElseIsAsked(t *testing.T) {
 	}
 	for want, r := range map[string]any{
 		"unknown operation":      Request{"phase.release", id, nil},
-		"no command ID":          Request{"bundle.import", "cmd_1", nil},
+		"no command ID":          Request{"bundle.import", "x" + id, nil},
+		"or no command ID":       Request{"bundle.import", id + "0", nil},
 		"is no path":             Request{"bundle.import", id, map[string][]byte{"../x": nil}},
 		"\"/x\" is no path":      Request{"bundle.import", id, map[string][]byte{"/x": nil}},
 		"at most 10000":          Request{"bundle.import", id, many},
 		"a/b":                    Request{"bundle.import", id, map[string][]byte{"a": nil, "a/b": nil}},
 		"unknown field":          map[string]any{"operation": "bundle.import", "command": id, "actor": "owner"},
-		"unexpected EOF":         Request{"bundle.import", id, map[string][]byte{"a": make([]byte, maxRequest)}},
+		"more than 12582912":     strings.Repeat(" ", 12<<20-1) + "{}",
+		"or no command":          strings.Repeat(" ", 12<<20-2) + "{}", // as large as it may be
+		"too long":               Request{"bundle.import", id, map[string][]byte{strings.Repeat("x", 256): nil}},
 		"json: cannot unmarshal": map[string]any{"files": 1},
 	} {
-		if got := ask(t, socket, r); !strings.Contains(got.Error, want) && want != "a/b" || got.Error == "" {
+		if got := ask(t, socket, r); len(got.Findings) != 1 || !strings.Contains(got.Findings[0], want) && want != "a/b" || got.Error+got.Disposition != "" {
 			t.Errorf("%s: %+v", want, got)
 		}
 	}
@@ -139,11 +169,11 @@ func TestNothingElseIsAsked(t *testing.T) {
 		t.Error("a file was written outside the folder")
 	}
 	socket, _ = door(t, time.Minute, uint32(os.Getuid())+7, never)
-	if r := ask(t, socket, Request{"bundle.import", id, nil}); !strings.Contains(r.Error, "may ask nothing here") {
+	if r := ask(t, socket, Request{"bundle.import", id, nil}); !strings.Contains(fmt.Sprint(r.Findings), "may ask nothing here") {
 		t.Errorf("another user: %+v", r)
 	}
 	// A caller that sends nothing, or half a request, holds nobody up, and its connection for no longer than Wait.
-	socket, _ = door(t, time.Second, uint32(os.Getuid()), never)
+	socket, folder = door(t, time.Second, uint32(os.Getuid()), never)
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -151,11 +181,18 @@ func TestNothingElseIsAsked(t *testing.T) {
 	defer conn.Close()
 	_, _ = conn.Write([]byte(`{"operation": "bundle.import", "files": {"a": "`))
 	began := time.Now()
-	if r := ask(t, socket, Request{"phase.release", id, nil}); !strings.Contains(r.Error, "unknown operation") || time.Since(began) > 900*time.Millisecond {
+	if r := ask(t, socket, Request{"phase.release", id, nil}); !strings.Contains(fmt.Sprint(r.Findings), "unknown operation") || time.Since(began) > 900*time.Millisecond {
 		t.Errorf("beside a silent caller, after %v: %+v", time.Since(began), r)
 	}
 	conn.SetDeadline(time.Now().Add(time.Minute))
-	if b, err := io.ReadAll(conn); err != nil || !strings.Contains(string(b), "not a request") {
+	if b, err := io.ReadAll(conn); err != nil || !strings.Contains(string(b), `"error":"not a request`) {
 		t.Errorf("a silent caller: %q %v", b, err)
+	}
+	// What isn't the request's fault has no known outcome: a request that ends too early, and a folder that takes nothing.
+	os.Remove(folder)
+	for _, r := range []any{`{"files": {`, Request{"bundle.import", id, nil}} {
+		if got := ask(t, socket, r); got.Error == "" || got.Findings != nil {
+			t.Errorf("%+v", got)
+		}
 	}
 }
