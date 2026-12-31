@@ -30,12 +30,27 @@ type pull struct {
 // Pull is what is known of a pull request that PriFly made: the evidence of the obligation that made it.
 type Pull struct {
 	Number int64  `json:"pull_request"`
-	Head   string `json:"head"` // the commit that PriFly published for it
+	Head   string `json:"head"` // the commit that PriFly published for it. What it holds now, Holds says
 }
 
 func (p pull) shown(t thing) string {
 	b, _ := json.Marshal(Pull{t.Number, p.Commit}) // a number and a string can always be written
 	return string(b)
+}
+
+// ErrHolds is wrapped by why a pull request is not the open one of a branch, with a commit.
+var ErrHolds = errors.New("the pull request doesn't hold the published commit")
+
+// Holds asks GitHub whether a pull request is open, is the App's, and holds a commit of a branch now. GitHub shows a new
+// commit some time after the push, and others can push too.
+func (r *Repo) Holds(ctx context.Context, number int64, head, commit, base string) error {
+	var now thing
+	if _, err := r.call(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", number), nil, &now); err != nil {
+		return err
+	} else if now.State != "open" || !r.ours(now, pull{Head: head, Base: base}) || now.Head.SHA != commit {
+		return fmt.Errorf("%w: number %d is %q, and has %s of %q for %q", ErrHolds, number, now.State, now.Head.SHA, now.Head.Ref, now.Base.Ref)
+	}
+	return nil
 }
 
 // Made is the pull request that a succeeded obligation made. One that the owner decided names none, and a new one could be
@@ -121,7 +136,18 @@ func (r *Repo) list(ctx context.Context, p pull) ([]thing, error) {
 	return r.all(ctx, "/pulls?state=all&head="+url.QueryEscape(owner+":"+p.Head))
 }
 
-// Look is part of providerops.Profile. It doesn't look yet, so what stayed unknown stays so.
-func (r PullProfile) Look(context.Context, providerops.Obligation) providerops.Outcome {
-	return providerops.Outcome{Why: "nobody can look for a pull request yet"}
+// ours says whether t is a pull request of the branch in this repository, into the base.
+func (r *Repo) ours(t thing, p pull) bool {
+	return t.User.Login == r.Login && t.Head.Repo.FullName == r.Name && t.Head.Ref == p.Head && t.Base.Ref == p.Base
+}
+
+// Look is part of providerops.Profile. It changes nothing: GitHub would make a second pull request if the first was closed.
+func (r PullProfile) Look(ctx context.Context, o providerops.Obligation) providerops.Outcome {
+	p, err := r.what(o)
+	if err != nil {
+		return providerops.Outcome{Why: err.Error()}
+	}
+	all, err := r.list(ctx, p)
+	seen, _ := r.find(all, err, o.ID, p.shown)
+	return seen
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/providerops"
 	"github.com/blac9216/PriFly/internal/store"
@@ -65,6 +66,14 @@ func (h *Hub) Allowed(ctx context.Context, _ *store.View, o providerops.Obligati
 	return err
 }
 
+// second is how long a refusal waits for another copy of the same push, before the branch is read once more. GitHub names no
+// limit for a push. One that takes longer still overwrites nothing. A branch that holds something else by then needs no wait,
+// because the push names what it must hold.
+const second = time.Minute
+
+// unsent is how a refusal begins that comes from Git here, before it sends anything.
+const unsent = `the branch was not changed: "[rejected]`
+
 // Send is part of providerops.Profile.
 func (h *Hub) Send(ctx context.Context, o providerops.Obligation) providerops.Outcome {
 	p, err := h.what(o)
@@ -73,9 +82,16 @@ func (h *Hub) Send(ctx context.Context, o providerops.Obligation) providerops.Ou
 	}
 	no, failed := h.push(ctx, p)
 	if no != "" { // something on the way may have sent it twice. Then this is the answer to the second
-		if at, err := h.at(ctx, p.Branch); err == nil && at != p.Commit {
+		at, err := h.at(ctx, p.Branch)
+		if err == nil && at == p.Before && !strings.HasPrefix(no, unsent) { // the first may still be carried out
+			if err = providerops.Later(ctx, second); err == nil {
+				at, err = h.at(ctx, p.Branch)
+			}
+		}
+		if err == nil && at != p.Commit {
 			return providerops.Outcome{Evidence: no}
 		}
+		failed = errors.Join(failed, err)
 	}
 	return h.found(ctx, p, failed)
 }

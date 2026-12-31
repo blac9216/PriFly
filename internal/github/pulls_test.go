@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -123,6 +124,59 @@ func TestAPullRequest(t *testing.T) {
 		if _, err := Made(providerops.Obligation{Evidence: evidence}); err == nil {
 			t.Error("which one is not known:", what)
 		}
+	}
+}
+
+func TestWhatItHolds(t *testing.T) {
+	k := open(t)
+	k.ok(k.b.Send(ctx, k.pull("Add a thing")))
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	k.ok(k.r.Holds(ctx, 1, k.head, a, "main"))
+	for what, err := range map[string]error{"another commit": k.r.Holds(ctx, 1, k.head, b, "main"), "another base": k.r.Holds(ctx, 1, k.head, a, "x"), "another branch": k.r.Holds(ctx, 1, "x", a, "main")} {
+		if !errors.Is(err, ErrHolds) {
+			t.Error(what, err)
+		}
+	}
+	for what, p := range map[string]*githubtest.Thing{"somebody else's": {Login: "x", Repo: githubtest.Name}, "another repository's": {Login: githubtest.Login, Repo: "x/two"}} {
+		p.State, p.Head, p.SHA, p.Base = "open", k.head, a, "main"
+		k.g.Do(func() { k.g.Pulls = append(k.g.Pulls[:1], p) })
+		if err := k.r.Holds(ctx, 2, k.head, a, "main"); !errors.Is(err, ErrHolds) {
+			t.Error(what, err)
+		}
+	}
+	k.g.Do(func() { k.g.SHA = b })
+	if !errors.Is(k.r.Holds(ctx, 1, k.head, a, "main"), ErrHolds) || k.r.Holds(ctx, 1, k.head, b, "main") != nil {
+		t.Error("it moved")
+	}
+	k.g.Do(func() { k.g.Pulls[0].State = "closed" })
+	if err := k.r.Holds(ctx, 1, k.head, b, "main"); !errors.Is(err, ErrHolds) {
+		t.Error("closed:", err)
+	}
+	k.g.Do(func() { k.g.Reads = "502" })
+	if err := k.r.Holds(ctx, 1, k.head, b, "main"); err == nil || errors.Is(err, ErrHolds) {
+		t.Error("it can't be read:", err)
+	}
+}
+
+// What repo_test.go proves of an answer reaches the obligation, and what stayed unknown is looked for, and never sent again.
+func TestNoAnswer(t *testing.T) {
+	k := open(t) // one for all, because starting one takes long. Each case has a branch of its own
+	for i, c := range [][3]string{{"lost", providerops.Unknown, providerops.Unknown}, {"no reply", providerops.Unknown, providerops.Succeeded}, {"done, but 422", providerops.Succeeded, providerops.Succeeded}, {"403", providerops.Failed, providerops.Failed}} {
+		k.head = fmt.Sprint("prifly/", i)
+		id := k.pull("Add a thing")
+		k.g.Do(func() { k.g.Mode, k.g.Asked = c[0], nil })
+		k.ok(k.b.Send(ctx, id))
+		k.want(id, c[1], 1)
+		k.g.Do(func() { k.g.Mode, k.g.Reads = "", "403" }) // that it can't be read proves nothing
+		k.ok(k.b.Reconcile(ctx))
+		k.want(id, c[1], 1)
+		k.g.Do(func() {
+			if k.g.Reads = ""; c[0] == "no reply" { // closed ones are read too
+				k.g.Pulls[len(k.g.Pulls)-1].State = "closed"
+			}
+		})
+		k.ok(k.b.Reconcile(ctx))
+		k.want(id, c[2], 1)
 	}
 }
 

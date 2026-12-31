@@ -407,3 +407,14 @@ func TestARestart(t *testing.T) {
 	q.want(id, Succeeded, 1)
 	q.want(waits, Succeeded, 1)
 }
+
+func TestLater(t *testing.T) {
+	gone, stop := context.WithCancel(ctx)
+	if start := time.Now(); Later(ctx, 20*time.Millisecond) != nil || time.Since(start) < 20*time.Millisecond {
+		t.Error("it doesn't wait")
+	}
+	stop()
+	if err := Later(gone, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+}

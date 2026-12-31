@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/providerops"
@@ -276,4 +277,67 @@ func TestNoOtherBranch(t *testing.T) {
 		}
 		own.git("update-ref", "-d", "refs/taken/"+c.taken)
 	}
+}
+
+// waits makes every wait of the profile short, and calls do in it.
+func waits(do func(time.Duration) error) {
+	providerops.Later = func(_ context.Context, wait time.Duration) error { return do(wait) }
+}
+
+func init() { waits(func(time.Duration) error { return nil }) }
+
+// Something on the way sends the push twice, and the second is refused while the first is still being carried out.
+func TestARefusalWaitsForTheFirst(t *testing.T) {
+	defer func(was func(context.Context, time.Duration) error) { providerops.Later = was }(providerops.Later)
+	for how, want := range map[string]string{"it arrives": providerops.Succeeded, "it never comes": providerops.Failed, "the caller goes": providerops.Unknown} {
+		k := onDesk(t)
+		id, at := k.work("")
+		hook, asked := "../there/repository.git/hooks/pre-receive", 0
+		k.write(hook, "#!/bin/sh\nexit 1\n")
+		k.mode.Store("the first is late")
+		waits(func(wait time.Duration) error {
+			if asked++; wait != time.Minute || asked > 1 {
+				t.Error(how, wait, asked)
+			}
+			switch how {
+			case "it arrives":
+				k.write(hook, "#!/bin/sh\nexit 0\n")
+				k.late.Load().(func())()
+			case "the caller goes":
+				return context.Canceled
+			}
+			return nil
+		})
+		k.must(k.b.Send(ctx, id))
+		if want != providerops.Succeeded {
+			at = ""
+		}
+		if o := k.want(id, at, want, 1); asked != 1 || want == providerops.Unknown && !strings.Contains(o.Unknown, context.Canceled.Error()) {
+			t.Error(how, asked, o.Unknown)
+		}
+	}
+	waits(func(time.Duration) error { t.Error("it waits for nothing"); return nil })
+	k := onDesk(t)
+	id, one := k.work("")
+	k.must(k.b.Send(ctx, id))
+	k.there("update-ref", "refs/heads/prifly/"+item, k.base)
+	id, _ = k.work(one) // Git here sees that the branch holds something else
+	k.must(k.b.Send(ctx, id))
+	k.want(id, k.base, providerops.Failed, 1)
+	id, _ = k.work(one)
+	token, reads := k.c.Token, 0
+	k.c.Token = func(c context.Context) (string, error) {
+		if reads++; reads == 2 { // after that no the branch is set back
+			k.there("update-ref", "refs/heads/prifly/"+item, one)
+		}
+		return token(c)
+	}
+	k.must(k.b.Send(ctx, id))
+	k.want(id, one, providerops.Failed, 1)
+	k.c.Token = token
+	k.there("update-ref", "refs/heads/prifly/"+item, k.base)
+	k.write("../there/repository.git/hooks/pre-receive", "#!/bin/sh\nenv -u GIT_QUARANTINE_PATH git update-ref refs/heads/prifly/"+item+" "+one+"\nexit 1\n")
+	id, _ = k.work(k.base) // it changes while the push is on its way
+	k.must(k.b.Send(ctx, id))
+	k.want(id, one, providerops.Failed, 2)
 }
