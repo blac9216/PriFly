@@ -168,7 +168,7 @@ func audited(t *testing.T, test func(t *testing.T, ctx context.Context, p *funds
 			t.Fatal(err)
 		}
 		l.Audited, p.lane, p.Allow = a.Result, l, a.Allow
-		if err := a.Begin(&store.Audit{Position: 1, At: time.Now()}); err != nil {
+		if err := a.Begin(&store.Audit{Position: 1, Image: digest("1"), At: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		ctx, stop := context.WithCancel(ctx)

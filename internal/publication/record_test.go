@@ -88,6 +88,10 @@ func TestTheRecordIsCheckedBothWays(t *testing.T) {
 		"no generation": func(c *Coordination) { c.Generation = 0 },
 		"no update":     func(c *Coordination) { c.Update = "" },
 		"a free state":  func(c *Coordination) { c.Lifecycle = "RETIRED" },
+		"a takeover that opened": func(c *Coordination) {
+			c.Lifecycle, c.Takeovers = "INITIALIZING", []Taken{{7, tid("stg", 1), "x"}}
+		},
+		"a takeover that is over": func(c *Coordination) { c.Takeovers = []Taken{{7, tid("stg", 1), "x"}} },
 	} {
 		c := begun()
 		if change(c); true {
@@ -117,6 +121,8 @@ func TestTheRecordIsCheckedBothWays(t *testing.T) {
 		"the same generation":       func(n *Coordination) { n.Generation = 6 },
 		"active":                    func(n *Coordination) { n.Lifecycle = "ACTIVE" },
 		"the predecessor's receipt": func(n *Coordination) { n.Receipt, n.Lineage = n.Predecessor.Receipt, "l" },
+		"another takeover":          func(n *Coordination) { n.Takeovers = []Taken{{8, tid("stg", 1), "x"}} },
+		"a takeover left out":       func(n *Coordination) { n.Generation, n.Takeovers = 8, []Taken{{7, tid("stg", 1), "x"}} },
 	} {
 		n := *c
 		change(&n)
@@ -127,9 +133,10 @@ func TestTheRecordIsCheckedBothWays(t *testing.T) {
 	next := *c.Predecessor.Receipt
 	next.Lineage = "m"
 	next.Kind, next.First, next.Last, next.TXID, next.Members = "INCREMENTAL", 5, 20, fmt.Sprintf("%016x", 120), slices.Repeat([]Member{{tid("cmd", 5), next.Image}}, 16)
+	c.Takeovers = []Taken{{7, tid("stg", 1), "x"}}
 	n := c.after(&next)
 	full, err := n.encode()
-	if got, _, err2 := ReadRecord(t.Context(), &cell{full, "a"}, "k"); err != nil || err2 != nil || len(got.Receipt.Members) != 16 || n.Lifecycle != "ACTIVE" || *n.Replaces != c.Update || n.Update == c.Update || n.Predecessor.Receipt != nil || n.Predecessor.Prefix != "db/0/" || c.Predecessor.Receipt == nil {
+	if got, _, err2 := ReadRecord(t.Context(), &cell{full, "a"}, "k"); err != nil || err2 != nil || len(got.Receipt.Members) != 16 || n.Lifecycle != "ACTIVE" || *n.Replaces != c.Update || n.Update == c.Update || n.Predecessor.Receipt != nil || n.Predecessor.Prefix != "db/0/" || n.Takeovers != nil || c.Predecessor.Receipt == nil {
 		t.Errorf("after a takeover: %+v, %v, %v", n, err, err2)
 	}
 	of, other, later := &Receipt{Last: 5, Members: []Member{{"c", "d"}}}, &Receipt{Last: 5, Members: []Member{{"c", "e"}}}, &Receipt{Last: 6, Members: []Member{{"c", "d"}}}

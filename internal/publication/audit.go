@@ -67,7 +67,7 @@ type publication struct {
 // Begin takes up what was known before a restart: the last audit that was stored, or nil. What is published counts as
 // not audited since then.
 func (a *Auditor) Begin(last *store.Audit) error {
-	at, _, err := a.Published()
+	at, image, err := a.Published()
 	if err != nil {
 		return err
 	}
@@ -81,7 +81,7 @@ func (a *Auditor) Begin(last *store.Audit) error {
 	if last != nil && last.At.Before(a.last) {
 		a.last = last.At
 	}
-	if last == nil || last.Position < at {
+	if last == nil || last.Position != at || last.Image != image {
 		a.open = []publication{{at, a.last}}
 	}
 	if err == nil {
