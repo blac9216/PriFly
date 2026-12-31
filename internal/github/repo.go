@@ -23,6 +23,11 @@ type Repo struct {
 	Login  string // as whom GitHub shows the App's own work: "its-name[bot]"
 	Token  func(context.Context) (string, error)
 	Scan   func(context.Context, string) error // refuses a text that holds a secret
+
+	AppID        int64 // by which GitHub names it as the source of a check
+	Installation int64
+	Permissions  map[string]string // what the App was given, as its sign-in checks it
+	Reviewers    []string          // who may approve a pull request at GitHub for PriFly. The App itself can't
 }
 
 // thing is what PriFly reads of a pull request, or of a comment.
@@ -123,13 +128,22 @@ func (r *Repo) call(ctx context.Context, method, path string, ask, got any) (sta
 	return answer.StatusCode, nil
 }
 
-// all reads every page of a list. One that can't be read whole is an error, because what is missing may be what is asked for.
-func (r *Repo) all(ctx context.Context, path string) (out []thing, err error) {
+// all reads every page of a list of pull requests or comments.
+func (r *Repo) all(ctx context.Context, path string) ([]thing, error) {
+	return pages[thing](ctx, r, path)
+}
+
+// pages reads every page of a list. One that can't be read whole is an error, because what is missing may be what is asked
+// for.
+func pages[T any](ctx context.Context, r *Repo, path string) (out []T, err error) {
 	for page := 1; page <= 100; page++ {
-		var some []thing
-		if status, err := r.call(ctx, http.MethodGet, fmt.Sprintf("%s&per_page=100&page=%d", path, page), nil, &some); err != nil {
+		var raw json.RawMessage
+		status, err := r.call(ctx, http.MethodGet, fmt.Sprintf("%s&per_page=100&page=%d", path, page), nil, &raw)
+		if err != nil {
 			return nil, err
-		} else if status != http.StatusOK || some == nil {
+		}
+		var some []T
+		if status != http.StatusOK || json.Unmarshal(raw, &some) != nil || some == nil {
 			return nil, fmt.Errorf("GitHub answers %d, and not with a list", status)
 		} else if len(some) == 0 {
 			return out, nil
