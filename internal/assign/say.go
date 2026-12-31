@@ -83,19 +83,6 @@ func about(kind, id, source, authority string, revision int64, commit string, b 
 	return r
 }
 
-// one reads a record's reference to exact others.
-func one(rec map[string]any, field string) (out []store.Ref, err error) {
-	all, many := rec[field].([]any)
-	if !many && rec[field] != nil {
-		all = []any{rec[field]}
-	}
-	raw, err := json.Marshal(all)
-	if err == nil {
-		err = json.Unmarshal(raw, &out)
-	}
-	return out, err
-}
-
 func (f *filling) identity(factory, attempt string, generation int64, project map[string]any) {
 	f.text("identity.factory", factory)
 	f.text("identity.project", "%s, %s", candidate.ID(project), project["name"])
@@ -139,13 +126,21 @@ func (f *filling) assignment(item, baseline map[string]any, job string) {
 	f.text("assignment.parent_scope", scope)
 }
 
-func (f *filling) authority(baseline map[string]any, writes bool, lasting time.Duration) {
-	release, err := one(baseline, "phase_release")
-	if err == nil && len(release) == 0 {
-		err = fmt.Errorf("no release allows this work: %w", candidate.ErrNotYet)
+// authority names the owner's release for execution that the start was given. The release in a Delivery Baseline is another
+// one: planning was done under it, and it allows no work.
+func (f *filling) authority(release store.Ref, writes bool, lasting time.Duration) {
+	if release.Kind != "phase_release" {
+		f.err = errors.Join(f.err, fmt.Errorf("no release allows this work: %w", candidate.ErrNotYet))
 	}
-	f.err = errors.Join(f.err, err)
-	f.records("authority.release", "governing", release...)
+	f.records("authority.release", "governing", release)
+	if f.err == nil {
+		var is struct{ Phase string }
+		if err := json.Unmarshal(f.given["authority.release"].References[0].Attached.Bytes, &is); err != nil {
+			f.err = fmt.Errorf("%s: %w", release.ID, err)
+		} else if is.Phase != "EXECUTION" {
+			f.err = fmt.Errorf("%s is a release for %s, and allows no execution: %w", release.ID, is.Phase, candidate.ErrNotYet)
+		}
+	}
 	f.none("authority.delegation", "Nothing was delegated. The release itself allows this Work Item.")
 	f.text("authority.phase", "EXECUTION, under the release that is named here.")
 	may := "Read the candidate and its history, run checks on it, and send messages. You may write only outside the repository, under /tmp."
