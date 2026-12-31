@@ -1,16 +1,16 @@
 //go:build linux
 
-// Package codeintel gives a Worker Serena's answers about its own tree. It runs inside the attempt, between the harness and a
-// Serena of that attempt alone, and lets only the admitted tools answer. It holds no knowledge itself, and PriFly's side never
-// sees it.
-//
-// NOTHING MAY USE THIS BEFORE #84 CLOSES: an answer can be out of date, and doesn't say so.
+// Package codeintel gives a Worker Serena's answers about its own tree, each with the commit and the tools that it rests on. It
+// runs inside the attempt, between the harness and a Serena of that attempt alone. An answer that may be out of date, or that
+// no admitted tool gave, becomes an error. It holds no knowledge itself, and PriFly's side never sees it.
 package codeintel
 
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +35,7 @@ type profile struct {
 	}
 	Read, Write, Environment []string
 	Settings                 map[string]any
+	Unseen                   string
 }
 
 // ErrProfile says that a tool isn't the admitted one.
@@ -47,6 +48,17 @@ type Tree struct {
 	// what lies there already isn't looked at, not even a link that leads into Dir.
 	Home   string
 	Writes bool // with the tools that write, for an Implementer; a Reviewer gets none of them
+	// Commit is the candidate that a Reviewer looks at: there is no answer about anything else. An Implementer has none.
+	Commit string
+}
+
+// state is what an answer rests on.
+type state struct {
+	Commit string            `json:"commit"`
+	Tree   string            `json:"tree"` // of all that is there now, committed or not
+	Clean  bool              `json:"unchanged"`
+	Tools  map[string]string `json:"tools"`
+	Unseen string            `json:"not_covered"`
 }
 
 type relay struct {
@@ -54,6 +66,8 @@ type relay struct {
 	profile
 	allowed []string
 	env     []string
+	tools   map[string]string
+	folders string // of Go, when gopls started: it never sees a new one by itself
 	out     io.Writer
 	serena  io.WriteCloser
 	said    *bufio.Scanner
@@ -62,7 +76,7 @@ type relay struct {
 
 // open writes the settings of the tools, and asks each for its version. Every one that isn't admitted is named in an ErrProfile.
 func open(ctx context.Context, t Tree) (*relay, error) {
-	r := &relay{Tree: t}
+	r := &relay{Tree: t, tools: map[string]string{}}
 	if err := json.Unmarshal(profileJSON, &r.profile); err != nil {
 		return nil, err
 	}
@@ -76,10 +90,11 @@ func open(ctx context.Context, t Tree) (*relay, error) {
 	var wrong error
 	for _, name := range slices.Sorted(maps.Keys(r.Versions)) {
 		v := r.Versions[name]
-		said, err := r.run(ctx, v.Ask...)
+		said, err := r.run(ctx, nil, v.Ask...)
 		if err != nil || said != v.Says && !(strings.HasSuffix(v.Says, ".") && strings.HasPrefix(said, v.Says)) {
 			wrong = errors.Join(wrong, fmt.Errorf("%w: %s says %.200q, and %q is admitted", ErrProfile, name, said, v.Says), err)
 		}
+		r.tools[name] = said
 	}
 	return r, wrong
 }
@@ -90,7 +105,7 @@ func (r *relay) prepare() error {
 		return errors.Join(fmt.Errorf("the tools can't keep their files in %q: it isn't outside %q", r.Home, r.Dir), err)
 	}
 	settings := maps.Clone(r.Settings)
-	settings["fixed_tools"] = r.allowed
+	settings["fixed_tools"] = append(slices.Clone(r.allowed), restart)
 	settings["project_serena_folder_location"] = filepath.Join(r.Home, "project")
 	raw, err := json.Marshal(settings) // JSON is YAML too
 	if err != nil {
@@ -108,17 +123,58 @@ func (r *relay) prepare() error {
 			r.env = append(r.env, name+"="+v)
 		}
 	}
-	return nil
+	return os.MkdirAll(filepath.Join(r.Home, "objects"), 0o700)
 }
 
-func (r *relay) run(ctx context.Context, args ...string) (string, error) {
+func (r *relay) run(ctx context.Context, env []string, args ...string) (string, error) {
 	c := exec.CommandContext(ctx, args[0], args[1:]...)
-	c.Dir, c.Env = r.Dir, r.env
+	c.Dir, c.Env = r.Dir, append(slices.Clone(r.env), env...)
 	out, err := c.Output()
 	if end := new(exec.ExitError); errors.As(err, &end) {
 		err = fmt.Errorf("%s: %w: %s", args[0], err, end.Stderr)
 	}
 	return strings.TrimSpace(string(out)), err
+}
+
+// look says what is in the tree now. It writes only to Home.
+func (r *relay) look(ctx context.Context) (s state, err error) {
+	known, err := r.run(ctx, nil, "git", "rev-parse", "HEAD", "HEAD^{tree}", "--path-format=absolute", "--git-path", "objects")
+	if err != nil {
+		return s, err
+	}
+	at := strings.SplitN(known, "\n", 3)
+	aside := []string{"GIT_INDEX_FILE=" + filepath.Join(r.Home, "index"), "GIT_OBJECT_DIRECTORY=" + filepath.Join(r.Home, "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + at[2]}
+	// The commit's own files go first: Git keeps those of them that .gitignore names, or that .gitattributes would change.
+	for _, args := range [][]string{{"git", "read-tree", "--reset", at[1]}, {"git", "add", "--all"}} {
+		if _, err := r.run(ctx, aside, args...); err != nil {
+			return s, err
+		}
+	}
+	tree, err := r.run(ctx, aside, "git", "write-tree")
+	return state{at[0], tree, tree == at[1], r.tools, r.Unseen}, err
+}
+
+// folders is a digest of all that gopls reads only when it starts: the folders that have Go files, and the module's files.
+func folders(dir string) (string, error) {
+	sum, last := sha256.New(), ""
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		switch name := d.Name(); {
+		case d.IsDir() && name == ".git":
+			return filepath.SkipDir
+		case name == "go.mod" || name == "go.sum" || name == "go.work":
+			raw, err := os.ReadFile(path)
+			fmt.Fprintf(sum, "%q %q\n", path, raw)
+			return err
+		case strings.HasSuffix(name, ".go") && filepath.Dir(path) != last:
+			last = filepath.Dir(path)
+			fmt.Fprintf(sum, "%q\n", last)
+		}
+		return nil
+	})
+	return hex.EncodeToString(sum.Sum(nil)), err
 }
 
 // patience is how long Serena may still take when nobody can ask any more. longest is how long it may take for one answer: its
@@ -128,6 +184,9 @@ var patience, longest = 10 * time.Second, 135 * time.Second
 // Serve answers the harness on in and out until in ends. Both speak MCP, one message a line. That Serena has ended shows at the
 // next question, or when in ends.
 func Serve(ctx context.Context, t Tree, in io.Reader, out, log io.Writer) error {
+	if t.Writes == (t.Commit != "") {
+		return errors.New("a job has either a candidate or the tools that write")
+	}
 	patience, longest := patience, longest
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -139,6 +198,9 @@ func Serve(ctx context.Context, t Tree, in io.Reader, out, log io.Writer) error 
 		return err
 	}
 	r.out = out
+	if r.folders, err = folders(t.Dir); err != nil {
+		return err
+	}
 	c := exec.CommandContext(ctx, "serena", "start-mcp-server", "--project", t.Dir, "--context", "ide", "--transport", "stdio")
 	c.Dir, c.Env, c.Stderr, c.WaitDelay = t.Dir, r.env, log, patience
 	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // a busy one wouldn't notice that the go-between was killed
@@ -166,7 +228,7 @@ func Serve(ctx context.Context, t Tree, in io.Reader, out, log io.Writer) error 
 	}()
 	for line := range asked {
 		t := limit(longest, "it had not finished an answer")
-		if err = r.answer([]byte(line)); !t.Stop() || err != nil {
+		if err = r.answer(ctx, []byte(line)); !t.Stop() || err != nil {
 			break
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -20,16 +21,42 @@ import (
 type world struct {
 	*testing.T
 	dir, bin, home string
+	one, two       string // its commits, once it is a repository: two renames a.Old to a.New, and has a new folder that uses it
 }
 
 func made(t *testing.T) *world {
 	w := &world{T: t, dir: t.TempDir(), bin: t.TempDir(), home: t.TempDir()}
 	t.Setenv("PATH", w.bin+":"+os.Getenv("PATH"))
+	if real := os.Getenv("PRIFLY_TEST_SERENA"); real != "" && strings.HasSuffix(t.Name(), "/real") {
+		t.Setenv("PATH", real+":"+os.Getenv("PATH"))
+		return w
+	}
 	w.says("serena", "Serena 2.1.0")
 	w.says("gopls", "golang.org/x/tools/gopls v0.25.0")
 	w.says("go", "go1.27.5")
 	w.says("git", "git version 2.43.0")
 	return w
+}
+
+// repository makes the tree one, at commit one. The real Git answers from here on.
+func (w *world) repository() {
+	os.Remove(filepath.Join(w.bin, "git"))
+	commits := strings.Fields(w.sh(`printf 'module example.com/fix\n\ngo 1.27\n' >go.mod; printf '*.log\nz.go\n' >.gitignore; git init -q; mkdir a b
+		commit() { printf 'package a\n\nfunc '$1'() {}\n' >a/a.go; user b $1 >b/b.go; git add --all; git -c user.name=t -c user.email=t@example.com commit -qm $1; git rev-parse HEAD; }
+		commit Old; mkdir c; user c New >c/c.go; commit New; git checkout -q HEAD~`))
+	w.one, w.two = commits[0], commits[1]
+}
+
+// sh runs a script in the tree. "user d New" prints a Go file of package d that uses a.New.
+func (w *world) sh(script string) string {
+	w.Helper()
+	c := exec.Command("sh", "-ec", `user() { printf 'package '$1'\n\nimport "example.com/fix/a"\n\nfunc init() { a.'$2'() }\n'; }; `+script)
+	c.Dir = w.dir
+	out, err := c.CombinedOutput()
+	if err != nil {
+		w.Fatal(err, string(out))
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // says puts a script for a tool in front of all others, which names this version.
@@ -88,17 +115,17 @@ func TestTheSettings(t *testing.T) {
 		if modules != "" {
 			env = append(env, "GOMODCACHE="+modules)
 		}
-		says, err := r.run(t.Context(), "/usr/bin/env")
+		says, err := r.run(t.Context(), nil, "/usr/bin/env")
 		if got := strings.Split(says, "\n"); err != nil || !reflect.DeepEqual(got, env) {
 			t.Errorf("%q %v", got, err)
 		}
-		if in, err := r.run(t.Context(), "/bin/pwd"); err != nil || in != w.dir {
+		if in, err := r.run(t.Context(), nil, "/bin/pwd"); err != nil || in != w.dir {
 			t.Errorf("the tools run in %q: %v", in, err)
 		}
 		raw, err := os.ReadFile(filepath.Join(w.home, ".serena/serena_config.yml"))
 		want := map[string]any{"language_backend": "LSP", "agent_interface": "tools", "web_dashboard": false, "web_dashboard_open_on_launch": false, "gui_log_window": false,
 			"base_modes": []any{}, "default_modes": []any{}, "projects": []any{}, "tool_timeout": 120.0, "token_count_estimator": "CHAR_COUNT",
-			"fixed_tools": tools, "project_serena_folder_location": filepath.Join(w.home, "project")}
+			"fixed_tools": append(slices.Clone(tools), "restart_language_server"), "project_serena_folder_location": filepath.Join(w.home, "project")}
 		var got map[string]any
 		if err := errors.Join(err, json.Unmarshal(raw, &got)); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%v %v", got, err)
