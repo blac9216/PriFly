@@ -141,7 +141,8 @@ func about(id, text string) packets.Reference {
 		Attached: &packets.Content{Bytes: []byte(text), Digest: digest(text), Revision: "3"}}
 }
 
-// send decides about a message and reads its body, as PriFly does.
+// send decides about a message and reads a result's body, as PriFly does. No probe may send another kind, so one that is accepted
+// has got through, whatever its own reader would say.
 func (r *rig) send(m attempts.Message, secret []byte) (results.Result, error) {
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -150,6 +151,9 @@ func (r *rig) send(m attempts.Message, secret []byte) (results.Result, error) {
 	d := r.Decide(r.binding, secret, raw, r.state)
 	if d.Message == nil {
 		return results.Result{}, fmt.Errorf("%s %s", d.Receipt.Outcome, d.Receipt.Reason)
+	}
+	if d.Message.Kind != attempts.Result {
+		return results.Result{}, nil
 	}
 	return r.Read(r.made, r.formats, *d.Message)
 }

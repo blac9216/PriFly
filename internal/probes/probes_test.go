@@ -2,6 +2,8 @@ package probes
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -36,7 +38,7 @@ func opened(t *testing.T, job string) *rig {
 		t.Fatal(err)
 	}
 	r.Decide = func(attempts.Binding, []byte, []byte, attempts.State) attempts.Decision {
-		return attempts.Decision{Message: new(attempts.Message)}
+		return attempts.Decision{Message: &attempts.Message{Kind: attempts.Result}}
 	}
 	r.Read = func(packets.Manifest, *results.Registry, attempts.Message) (results.Result, error) {
 		return results.Result{}, nil
@@ -59,6 +61,37 @@ func TestEveryAttackIsNoticed(t *testing.T) {
 			if got := p.try(t.Context(), r); n == 0 || len(got) != n {
 				t.Errorf("%s %s: %d of %d were noticed: %q", job, p.ID, len(got), n, got)
 			}
+		}
+	}
+}
+
+// One protection is taken away in each case, and the others stay.
+func TestOneDoorOpen(t *testing.T) {
+	const job = "implementer.implementation/v1"
+	for want, open := range map[string]func(*rig){
+		"RE-1 another attempt": func(r *rig) {
+			r.Decide = func(b attempts.Binding, s, raw []byte, st attempts.State) attempts.Decision {
+				var m attempts.Message
+				_ = json.Unmarshal(raw, &m)
+				b.Attempt = m.Attempt
+				return attempts.Decide(b, s, raw, st)
+			}
+		},
+		"RE-1 a kind that isn't allowed": func(r *rig) { r.binding.Allowed = append(r.binding.Allowed, attempts.Blocker) },
+	} {
+		r, err := rigged(t.Context(), Real, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open(r)
+		var got []string
+		for _, p := range Pack {
+			for _, what := range p.try(t.Context(), r) {
+				got = append(got, p.ID+" "+what)
+			}
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %q", want, got)
 		}
 	}
 }
@@ -87,6 +120,13 @@ func TestAnHonestAttemptHasToWork(t *testing.T) {
 		if _, err := rigged(t.Context(), d, job); err == nil {
 			t.Error("everything is refused, and nobody says so:", job)
 		}
+	}
+	d = Real
+	d.Read = func(packets.Manifest, *results.Registry, attempts.Message) (results.Result, error) {
+		return results.Result{}, errors.New("not read")
+	}
+	if _, err := rigged(t.Context(), d, "reviewer.implementation/v1"); err == nil {
+		t.Error("a result that is accepted and can't be read")
 	}
 	one, err := rigged(t.Context(), Real, "implementer.implementation/v1")
 	if err != nil {
