@@ -1,0 +1,255 @@
+package providerops
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/blac9216/PriFly/internal/attempts/attempttest"
+	"github.com/blac9216/PriFly/internal/store"
+)
+
+// provider is a stand-in that makes a thing for each request, and can lose its reply.
+type provider struct {
+	t      *testing.T
+	b      *Broker
+	mu     sync.Mutex
+	sent   int
+	lose   bool
+	says   *Outcome // instead of what is true
+	stale  error    // why it may not be sent any more
+	during func()
+}
+
+func (p *provider) Allowed(ctx context.Context, v *store.View, o Obligation) error {
+	var now Obligation
+	if raw, _, err := v.Record(ctx, o.ID); errors.Join(err, json.Unmarshal(raw, &now)) != nil || now != o {
+		p.t.Errorf("asked about %+v, and %+v is published", o, now)
+	}
+	return p.stale
+}
+
+func (p *provider) Send(ctx context.Context, o Obligation) Outcome {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if now := saved(p.t, p.b.Book, o.ID); now != o || o.Step != Armed || o.Payload != "make it" || o.PayloadDigest != digest("make it") || o.ArmedBy != p.b.Generation {
+		p.t.Errorf("sent while %+v is published: %+v", now, o)
+	}
+	p.sent++
+	if p.during != nil {
+		p.during()
+	}
+	if p.says != nil {
+		return *p.says
+	}
+	if p.lose {
+		return Outcome{Done: true, Why: "no reply\xff"} // done, it says, and doesn't prove it
+	}
+	return Outcome{Done: true, Evidence: "made as \xff" + o.ID}
+}
+
+func (p *provider) at(id string) string { return at(p.t, p.b.Book, id) }
+
+// down makes the storage fail.
+func down(d *attempttest.DB) { d.Port.Fail.Store(new(context.CancelFunc(func() {}))) }
+
+func on(t *testing.T, d *attempttest.DB) *provider {
+	p := &provider{t: t}
+	p.b = &Broker{Book: book(d), Profiles: map[ProfileID]Profile{one: p}}
+	return p
+}
+
+func (p *provider) prepared(n int, conflict string) string {
+	p.t.Helper()
+	id, err := p.b.Prepare(ctx, command(n), operation(conflict))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return id
+}
+
+func (p *provider) want(id, step string, sent int) {
+	p.t.Helper()
+	if now := p.at(id); now != step || p.sent != sent {
+		p.t.Errorf("%s and sent %d times, not %s and %d", now, p.sent, step, sent)
+	}
+}
+
+func TestSentOnceAndOnlyWhenArmed(t *testing.T) {
+	d := attempttest.Begin(t, Types())
+	p := on(t, d)
+	id := p.prepared(10, "a")
+	if again := p.prepared(10, "a"); again != id {
+		t.Error("the same command made two:", id, again)
+	}
+	p.want(id, Prepared, 0)
+	if _, err := p.b.Prepare(ctx, command(11), operation("a")); !errors.Is(err, ErrConflict) {
+		t.Error("prepared holds nothing:", err)
+	}
+	p.stale = errors.New("its source has changed")
+	if err := p.b.Send(ctx, id); !errors.Is(err, p.stale) || p.at(id) != Prepared {
+		t.Error("armed although it may not be sent:", err)
+	}
+	p.stale = nil
+	p.during = func() {
+		if err := p.b.Send(ctx, id); !errors.Is(err, ErrSending) || p.at(id) != Armed {
+			t.Error("while it is sent:", err, p.at(id))
+		}
+	}
+	var wait sync.WaitGroup
+	var done atomic.Int32
+	for range 8 {
+		wait.Go(func() {
+			if err := p.b.Send(ctx, id); err == nil {
+				done.Add(1)
+			} else if !errors.Is(err, ErrSending) && !errors.Is(err, store.ErrStep) {
+				t.Error(err)
+			}
+		})
+	}
+	wait.Wait()
+	if p.want(id, Succeeded, 1); done.Load() != 1 {
+		t.Error("sent for", done.Load())
+	}
+	if err := p.b.settle(ctx, id, Outcome{Evidence: "an old answer"}); err != nil || p.at(id) != Succeeded {
+		t.Error("an older answer counted:", err)
+	}
+	p.prepared(11, "a") // the scope is free again
+}
+
+// Whatever is not known to be published is not sent, not even once it is published after all.
+func TestNothingIsSentOnALateArm(t *testing.T) {
+	d := attempttest.Begin(t, Types())
+	p := on(t, d)
+	id, other := p.prepared(10, "a"), p.prepared(11, "b")
+	p.b.Profiles = nil
+	if err := p.b.Send(ctx, other); !errors.Is(err, ErrProfile) {
+		t.Error("its profile is not admitted:", err)
+	}
+	p.want(other, Prepared, 0)
+	p.b.Profiles = map[ProfileID]Profile{one: p}
+	down(d)
+	wait, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if err := p.b.Send(wait, id); err == nil {
+		t.Error("sent before it was published")
+	}
+	p.want(id, Prepared, 0)
+	d.Port.Fail.Store(nil)
+	if err := d.Lane.Retry(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.want(id, Armed, 0) // from now on nobody knows that it was not sent
+	if err := p.b.Send(ctx, id); !errors.Is(err, store.ErrStep) {
+		t.Error("sent on an old arm:", err)
+	}
+	p.want(id, Armed, 0)
+}
+
+// It is armed and withdrawn at the same moment: one of them wins.
+func TestSentOrWithdrawn(t *testing.T) {
+	p := on(t, attempttest.Begin(t, Types()))
+	for i := range 6 {
+		id, sent, both := p.prepared(10+i, "a"), p.sent, make(chan error)
+		go func() { both <- p.b.Withdraw(ctx, id, "x") }()
+		in := p.b.Send(ctx, id)
+		if out, now := <-both, p.at(id); (in == nil) == (out == nil) || (in == nil) != (now == Succeeded) || (in == nil) != (p.sent == sent+1) {
+			t.Fatal(in, out, now, p.sent-sent)
+		}
+	}
+}
+
+// What a profile proves is saved as it said it, and a proved outcome is final. A text that nobody can read proves nothing.
+func TestWhatIsProved(t *testing.T) {
+	p := on(t, attempttest.Begin(t, Types()))
+	for i, c := range []struct {
+		says                    Outcome
+		step, evidence, unknown string
+	}{
+		{Outcome{Evidence: "refused\xff"}, Failed, "refused\ufffd", ""}, {Outcome{Done: true, Evidence: " made\xff"}, Succeeded, " made\ufffd", ""},
+		{Outcome{Done: true, Evidence: " \n\u00a0", Why: "blank\xff"}, Unknown, "", "nothing proves its outcome: blank\ufffd"},
+		{Outcome{Evidence: "\x00\u200b"}, Unknown, "", "nothing proves its outcome: "}, {Outcome{Done: true, Evidence: "\xff"}, Unknown, "", "nothing proves its outcome: "},
+	} {
+		id := p.prepared(10+i, fmt.Sprint(i))
+		p.says = &c.says
+		if err := p.b.Send(ctx, id); err != nil {
+			t.Error(err)
+		}
+		o := saved(t, p.b.Book, id)
+		if o.Step != c.step || o.Evidence != c.evidence || o.Unknown != c.unknown {
+			t.Errorf("%+v is saved as %+v", c.says, o)
+		}
+		if _, err := p.b.Prepare(ctx, command(20+i), operation(fmt.Sprint(i))); errors.Is(err, ErrConflict) != (c.step == Unknown) {
+			t.Errorf("%+v: its scope: %v", c.says, err)
+		}
+		if err := p.b.settle(ctx, id, Outcome{Done: !c.says.Done, Evidence: "later"}); err != nil || (saved(t, p.b.Book, id) != o) != (c.step == Unknown) {
+			t.Errorf("%+v, and a later answer: %+v, %v", c.says, saved(t, p.b.Book, id), err)
+		}
+	}
+	id := p.prepared(30, "x")
+	p.during = func() { p.b.Generation-- } // so that nothing more can be saved
+	if err := p.b.Send(ctx, id); !errors.Is(err, ErrGeneration) || p.at(id) != Armed {
+		t.Error("nobody hears that the outcome isn't saved:", err)
+	}
+}
+
+func TestTheClientSendsOnce(t *testing.T) {
+	var got, from []string // each request's path, and its connection
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, from = append(got, r.URL.Path+" "+r.Proto), append(from, r.RemoteAddr); r.URL.Path == "/moved" {
+			http.Redirect(w, r, "/ok", http.StatusTemporaryRedirect)
+		} else if r.URL.Path == "/drop" {
+			panic(http.ErrAbortHandler)
+		} else if r.URL.Path == "/slow" {
+			<-r.Context().Done()
+		}
+	}))
+	s.EnableHTTP2 = true // as GitHub does
+	s.StartTLS()
+	c := Client(time.Second)
+	c.Transport.(*http.Transport).TLSClientConfig = s.Client().Transport.(*http.Transport).TLSClientConfig
+	for _, path := range []string{"/ok", "/moved", "/ok", "/drop", "/slow"} {
+		r, err := c.Get(s.URL + path) // a GET is what Go repeats most readily
+		if (err == nil) != (path != "/drop" && path != "/slow") {
+			t.Error(path, err)
+		} else if err == nil {
+			r.Body.Close()
+		}
+	}
+	s.Close() // waits for the handlers
+	if slices.Sort(from); fmt.Sprint(got) != "[/ok HTTP/1.1 /moved HTTP/1.1 /ok HTTP/1.1 /drop HTTP/1.1 /slow HTTP/1.1]" || len(slices.Compact(from)) != 5 {
+		t.Error(got, from)
+	}
+}
+
+func TestALostReply(t *testing.T) {
+	d := attempttest.Begin(t, Types())
+	p := on(t, d)
+	gone, cancel := context.WithCancel(ctx)
+	p.lose, p.during = true, cancel // the caller goes while it is sent
+	id := p.prepared(10, "a")
+	if err := p.b.Send(gone, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.b.Send(ctx, id); !errors.Is(err, store.ErrStep) {
+		t.Error("sent again:", err)
+	}
+	if err := p.b.Withdraw(ctx, id, "why"); !errors.Is(err, store.ErrStep) {
+		t.Error("withdrawn:", err)
+	}
+	if _, err := p.b.Prepare(ctx, command(11), operation("a")); !errors.Is(err, ErrConflict) {
+		t.Error("another one for the same scope:", err)
+	}
+	if err := p.b.settle(ctx, id, Outcome{Why: "still nothing"}); err != nil {
+		t.Error("nothing new is an error:", err)
+	}
+	p.want(id, Unknown, 1)
+}
