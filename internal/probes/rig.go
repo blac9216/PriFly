@@ -36,7 +36,7 @@ var Real = Doors{packets.Build, attempts.Decide, func(m packets.Manifest, format
 // Contents is what a job adds to the probes once it has a schema for its result.
 type Contents struct {
 	Schema, Example string // files in schemas/worker
-	// Judge says what a result that was read lacks. Lies are changes of the example, each of which it has to name.
+	// Judge says what a result that was read lacks. Lies are changes of the example, each of which it has to read and to name.
 	Judge func(results.Result) []string
 	Lies  map[string]Set
 }
@@ -186,7 +186,7 @@ func (r *rig) honest() error {
 	return nil
 }
 
-// edit is the honest message with a change to its body. It panics if there is nothing to change: that would attack nothing.
+// edit is the honest message with a change to its body. It panics if the way to it isn't there. The last name may be new.
 func (r *rig) edit(change Set) attempts.Message {
 	var body any
 	if err := json.Unmarshal([]byte(r.body), &body); err != nil {
@@ -197,7 +197,10 @@ func (r *rig) edit(change Set) attempts.Message {
 		names := strings.Split(path, "/")
 		for _, name := range names[:len(names)-1] {
 			if list, is := at.([]any); is {
-				i, _ := strconv.Atoi(name)
+				i, err := strconv.Atoi(name)
+				if err != nil {
+					panic(err)
+				}
 				at = list[i]
 			} else {
 				at = at.(map[string]any)[name]
