@@ -169,7 +169,7 @@ func TestWhatAnAnswerProves(t *testing.T) {
 		} else if got.Done || got.Evidence != "" || got.Why == "" {
 			t.Errorf("%+v: it says two things: %+v", c, got)
 		}
-		if is != c.want || len(g.Asked) != asked || strings.Contains(fmt.Sprint(got), "the token") {
+		if is != c.want || len(g.Asked) != asked || strings.Contains(fmt.Sprint(got), "the token") || (asked == 0) != strings.HasPrefix(got.Evidence, providerops.Unsent) {
 			t.Errorf("%+v: %s %+v, %s", c, is, got, g)
 		}
 		if strings.HasSuffix(c.mode, " reply") && c.mode != "no reply" && !strings.Contains(got.Why, `GitHub answers 201 Created: "{\"`) {
