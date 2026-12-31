@@ -127,7 +127,9 @@ func (t *Ticket) From(a *Account) bool { return t.whole.from == a }
 
 // Holds reports whether what is left is enough for a publication that needs bound, with the whole reserve beside it.
 func (t *Ticket) Holds(bound Room) bool {
-	return t.First.Holds(bound) && t.Retry.Holds(retry)
+	t.First.mu.Lock()
+	defer t.First.mu.Unlock()
+	return t.First.left.Holds(bound) && t.Retry.left.Holds(retry)
 }
 
 // Release gives back what was not used.

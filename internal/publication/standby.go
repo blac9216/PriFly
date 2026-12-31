@@ -1,8 +1,6 @@
 package publication
 
-import (
-	"github.com/blac9216/PriFly/internal/r2transport"
-)
+import "github.com/blac9216/PriFly/internal/r2transport"
 
 // standbyRoom is what a standby grant has: two of the largest tickets, and room to plan the restore and to claim it.
 var standbyRoom = r2transport.Room{Bytes: 768 << 20, Writes: 3072, Requests: 24_576}

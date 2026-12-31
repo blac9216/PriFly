@@ -63,7 +63,7 @@ func TestOneOfTwoClaimants(t *testing.T) {
 	won, all := make(chan string, 2), make(chan error, 2)
 	var claims [2]func()
 	for n := range claims { // both read the record before either claims
-		a, err := standby(fmt.Sprint(n), standbyRoom)
+		a, err := spareGrant(fmt.Sprint(n), standbyRoom)
 		f, err2 := OpenFrontier(t.Context(), "coordination.json", 7, h.Prover, h.coordinates, a)
 		if err := errors.Join(err, err2); err != nil {
 			t.Fatal(err)
@@ -128,7 +128,7 @@ func TestAStandbyGrantIsTheLargest(t *testing.T) {
 	}
 }
 
-func standby(id string, room r2transport.Room) (*r2transport.Account, error) {
+func spareGrant(id string, room r2transport.Room) (*r2transport.Account, error) {
 	return (&r2transport.Adapter{Name: "x", Generation: 7}).Open(r2transport.Grant{ID: id, Generation: 7, Adapter: "x", Class: r2transport.Standby, Prefixes: []string{"coordination.json"}, Room: room})
 }
 

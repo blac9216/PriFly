@@ -209,8 +209,8 @@ func TestOnlyAPublishedGrantOpens(t *testing.T) {
 
 // standby opens a standby grant with g's adapter.
 func standby(t *testing.T, g *Grants) *r2transport.Account {
-	a, err := g.Adapter.Open(r2transport.Grant{ID: "c", Generation: 7, Adapter: g.Adapter.Name, Class: r2transport.Standby, Prefixes: []string{"a/"}, Until: time.Now().Add(time.Minute)})
-	if err != nil {
+	a, err := g.Adapter.Open(r2transport.Grant{ID: "c", Generation: 7, Adapter: g.Adapter.Name, Class: r2transport.Standby, Prefixes: []string{"a/"}})
+	if err != nil || a.Claimed(time.Now().Add(time.Minute)) != nil {
 		t.Fatal(err)
 	}
 	return a
