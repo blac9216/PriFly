@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -126,6 +127,8 @@ func (s *Service) attach(conn net.Conn, attempt, id string, talk bool) reply {
 			return lost(err)
 		} else if !s.pilots(got) {
 			return refuse("only Pilot takes what is typed")
+		} else if attempt == "" || got.Label(AttemptLabel) != attempt { // before anything that was sent can reach it
+			return refuse("the container is not this attempt's")
 		}
 		open = s.Engine.Talk
 	}
@@ -137,10 +140,10 @@ func (s *Service) attach(conn net.Conn, attempt, id string, talk bool) reply {
 	defer func() { over(); output.Close() }() // before the last reply, which a slow pane may hold up as well
 	conn.SetReadDeadline(time.Time{})
 	go func() { // it returns when the pane goes away. What an attempt's pane may send is dropped
-		if keys, ok := output.(io.Writer); ok {
-			s.pass(ctx, conn, keys, id)
+		// Pilot may have stopped reading. Then nothing more is read here, not even that the owner left, so the talk ends.
+		if keys, ok := output.(io.Writer); !ok || !errors.Is(s.pass(ctx, conn, keys, id), os.ErrDeadlineExceeded) {
+			io.Copy(io.Discard, conn)
 		}
-		io.Copy(io.Discard, conn)
 		output.Close()
 	}()
 	got, err := s.Engine.Inspect(ctx, id)
@@ -189,17 +192,17 @@ func (s *Service) attach(conn net.Conn, attempt, id string, talk bool) reply {
 }
 
 // pass gives Pilot what the owner types, until they leave. It is kept nowhere.
-func (s *Service) pass(ctx context.Context, conn net.Conn, keys io.Writer, id string) {
+func (s *Service) pass(ctx context.Context, conn net.Conn, keys io.Writer, id string) error {
 	for from := json.NewDecoder(conn); ; {
 		var t Typed
-		if from.Decode(&t) != nil {
-			return
+		if err := from.Decode(&t); err != nil {
+			return err
 		}
 		if t.Rows > 0 && t.Columns > 0 {
 			s.Engine.Resize(ctx, id, t.Rows, t.Columns) // a terminal of the wrong size still works
 		}
 		if _, err := keys.Write(t.Keys); err != nil {
-			return
+			return err
 		}
 	}
 }

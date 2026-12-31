@@ -278,8 +278,8 @@ func TestStackPilot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { docker(t, "rm", "--force", made.ID) })
-	got := docker(t, "inspect", "--format", "{{.Config.User}} {{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Source}} {{.Destination}} {{.RW}} {{end}}{{if .HostConfig.CapAdd}}rights {{end}}{{.HostConfig.CapDrop}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}", made.ID)
-	if want := "10004:10004 none " + home + "/given/p1 /run/prifly/given false [ALL] false true 1000000000 2147483648"; got != want {
+	got := docker(t, "inspect", "--format", "{{.Config.User}} {{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Source}} {{.Destination}} {{.RW}} {{end}}{{if .HostConfig.CapAdd}}rights {{end}}{{.HostConfig.CapDrop}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}} {{.HostConfig.SecurityOpt}}", made.ID)
+	if want := "10004:10004 none " + home + "/given/p1 /run/prifly/given false [ALL] false true 1000000000 2147483648 2147483648 256 [no-new-privileges]"; got != want {
 		t.Errorf("Pilot has %s", got)
 	}
 	if err := service.Permit(ctx, "p1", made.ID); err != nil {

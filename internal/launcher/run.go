@@ -50,6 +50,7 @@ func (c *Client) Attach(ctx context.Context, id string) (io.ReadCloser, error) {
 
 // Talk is Attach for Pilot's container. What it returns is an io.Writer too, and what is written goes to the terminal as
 // typed. The engine would keep Ctrl-P back, as the start of its own way to leave, so that way is Ctrl-], which nobody sends.
+// A write fails if the container takes too little of it within the limit of a call.
 func (c *Client) Talk(ctx context.Context, id string) (io.ReadCloser, error) {
 	_, stream, failed := c.byID(ctx, "talk", "POST", id, "attach?stream=1&stdin=1&stdout=1&stderr=1&detachKeys=ctrl-%5D", http.StatusSwitchingProtocols)
 	if failed != nil {
