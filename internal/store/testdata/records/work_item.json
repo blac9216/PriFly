@@ -5,8 +5,10 @@
  ],
  "optional": [],
  "zero": [],
- "accepted": {"/state": ["PROPOSED", "READY", "IMPLEMENTING", "IN_REVIEW", "ACCEPTED", "MERGE_PENDING", "INTEGRATED", "CANCELLED"]},
+ "accepted": {"/returned": [{"certificate": {"kind": "acceptance_certificate", "id": "crt_00000000000000000000000000000001", "revision": 1}, "reason": "the design changed"}], "/state": ["PROPOSED", "READY", "IMPLEMENTING", "IN_REVIEW", "ACCEPTED", "MERGE_PENDING", "INTEGRATED", "CANCELLED"]},
  "adverse": [
+  {"name": "returned, and not why", "set": "/returned", "value": {"certificate": {"kind": "acceptance_certificate", "id": "crt_00000000000000000000000000000001", "revision": 1}}, "at": "/returned"},
+  {"name": "returned from a review", "set": "/returned", "value": {"certificate": {"kind": "review_result", "id": "rvr_00000000000000000000000000000001", "revision": 1}, "reason": "the design changed"}, "at": "/returned/certificate/kind"},
   {"name": "id of another kind", "set": "/id", "value": "dep_00000000000000000000000000000001", "at": "/id"},
   {"name": "project that is not a project", "set": "/project", "value": {"kind": "repository", "id": "repo_00000000000000000000000000000007"}, "at": "/project"},
   {"name": "repository that is not a repository", "set": "/repository", "value": {"kind": "project", "id": "prj_00000000000000000000000000000007"}, "at": "/repository"},

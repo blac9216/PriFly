@@ -135,7 +135,7 @@ func everyKind(t *testing.T) Write {
 		fixtureRecord(t, "candidate", 3, tid("cnd", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2), "updates": exact("candidate", tid("cnd", 2), 1)}),
 		fixtureRecord(t, "candidate", 0, tid("cnd", 2), 1, map[string]any{"work_item": item(1), "attempt": attempt(2)}),
 		fixtureRecord(t, "acceptance_certificate", 0, tid("crt", 1), 1, map[string]any{"work_item": item(1), "candidate": exact("candidate", tid("cnd", 2), 1), "attempt": attempt(1)}),
-		fixtureRecord(t, "incomplete_review", 0, tid("irv", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2)}),
+		fixtureRecord(t, "incomplete_review", 0, tid("irv", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2)}), fixtureRecord(t, "incomplete_review", 0, tid("irv", 2), 1, map[string]any{"work_item": item(1), "attempt": attempt(1)}),
 		fixtureRecord(t, "verification_evidence", 0, tid("evd", 1), 1, map[string]any{"subject/work_item": item(1), "producer/worker_attempt": attempt(2)}),
 		evidence(t, tid("evd", 2), body, len(body)), fixtureRecord(t, "verification_evidence", 2, tid("evd", 3), 1, nil))
 	w.Events = w.Events[:len(w.Events)-3] // evidence needs no event of its own
@@ -193,7 +193,7 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"review_result_finding", "review_result_id, finding_id"}:                                                "rvr1 fnd1\nrvr1 fnd3",
 		{"candidate", "id, revision, work_item_id, worker_attempt_id, verdict, evidence_id, " + n("updates_id")}: "cnd1 1 wi1 att2 ADMITTED evd1 cnd2\ncnd2 1 wi1 att2 ADMITTED evd1 -",
 		{"acceptance_certificate", "id, revision, work_item_id, candidate_id, review_result_id"}:                 "crt1 1 wi1 cnd2 rvr1",
-		{"incomplete_review", "id, revision, work_item_id, worker_attempt_id"}:                                   "irv1 1 wi1 att2",
+		{"incomplete_review", "id, revision, work_item_id, worker_attempt_id"}:                                   "irv1 1 wi1 att2\nirv2 1 wi1 att1",
 		{"validation_target", "id, revision, project_id, state"}:                                                 "vt1 1 prj1 PENDING_VALIDATION",
 		{"package_annotation", "id, revision, project_id"}:                                                       "ann1 1 prj1",
 		{"review_package", "id, revision, project_id"}:                                                           "pkg1 1 prj1",

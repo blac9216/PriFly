@@ -9,7 +9,7 @@
  ],
  "optional": ["/predicted_size", "/predicted_size/basis", "/predicted_size/exception", "/predicted_size/basis/rests_on", "/predicted_size/basis/code", "/predicted_size/basis/code/*/draft", "/predicted_size/basis/planned", "/predicted_size/basis/draft", "/predicted_size/basis/draft/lacks", "/divided_from", "/validation_targets"],
  "zero": ["/predicted_size/net_lines/low", "/predicted_size/net_lines/expected", "/predicted_size/net_lines/high", "/predicted_size/files/low", "/predicted_size/files/expected", "/predicted_size/files/high", "/predicted_size/basis/draft/lines_added", "/predicted_size/basis/draft/lines_removed", "/predicted_size/basis/draft/files"],
- "accepted": {"/predicted_size/basis/rests_on": ["TRIAL", "READ", "ASSUMED"]},
+ "accepted": {"/returned": [{"certificate": {"kind": "acceptance_certificate", "id": "crt_00000000000000000000000000000001", "revision": 1}, "reason": "the design changed"}], "/predicted_size/basis/rests_on": ["TRIAL", "READ", "ASSUMED"]},
  "adverse": [
   {"name": "basis unknown", "base": 0, "set": "/predicted_size/basis/rests_on", "value": "GUESS", "at": "/predicted_size/basis/rests_on"},
   {"name": "no code", "base": 0, "set": "/predicted_size/basis/code", "value": [], "at": "/predicted_size/basis/code"},

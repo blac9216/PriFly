@@ -16,6 +16,7 @@
   "repository": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "repository"}}},
   "delivery_baseline": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "delivery_baseline"}}},
   "state": {"enum": ["PROPOSED", "READY", "IMPLEMENTING", "IN_REVIEW", "ACCEPTED", "MERGE_PENDING", "INTEGRATED", "CANCELLED"]},
+  "returned": {"description": "Why accepted work is in review again, though its candidate stays the same.", "type": "object", "additionalProperties": false, "required": ["certificate", "reason"], "properties": {"certificate": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "acceptance_certificate"}}}, "reason": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}},
   "work_kind": {"enum": ["SLICE", "ENABLER"]},
   "goal": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
   "required_outcomes": {"type": "array", "uniqueItems": true, "items": {"type": "object", "additionalProperties": false, "required": ["key", "statement"], "properties": {"key": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}, "statement": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}}, "minItems": 1},
