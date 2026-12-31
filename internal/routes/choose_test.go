@@ -37,7 +37,8 @@ type rig struct {
 }
 
 func begin(t *testing.T) *rig {
-	types := map[string]publication.Type{"test.change": {Needs: []string{"test.change"}}}
+	types := Types()
+	types["test.change"] = publication.Type{Needs: []string{"test.change"}}
 	r := &rig{T: t, DB: attempttest.Begin(t, types)}
 	var err error
 	if r.Table, err = Read([]byte(table)); err != nil {

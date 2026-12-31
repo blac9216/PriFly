@@ -1,0 +1,16 @@
+{
+ "valid": [
+  {"kind": "capacity", "schema_version": 1, "id": "cap_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "account": "claude-a", "state": "EXHAUSTED", "source": "OWNER", "observed_at": "2026-12-29T10:00:00Z", "until": "2026-12-29T15:00:00Z", "detail": "the weekly limit"},
+  {"kind": "capacity", "schema_version": 1, "id": "cap_00000000000000000000000000000001", "revision": 2, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "account": "claude-a", "state": "AVAILABLE", "source": "HARNESS", "observed_at": "2026-12-29T16:00:00Z", "detail": "an attempt ran"}
+ ],
+ "optional": ["/until"],
+ "zero": [],
+ "adverse": [
+  {"name": "guessed state", "set": "/state", "value": "LOW", "at": "/state"},
+  {"name": "guessed source", "set": "/source", "value": "WORKER", "at": "/source"},
+  {"name": "no moment", "delete": "/observed_at", "at": ""},
+  {"name": "reset at no time", "set": "/until", "value": "UNKNOWN", "at": "/until"},
+  {"name": "no account", "set": "/account", "value": "", "at": "/account"},
+  {"name": "a balance that nobody saw", "set": "/balance", "value": 0, "at": ""}
+ ]
+}

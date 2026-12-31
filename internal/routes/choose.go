@@ -1,10 +1,12 @@
 package routes
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -70,7 +72,7 @@ type Chooser struct {
 }
 
 // Choose gives the first Route of the job that can run until then, as the records are in v. If there is none, the error is a
-// candidate.ErrNotYet that says for each what would have to change.
+// candidate.ErrNotYet that says for each what would have to change, and an ErrBusy if one of them only has to be waited for.
 func (c Chooser) Choose(ctx context.Context, v *store.View, project, job string, until time.Time) (Choice, error) {
 	got := Choice{Policy: c.Table.Policy, Job: job, At: c.Now().UTC(), Others: map[string]string{}}
 	rec, err := candidate.Record(ctx, v, project)
@@ -85,16 +87,24 @@ func (c Chooser) Choose(ctx context.Context, v *store.View, project, job string,
 	for _, ref := range refs {
 		allowed = append(allowed, candidate.ID(ref))
 	}
+	none := candidate.ErrNotYet
 	for _, id := range c.Table.Jobs[job] {
 		r := c.Table.Routes[id]
+		quota, used, err := c.quota(ctx, v, r.Account)
+		if err != nil {
+			return got, err
+		}
 		if !slices.Contains(allowed, c.Table.ID(id)) {
 			got.Others[id] = "the project doesn't allow it"
-		} else if err := c.Lasts(r.Account, until); err != nil {
+		} else if err := cmp.Or(used, c.Lasts(r.Account, until)); err != nil {
 			got.Others[id] = err.Error()
+			if errors.Is(err, candidate.ErrBusy) {
+				none = candidate.ErrBusy
+			}
 		} else if got.Name != "" {
 			got.Others[id] = got.Name + " comes first"
 		} else {
-			got.Name, got.Route, got.Account, got.Quota = id, c.Table.ID(id), r.Account, "UNKNOWN: nobody has looked"
+			got.Name, got.Route, got.Account, got.Quota = id, c.Table.ID(id), r.Account, quota
 		}
 	}
 	if got.Name != "" {
@@ -107,5 +117,5 @@ func (c Chooser) Choose(ctx context.Context, v *store.View, project, job string,
 	if len(all) == 0 {
 		all = []string{"none is admitted for it"}
 	}
-	return got, fmt.Errorf("no Route can run %s now: %s: %w", job, strings.Join(all, "; "), candidate.ErrNotYet)
+	return got, fmt.Errorf("no Route can run %s now: %s: %w", job, strings.Join(all, "; "), none)
 }

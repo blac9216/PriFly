@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:capacity:1",
+ "description": "Capacity (schemas.md Route/capacity): what somebody last saw of one subscription, who and when. Each look is a revision. A member that isn't there is unknown, and never a guess. After until, nothing is known until somebody looks again.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "account", "state", "source", "observed_at", "detail"],
+ "properties": {
+  "kind": {"const": "capacity"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^cap_[0-9a-f]{32}$"},
+  "revision": {"$ref": "urn:prifly:schema:common:1#/$defs/revision"},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "account": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "state": {"enum": ["AVAILABLE", "EXHAUSTED"]},
+  "source": {"enum": ["OWNER", "HARNESS"]},
+  "observed_at": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"},
+  "until": {"$ref": "urn:prifly:schema:common:1#/$defs/timestamp"},
+  "detail": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}
+ }
+}
