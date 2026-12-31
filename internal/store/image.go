@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -38,17 +39,7 @@ func (p profile) openImage(ctx context.Context, path string) (_ *View, err error
 		return nil, err
 	}
 	v := &View{db: db, path: path}
-	var integrity string
-	var broken int
-	if err = db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err == nil && integrity != "ok" {
-		err = fmt.Errorf("integrity check: %s", integrity)
-	}
-	if err == nil {
-		err = db.QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&broken)
-	}
-	if err == nil && broken > 0 {
-		err = fmt.Errorf("%d rows name others that are not there", broken)
-	}
+	err = sound(ctx, db)
 	if err == nil {
 		err = errors.Join(p.checkDriver(), p.checkContents(ctx, db, &v.factory))
 	}
@@ -63,3 +54,22 @@ func (p profile) openImage(ctx context.Context, path string) (_ *View, err error
 
 // Close closes the file and leaves it there.
 func (v *View) Close() error { return v.db.Close() }
+
+// sound is SQLite's integrity check with every row's own rules, and the links between rows.
+func sound(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
+	var integrity string
+	var broken int
+	err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity)
+	if err == nil && integrity != "ok" {
+		err = fmt.Errorf("integrity check: %s", integrity)
+	}
+	if err == nil {
+		err = db.QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&broken)
+	}
+	if err == nil && broken > 0 {
+		err = fmt.Errorf("%d rows name others that are not there", broken)
+	}
+	return err
+}
