@@ -24,13 +24,12 @@ docker --host "unix://$ENGINE" info --format 'cgroup v{{.CgroupVersion}} ({{.Cgr
 ENGINE_GROUP="$(stat -c %g "$ENGINE")"
 export DOCKER_ROOT; DOCKER_ROOT="$(docker --host "unix://$ENGINE" info --format '{{.DockerRootDir}}')"
 chmod 755 "$work"; mkdir -p "$LAUNCHER_BUILD"
-$sudo mkdir -p "$PRIFLY_HOME"/{launcher,permits,given,work/i1/{tree,cache}}
+$sudo mkdir -p "$PRIFLY_HOME"/{launcher,permits,given,view,work/i1/{tree,cache}}
 $sudo chown -R 10003 "$PRIFLY_HOME"; $sudo chown 10002 "$PRIFLY_HOME"/{launcher,permits}; $sudo chmod 700 "$PRIFLY_HOME/permits"
-$sudo chown 64100 "$PRIFLY_HOME"/work/i1/{tree,cache}
 CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/prifly-launcher" ./cmd/prifly-launcher
 install -d -m 0700 "$LAUNCHER_BUILD/serve"
 install -t "$LAUNCHER_BUILD/serve" "$LAUNCHER_BUILD/prifly-launcher"
-$sudo setcap cap_dac_read_search+ep "$LAUNCHER_BUILD/serve/prifly-launcher"
+$sudo setcap cap_chown,cap_dac_read_search,cap_fowner+ep "$LAUNCHER_BUILD/serve/prifly-launcher"
 tar -C "$LAUNCHER_BUILD/serve" --xattrs --xattrs-include=security.capability -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher
 rm -r "$LAUNCHER_BUILD/serve"
 stack up --detach --build --quiet-build

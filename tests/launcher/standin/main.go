@@ -60,6 +60,7 @@ func main() {
 		fmt.Println(child.Start())
 		time.Sleep(time.Hour)
 	case "child":
+		_, _ = os.Chmod("/work/tree", 0o755), os.Chmod("/work/tree/child", 0o644) // the test reads it, as another user
 		for i := range 1 << 20 {
 			os.WriteFile("/work/tree/child", fmt.Append(nil, i), 0o644)
 			time.Sleep(20 * time.Millisecond)

@@ -2,6 +2,9 @@
 
 // Package workspaces decides which folders of the host an attempt gets. The files of a Work Item stay while its attempts
 // come and go. A person with root on the host can change any path here: nothing in this package protects against that.
+//
+// What an attempt left is this process's own once it was given back, and Git then runs what its settings name. So run no
+// Git command in such a folder, or below it. Fetch from it into a repository of PriFly's own.
 package workspaces
 
 import (
@@ -57,15 +60,25 @@ func (f Folders) path(p Place) (string, error) {
 
 // For is Mounts for a request to the launcher, which names a Work Item, a view or neither.
 func (f Folders) For(item, view, attempt string, user int) ([]launcher.Mount, error) {
+	p, err := f.named(item, view, attempt)
+	if err != nil {
+		return nil, err
+	}
+	return f.Mounts(p, attempt, user)
+}
+
+// named is the place that a request names, if this attempt may have it.
+func (f Folders) named(item, view, attempt string) (p Place, err error) {
 	switch {
 	case item != "" && view != "":
-		return nil, errors.New("an attempt can't get a Work Item's folders and a view")
+		return p, errors.New("an attempt can't get a Work Item's folders and a view")
 	case item != "":
-		return f.Mounts(Work(item), attempt, user)
+		p = Work(item)
 	case view != "":
-		return f.Mounts(View(view), attempt, user)
+		p = View(view)
 	}
-	return f.Mounts(Place{}, attempt, user)
+	_, err = f.List(p, attempt)
+	return p, err
 }
 
 // Mounts returns the only mounts of the host's folders that this attempt may get, after checking that no attempt can put

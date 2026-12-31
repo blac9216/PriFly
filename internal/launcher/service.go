@@ -16,8 +16,15 @@ type Service struct {
 	Engine  *Client
 	Permits Permits
 	Users
-	// Folders builds the mounts for an attempt and its user, and checks each path. See Launcher.Create.
-	Folders func(item, view, attempt string, user int) ([]Mount, error)
+	Folders Folders
+}
+
+// Folders passes PriFly's folders from attempt to attempt.
+type Folders interface {
+	// For gives an attempt's user its folders, checks each path, and builds the mounts. See Launcher.Create.
+	For(item, view, attempt string, user int) ([]Mount, error)
+	// Back takes them back. See Launcher.GiveBack.
+	Back(item, view, attempt string, user int) error
 }
 
 // peerLimit is the time to send the request, and to take a reply: 10 seconds.
@@ -50,9 +57,12 @@ func (s *Service) answer(conn net.Conn) reply {
 		if len(r.Spec.Mounts) > 0 {
 			return refuse("a request can't name a path of the host")
 		}
+		if err := s.allow(*r.Spec); err != nil {
+			return failure(err) // before any file changes its owner
+		}
 		var user int
-		fmt.Sscanf(r.Spec.User, "%d:", &user) // allow refuses all but two plain numbers
-		if r.Spec.Mounts, err = s.Folders(r.Item, r.View, r.Spec.Labels[AttemptLabel], user); err != nil {
+		fmt.Sscanf(r.Spec.User, "%d:", &user)
+		if r.Spec.Mounts, err = s.Folders.For(r.Item, r.View, r.Spec.Labels[AttemptLabel], user); err != nil {
 			return refuse("%w", err)
 		}
 		if err = s.allow(*r.Spec); err == nil {
@@ -68,6 +78,11 @@ func (s *Service) answer(conn net.Conn) reply {
 		err = s.Permits.Grant(r.Attempt, r.ID)
 	case r.Do == "remove":
 		err = s.remove(context.Background(), r.Attempt, r.ID)
+	case r.Do == "give back":
+		if r.User < s.First || r.User > s.Last {
+			return refuse("user %d is not an attempt's", r.User)
+		}
+		err = s.Folders.Back(r.Item, r.View, r.Attempt, int(r.User))
 	case r.Do == "attach":
 		return s.attach(conn, r.Attempt, r.ID)
 	default:

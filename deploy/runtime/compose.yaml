@@ -24,14 +24,14 @@ services:
   # out of every attempt's reach. The commands are only for a build from source: a release brings the image by digest.
   #   CGO_ENABLED=0 go build -ldflags "-X github.com/blac9216/PriFly/internal/buildinfo.Commit=$PRIFLY_COMMIT" \
   #     -o "$LAUNCHER_BUILD/prifly-launcher" ./cmd/prifly-launcher
-  #   install -d -m 0700 "$LAUNCHER_BUILD/serve"   # whoever can run the copy in it may look past every permission
+  #   install -d -m 0700 "$LAUNCHER_BUILD/serve"   # whoever can run the copy in it may read and give away every file
   #   install -t "$LAUNCHER_BUILD/serve" "$LAUNCHER_BUILD/prifly-launcher"
-  #   sudo setcap cap_dac_read_search+ep "$LAUNCHER_BUILD/serve/prifly-launcher"
+  #   sudo setcap cap_chown,cap_dac_read_search,cap_fowner+ep "$LAUNCHER_BUILD/serve/prifly-launcher"
   #   tar -C "$LAUNCHER_BUILD/serve" --xattrs --xattrs-include=security.capability -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher
   #   rm -r "$LAUNCHER_BUILD/serve"
   #   $PRIFLY_HOME           mode 0700, user 10003's, who makes the folders for attempts in it. It could also replace the
-  #                          two folders below, so the controller's container gets only those for attempts and
-  #                          its own way to the launcher, never all of it. Every folder above is
+  #                          two folders below, so the controller's container gets only given, work and view, each at
+  #                          its own path, and its own way to the launcher, never all of it. Every folder above is
   #                          root's, and only root may write there, so it can't be below /tmp. The launcher refuses every
   #                          attempt if not, and on a host whose / is only a part of a file system (a Btrfs subvolume), or
   #                          where a folder above is a mount of another folder. Start it again after such a mount changes.
@@ -51,7 +51,7 @@ services:
     read_only: true
     network_mode: none
     cap_drop: [ALL]
-    cap_add: [DAC_READ_SEARCH] # to look into $PRIFLY_HOME. It works only for the container's first program, so no "init"
+    cap_add: [CHOWN, DAC_READ_SEARCH, FOWNER] # to give what is in $PRIFLY_HOME from attempt to attempt. They work only for the container's first program, so no "init"
     security_opt: ["no-new-privileges:true"]
     command:
       - serve
@@ -71,6 +71,7 @@ services:
       - {type: bind, source: "${ENGINE:-/var/run/docker.sock}", target: /run/engine.sock, bind: {create_host_path: false}}
       - {type: bind, source: "${PRIFLY_HOME}/launcher", target: /run/launcher, bind: {create_host_path: false}}
       - {type: bind, source: "${PRIFLY_HOME}/permits", target: /permits, bind: {create_host_path: false}}
+      - {type: bind, source: "${PRIFLY_HOME}", target: "${PRIFLY_HOME}", bind: {create_host_path: false}} # to give files. The rest of the host stays read-only
       - {type: bind, source: /, target: /host, read_only: true} # to check who can change an attempt's paths
 volumes:
   herdr: # shared with the controller, for prifly-herdr's own socket. The controller needs group 10001 to enter it

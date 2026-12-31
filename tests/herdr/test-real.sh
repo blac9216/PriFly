@@ -92,13 +92,13 @@ chmod 755 "$T"
 BUILT=(-ldflags "-X github.com/blac9216/PriFly/internal/buildinfo.Commit=$PRIFLY_COMMIT")
 CGO_ENABLED=0 go build "${BUILT[@]}" -o "$LAUNCHER_BUILD/" ./cmd/prifly-launcher
 install -d -m 700 "$T/serve"; install -t "$T/serve" "$LAUNCHER_BUILD/prifly-launcher"
-"${SUDO[@]}" setcap cap_dac_read_search+ep "$T/serve/prifly-launcher"
+"${SUDO[@]}" setcap cap_chown,cap_dac_read_search,cap_fowner+ep "$T/serve/prifly-launcher"
 tar -C "$T/serve" --xattrs --xattrs-include=security.capability -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher
-"${SUDO[@]}" mkdir "$PRIFLY_HOME"/{launcher,permits,given,work}; "${SUDO[@]}" chmod 700 "$PRIFLY_HOME"/{permits,given}
-"${SUDO[@]}" chown 10003 "$PRIFLY_HOME" "$PRIFLY_HOME"/{given,work}; "${SUDO[@]}" chown 10002 "$PRIFLY_HOME"/{launcher,permits}
+"${SUDO[@]}" mkdir "$PRIFLY_HOME"/{launcher,permits,given,view,work}; "${SUDO[@]}" chmod 700 "$PRIFLY_HOME"/{permits,given}
+"${SUDO[@]}" chown 10003 "$PRIFLY_HOME" "$PRIFLY_HOME"/{given,view,work}; "${SUDO[@]}" chown 10002 "$PRIFLY_HOME"/{launcher,permits}
 for n in {0..9}; do # attempt 3 and the later ones, with their Work Items' folders
-  "${SUDO[@]}" install -d -o 10003 "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"
-  "${SUDO[@]}" install -d -o $((ATTEMPT_FIRST + n)) "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"/{tree,cache}
+  "${SUDO[@]}" install -d -m 700 -o 10003 "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"
+  "${SUDO[@]}" install -d -o 10003 "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"/{tree,cache}
 done
 ! docker build --progress plain --target build -f deploy/runtime/herdr.Dockerfile . >"$T/out" 2>&1 || fail "the herdr image was built without its commit"
 grep -q "COMMIT: parameter" "$T/out" || fail "it wasn't refused for its commit: $(cat "$T/out")"
@@ -134,7 +134,7 @@ for place in $(mounts launcher '{{.Destination}}={{.Source}}') "folders=$PRIFLY_
   case "$place" in
     /run/engine.sock=*) place="host-engine=${place#*=}" ;;
     /run/launcher=*) place="host-socket=${place#*=}/s" ;;
-    /permits=* | /host=*) continue ;;
+    /permits=* | /host=* | "$PRIFLY_HOME"=*) continue ;;
   esac
   [[ "$told" == *" -$place "* ]] || fail "the launcher was not told $place, but$told"
 done
@@ -145,13 +145,15 @@ IMAGE="$(tar -C "$T" -c standin prifly-worker | docker import -)"
 for test in app:TestStackBuilds app:TestStackWorker attempts/arms:TestStackAttempts attempts/arms:TestStackRetire; do # the last two break the services
 CGO_ENABLED=0 go test -c "${BUILT[@]}" -tags engine -o "$T/stack.test" "./internal/${test%:*}"
 docker run --rm --network none --user 10003:10001 --group-add "$ENGINE_GROUP" -v "prifly-test-$$_herdr:/run/prifly-herdr" -v "$ENGINE:/engine.sock" \
-  -v "$PRIFLY_HOME/launcher:/run/launcher:ro" -v "$PRIFLY_HOME/given:/given" -v "$PRIFLY_HOME/work:/work:ro" -v "$PWD/internal:$PWD/internal:ro" -w "$PWD/internal/${test%:*}" \
+  -v "$PRIFLY_HOME/launcher:/run/launcher:ro" -v "$PRIFLY_HOME/given:/given" -v "$PRIFLY_HOME/work:/work:ro" -v "$PRIFLY_HOME/work:$PRIFLY_HOME/work" -v "$PRIFLY_HOME/view:$PRIFLY_HOME/view" -v "$PWD/internal:$PWD/internal:ro" -w "$PWD/internal/${test%:*}" \
   -v "$T/stack.test:/stack.test:ro" --tmpfs /tmp:mode=1777 -e STACK="prifly-test-$$" -e IMAGE="$IMAGE" -e PRIFLY_HOME="$PRIFLY_HOME" --entrypoint /stack.test \
   "prifly-test-$$-herdr" -test.v -test.timeout 5m -test.run "^${test#*:}\$" | tee "$T/log"
 grep -q "^--- PASS: ${test#*:} " "$T/log" || fail "$test on the real services"
-# The next one begins with no attempt of this one.
+# The next one begins with no attempt of this one. It uses the same names, and the launcher gives none its folders twice.
 docker ps -aq --filter "ancestor=$IMAGE" | xargs -r docker rm -f >"$T/out"
 "${SUDO[@]}" find "$PRIFLY_HOME/given" -mindepth 1 -delete
+"${SUDO[@]}" chown -R 10003 "$PRIFLY_HOME/work"
+"${STACK[@]}" restart launcher 2>"$T/out"
 done
 said 2 "ready: HerdR $HERDR_VERSION" # that test restarted it once
 
