@@ -274,13 +274,13 @@ check_case 'unknown argument is a usage error' 2 'unknown argument' --root "$fix
 
 # A step deleted without its row, and a row deleted without its step.
 reset_fixture
-sed -i '/^      - name: Container client proof (real Docker)$/,+1d' "$wf_go"
-check_case 'a deleted workflow step orphans its row' 1 "row 'Container client proof'"
+sed -i '/^      - name: Worker images proof (real harnesses and lookup tools)$/,+1d' "$wf_go"
+check_case 'a deleted workflow step orphans its row' 1 "row 'Worker images proof'"
 also_expect 'the orphaned row names the workflow it lost' 'has no step in .github/workflows/go-checks.yml'
 
 reset_fixture
-sed -i '/^| Container client proof |/d' "$testing"
-check_case 'a deleted documentation row orphans its step' 1 "step 'Container client proof (real Docker)'"
+sed -i '/^| Worker images proof |/d' "$testing"
+check_case 'a deleted documentation row orphans its step' 1 "step 'Worker images proof (real harnesses and lookup tools)'"
 also_expect 'the orphaned step names the file it lost its row in' 'has no row in docs/process/testing.md'
 
 # Both sides are order-bearing.
@@ -324,7 +324,7 @@ check_case 'a step appended after a blank line in the go job is read' 1 "step 'U
 also_expect 'that step too says the list is not a wildcard' 'no exemption entry'
 
 reset_fixture
-sed -i '/^| Container client proof |/a | Undocumented proof | `bash tests/qualification/nowhere.sh` | Scratch. |' "$testing"
+sed -i '/^| Worker images proof |/a | Undocumented proof | `bash tests/qualification/nowhere.sh` | Scratch. |' "$testing"
 check_case 'a new row with no step fails' 1 "row 'Undocumented proof'"
 
 # Each exemption entry, deleted on its own, turns its now-unmatched step or row red.
@@ -1496,11 +1496,12 @@ publication|Publication runner proof:publication job table (position 5)|Publicat
 publication|Publication runner proof:publication job table (position 5)|Publication evaluator proof|Early publication evaluator proof|bash tests/qualification/early_publication/test-fixture.sh
 publication|Publication runner proof:publication job table (position 5)|Publication runner proof|Early publication runner local proof|bash tests/qualification/early_publication/test-publication.sh
 q13-accept|Q13 probe proof, group accept:Q13 accept job table (position 3)|Q13 probe proof, group accept|Q13 probe local proof, group accept|ONLY=accept bash tests/qualification/early_publication/test-probe.sh
-docker|Container client proof:Docker job table (position 8)|Q12 launcher proof|Q12 launcher local proof|bash tests/qualification/early_harness/test-launcher.sh
-docker|Container client proof:Docker job table (position 8)|HerdR client proof|HerdR client proof|bash tests/herdr/test-real.sh
-docker|Container client proof:Docker job table (position 8)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
-docker|Container client proof:Docker job table (position 8)|Worker engine proof|Worker engine proof|bash tests/workerdocker/test-real.sh
-docker|Container client proof:Docker job table (position 8)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
+docker|Worker images proof:Docker job table (position 9)|Q12 launcher proof|Q12 launcher local proof|bash tests/qualification/early_harness/test-launcher.sh
+docker|Worker images proof:Docker job table (position 9)|HerdR client proof|HerdR client proof|bash tests/herdr/test-real.sh
+docker|Worker images proof:Docker job table (position 9)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
+docker|Worker images proof:Docker job table (position 9)|Worker engine proof|Worker engine proof|bash tests/workerdocker/test-real.sh
+docker|Worker images proof:Docker job table (position 9)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
+docker|Worker images proof:Docker job table (position 9)|Worker images proof|Worker images proof|bash tests/worker/test-real.sh
 PROOFS
 for job in q13-accept publication docker; do
   reset_fixture

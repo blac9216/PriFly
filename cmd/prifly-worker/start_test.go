@@ -56,8 +56,9 @@ func TestAHarnessIsStarted(t *testing.T) {
 			raw, err := c.CombinedOutput()
 			out := string(raw)
 			if missing != "" {
-				if left, _ := os.ReadDir(home); err == nil || len(left) != 0 {
-					t.Errorf("%s starts without %s: %s", which, missing, out)
+				why := map[string]string{"sign-in": "there is no sign-in", "instructions.md": "there is no instructions.md"}[missing]
+				if left, _ := os.ReadDir(home); err == nil || len(left) != 0 || !strings.Contains(out, why) {
+					t.Errorf("%s starts without %s, or doesn't say so: %s", which, missing, out)
 				}
 				continue
 			}
