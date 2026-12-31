@@ -127,6 +127,8 @@ A provider obligation ([`provider_obligation.1.json`](../../internal/store/schem
 
 A Validation Run ([`validation_run.1.json`](../../internal/store/schemas/validation_run.1.json)) names the exact target revisions, their integrated code, one configuration and its contract, and its revisions are its steps. `QUEUED` is the first. `RUNNING` adds the Worker Attempt, `COMPLETED` one result for each target, and `INTERRUPTED`, which may also follow `QUEUED`, why. Nothing follows the last two, and a step changes nothing that an earlier one said. A result is `PASSED`, `FAILED` or `BLOCKED`. `BLOCKED` and `INTERRUPTED` say nothing about the product.
 
+A release's manifest, `prifly.release/v1` ([`manifest.go`](../../internal/release/manifest.go)), is no record of the database. It names the commit, the last database change that its controller knows, the tools that built it, each image by its manifest's and its configuration's digest, each file, and the archive with its parts in their order. Every part is named by its own SHA-256. The manifest's SHA-256 is the release's identity. It has one spelling, and any other bytes are refused. `prifly-release make` writes it, with the archive and the files, into a new folder.
+
 An attempt launch ([`attempt_launch.1.json`](../../internal/store/schemas/attempt_launch.1.json)) saves how one Worker Attempt is launched. Its revisions are the steps, and each keeps everything that the ones before it said. The claim is revision 1, saved with the binding, and names the attempt's Linux user, which no other attempt gets until it is released.
 
 | Step | May follow | Adds |
