@@ -40,9 +40,10 @@ func exact(kind, prefix string) map[string]any {
 	return m
 }
 
-// Port publishes, unless Fail is set.
+// Port publishes, unless Fail is set. It calls Before first.
 type Port struct {
 	Fail   atomic.Pointer[context.CancelFunc]
+	Before atomic.Pointer[func()]
 	Groups atomic.Int32 // that are published
 	Full   atomic.Bool  // the storage limit is reached
 }
@@ -70,6 +71,9 @@ func (*Port) Take(context.Context, *store.View, store.Size, *r2transport.Ticket)
 func (*Port) Give(*r2transport.Ticket) {}
 
 func (p *Port) Publish(context.Context, publication.Group, *r2transport.Ticket) error {
+	if f := p.Before.Load(); f != nil {
+		(*f)()
+	}
 	if f := p.Fail.Load(); f != nil {
 		(*f)()
 		return ErrDown
