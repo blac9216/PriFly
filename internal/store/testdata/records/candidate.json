@@ -17,6 +17,8 @@
   {"name": "incomplete with nothing missing", "base": 1, "set": "/missing", "value": [], "at": "/missing"},
   {"name": "incomplete with evidence", "base": 1, "set": "/evidence", "value": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}, "at": "/evidence"},
   {"name": "incomplete with a commit", "base": 1, "set": "/commit", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": "/commit"},
+  {"name": "incomplete with a tree", "base": 1, "set": "/tree", "value": "dddddddddddddddddddddddddddddddddddddddd", "at": "/tree"},
+  {"name": "incomplete with a base", "base": 1, "set": "/base", "value": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "at": "/base"},
   {"name": "incomplete, and an update", "base": 1, "set": "/updates", "value": {"kind": "candidate", "id": "cnd_00000000000000000000000000000002", "revision": 1}, "at": "/updates"},
   {"name": "an update of an attempt", "base": 3, "set": "/updates", "value": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000002", "revision": 1}, "at": "/updates/kind"},
   {"name": "a guessed verdict", "base": 2, "set": "/verdict", "value": "ACCEPTED", "at": "/verdict"},

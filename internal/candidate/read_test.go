@@ -117,6 +117,11 @@ func TestWhatWaitsForAVerdict(t *testing.T) {
 	r.put(attempttest.Fixture(t, "candidate", 2, tid("cnd", 1), map[string]any{"attempt": attempttest.At("worker_attempt", "att", 3), "missing": []any{"a", "b"},
 		"revision": json.Number("0"), "work_item": map[string]any{"kind": "work_item", "id": tid("wi", 3), "revision": 2}}))
 	r.waiting(second)
+	for _, other := range []string{second, tid("att", 1)} { // one after it, of the same Work Item, and one before it
+		if c, known, err := Of(ctx, r.Published, other); known || err != nil || c.ID != "" {
+			t.Error(other, c, known, err)
+		}
+	}
 	// The same after a restart.
 	r.ok(errors.Join(r.Store.Copy(ctx, filepath.Join(r.Dir, "later")), r.Store.Close()))
 	r.DB = attempttest.Open(t, r.Dir, "later", map[string]publication.Type{})

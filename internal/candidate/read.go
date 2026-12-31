@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,8 +89,6 @@ func ID(ref any) string {
 	s, _ := m["id"].(string)
 	return s
 }
-
-func hash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
 // NewID is a new random ID with this prefix.
 func NewID(prefix string) string {
