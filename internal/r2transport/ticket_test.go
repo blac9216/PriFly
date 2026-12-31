@@ -98,6 +98,21 @@ func TestAGrantTellsWhenANewOneWouldHelp(t *testing.T) {
 	})
 }
 
+func TestATicketSaysWhatMayBeStored(t *testing.T) {
+	for n, writes := range [][]int{nil, {403}, {404}, {412}, {200}, {503}, {0}, {503, 412}, {503, 403}} { // 0 is still under way
+		k, _ := opened(t, func(*Grant) {}).Ticket(Room{9, 9, 9})
+		round, _, _ := k.Round()
+		for _, status := range writes {
+			if ended, _ := k.First.Charge(put("a/x", 1)); status != 0 {
+				ended(Record{Status: status})
+			}
+		}
+		if k.Over("a/x") != (n > 3) || !errors.Is(charge(k.First, put("a/x", 1)), ErrNoRoom) || !errors.Is(charge(round.Retry, put("a/x", 1)), ErrNoRoom) {
+			t.Error(writes)
+		}
+	}
+}
+
 func TestATicketGrows(t *testing.T) {
 	a := opened(t, func(*Grant) {})
 	k, err := a.Ticket(Room{100, 1, 10})

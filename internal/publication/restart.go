@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -16,7 +17,7 @@ import (
 // then, and what goes on is an explicit recovery from the published position.
 var ErrRecover = errors.New("only a recovery from the published position goes on, and starting PriFly again doesn't help")
 
-// ErrUnsure says that a start ended before it knew whether its claim is stored. If it is, a later start ends with ErrRecover.
+// ErrUnsure says that a start ended before it knew whether its claim, or later its renewal, is stored. The next one finds out.
 var ErrUnsure = errors.New("this start may have been the last one that could go on: if the next one can't, only a recovery helps")
 
 // plansRoom is for planning the restore up to 100 times, and what that leaves for Reread. The rest beside the two tickets
@@ -37,6 +38,7 @@ type Restart struct {
 	Left   func(error) // is told of an old copy that can't be deleted
 
 	pending *r2transport.Ticket // for the seed and the pending group. The renewal's is Grants.renewal
+	key     string              // of the coordination record
 }
 
 // Claim sets both tickets aside, takes the standby grant, and restores the published position on the first ticket. It
@@ -95,7 +97,7 @@ func (r *Restart) Claim(ctx context.Context) (*Frontier, *store.View, error) {
 		return nil, nil, err
 	}
 	err = stands.Claimed(time.Now().Add(10 * time.Minute))
-	r.claimed, r.old = stands.ID, append(r.old, stands)
+	r.claimed, r.old, r.key = stands.ID, append(r.old, stands), f.key
 	var v *store.View
 	if err == nil {
 		err = r.shrink(ctx, f.Now().Sequence, one, two, plans)
@@ -161,13 +163,15 @@ func (r *Restart) restore(ctx context.Context, seq int64, plans *r2transport.Acc
 func (r *Restart) Finish(ctx context.Context, l *Lane) error {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	l.resume(r.pending, stop)
+	last := r.renewal // after the first question it isn't sent any more, so the answer stays true
+	why := sync.OnceValue(func() error { return map[bool]error{true: ErrUnsure, false: ErrRecover}[last.Over(r.key)] })
+	l.resume(r.pending, why, stop)
 	_ = l.Retry(ctx) // the renewal waits for the lane, as every command does
 	id, command := name("stg"), name("cmd")
 	if err := r.Start(ctx, func() error { return r.renew(ctx, l, id, command) }); err != nil {
-		return fmt.Errorf("%w: %w", ErrRecover, err)
+		return fmt.Errorf("%w: %w", why(), err)
 	}
-	l.resume(nil, nil)
+	l.resume(nil, nil, nil)
 	return r.Start(ctx, func() error {
 		return l.snapshot.Read(func(v *store.View) error { return r.Grants.Open(ctx, v, id) })
 	})

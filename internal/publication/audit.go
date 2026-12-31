@@ -322,9 +322,8 @@ func (a *Auditor) reread(ctx context.Context, at uint64) error {
 	return replica.Check(ctx, a.Transport.For(AuditClient), a.Lineage, files)
 }
 
-// Reread is for a restart whose restore failed, while no grant has room for an audit. It reads the files of the published
-// position, and charges part. If they are at fault, that is replica.ErrMismatch. Files that are sound don't count as an
-// audit.
+// Reread is for a restart whose restore failed, while no grant has room for an audit. It reads the published position's
+// files, and charges part. If they are at fault, that is replica.ErrMismatch. Sound files don't count as an audit.
 func (a *Auditor) Reread(ctx context.Context, part *r2transport.Account) error {
 	at, _, err := a.Published()
 	if err != nil {

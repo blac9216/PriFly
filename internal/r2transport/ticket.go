@@ -101,6 +101,15 @@ func (t *Ticket) Refused() bool {
 	return false
 }
 
+// Over ends the ticket. It refuses each later write of key, and says whether an earlier one may be stored, also in doubt.
+func (t *Ticket) Over(key string) bool {
+	t.whole.mu.Lock()
+	defer t.whole.mu.Unlock()
+	sent, end := t.whole.written[key], t.First.ends[Asked{Method: "PUT", Key: key}]
+	t.whole.each, t.whole.written[key] = 1, 1
+	return sent > 1 || sent == 1 && end != Refused && end != "404" && end != "412"
+}
+
 // Grow makes the ticket large enough for bound. Nothing may be charged to it yet. After an error it is as it was.
 func (t *Ticket) Grow(bound Room) error {
 	if bound.negative() || !ticketMost.Holds(retry, bound) {

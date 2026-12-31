@@ -44,7 +44,7 @@ func (l *Lane) stop(p *pending, err error) error {
 	l.mu.Lock()
 	ends, why := l.ends, ErrStops
 	if ends != nil {
-		why = ErrRecover
+		why = l.why()
 		defer func() { ends(err) }()
 	}
 	err = fmt.Errorf("%w: %w", why, err)

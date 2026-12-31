@@ -231,38 +231,43 @@ func TestARestartFinishesThenRenewsThenGoesOn(t *testing.T) {
 	}
 }
 
-// A start that ends between its claim and its renewal says that no later one can go on, and none does. After the renewal the
-// next start goes on.
+// A start that ends before its renewal says that no later one goes on, or that one may, if the renewal may be stored.
 func TestAStartThatEndsIsTheLast(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct { // the update that is refused, or during which the start is ended: the group's, the renewal's, a new command's
-		update, status int
-		last           int64
-	}{{2, 403, 1}, {2, 0, 1}, {3, 403, 2}, {4, 403, 3}} {
+		update, status, reads, last int // reads: what each read after it is answered; last: what is published in the end
+		is                          error
+	}{{2, 403, 0, 1, ErrRecover}, {2, 503, 503, 1, ErrRecover}, {2, 1503, 403, 2, ErrRecover}, {3, 403, 0, 2, ErrRecover}, {3, 503, 403, 2, ErrUnsure}, {3, 1503, 403, 3, ErrUnsure}, {3, 1503, 503, 3, ErrUnsure}, {4, 403, 0, 3, ErrStops}} {
 		p, _ := copied(t)
 		h := halt(t, p)
 		h.commit(t)
-		r, told := h.restart("new"), error(nil)
+		r, told, byItself, n := h.restart("new"), error(nil), c.reads != 503, 0
 		ctx, stop := context.WithCancel(t.Context())
-		h.updates(func(n int) int {
-			if n == c.update && c.status == 0 {
+		h.s3.Answer = func(q *http.Request) int {
+			put := q.Method == "PUT" && q.URL.Path == "/b/coordination.json"
+			if n += map[bool]int{true: 1}[put]; n != c.update || !put && q.Method != "GET" {
+				return 0
+			} else if put {
+				return c.status
+			} else if !byItself {
 				stop()
-				return 503
 			}
-			return map[bool]int{true: c.status}[n == c.update]
-		})
+			return c.reads
+		}
 		r.early = func(l *Lane) { l.OnStop = func(err error) { told = err } } // the start ends by itself
-		err, goesOn := r.finish(ctx), c.update == 4
-		if goesOn && err == nil {
+		err, renewed := r.finish(ctx), c.update == 4
+		if renewed && err == nil {
 			r.lane.OnStop = func(err error) { told = err; stop() }
 			_, err = r.lane.Submit(ctx, command(800, "project.change", "a"), change(800, 2))
 		}
-		if errors.Is(err, ErrRecover) == goesOn || !goesOn && strings.Contains(err.Error(), "403") != (c.status == 403) || errors.Is(told, ErrRecover) != (c.status != 0 && !goesOn) || errors.Is(told, ErrStops) != goesOn {
-			t.Errorf("%+v: %v; told %v", c, err, told)
+		h.s3.Answer = nil
+		at := h.record(t).Sequence
+		for _, e := range []error{ErrRecover, ErrUnsure, ErrStops} {
+			if at != int64(c.last) || errors.Is(err, e) != (e == c.is && !renewed) || errors.Is(told, e) != (e == c.is && byItself) || !renewed && strings.Contains(err.Error(), "403") != (c.status == 403 || c.reads == 403) {
+				t.Errorf("%+v: %v; told %v, and %d is published", c, err, told, at)
+			}
 		}
-		if at := h.record(t).Sequence; at != c.last {
-			t.Errorf("%+v: %d is published", c, at)
-		}
-		if err := h.restart("newer").finish(t.Context()); errors.Is(err, ErrRecover) == goesOn || (h.record(t).Claim.Adapter == "newer") != goesOn {
+		if err, goesOn := h.restart("newer").finish(t.Context()), c.last == 3; errors.Is(err, ErrRecover) == goesOn || (h.record(t).Claim.Adapter == "newer") != goesOn {
 			t.Errorf("%+v, and then: %v, %+v", c, err, h.record(t))
 		}
 	}
