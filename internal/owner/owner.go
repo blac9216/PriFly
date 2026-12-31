@@ -21,15 +21,19 @@ import (
 
 // Request asks for one operation. cmd/prifly/release.go writes it.
 type Request struct {
-	Operation  string         `json:"operation"`         // "release.ask", ".confirm", ".show" or ".list", or one of question.go's
+	Operation  string         `json:"operation"`         // "release.ask", ".confirm", ".show" or ".list", "pilot", or one of question.go's
 	Command    string         `json:"command,omitempty"` // of what saves something
 	Ask        *admission.Ask `json:"ask,omitempty"`
 	Action     string         `json:"action,omitempty"` // what is confirmed
 	Digest     string         `json:"digest,omitempty"` // of what was shown
 	Typed      string         `json:"typed,omitempty"`
-	Initiative string         `json:"initiative,omitempty"` // whose releases are listed
+	Initiative string         `json:"initiative,omitempty"` // whose releases are listed, or whose Pilot it is
+	Fresh      bool           `json:"fresh,omitempty"`      // a new Pilot, also if one is there
 	Question   *Words         `json:"question,omitempty"`
 }
+
+// Open is the Disposition of "pilot" once Pilot is there. From then on, the connection is a launcher.Launcher's Talk.
+const Open = "OPEN"
 
 // Reply is the answer. With an Error, no outcome is known, and the same command may be asked again.
 type Reply struct {
@@ -68,12 +72,14 @@ type Server struct {
 	Held      Held
 	Published *query.Snapshot
 	Wait      time.Duration // for the caller, and then for the outcome
+	Pilot     func(ctx context.Context, initiative string, fresh bool) (net.Conn, error)
 }
 
 // Serve answers each connection until the listener closes.
 func (s *Server) Serve(l net.Listener) error {
 	return launcher.Serve(l, func(conn net.Conn) {
-		reply, err := s.answer(conn)
+		var pilot net.Conn
+		reply, err := s.answer(conn, &pilot)
 		if errors.Is(err, publication.ErrConflict) {
 			reply = Reply{Refused: "this command ID was used for something else", Next: "use a new one"}
 		} else if why, next, is := admission.Refused(err); is {
@@ -85,11 +91,15 @@ func (s *Server) Serve(l net.Listener) error {
 		} else if err != nil {
 			reply = Reply{Error: err.Error()}
 		}
-		_ = launcher.Send(conn, s.Wait, reply)
+		if err := launcher.Send(conn, s.Wait, reply); pilot != nil && err != nil {
+			pilot.Close()
+		} else if pilot != nil {
+			launcher.Join(conn, pilot)
+		}
 	})
 }
 
-func (s *Server) answer(conn net.Conn) (out Reply, err error) {
+func (s *Server) answer(conn net.Conn, pilot *net.Conn) (out Reply, err error) {
 	var r Request
 	if _, err := launcher.Receive(conn, s.Wait, &r, s.User); err != nil {
 		return out, err
@@ -108,6 +118,11 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 	case r.Operation == "release.show":
 		asked, err := s.Releases.Show(ctx, r.Action)
 		return Reply{Action: asked.Action, Text: asked.Text, Digest: asked.Digest, Phrase: asked.Phrase}, err
+	case r.Operation == "pilot" && s.Pilot != nil:
+		if *pilot, err = s.Pilot(ctx, r.Initiative, r.Fresh); err != nil {
+			return Reply{Refused: err.Error(), Next: "ask again once that is over"}, nil
+		}
+		return Reply{Disposition: Open}, nil
 	case !commandID.MatchString(r.Command):
 		return out, launcher.Final("no command ID")
 	case r.Operation == admission.AskType && r.Ask != nil:
