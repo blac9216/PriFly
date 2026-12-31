@@ -47,12 +47,16 @@ func (s *Stuck) Look(ctx context.Context) error {
 func (s *Stuck) block(ctx context.Context, attempt string) error {
 	var a looked
 	var said string
+	var done bool
 	if err := s.Published.Read(func(v *store.View) (err error) {
+		if done, err = completed(ctx, v, attempt); done || err != nil {
+			return err
+		}
 		var err2 error
 		a, err = look(ctx, v, attempt)
 		said, err2 = words(ctx, v, attempt)
 		return errors.Join(err, err2)
-	}); err != nil {
+	}); done || err != nil {
 		return err
 	}
 	c := s.command(BlockType, attempt)
@@ -64,6 +68,17 @@ func (s *Stuck) block(ctx context.Context, attempt string) error {
 		return written(nil, change{"work_item_blocker.opened", map[string]any{"kind": "work_item_blocker", "schema_version": 1, "id": "", "revision": 1,
 			"work_item": a.WorkItem, "state": "ACTIVE", "reason": said, "clear_condition": "A newer released plan that proposes or divides the Work Item."}})
 	})
+}
+
+// completed says whether an attempt that ended has a result that its Worker calls completed. One that can't be read isn't.
+func completed(ctx context.Context, v *store.View, attempt string) (bool, error) {
+	r, _, _, err := load(ctx, v, attempt)
+	if err != nil || r.Result == nil {
+		return false, err
+	}
+	var m attempts.Message
+	raw, err := v.Body(ctx, r.Result.Digest)
+	return err == nil && json.Unmarshal(raw, &m) == nil && m.Status == "completed", err
 }
 
 func (s *Stuck) command(kind, about string) store.Command {

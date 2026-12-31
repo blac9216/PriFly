@@ -130,7 +130,8 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 |---|---|
 | `result` | The only kind that can end an attempt. `status` is `completed` or `incomplete`: the Worker's own claim, which decides nothing. |
 | `progress` | Carries a `number` that must increase. Only the latest is kept. It is not saved, and a controller restart loses it. With a `size_statement` ([format](../../schemas/worker/size_statement.1.json)) it says how large the change will be, and is saved: see below. |
-| `context_request`, `blocker`, `contract_error` | Provisional, like `progress`: they satisfy no gate and end nothing. |
+| `blocker` | Says what stops the Worker. It is saved, satisfies no gate and ends nothing: see below. |
+| `context_request`, `contract_error` | Provisional, like `progress`: they satisfy no gate and end nothing. |
 
 | Receipt | Meaning |
 |---|---|
@@ -138,7 +139,7 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 | `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended`, `old_progress` and `too_many`. |
 | `unresolved` | A result, a size statement or a blocker was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
 
-A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. The other kinds are `provisional`, as their receipts say, and carry none of these.
+A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. So does the receipt of a size statement or a blocker. The others are `provisional`, as their receipts say, and carry none of these.
 
 **A size statement is answered as a result is**, except that it ends nothing: only `released` acknowledges it, also after a restart, and it names the attempt report that was saved. It is about the attempt's own Work Item, and an attempt can save 8. Only an attempt with the role `implementer` can state one; any other gets `not_allowed`. The item's next attempt needs none, until the owner releases a newer plan that proposes the item: then no attempt from before it counts. One over the [change size limit](../explanation/delivery-planning.md#the-change-size-limit) opens a blocker for the item, unless the plan names the item as an exception. The receipt doesn't say so: the Worker knows the limit and stops by itself.
 

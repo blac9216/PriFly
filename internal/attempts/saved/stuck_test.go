@@ -20,10 +20,12 @@ type desk struct {
 	*rig
 	do   Stuck
 	sent int
+	body string // of the results
+	more string // causes of the blockers after the first
 }
 
 func stuck(t *testing.T) *desk {
-	d := &desk{rig: admitted(t), sent: 100}
+	d := &desk{rig: admitted(t), sent: 100, body: "1"}
 	d.do = Stuck{Keeper: d.rig.Keeper}
 	return d
 }
@@ -85,10 +87,10 @@ func (d *desk) reports(t *testing.T, n int, status string, said ...string) {
 			send(attempts.Progress, "", fmt.Sprintf(`{"schema_version": 1, "size_statement": {"work_item": "%s", "net_lines": %s, "files": 0, "read": ["a"]}}`, tid("wi", n), lines))
 			continue
 		}
-		send(attempts.Blocker, "", blockedBy(words))
+		send(attempts.Blocker, "", strings.Replace(blockedBy(words), `], "tried"`, d.more+`], "tried"`, 1))
 	}
 	if status != "" {
-		send(attempts.Result, status, `1`)
+		send(attempts.Result, status, d.body)
 	}
 }
 
@@ -134,6 +136,17 @@ func TestStuckWorkIsHeldOnce(t *testing.T) {
 	if err := d.do.block(ctx, tid("att", 2)); err != nil || d.sequence(t) != before {
 		t.Errorf("taken twice: %v", err)
 	}
+}
+
+// A result may nest deeper than SQLite reads JSON. Its status counts all the same, and it keeps no other work from being held.
+func TestADeepResultStopsNoOther(t *testing.T) {
+	d := stuck(t)
+	d.body = strings.Repeat("[", 9000) + strings.Repeat("]", 9000)
+	d.attempt(t, 1, "completed", "one")
+	d.attempt(t, 2, "incomplete", "two")
+	d.more = `, {"sort": "AUTHORITY", "problem": "CONFLICTING", "source": {"name": "b", "revision": "2"}}`
+	d.attempt(t, 3, "", "three")
+	is(t, d.look(t), fmt.Sprintf(stops, `"two`+causes+`"`)+fmt.Sprintf(stops, `"three`+causes+` [AUTHORITY CONFLICTING: b, revision 2]"`))
 }
 
 // What can't be read, is an error each time, and leaves no other stopped work free.

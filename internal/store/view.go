@@ -215,14 +215,10 @@ func (v *View) Blockers(ctx context.Context, item string) (out [][]byte, err err
 		JOIN record_content c ON c.digest = r.content WHERE a.work_item_id = ? AND a.state = 'ACTIVE' ORDER BY a.id`, item)
 }
 
-// completed says whether attempt a has a result that its Worker calls completed.
-const completed = ` EXISTS (SELECT 1 FROM attempt_binding b JOIN artifact_blob m ON m.digest = b.result_digest
-	WHERE b.worker_attempt_id = a.id AND json_extract(CAST(m.bytes AS TEXT), '$.status') = 'completed') `
-
-// EndedBlocked returns the IDs of the attempts that ended without a completed result, after a blocker that nothing came of yet:
-// no blocker of their Work Item.
+// EndedBlocked returns the IDs of the attempts that ended after a blocker that nothing came of yet: no blocker of their Work Item.
+// The caller reads their results, because SQLite's JSON functions stop at 1,000 levels, and one message with more fails the whole query.
 func (v *View) EndedBlocked(ctx context.Context) (attempts [][]byte, err error) {
-	return v.records(ctx, `SELECT a.id FROM worker_attempt a WHERE a.state = 'TERMINATED' AND a.work_item_id IS NOT NULL AND NOT `+completed+`
+	return v.records(ctx, `SELECT a.id FROM worker_attempt a WHERE a.state = 'TERMINATED' AND a.work_item_id IS NOT NULL
 		AND EXISTS (SELECT 1 FROM attempt_report p WHERE p.worker_attempt_id = a.id AND p.report_type = 'BLOCKER')
 		AND NOT EXISTS (SELECT 1 FROM work_item_blocker b JOIN record_revision r ON r.record_id = b.id JOIN record_content c ON c.digest = r.content
 			WHERE b.work_item_id = a.work_item_id AND json_extract(CAST(c.bytes AS TEXT), '$.provenance.worker_attempt.id') = a.id
