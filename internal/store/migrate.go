@@ -5,9 +5,9 @@
 // runs. Proving that there is only one writer after a restart is #462's, not this package's.
 // docs/adr/0032-implement-migrations-without-a-library.md records the choices.
 //
-// Open and Create never upgrade a database. ApplyDisposable is for disposable and test databases
-// only (ADR-0020 §7): it does not quiesce authoritative work, check ACTIVE, or take the
-// pre-upgrade checkpoint, so it must never be pointed at a canonical Factory database.
+// Open and Create never upgrade a database: Upgrade does, as a step of its own. ApplyDisposable is
+// for disposable and test databases only (ADR-0020 §7): it does not quiesce authoritative work, check
+// ACTIVE, or take the pre-upgrade checkpoint, so it must never be pointed at a canonical Factory database.
 package store
 
 import (
@@ -174,7 +174,8 @@ func readLedger(ctx context.Context, conn *sql.Conn) ([]ledgerRow, error) {
 	return out, rows.Err()
 }
 
-// applyInOne applies ms, each with its ledger row, and then runs last, in one transaction.
+// applyInOne applies ms, each with its ledger row, and then runs last, in one transaction. The context
+// doesn't stop the COMMIT: SQLite may finish one that Go no longer waits for.
 func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVersion string, now func() time.Time, last func() error) (err error) {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
@@ -192,7 +193,7 @@ func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVers
 	if err := last(); err != nil {
 		return err
 	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
+	_, err = conn.ExecContext(context.WithoutCancel(ctx), "COMMIT")
 	return err
 }
 

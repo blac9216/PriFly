@@ -146,6 +146,31 @@ func TestFreshCreation(t *testing.T) {
 	}
 }
 
+// filled puts a row into every table there is, one record with two revisions, and returns the tables' columns.
+func filled(t *testing.T, db *sql.DB) map[string][]string {
+	t.Helper()
+	all, _ := columns(t, db)
+	old := map[string][]string{}
+	for _, c := range all {
+		old[c.table] = append(old[c.table], c.name)
+	}
+	stmts := strings.Split(baseData()+lateData()+revision(id("wi", 1), 2, 1), ";\n")
+	stmts = slices.DeleteFunc(stmts, func(s string) bool {
+		_, table, _ := strings.Cut(s, "INSERT INTO ")
+		table, _, _ = strings.Cut(table, " ")
+		return table != "" && old[table] == nil
+	})
+	for p, k := range kinds {
+		if old[strings.Replace(k, "constraint", "plan_constraint", 1)] == nil {
+			stmts = slices.DeleteFunc(stmts, func(s string) bool { return strings.Contains(s, "('"+p+"_") })
+		}
+	}
+	if _, err := db.Exec("BEGIN; " + strings.Join(stmts, ";\n") + "; COMMIT;"); err != nil {
+		t.Fatal(err)
+	}
+	return old
+}
+
 // TestMigrationsKeepTheRows stops before each migration that finds records, fills every table there
 // is, one record with two revisions, and compares the old columns and indexes once the rest is applied. The links must still hold.
 func TestMigrationsKeepTheRows(t *testing.T) {
@@ -162,25 +187,7 @@ func TestMigrationsKeepTheRows(t *testing.T) {
 		if _, err := ApplyDisposable(ctx, db, l[:n], "v-test", fixedNow); err != nil {
 			t.Fatal(err)
 		}
-		all, _ := columns(t, db)
-		old := map[string][]string{}
-		for _, c := range all {
-			old[c.table] = append(old[c.table], c.name)
-		}
-		stmts := strings.Split(baseData()+lateData()+revision(id("wi", 1), 2, 1), ";\n")
-		stmts = slices.DeleteFunc(stmts, func(s string) bool {
-			_, table, _ := strings.Cut(s, "INSERT INTO ")
-			table, _, _ = strings.Cut(table, " ")
-			return table != "" && old[table] == nil
-		})
-		for p, k := range kinds {
-			if old[strings.Replace(k, "constraint", "plan_constraint", 1)] == nil {
-				stmts = slices.DeleteFunc(stmts, func(s string) bool { return strings.Contains(s, "('"+p+"_") })
-			}
-		}
-		if _, err := db.Exec("BEGIN; " + strings.Join(stmts, ";\n") + "; COMMIT;"); err != nil {
-			t.Fatalf("before %s: %v", l[n].ID, err)
-		}
+		old := filled(t, db)
 		state := func() []string {
 			s := strings.Split(text("SELECT group_concat(sql, ';') FROM (SELECT replace(sql, ' WHERE step <> ''RELEASED''', '') AS sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name)"), ";") // a released user is free since attempt-end
 			for table, names := range old {

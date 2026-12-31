@@ -66,7 +66,7 @@ type profile struct {
 	driver, sqlite string
 	build          func() (*debug.BuildInfo, bool)
 	lineage        []Migration
-	identity       func() // called before the identity is written
+	identity       func() // called before the identity is written, and before an upgrade is saved
 }
 
 func approved() (profile, error) {
@@ -215,13 +215,25 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB, factory *string)
 	if n := len(recorded); n < len(p.lineage) {
 		return fmt.Errorf("migration %s is pending, and opening never upgrades", p.lineage[n].ID)
 	}
-	want, err := layoutOf(ctx, p.lineage)
-	if err != nil {
+	if _, err := checkObjects(ctx, conn, p.lineage); err != nil {
 		return err
+	}
+	err = conn.QueryRowContext(ctx, "SELECT id FROM factory_identity").Scan(factory)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("it names no Factory")
+	}
+	return err
+}
+
+// checkObjects refuses a schema that is not exactly what the lineage makes, and returns what it makes.
+func checkObjects(ctx context.Context, conn *sql.Conn, lineage []Migration) (map[string]string, error) {
+	want, err := layoutOf(ctx, lineage)
+	if err != nil {
+		return nil, err
 	}
 	got, err := objects(ctx, conn)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for name, text := range got {
 		w, ok := want[name]
@@ -229,19 +241,15 @@ func (p profile) checkContents(ctx context.Context, db *sql.DB, factory *string)
 			w, ok = litestream[name]
 		}
 		if !ok || w != text {
-			return fmt.Errorf("its schema has %q, which is not an approved one", name)
+			return nil, fmt.Errorf("its schema has %q, which is not an approved one", name)
 		}
 	}
 	for name := range want {
 		if _, ok := got[name]; !ok {
-			return fmt.Errorf("its schema has no %q", name)
+			return nil, fmt.Errorf("its schema has no %q", name)
 		}
 	}
-	err = conn.QueryRowContext(ctx, "SELECT id FROM factory_identity").Scan(factory)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("it names no Factory")
-	}
-	return err
+	return want, nil
 }
 
 // layout is the last lineage that a database was checked against, and its objects. Every publication opens a copy, and
