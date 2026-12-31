@@ -366,6 +366,77 @@ func TestALateAuditHoldsSaving(t *testing.T) {
 	}
 }
 
+// A command that asks to join an open group during a hold waits. The group is published without it, on the ticket that it has.
+func TestNoGroupGrowsDuringAHold(t *testing.T) {
+	audited(t, func(t *testing.T, ctx context.Context, p *funds, a *Auditor, k *keeper) {
+		k.does(func() { k.fails = func() error { return errors.New("away") } })
+		time.Sleep(lateIdle - 2*time.Second)
+		answers := make([]chan Answer, 2)
+		for n := range answers {
+			answers[n] = make(chan Answer, 1)
+			go func() {
+				ans, err := p.lane.Submit(ctx, command(n+1, "test.shared", "a"), func(*store.View) (store.Write, error) {
+					time.Sleep(time.Second + time.Duration(n)*2*time.Second) // so the hold begins while the group is open for the second
+					return project(n+1, int64(n+1)), nil
+				})
+				if err != nil {
+					t.Error(err)
+				}
+				answers[n] <- ans
+			}()
+			time.Sleep(time.Millisecond)
+		}
+		groups := len(p.port.all())
+		if ans := <-answers[0]; ans.Disposition != Released || a.Hold() == nil {
+			t.Fatalf("the group wasn't open when the hold began: %+v, %v", ans, a.Hold())
+		}
+		time.Sleep(10 * time.Second)
+		if got := p.port.all()[groups:]; len(got) != 1 || len(got[0].Commands) != 1 {
+			t.Fatalf("published: %+v", got)
+		}
+		k.does(func() { k.fails = nil })
+		if ans := <-answers[1]; ans.Disposition != Released || a.Hold() != nil {
+			t.Errorf("%+v, %v", ans, a.Hold())
+		}
+	})
+}
+
+// unheard is a database whose first answer about a command can't be read, so that its caller doesn't hear of its publication.
+type unheard struct {
+	Local
+	heard *bool
+}
+
+func (u unheard) Result(ctx context.Context, command string) (store.Stored, bool, error) {
+	if !*u.heard {
+		*u.heard = true
+		return store.Stored{}, true, nil
+	}
+	return u.Local.Result(ctx, command)
+}
+
+// A renewal is saved, and a hold begins before that is known. There is one grant in all.
+func TestAHoldKeepsTheRenewalsNames(t *testing.T) {
+	audited(t, func(t *testing.T, _ context.Context, p *funds, a *Auditor, k *keeper) {
+		k.does(func() { k.fails = func() error { return errors.New("away") } })
+		time.Sleep(lateIdle - time.Second)
+		live, groups := p.live.Load(), len(p.port.all())
+		p.lane.db = unheard{p.lane.db, new(bool)}
+		p.ask(live)
+		time.Sleep(time.Minute) // it would be tried again after 30 seconds
+		if a.Hold() == nil || len(p.held()) != 1 || len(p.port.all()) != groups+1 || p.live.Load() != live {
+			t.Fatalf("%v, holds %v, %d groups", a.Hold(), p.held(), len(p.port.all())-groups)
+		}
+		k.does(func() { k.fails = nil })
+		for a.Hold() != nil {
+			time.Sleep(time.Minute)
+		}
+		if p.renews(t); len(p.port.all()) != groups+1 {
+			t.Errorf("%d grants", len(p.port.all())-groups)
+		}
+	})
+}
+
 func (a *Auditor) passes(at uint64) { a.passed(at, digest("x")) }
 
 func (a *Auditor) uncovered() int {

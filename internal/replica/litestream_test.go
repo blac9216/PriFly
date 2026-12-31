@@ -517,7 +517,12 @@ func TestAPlansFilesAreReadInFull(t *testing.T) {
 	if err := check(); err != nil || len(s.read) != len(files) {
 		t.Fatal(err, s.read)
 	}
-	for what, b := range map[string][]byte{"missing": nil, "cut short": sound[:len(sound)/2], "another": s.files[fmt.Sprintf("%s%04x/%s", prefix, files[2].Level, files[2].Name)]} {
+	changed := slices.Clone(sound)
+	changed[39]++ // its time: all of it can be read, and only the checksum is wrong
+	if f, err := decode(changed); f == nil || len(f.pages) == 0 || err == nil {
+		t.Fatal(f, err)
+	}
+	for what, b := range map[string][]byte{"missing": nil, "changed": changed, "cut short": sound[:len(sound)/2], "another": s.files[fmt.Sprintf("%s%04x/%s", prefix, files[2].Level, files[2].Name)]} {
 		if s.files[key] = b; b == nil {
 			delete(s.files, key)
 		}

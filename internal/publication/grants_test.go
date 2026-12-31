@@ -97,7 +97,7 @@ func unopened(t *testing.T, test func(t *testing.T, ctx context.Context, p *fund
 		p.Grants = grants(func(later int) (r2transport.Room, error) {
 			return p.plan.Load().(func(int) (r2transport.Room, error))(later)
 		})
-		l, err := New(ctx, r.db, r.port, r.snap, map[string]Type{"project.change": {}, "test.cancel": {Control: true}, RenewType: {}}, 7, r.dir, p.Grants)
+		l, err := New(ctx, r.db, r.port, r.snap, map[string]Type{"project.change": {}, "test.cancel": {Control: true}, "test.shared": {Needs: []string{}}, RenewType: {}}, 7, r.dir, p.Grants)
 		if err != nil {
 			t.Fatal(err)
 		}
