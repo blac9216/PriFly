@@ -49,20 +49,24 @@ func TestLook(t *testing.T) {
 			w.write(".git/x/.git", "in the tree's own")
 		}},
 		{"src/a.go", func() { w.write("src/a.go", "// $Id: hidden $\n"); w.write(".gitattributes", "* ident\n") }},
-		{"new/.git src/a.go", func() { w.write("new/.git/config", "x") }},
-		{"deep/er/.git new/.git src/a.go", func() { w.write("deep/er/.git", "x") }},
+		{"new/.git src/a.go", func() { w.write("new/.git/config", "x"); w.write("new/a.log", "") }},
+		{":(x)/er/.git new/.git src/a.go", func() { w.write(":(x)/er/.git", "x") }},
 		{"", func() {
-			w.must(errors.Join(os.RemoveAll(w.tree+"/deep"), os.RemoveAll(w.tree+"/new"), os.Remove(w.tree+"/.gitattributes"), unix.Mkfifo(w.tree+"/.gitattributes", 0o600)))
+			w.must(errors.Join(os.RemoveAll(w.tree+"/:(x)"), os.RemoveAll(w.tree+"/new"), os.Remove(w.tree+"/.gitattributes"), unix.Mkfifo(w.tree+"/.gitattributes", 0o600)))
 			w.write("src/a.go", "// $Id$\n")
 		}},
-		{"src/b c.go", func() { w.must(os.Remove(w.tree + "/.gitattributes")); w.write("src/b c.go", "new") }},
+		{"z/.git/HEAD", func() { w.write("z/.git/x", ""); w.must(unix.Mkfifo(w.tree+"/z/.git/HEAD", 0o600)) }},
+		{"src/b c.go", func() {
+			w.must(errors.Join(os.RemoveAll(w.tree+"/z"), os.Remove(w.tree+"/.gitattributes")))
+			w.write("src/b c.go", "new")
+		}},
 		{"src/a.go src/b c.go", func() { w.write("src/a.go", "b\n") }},
 		{"src/a.go src/b c.go", func() { w.git(append(mine, "add", "-f", "src/a.go")...); w.must(os.Remove(w.tree + "/src/a.go")) }},
 		{"docs/.gitignore docs/c.md src/a.go src/b c.go", func() { w.write("docs/.gitignore", "*\n"); w.write("docs/c.md", "hidden") }},
 		{".gitignore docs/.gitignore docs/c.md src/a.go src/b c.go", func() { w.write(".gitignore", "*\n") }},
 		{".gitignore docs/.gitignore docs/c.md src/.git src/a.go src/b c.go", func() { w.write("src/.git/config", "x") }},
-		{".gitignore docs/.gitignore docs/c.md other/ src/.git src/a.go src/b c.go", func() { w.git(append(mine, "init", "-q", "other")...) }},
-		{".gitignore docs docs/b.md other/ src/.git src/a.go src/b c.go", func() {
+		{".gitignore docs/.gitignore docs/c.md other/ other/.git src/.git src/a.go src/b c.go", func() { w.git(append(mine, "init", "-q", "other")...) }},
+		{".gitignore docs docs/b.md other/ other/.git src/.git src/a.go src/b c.go", func() {
 			w.must(os.Rename(w.tree+"/docs", w.tree+"/../docs"))
 			w.must(os.Symlink("../docs", w.tree+"/docs"))
 		}},
