@@ -2,6 +2,7 @@ package publication
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"time"
@@ -14,19 +15,23 @@ import (
 // AuditClient is the transport's client that audits.
 const AuditClient = "audit"
 
-// When an audit is due (persistence-and-durability.md, "Full-restore audit").
+// When an audit is due, and when saving is held for one that is late (persistence-and-durability.md, "Full-restore audit").
 const (
 	auditAfter, auditCount, auditIdle = 5 * time.Minute, 20, time.Hour
+	lateAfter, lateIdle               = 15 * time.Minute, 75 * time.Minute
 	auditWait                         = 10 * time.Minute // for one restore: no grant serves longer
 )
+
+// ErrOverdue says that saving waits for an audit.
+var ErrOverdue = errors.New("a full check of what is stored is overdue, and nothing more is saved until one passes")
 
 // Audited is a replica that the auditor restores from.
 type Audited interface {
 	Restore(ctx context.Context, client string, at uint64, path string) error
 }
 
-// Auditor restores the published position in full now and then, beside the lane. It stands before the lane's tickets, to
-// hear of each publication.
+// Auditor restores the published position in full now and then, beside the lane. It stands before the lane's tickets, and
+// gives none while an audit is late.
 type Auditor struct {
 	Tickets
 	Replica   Audited
@@ -40,6 +45,8 @@ type Auditor struct {
 	at     uint64
 	open   []publication // that no audit covers
 	last   time.Time     // the last audit that passed
+	failed error         // the last try's error
+	wants  bool          // room, which a renewal may bring
 	news   chan struct{} // closed at each change
 	result *store.Audit  // not stored yet
 }
@@ -74,6 +81,15 @@ func (a *Auditor) change() {
 	a.news = make(chan struct{})
 }
 
+// late is when saving is held.
+func (a *Auditor) late() time.Time {
+	t := a.last.Add(lateIdle)
+	if len(a.open) > 0 && a.open[0].when.Add(lateAfter).Before(t) {
+		t = a.open[0].when.Add(lateAfter)
+	}
+	return t
+}
+
 func (a *Auditor) due() time.Time {
 	idle := a.last.Add(auditIdle)
 	if len(a.open) >= auditCount {
@@ -90,6 +106,41 @@ func (a *Auditor) Admit(ctx context.Context, published *store.View) error {
 		return t.Admit(ctx, published)
 	}
 	return nil
+}
+
+func (a *Auditor) hold() error {
+	if !time.Now().Before(a.late()) {
+		return errors.Join(ErrOverdue, a.failed)
+	}
+	return nil
+}
+
+// Hold is why nothing is saved, or nil. It is provisional: no record of it can be published while it stands.
+func (a *Auditor) Hold() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hold()
+}
+
+// Allow is Grants': a renewal is published during a hold only if a late audit has no room.
+func (a *Auditor) Allow() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.wants {
+		return nil
+	}
+	return a.hold()
+}
+
+// Take implements Tickets: no group begins or grows during a hold.
+func (a *Auditor) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+	a.mu.Lock()
+	hold, news := a.hold(), a.news
+	a.mu.Unlock()
+	if hold != nil {
+		return nil, news, nil
+	}
+	return a.Tickets.Take(ctx, v, writes, had)
 }
 
 // Give implements Tickets. It is called after each publication.
@@ -122,10 +173,13 @@ func (a *Auditor) passed(at uint64, image string) {
 	defer a.mu.Unlock()
 	now := time.Now()
 	a.result = &store.Audit{Position: at, Image: image, At: now}
+	if late := a.late(); !now.Before(late) {
+		a.result.Held = late
+	}
 	for len(a.open) > 0 && a.open[0].at <= at {
 		a.open = a.open[1:]
 	}
-	a.last = now
+	a.last, a.failed = now, nil
 	a.change()
 }
 
@@ -154,6 +208,9 @@ func (a *Auditor) Run(ctx context.Context) {
 		} else if err != nil {
 			pause = min(max(2*pause, 30*time.Second), 5*time.Minute)
 			next = time.Now().Add(pause)
+			a.mu.Lock()
+			a.failed = err
+			a.mu.Unlock()
 			continue
 		}
 		pause, next = 0, time.Time{}
@@ -169,7 +226,14 @@ func (p *Planner) Audit() int {
 
 // Audit restores the published position once. After an error it may be tried again.
 func (a *Auditor) Audit(ctx context.Context) error {
+	want := func(w bool) {
+		a.mu.Lock()
+		a.wants = w
+		a.mu.Unlock()
+	}
+	want(true)
 	part, err := a.Meter.Reserve(ctx, CompactionClient, r2transport.Room{Requests: a.Reads()})
+	want(false)
 	if err != nil {
 		return err
 	}

@@ -30,6 +30,8 @@ type Grants struct {
 	Measure func(ctx context.Context, part *r2transport.Account) error
 	// OnHold is told why a renewal did not go through, and when it is tried again.
 	OnHold func(error, time.Time)
+	// Allow says whether a renewal may be published now: an Auditor's. If not, who needs it asks again when that ends.
+	Allow func() error
 
 	mu      sync.Mutex
 	all     r2transport.Room // of the live grant
@@ -286,16 +288,19 @@ func (g *Grants) Give(t *r2transport.Ticket) {
 // Run renews the live grant each time that it lacks room which a new one has, until ctx ends. The first grant must be
 // open. A renewal keeps its IDs until it goes through, so it never saves two grants.
 func (g *Grants) Run(ctx context.Context, l *Lane) {
+	id, command, published := name("stg"), name("cmd"), false
 	for {
 		select {
 		case <-g.asked:
 		case <-ctx.Done():
 			return
 		}
-		id, command, published := name("stg"), name("cmd"), false
 		for pause := 30 * time.Second; g.live.Load().lacks.Load(); pause = min(2*pause, 5*time.Minute) {
 			var err error
 			if !published {
+				if g.Allow != nil && g.Allow() != nil {
+					break
+				}
 				err = g.renew(ctx, l, id, command)
 				published = err == nil
 			}
@@ -303,6 +308,7 @@ func (g *Grants) Run(ctx context.Context, l *Lane) {
 				err = l.snapshot.Read(func(v *store.View) error { return g.Open(ctx, v, id) })
 			}
 			if err == nil {
+				id, command, published = name("stg"), name("cmd"), false
 				break
 			}
 			g.OnHold(err, time.Now().Add(pause))
