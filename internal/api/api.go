@@ -19,14 +19,16 @@ import (
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
 // Request asks for one operation. The prifly command writes it.
 type Request struct {
-	Operation string            `json:"operation"` // "bundle.import"
+	Operation string            `json:"operation"` // "bundle.import" or "query"
 	Command   string            `json:"command"`
 	Files     map[string][]byte `json:"files"` // bundle.json, and each file that it names, by path
+	Query     *query.Ask        `json:"query,omitempty"`
 }
 
 // Reply is the answer. With an Error, no outcome is known, and the same command may be asked again. With Findings and
@@ -42,6 +44,9 @@ type Reply struct {
 	Unsaved     []string `json:"unsaved,omitempty"`
 	Findings    []string `json:"findings,omitempty"`
 	Notices     []string `json:"notices,omitempty"`
+
+	Refused string        `json:"refused,omitempty"` // why a query has no answer, which asking again won't change
+	Answer  *query.Answer `json:"answer,omitempty"`
 }
 
 const (
@@ -58,6 +63,7 @@ var badPath = []error{syscall.EINVAL, syscall.ENOTDIR, syscall.EISDIR, syscall.E
 type Server struct {
 	Actors map[uint32]string                                                      // the actor that each user of the system may ask as
 	Import func(context.Context, store.Command, string) (admission.Answer, error) // an Importer's
+	Query  func(context.Context, query.Ask) (query.Answer, error)                 // a Reader's
 	Folder string                                                                 // for the files of a running request
 	Wait   time.Duration                                                          // for the caller, and then for the outcome
 }
@@ -81,6 +87,18 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 	if err != nil {
 		return out, err
 	}
+	ctx, stop := context.WithTimeout(context.Background(), s.Wait)
+	defer stop()
+	if r.Operation == "query" && r.Query != nil {
+		a, err := s.Query(ctx, *r.Query)
+		out.Sequence, out.Generation = a.Sequence, a.Generation
+		if errors.Is(err, query.ErrUnknown) || errors.Is(err, query.ErrNone) || errors.Is(err, query.ErrRestart) {
+			out.Refused = err.Error()
+			return out, nil
+		}
+		out.Answer = &a
+		return out, err
+	}
 	if r.Operation != "bundle.import" || !commandID.MatchString(r.Command) {
 		return out, launcher.Final("unknown operation, or no command ID")
 	}
@@ -94,8 +112,6 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 	} else if err != nil {
 		return out, err
 	}
-	ctx, stop := context.WithTimeout(context.Background(), s.Wait)
-	defer stop()
 	a, err := s.Import(ctx, store.Command{ID: r.Command, Actor: s.Actors[user], Correlation: r.Command}, dir)
 	if errors.Is(err, publication.ErrConflict) {
 		return out, launcher.Final("this command ID was used for another bundle: import this one with a new command")

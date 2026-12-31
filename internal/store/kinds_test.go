@@ -377,8 +377,8 @@ func TestEveryKindRefuses(t *testing.T) {
 	must(t, d, with(change(4, evidence(t, tid("evd", 7), body, len(body)), evidence(t, tid("evd", 8), third, len(third))), body, third))
 }
 
-// TestLists reads every kind that has a list.
-func TestLists(t *testing.T) {
+// TestListsAndLinks reads every kind that has a list, and what has to do with a Work Item, an attempt and a target.
+func TestListsAndLinks(t *testing.T) {
 	d, _ := opened(t)
 	w := everyKind(t)
 	must(t, d, w)
@@ -386,7 +386,11 @@ func TestLists(t *testing.T) {
 	must(t, d, change(2, workItem(t, 1), fixtureRecord(t, "work_item", 1, tid("wi", 0), 1, map[string]any{"project": named("project", tid("prj", 1)), "repository": named("repository", tid("repo", 1)),
 		"delivery_baseline": exact("delivery_baseline", tid("dbl", 1), 1), "requirements": []any{exact("requirement", tid("req", 1), 1)}}),
 		fixtureRecord(t, "worker_attempt", 5, tid("att", 3), 1, map[string]any{"job": named("worker_job", tid("job", 9)), "subject": target}),
-		fixtureRecord(t, "work_item_blocker", 0, tid("blk", 2), 1, map[string]any{"work_item": named("work_item", tid("wi", 2))})))
+		fixtureRecord(t, "work_item_blocker", 0, tid("blk", 2), 1, map[string]any{"work_item": named("work_item", tid("wi", 2))}),
+		fixtureRecord(t, "work_item_dependency", 0, tid("dep", 2), 1, map[string]any{"work_item": named("work_item", tid("wi", 0)), "prerequisite": exact("work_item", tid("wi", 1), 1)}),
+		fixtureRecord(t, "finding", 7, tid("fnd", 4), 1, map[string]any{"subject": target, "producer/worker_attempt": named("worker_attempt", tid("att", 2)), "work_item": named("work_item", tid("wi", 2)), "duplicate_of": named("finding", tid("fnd", 1)), "blocks": []any{target}, "validation_targets": []any{target}}),
+		fixtureRecord(t, "validation_target", 2, tid("vt", 2), 1, map[string]any{"project": named("project", tid("prj", 1)), "blockers": []any{named("finding", tid("fnd", 3)), named("finding", tid("fnd", 1))}}),
+		fixtureRecord(t, "work_item_blocker", 1, tid("blk", 3), 1, map[string]any{"work_item": named("work_item", tid("wi", 2))})))
 	path := filepath.Join(t.TempDir(), "copy")
 	if err := d.Copy(ctx, path); err != nil {
 		t.Fatal(err)
@@ -418,7 +422,7 @@ func TestLists(t *testing.T) {
 		{"work_item", "", "", -1, ""},
 		{"worker_attempt", "", "", 9, " att3@1 att2@1 att1@1"},
 		{"attention_item", "OPEN", "", 9, " atn1@1"},
-		{"validation_target", "", "", 9, " vt1@1"},
+		{"validation_target", "", "", 9, " vt2@1 vt1@1"},
 	} {
 		list, err := v.List(ctx, c.kind, c.state, c.after, c.limit)
 		got := ""
@@ -427,6 +431,33 @@ func TestLists(t *testing.T) {
 		}
 		if got = short(got); err != nil || got != c.want {
 			t.Errorf("%+v: %s %v", c, got, err)
+		}
+	}
+	all := []string{"blocker", "prerequisite", "attempt", "finding", "evidence", "earlier"}
+	for _, c := range []struct {
+		relations, ids []string
+		limit          int
+		want           string
+	}{
+		{all, []string{tid("wi", 1)}, 9, "wi1 attempt/2: att1@1 att2@1; wi1 blocker/1: fnd1@1; wi1 earlier/1: wi1@1; wi1 evidence/1: evd1@1; wi1 finding/1: fnd1@1; wi1 prerequisite/1: wi2@1; "},
+		{all, []string{tid("wi", 2)}, 1, "wi2 blocker/2: blk2@1; wi2 evidence/1: evd2@1; wi2 finding/2: fnd1@1; "},
+		{all, []string{tid("wi", 0)}, 9, "wi0 prerequisite/1: wi1@2; "}, // as it is now, and not as it was named
+		{all, []string{tid("att", 2)}, 9, "att2 evidence/1: evd1@1; "},
+		{all, []string{tid("vt", 1)}, 9, "vt1 attempt/1: att3@1; vt1 blocker/1: fnd1@1; vt1 finding/1: fnd1@1; "}, // not fnd4, which says so too and is resolved
+		{all, []string{tid("vt", 2)}, 9, "vt2 blocker/2: fnd1@1 fnd3@1; "},                                        // it names them itself, a resolved one too
+		{all[:1], []string{tid("wi", 1), tid("wi", 2)}, 9, "wi1 blocker/1: fnd1@1; wi2 blocker/2: blk2@1 blk1@1; "},
+		{all, nil, 9, ""},
+	} {
+		links, err := v.Links(ctx, c.relations, c.ids, c.limit)
+		got, last := "", ""
+		for _, l := range links {
+			if head := fmt.Sprintf("%s %s/%d:", l.Of, l.Relation, l.Total); head != last {
+				got, last = got+strings.Repeat("; ", min(len(got), 1))+head, head
+			}
+			got += name(l.Record)
+		}
+		if got = short(got + strings.Repeat("; ", min(len(got), 1))); err != nil || got != c.want {
+			t.Errorf("%s of %s: %s %v\nwant %s", c.relations, c.ids, got, err, c.want)
 		}
 	}
 }

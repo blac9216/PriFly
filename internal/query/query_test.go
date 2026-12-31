@@ -101,6 +101,19 @@ func (r *rig) publish(t *testing.T) {
 	must(t, r.Published.Swap(copied(t, r.db, filepath.Join(r.dir, fmt.Sprint("copy", r.n)))))
 }
 
+// damaged reads a copy in which this record can't be read.
+func (r *rig) damaged(t *testing.T, id string) *Reader {
+	path := filepath.Join(t.TempDir(), "damaged")
+	must(t, r.db.Copy(ctx, path))
+	raw, err := sql.Open("sqlite", path)
+	must(t, err)
+	_, err = raw.Exec("UPDATE record_content SET bytes = x'7b' WHERE digest = (SELECT content FROM record_revision WHERE record_id = ?)", id)
+	must(t, errors.Join(err, raw.Close()))
+	v, err := store.OpenView(ctx, path)
+	must(t, err)
+	return &Reader{New(v), 4, r.Now}
+}
+
 func ref(kind, id string) map[string]any { return map[string]any{"kind": kind, "id": id} }
 func exact(kind, id string, n int) map[string]any {
 	return map[string]any{"kind": kind, "id": id, "revision": n}
@@ -123,7 +136,7 @@ func whole(t *testing.T, records ...map[string]any) []map[string]any {
 	return records
 }
 
-// begin is a published database with two Work Items, an attempt and an attention item.
+// begin is a published database with two Work Items, and an attempt, a blocker, a Finding, evidence and a target.
 func begin(t *testing.T) *rig {
 	t.Helper()
 	db, dir := database(t)
@@ -135,11 +148,16 @@ func begin(t *testing.T) *rig {
 		return fixture(t, "work_item", 0, tid("wi", n), set)
 	}
 	r := &rig{&Reader{New(copied(t, db, filepath.Join(dir, "copy"))), 4, func() time.Time { return time.Date(2026, 12, 29, 4, 4, 5, 0, time.UTC) }}, db, dir, 0}
-	r.write(t, whole(t, fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": prj, "capabilities": none, "protection_evidence": nil}),
+	proof := fixture(t, "verification_evidence", 0, tid("evd", 1), nil)
+	proof["producer"].(map[string]any)["worker_attempt"] = ref("worker_attempt", tid("att", 1))
+	proof["subject"].(map[string]any)["work_item"] = exact("work_item", tid("wi", 2), 1)
+	r.write(t, whole(t, proof, fixture(t, "repository", 0, tid("repo", 1), map[string]any{"project": prj, "capabilities": none, "protection_evidence": nil}),
 		fixture(t, "requirement", 0, tid("req", 1), map[string]any{"project": prj, "edges": none}),
 		fixture(t, "delivery_baseline", 0, tid("dbl", 1), map[string]any{"project": prj, "members": []any{exact("requirement", tid("req", 1), 1)}, "predecessor": nil, "evidence": none}),
 		item(1, map[string]any{"goal": "first"}), item(2, map[string]any{"goal": "second", "state": "PROPOSED"}),
-		fixture(t, "worker_attempt", 1, tid("att", 1), map[string]any{"state": "TERMINATED", "terminal_result": "FAILED", "route": ref("route", tid("rte", 9)), "work_item": ref("work_item", tid("wi", 1)), "inputs": none, "outputs": none, "evidence": none}),
+		fixture(t, "work_item_dependency", 0, tid("dep", 1), map[string]any{"work_item": ref("work_item", tid("wi", 1)), "prerequisite": exact("work_item", tid("wi", 2), 1)}),
+		fixture(t, "work_item_blocker", 0, tid("blk", 1), map[string]any{"work_item": ref("work_item", tid("wi", 1)), "reason": "it waits", "cause": nil}),
+		fixture(t, "worker_attempt", 1, tid("att", 1), map[string]any{"state": "TERMINATED", "terminal_result": "FAILED", "route": ref("route", tid("rte", 9)), "work_item": ref("work_item", tid("wi", 1)), "inputs": none, "outputs": none, "evidence": []any{exact("verification_evidence", tid("evd", 1), 1)}}),
 		attention(t, tid("atn", 1), "it is odd"))...)
 	return r
 }
@@ -155,15 +173,17 @@ func TestAnswersComeFromPublishedStateAlone(t *testing.T) {
 		t.Errorf("before the publication: %+v %v", a, err)
 	}
 	r.publish(t)
-	first := Row{Kind: "work_item", ID: tid("wi", 1), Revision: 1, State: "READY", What: "first"}
-	second := Row{Kind: "work_item", ID: tid("wi", 2), Revision: 1, State: "PROPOSED", What: "second"}
+	first := Row{Kind: "work_item", ID: tid("wi", 1), Revision: 1, State: "READY", What: "first", Reason: []string{"it waits"}}
+	second := Row{Kind: "work_item", ID: tid("wi", 2), Revision: 1, State: "PROPOSED", What: "second", Evidence: []Ref{{Kind: "verification_evidence", ID: tid("evd", 1), Revision: 1}}}
 	if a, err := r.Ask(ctx, work); err != nil || !reflect.DeepEqual(a, Answer{Sequence: 2, Generation: 4, Rows: []Row{second, first}}) {
 		t.Errorf("%+v %v", a, err)
 	}
 	if a, err := r.Ask(ctx, Ask{Kind: "work_item", State: "PROPOSED"}); err != nil || !reflect.DeepEqual(a.Rows, []Row{second}) {
 		t.Errorf("%+v %v", a, err)
 	}
-	if a, err := r.Ask(ctx, one); err != nil || !reflect.DeepEqual(a.Rows, []Row{first}) || a.Sequence != 2 || !strings.Contains(string(a.Record), `"goal":"first"`) {
+	want := []Links{{"attempt", 1, []Row{{Kind: "worker_attempt", ID: tid("att", 1), Revision: 1, State: "TERMINATED", What: "IMPLEMENTER", Reason: []string{"FAILED"}, Evidence: second.Evidence}}},
+		{"blocker", 1, []Row{{Kind: "work_item_blocker", ID: tid("blk", 1), Revision: 1, State: "ACTIVE", What: "it waits"}}}, {"prerequisite", 1, []Row{{Kind: "work_item", ID: tid("wi", 2), Revision: 1, State: "PROPOSED", What: "second"}}}}
+	if a, err := r.Ask(ctx, one); err != nil || !reflect.DeepEqual(a.Links, want) || !reflect.DeepEqual(a.Rows, []Row{first}) || a.Sequence != 2 || !strings.Contains(string(a.Record), `"goal":"first"`) {
 		t.Errorf("%+v %v", a, err)
 	}
 	place := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
@@ -196,11 +216,78 @@ func TestAnswersComeFromPublishedStateAlone(t *testing.T) {
 		Reason: []string{"The owner is travelling"}, Source: "WORKER_RESULT", Urgency: "BLOCKING", Scope: []Ref{{Kind: "project", ID: tid("prj", 1)}}, Raised: &at, Age: &hour, Evidence: []Ref{{Kind: "project", ID: tid("prj", 1), Revision: 1}}}}) {
 		t.Errorf("%+v %v", a, err)
 	}
+	early := *r.Reader
+	early.Now = func() time.Time { return at.Add(-time.Hour) }
+	if a, err := early.Ask(ctx, Ask{Kind: "attention_item", State: "OPEN"}); err != nil || *a.Rows[0].Age != 0 {
+		t.Errorf("a clock that is behind: %+v %v", a, err)
+	}
 	if a, err := r.Ask(ctx, Ask{Kind: "worker_attempt", State: "TERMINATED"}); err != nil || len(a.Rows) != 1 || a.Rows[0].What == "" {
 		t.Errorf("%+v %v", a, err)
 	}
 	if a, err := r.Ask(ctx, Ask{Kind: "validation_target"}); err != nil || a.Rows == nil || len(a.Rows) > 0 { // empty, and not missing
 		t.Errorf("%+v %v", a, err)
+	}
+	if a, err := r.Ask(ctx, Ask{Kind: "worker_attempt", ID: tid("att", 1)}); err != nil || len(a.Links) != 1 || !slices.Equal(a.Rows[0].Evidence, second.Evidence) { // named twice, shown once
+		t.Errorf("%+v %v", a, err)
+	}
+	for revision := range 52 {
+		later := attention(t, tid("atn", 1), "it is odd")
+		later["revision"], later["next_action"] = 2+revision, fmt.Sprint(revision)
+		r.write(t, later)
+	}
+	r.publish(t)
+	if a, err := r.Ask(ctx, Ask{Kind: "attention_item", ID: tid("atn", 1)}); err != nil || a.Rows[0].Revision != 53 || len(a.Links) != 1 || a.Links[0].Relation != "earlier" || a.Links[0].Total != 52 || len(a.Links[0].Rows) != 50 || a.Links[0].Rows[49].Revision != 3 {
+		t.Errorf("%.2000s %v", fmt.Sprintf("%+v", a), err)
+	}
+}
+
+// An open Finding blocks a Work Item, and a failed target names it.
+func TestAFindingThatBlocksIsTheReason(t *testing.T) {
+	r := begin(t)
+	prj, id := ref("project", tid("prj", 1)), ref("finding", tid("fnd", 1))
+	target := fixture(t, "validation_target", 2, tid("vt", 1), map[string]any{"project": prj, "basis": nil, "evidence": nil, "requirements": []any{exact("requirement", tid("req", 1), 1)}, "blockers": []any{id}})
+	finding := fixture(t, "finding", 0, tid("fnd", 1), map[string]any{"project": prj, "producer": map[string]any{"worker_attempt": ref("worker_attempt", tid("att", 1)), "role": "REVIEWER"}, "proposal": "PLANNING_CHANGE", "work_item": ref("work_item", tid("wi", 2)),
+		"subject": exact("work_item", tid("wi", 2), 1), "validation_targets": nil, "claim": "it is empty", "blocks": []any{exact("work_item", tid("wi", 2), 1)}})
+	r.write(t, target, finding)
+	r.publish(t)
+	for kind, id := range map[string]string{"validation_target": tid("vt", 1), "work_item": tid("wi", 2)} {
+		list, err := r.Ask(ctx, Ask{Kind: kind})
+		must(t, err)
+		if one := list.Rows[0]; one.ID != id || !slices.Equal(one.Reason, []string{"it is empty"}) {
+			t.Errorf("%+v", list)
+		}
+		a, err := r.Ask(ctx, Ask{Kind: kind, ID: id})
+		must(t, err)
+		if i := slices.IndexFunc(a.Links, func(l Links) bool { return l.Relation == "blocker" }); !slices.Equal(a.Rows[0].Reason, []string{"it is empty"}) || i < 0 || a.Links[i].Rows[0].ID != tid("fnd", 1) || a.Links[i].Rows[0].State != "AWAITING_TRIAGE" {
+			t.Errorf("%+v", a)
+		}
+		if i := slices.IndexFunc(a.Links, func(l Links) bool { return l.Relation == "finding" }); kind == "work_item" && (i < 0 || a.Links[i].Total != 1) { // about it in two ways, shown once
+			t.Errorf("%+v", a)
+		}
+	}
+	damaged := r.damaged(t, tid("fnd", 1)) // so what blocks can't be asked at all
+	for _, ask := range []Ask{{Kind: "work_item"}, {Kind: "work_item", ID: tid("wi", 1)}} {
+		if a, err := damaged.Ask(ctx, ask); err == nil || !reflect.DeepEqual(a, Answer{Sequence: 3, Generation: 4}) {
+			t.Errorf("%+v %v", a, err)
+		}
+	}
+	next := func(rec map[string]any, revision int, names string, all []any) map[string]any {
+		rec["revision"], rec[names] = revision, all
+		return rec
+	}
+	other := maps.Clone(finding)
+	other["id"], other["claim"] = tid("fnd", 2), "it is late"
+	delete(other, "blocks")
+	r.write(t, other, next(finding, 2, "blocks", []any{exact("work_item", tid("wi", 1), 1)}), next(target, 2, "blockers", []any{ref("finding", tid("fnd", 2))}))
+	r.publish(t)
+	for of, want := range map[[2]string][]string{{"validation_target", tid("vt", 1)}: {"it is late"}, {"work_item", tid("wi", 1)}: {"it is empty", "it waits"}, {"work_item", tid("wi", 2)}: nil} {
+		list, err := r.Ask(ctx, Ask{Kind: of[0]})
+		a, err2 := r.Ask(ctx, Ask{Kind: of[0], ID: of[1]})
+		must(t, errors.Join(err, err2))
+		one := list.Rows[slices.IndexFunc(list.Rows, func(r Row) bool { return r.ID == of[1] })]
+		if !slices.Equal(one.Reason, want) || !slices.Equal(a.Rows[0].Reason, want) { // as the current revisions say, and all of it
+			t.Errorf("%s: %q in the list, %q alone", of, one.Reason, a.Rows[0].Reason)
+		}
 	}
 }
 
@@ -229,6 +316,11 @@ func TestAListGoesOnOnlyWhereItBegan(t *testing.T) {
 	}
 	for i := range records { // one write each, so that they are in this order
 		r.write(t, records[i])
+		if i%9 == 0 { // others between them, on both pages
+			closed := attention(t, tid("atn", 600+i), fmt.Sprint("closed", i))
+			closed["state"], closed["closed"] = "CLOSED", map[string]any{"at": closed["first_raised_at"], "reason": "done"}
+			r.write(t, closed)
+		}
 	}
 	r.publish(t)
 	ask, got, pages := Ask{Kind: "attention_item", State: "OPEN"}, []string{}, []int{}
@@ -275,27 +367,21 @@ func TestAListGoesOnOnlyWhereItBegan(t *testing.T) {
 // A read that fails is an error, and never an empty or a shorter list, or a record that isn't there.
 func TestAFailedReadIsNoList(t *testing.T) {
 	r := begin(t)
-	path := filepath.Join(r.dir, "damaged")
-	must(t, r.db.Copy(ctx, path))
-	raw, err := sql.Open("sqlite", path)
-	must(t, err)
-	_, err = raw.Exec("UPDATE record_content SET bytes = x'7b' WHERE digest = (SELECT content FROM record_revision WHERE record_id = ?)", tid("wi", 1))
-	must(t, errors.Join(err, raw.Close()))
 	r.publish(t)
-	v, err := store.OpenView(ctx, path)
-	must(t, err)
-	damaged := &Reader{New(v), 4, r.Now}
+	damaged, linked := r.damaged(t, tid("wi", 1)), r.damaged(t, tid("blk", 1))
 	cancelled, stop := context.WithCancel(ctx)
 	stop()
 	place, err := json.Marshal(cursor{2, 4, "work_item", "", tid("wi", 2)})
 	must(t, err)
 	next := base64.RawURLEncoding.EncodeToString(place)
 	for name, ask := range map[string]func() (Answer, error){
-		"the list fails":              func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item"}) },
-		"going on fails":              func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item", After: next}) },
-		"the one record fails":        func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item", ID: tid("wi", 1)}) },
-		"one of a list can't be read": func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item"}) },
-		"the one can't be read":       func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item", ID: tid("wi", 1)}) },
+		"the list fails":                  func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item"}) },
+		"going on fails":                  func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item", After: next}) },
+		"the one record fails":            func() (Answer, error) { return r.Ask(cancelled, Ask{Kind: "work_item", ID: tid("wi", 1)}) },
+		"one of a list can't be read":     func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item"}) },
+		"the one can't be read":           func() (Answer, error) { return damaged.Ask(ctx, Ask{Kind: "work_item", ID: tid("wi", 1)}) },
+		"a link in a list can't be read":  func() (Answer, error) { return linked.Ask(ctx, Ask{Kind: "work_item"}) },
+		"a link of the one can't be read": func() (Answer, error) { return linked.Ask(ctx, Ask{Kind: "work_item", ID: tid("wi", 1)}) },
 	} {
 		a, err := ask()
 		if err == nil || errors.Is(err, ErrUnknown) || errors.Is(err, ErrNone) || errors.Is(err, ErrRestart) || !reflect.DeepEqual(a, Answer{Sequence: 2, Generation: 4}) {
@@ -347,6 +433,26 @@ func TestEveryKindMeetsItsSchemas(t *testing.T) {
 	for _, raw := range []string{`{"revision":"1"}`, `{"kind":"attention_item","scope":1}`, `{"kind":"attention_item","revision":"1","scope":[]}`} {
 		if _, err := r.row([]byte(raw)); err == nil {
 			t.Error("this can't be read:", raw)
+		}
+	}
+}
+
+// What has to do with a record can be of other kinds, and each says what it is about.
+func TestLinkedKindsHaveARow(t *testing.T) {
+	r, want := &Reader{Now: time.Now}, map[string]string{"work_item_blocker": "reason", "finding": "claim", "verification_evidence": "origin"}
+	for kind, member := range want {
+		b, err := os.ReadFile("../store/testdata/records/" + kind + ".json")
+		must(t, err)
+		var f struct{ Valid []json.RawMessage }
+		must(t, json.Unmarshal(b, &f))
+		for n, raw := range f.Valid {
+			var rec map[string]json.RawMessage
+			must(t, json.Unmarshal(raw, &rec))
+			what := ""
+			must(t, json.Unmarshal(rec[member], &what))
+			if one, err := r.row(raw); err != nil || what == "" || one.What != what || one.Kind != kind || one.ID == "" || (one.State == "") != (kind == "verification_evidence") {
+				t.Errorf("%s %d: %+v %v", kind, n, one, err)
+			}
 		}
 	}
 }
