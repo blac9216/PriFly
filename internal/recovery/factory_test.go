@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/replica"
 	"github.com/blac9216/PriFly/internal/replica/replicatest"
@@ -64,7 +66,7 @@ func begin(t *testing.T) *factory {
 	t.Cleanup(back.Close)
 	at, _ := url.Parse(back.URL)
 	secret := r2transport.Hide("door")
-	f.tr = r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: map[string]r2transport.Client{"writer": {Secret: secret, Prefix: "db/1/"}, "recovery": {Secret: secret, Prefix: "db/1/"}, "roots": {Prefix: RootsPrefix}},
+	f.tr = r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: map[string]r2transport.Client{"writer": {Secret: secret, Prefix: "db/1/"}, "recovery": {Secret: secret, Prefix: "db/1/"}, publication.CoordinationClient: {Secret: secret, Prefix: "coordination.json"}, "roots": {Prefix: RootsPrefix}},
 		Charge: func(c string, q r2transport.Request) (func(r2transport.Record), error) { return f.meter.Charge(c, q) }, Done: func(r2transport.Record) {}}, &http.Transport{})
 	f.open(t, r2transport.Room{Bytes: 768 << 20, Writes: 3072, Requests: 24576}, "db/1/", RootsPrefix)
 	return f
@@ -76,7 +78,7 @@ func (f *factory) open(t *testing.T, room r2transport.Room, folders ...string) {
 	var err error
 	f.grant, err = (&r2transport.Adapter{Name: "x", Generation: 1}).Open(r2transport.Grant{ID: "g", Generation: 1, Adapter: "x", Class: r2transport.Control, Prefixes: folders, Room: room, Until: time.Now().Add(9 * time.Minute)})
 	must(t, err)
-	for _, c := range []string{"writer", "recovery", "roots"} {
+	for _, c := range []string{"writer", "recovery", "roots", publication.CoordinationClient} {
 		f.meter.Use(c, f.grant)
 	}
 }
@@ -164,5 +166,14 @@ func (f *factory) Restore(ctx context.Context, client string, at uint64, path st
 }
 
 func (f *factory) rebuild() *Rebuild {
-	return &Rebuild{Stock: f, Client: "recovery", Files: f.tr.For("recovery"), Lineage: "db/1/"}
+	return &Rebuild{Stock: f, Client: "recovery", Files: f.tr.For("recovery"), Lineage: "db/1/", Manifests: f.tr.For("roots"), List: f.list}
+}
+
+// root stores a manifest, as Roots does.
+func (f *factory) root(lineage string, at uint64, image []byte) (key string) {
+	b, _ := json.Marshal(Manifest{Version: 1, Lineage: lineage, Position: at, Image: digest(image)})
+	f.s3.Lock() // a real program may be asking
+	defer f.s3.Unlock()
+	f.s3.Objects[RootsPrefix+digest(b)] = b
+	return RootsPrefix + digest(b)
 }

@@ -453,6 +453,17 @@ func TestAPlanIsOfTheExactPosition(t *testing.T) {
 			t.Errorf("%s: %d, %v", c.does, n, err)
 		}
 	}
+	for _, c := range []struct {
+		files string
+		at    uint64
+		ok    bool
+	}{{`{"level":9,"name":"0000000000000001-000000000000001a.ltx"},{"level":0,"name":"000000000000001b-000000000000001f.ltx"}`, 26, true},
+		{`{"level":9,"name":"x"}`, 26, false}, {`{"level":1,"name":"0000000000000001-000000000000001f.ltx"}`, 0, true}} {
+		does(`{"max_txid":"000000000000001f","files":[` + c.files + `]}`)
+		if _, err := l.Plan(t.Context(), "plan", 31); (err == nil) != c.ok || l.Snapshot() != c.at {
+			t.Errorf("%s: the snapshot is at %d, %v", c.files, l.Snapshot(), err)
+		}
+	}
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
 	does(`{"max_txid":"000000000000001f","files":[{}]}`)

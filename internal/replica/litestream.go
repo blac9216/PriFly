@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -90,6 +91,7 @@ type Litestream struct {
 	Setup
 	door *http.Server
 	at   string // the door's address
+	last atomic.Uint64
 
 	mu      sync.Mutex
 	ended   chan struct{} // closed when the program is not running
@@ -293,8 +295,23 @@ func (l *Litestream) Files(ctx context.Context, client string, at uint64) ([]Par
 	if err := json.Unmarshal(out.Bytes(), &plan); err != nil || len(plan.Files) == 0 || plan.Max != fmt.Sprintf("%016x", at) {
 		return nil, fmt.Errorf("Litestream's restore plan: %d files to position %q, not %016x (%v)", len(plan.Files), plan.Max, at, err)
 	}
+	last := uint64(0)
+	for _, p := range plan.Files {
+		if p.Level != snapshots {
+			continue
+		} else if _, err := fmt.Sscanf(p.Name, "%16x-%16x.ltx", new(uint64), &last); err != nil {
+			return nil, fmt.Errorf("Litestream's restore plan: a snapshot named %q: %w", p.Name, err)
+		}
+	}
+	l.last.Store(last)
 	return plan.Files, nil
 }
+
+// snapshots is the level of the files that hold the whole database.
+const snapshots = 9
+
+// Snapshot is the position of the snapshot that the last plan starts from, or 0 if that starts from the first file.
+func (l *Litestream) Snapshot() uint64 { return l.last.Load() }
 
 // Restore has Litestream restore position at to a new file, which nothing has checked yet. It reads as client.
 // Only ctx limits how long it takes.
