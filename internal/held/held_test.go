@@ -30,6 +30,7 @@ func digest(body string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(
 // world is a storage that answers each send of a file with status, and a published state.
 type world struct {
 	*Keeper
+	waits    *artifacts.Waits
 	db       *attempttest.DB
 	sending  sync.Mutex
 	status   map[string]int // by digest. 0 is 200
@@ -58,7 +59,7 @@ func (w *world) Send(_ context.Context, q storage.Request) (storage.Answer, erro
 		return storage.Answer{Status: 404}, nil
 	}
 	w.sends[digest]++
-	w.during = w.Waits.Waiting()
+	w.during = w.waits.Waiting()
 	if w.status[digest] != 0 {
 		return storage.Answer{Status: w.status[digest]}, nil
 	} else if w.objects[digest] != nil {
@@ -91,7 +92,7 @@ func (w *world) start(t *testing.T) {
 	t.Helper()
 	w.Keeper = &Keeper{Desk: &attention.Desk{Lane: w.db.Lane, Now: time.Now}, Published: w.db.Published, Actor: attempttest.ID("act", 9)}
 	w.Uploads = &artifacts.Uploads{Prefix: "a/", Grants: w, OnHold: w.OnHold, Named: func(context.Context, string) (bool, error) { return w.named, w.blind }}
-	w.Waits = artifacts.Watch(w.Uploads)
+	w.waits = artifacts.Watch(w.Uploads)
 	if _, _, holds := w.db.Lane.Pending(); holds {
 		if err := w.Resume(ctx); err != ErrPending {
 			t.Fatal(err)
@@ -124,7 +125,7 @@ func (w *world) restart(t *testing.T) {
 // put uploads body for a command, and says how it ended.
 func (w *world) put(ctx context.Context, command int, body string) <-chan error {
 	done := make(chan error, 1)
-	up := artifacts.Of{Waits: w.Waits, Command: attempttest.ID("cmd", command)}
+	up := artifacts.Of{Waits: w.waits, Command: attempttest.ID("cmd", command)}
 	go func() {
 		p, err := up.Put(ctx, "text/plain", []byte(body), func(context.Context) error { return nil })
 		if err == nil && p.Digest != digest(body) {
@@ -204,7 +205,7 @@ func TestTheOwnerHearsOfAHoldAndEndsIt(t *testing.T) {
 			t.Fatal("another file:", got)
 		}
 		time.Sleep(10 * time.Second)
-		if got := w.Waits.Waiting(); len(got) != 2 || got[0].Command != attempttest.ID("cmd", 1) || got[1].Command != attempttest.ID("cmd", 2) || got[0].Digest != x || time.Until(got[0].Until) <= 0 || !strings.Contains(got[0].Why, "503") {
+		if got := w.waits.Waiting(); len(got) != 2 || got[0].Command != attempttest.ID("cmd", 1) || got[1].Command != attempttest.ID("cmd", 2) || got[0].Digest != x || time.Until(got[0].Until) <= 0 || !strings.Contains(got[0].Why, "503") {
 			t.Fatalf("%+v", got)
 		}
 		if len(w.items(t)) != 0 {
@@ -225,11 +226,14 @@ Leave it held | The commands that need the file keep waiting. | Leave it held | 
 Allow another try: It helps once the storage works and accepts PriFly's key.` || !strings.Contains(i.Parts["background"].Text, "stops at once after an answer that is final") {
 			t.Error(got)
 		}
-		if got := w.Waits.Waiting(); len(got) != 2 || !got[0].Until.IsZero() {
+		if got := w.waits.Waiting(); len(got) != 2 || !got[0].Until.IsZero() {
 			t.Errorf("%+v", got)
 		}
 		if _, err := w.allow(ctx, i, 9); !errors.Is(err, attention.ErrStale) || ended(one) != "waits" {
 			t.Error("another revision:", err)
+		}
+		if time.Sleep(3 * time.Hour); w.sends[x] != 16 || len(w.items(t)) != 1 {
+			t.Fatal("a refused answer changed something:", w.sends, w.items(t))
 		}
 		// Another total that fails as well is a new question.
 		if a, err := w.allow(ctx, i, 1); err != nil || a.Disposition != publication.Released || len(w.items(t)) != 0 {
@@ -241,8 +245,8 @@ Allow another try: It helps once the storage works and accepts PriFly's key.` ||
 			t.Fatalf("after %d sends: %+v", w.sends[x], items)
 		}
 		w.status[x] = 0
-		if _, err := w.allow(ctx, items[0], 1); err != nil || ended(one) != "<nil>" || ended(two) != "<nil>" || len(w.items(t)) != 0 || len(w.Waits.Waiting()) != 0 || len(w.during) != 0 {
-			t.Error(err, w.Waits.Waiting())
+		if _, err := w.allow(ctx, items[0], 1); err != nil || ended(one) != "<nil>" || ended(two) != "<nil>" || len(w.items(t)) != 0 || len(w.waits.Waiting()) != 0 || len(w.during) != 0 {
+			t.Error(err, w.waits.Waiting())
 		}
 		if _, err := w.allow(ctx, items[0], 2); !errors.Is(err, attention.ErrNoItem) {
 			t.Error("allowed twice:", err)
@@ -264,10 +268,10 @@ func TestARestartKeepsASavedHold(t *testing.T) {
 		two := w.put(before, 2, "y")
 		w.db.Store.Close() // and the third isn't even saved
 		three := w.put(before, 3, "z")
-		if got := w.Waits.Waiting(); len(got) != 3 || len(w.items(t)) != 1 {
+		if got := w.waits.Waiting(); len(got) != 3 || len(w.items(t)) != 1 {
 			t.Fatalf("%+v", got)
 		}
-		if end(); ended(one) == "waits" || ended(two) == "waits" || ended(three) == "waits" || len(w.Waits.Waiting()) != 0 {
+		if end(); ended(one) == "waits" || ended(two) == "waits" || ended(three) == "waits" || len(w.waits.Waiting()) != 0 {
 			t.Fatal("a command that ended still waits")
 		}
 		clear(w.status)
@@ -276,7 +280,7 @@ func TestARestartKeepsASavedHold(t *testing.T) {
 			t.Error("a hold that nobody saved stands:", got)
 		}
 		again := []<-chan error{w.put(ctx, 1, "x"), w.put(ctx, 2, "y")}
-		got, items := w.Waits.Waiting(), w.items(t)
+		got, items := w.waits.Waiting(), w.items(t)
 		if len(got) != 2 || !got[0].Until.IsZero() || !strings.Contains(got[0].Why, x) || len(items) != 2 || w.sends[x] != 1 || w.sends[y] != 1 {
 			t.Fatalf("%+v after %v", got, w.sends)
 		}
@@ -400,6 +404,9 @@ func TestAnUnclearCommit(t *testing.T) {
 		defer stop()
 		if a, err := w.allow(short, i, 1); err != nil || a.Disposition != publication.Unresolved || ended(one) != "waits" || w.sends[x] != 1 {
 			t.Fatal("goes on while its hold is published:", a, err, w.sends)
+		}
+		if time.Sleep(3 * again); ended(one) != "waits" || w.sends[x] != 1 || len(w.items(t)) != 2 {
+			t.Fatal("goes on after several commits that had no effect:", w.sends)
 		}
 		w.exec(t, "DROP TRIGGER unclear")
 		time.Sleep(again)

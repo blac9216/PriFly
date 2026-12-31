@@ -29,7 +29,6 @@ const again = 30 * time.Second
 // Keeper is between the uploads and the owner. OnHold is for Uploads.
 type Keeper struct {
 	Uploads   *artifacts.Uploads
-	Waits     *artifacts.Waits
 	Desk      *attention.Desk
 	Published *query.Snapshot
 	Actor     string // PriFly's own, which the items are about
