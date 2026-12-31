@@ -48,12 +48,23 @@ type thing struct {
 // errUnsent is wrapped by an error from before anything was sent.
 var errUnsent = errors.New("nothing was sent")
 
-// call sends one request, once. status is 0 if no whole answer came.
+// tokenless is an error without the token that stood in it. It can be asked whether it was another one, and doesn't give away what it was.
+type tokenless func() (says string, was error)
+
+func (t tokenless) Error() string        { says, _ := t(); return says }
+func (t tokenless) Is(target error) bool { _, was := t(); return errors.Is(was, target) }
+
+// call sends one request, once. status is 0 if no whole answer came. No error holds the token, wherever the answer had it.
 func (r *Repo) call(ctx context.Context, method, path string, ask, got any) (status int, err error) {
 	token, err := r.Token(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", errUnsent, err)
 	}
+	defer func() { // Go's client puts parts of a broken answer into its errors
+		if was := err; was != nil && token != "" && strings.Contains(was.Error(), token) {
+			err = tokenless(func() (string, error) { return strings.ReplaceAll(was.Error(), token, "[token]"), was })
+		}
+	}()
 	var body []byte
 	if ask != nil {
 		if body, err = json.Marshal(ask); err != nil {
@@ -73,7 +84,7 @@ func (r *Repo) call(ctx context.Context, method, path string, ask, got any) (sta
 	raw, err := io.ReadAll(io.LimitReader(answer.Body, 32<<20))
 	if err != nil {
 		return 0, err
-	} else if answer.StatusCode/100 != 2 {
+	} else if answer.StatusCode/100 != 2 { // the token goes first, or the cut could leave a part of it
 		return answer.StatusCode, fmt.Errorf("GitHub answers %s: %.300q", answer.Status, strings.ReplaceAll(string(raw), token, "[token]"))
 	}
 	return answer.StatusCode, json.Unmarshal(raw, got)

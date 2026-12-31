@@ -41,13 +41,10 @@ func TestOneRequest(t *testing.T) {
 	_, noToken := none.call(ctx, http.MethodPost, "/pulls", ask, &got)
 	_, noAddress := odd.call(ctx, http.MethodPost, "/pulls", ask, &got)
 	_, noText := r.call(ctx, http.MethodPost, "/pulls", func() {}, &got)
-	for _, err := range []error{noToken, noAddress, noText} {
-		if !errors.Is(err, errUnsent) || len(g.Asked) != 0 {
+	for i, err := range []error{noToken, noAddress, noText} {
+		if !errors.Is(err, errUnsent) || i == 0 && !errors.Is(err, gone) || len(g.Asked) != 0 {
 			t.Error("before anything is sent:", err, g)
 		}
-	}
-	if !errors.Is(noToken, gone) {
-		t.Error("it doesn't say why:", noToken)
 	}
 }
 
@@ -109,5 +106,29 @@ func TestAnOddAnswer(t *testing.T) {
 	status, body, length = 200, "[]", "9"
 	if now, err := r.call(ctx, http.MethodGet, "/pulls", nil, new([]thing)); err == nil || now != 0 {
 		t.Error("the rest of it didn't come:", now, err)
+	}
+}
+
+// Something broken on the way may put the token anywhere. Go's client says most of these in its own errors.
+func TestNoErrorHoldsTheToken(t *testing.T) {
+	var answer string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, _ := w.(http.Hijacker).Hijack()
+		fmt.Fprint(c, "HTTP/1.1 "+answer+"\r\nConnection: close\r\n\r\n"+strings.Repeat("x", 295)+"secret")
+		c.Close()
+	}))
+	defer s.Close()
+	r := &Repo{API: s.URL, Name: githubtest.Name, Token: func(context.Context) (string, error) { return "secret", nil }}
+	for _, answer = range []string{"403 secret", "403 No", "302 Found\r\nLocation: http://[secret", "200 OK\r\nsecret", "200 OK\r\nContent-Length: secret", "200 OK\r\nTransfer-Encoding: secret"} {
+		_, err := r.call(ctx, http.MethodGet, "/pulls", nil, new([]thing))
+		if said := fmt.Sprintf("%v %+v %#v", err, err, err); err == nil || errors.Unwrap(err) != nil || strings.Contains(said, "secr") || !strings.Contains(said, "[tok") {
+			t.Errorf("%q: %s", answer, said)
+		}
+	}
+	r.API += "/secret" // so it is in this error too
+	soon, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	if _, err := r.call(soon, http.MethodGet, "/pulls", nil, new([]thing)); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errUnsent) || strings.Contains(err.Error(), "secret") {
+		t.Error("it doesn't say what it was:", err)
 	}
 }
