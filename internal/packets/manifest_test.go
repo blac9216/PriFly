@@ -213,7 +213,10 @@ func TestInstructions(t *testing.T) {
 				return Reference{Kind: "schema", ID: "urn:prifly:schema:" + name + ":" + version, Source: "factory", Authority: "governing", Scope: scope,
 					Revision: version, Digest: digestOf(schema), Attached: &Content{Bytes: []byte(schema), Digest: digestOf(schema), Revision: version}}
 			}
-			for report, name := range map[string]string{"result": "result_body", "context_request": "context_request", "blocker": "blocker", "contract_error": "contract_error"} {
+			for report, name := range map[string]string{"result": "result_body", "context_request": "context_request", "blocker": "blocker", "contract_error": "contract_error", "progress": "size_statement"} {
+				if name == "size_statement" && who != newWork {
+					continue
+				}
 				file, err := worker.Files.ReadFile(name + ".1.json")
 				if err != nil {
 					t.Fatal(err)

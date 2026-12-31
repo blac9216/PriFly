@@ -49,6 +49,9 @@ func addReports(declared map[string]rule, names string) {
 	}
 }
 
+// newWork is the job that states how large its change will be before it changes a file.
+const newWork = "implementer.implementation/v1"
+
 // ForJob puts together what the job that planning bundles call name is given. Each field is
 // given by its full name, such as authority.release or inputs.task.work_item. The Job's ID is
 // identity.job_id: identity.job is name. A first attempt gives the field continuation, with
@@ -57,7 +60,10 @@ func addReports(declared map[string]rule, names string) {
 // name that the Worker calls is in its exposed_name, and its need is required or optional. One
 // that the job lacks has only a category, a purpose and the reason in unavailable. The limit
 // is in bytes of JSON, so it doesn't count content that is read through a reader. The job has
-// ArtifactWrite exactly if files says that its result contract asks for separate files.
+// ArtifactWrite exactly if files says that its result contract asks for separate files. New
+// implementation work also has io.progress, for its size statement, and the change size limit
+// beside the references of its envelope, with the reason why its Work Item is an exception, and
+// the size statement that counts, or why there is none.
 func ForJob(ctx context.Context, name string, given map[string]Input, readers map[string]Reader, limit int, files bool) (Packet, error) {
 	j, err := prompts.ForJob(name)
 	if err != nil {
@@ -79,6 +85,10 @@ func ForJob(ctx context.Context, name string, given map[string]Input, readers ma
 	add(declared, "environment", "dependency_manifests",
 		"roots baseline_and_head expected_state output_locations runtime services restrictions", empty)
 	addReports(declared, "result context_request blocker submission_status contract_error")
+	if name == newWork {
+		addReports(declared, "progress")
+		add(declared, "inputs.task.implementation_envelope", "", "change_size_limit size_exception size_statement", "size_exception size_statement")
+	}
 	if _, first := given["continuation"]; first {
 		declared["continuation"] = rule{"", true}
 	} else {
@@ -97,12 +107,15 @@ func ForJob(ctx context.Context, name string, given map[string]Input, readers ma
 var pilotTools = words("session_registration orientation query intake_write work_request action_preparation status")
 
 // ForPilot puts together what Pilot is given, in the same way. Pilot may lack a kind of tool
-// if it is named as unavailable.
+// if it is named as unavailable. For the items in inputs.attention it is told the parts of their
+// questions, what waits for them, their age and their Owner Actions, or why there are none.
 func ForPilot(ctx context.Context, given map[string]Input, readers map[string]Reader, limit int) (Packet, error) {
 	declared := pilotInputs()
 	add(declared, "identity", "", "session factory", "")
 	add(declared, "authority", "", "permissions", "")
 	addReports(declared, "registration orientation status")
+	parts := "question owner_actions waiting_work age"
+	add(declared, "inputs.attention", "question owner_actions", "waiting_work age", parts)
 	return assemble(ctx, declared, given, readers, limit, pilotTools, false, map[string]string{"pilot_text": prompts.ForPilot().Text.Name})
 }
 

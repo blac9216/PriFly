@@ -19,12 +19,12 @@ const (
 
 // emptiable is the lists of #568 and #533: what each may be given empty, by the field's last name.
 var emptiable = map[string]string{
-	"implementer.implementation/v1":           always + "dependency_versions pr_template",
+	"implementer.implementation/v1":           always + "dependency_versions pr_template size_exception size_statement",
 	"implementer.current-correction/v1":       always + "dependency_versions pr_template",
 	reviewer:                                  always + "prior_reviews correction_responses finding_set expected_state",
 	"rebaser.semantic-conflict-correction/v1": always + "prior_review",
 	"validator.target-execution/v1":           always + "evaluations fixture_and_secret_handles roots baseline_and_head expected_state",
-	pilot:                                     "intake project_baseline attention review_package owner_action",
+	pilot:                                     "intake project_baseline attention review_package owner_action question waiting_work age owner_actions",
 }
 
 const always = "vocabulary repository_instructions exclusions parent_scope delegation protected_surfaces " +
@@ -42,7 +42,7 @@ var outside = map[string]string{
 	"io.result":    report, "io.context_request": report, "io.blocker": report, "io.submission_status": report, "io.contract_error": report,
 }
 
-var outsidePilot = map[string]string{"identity": "session factory", "authority": "permissions",
+var outsidePilot = map[string]string{"identity": "session factory", "authority": "permissions", "inputs.attention": "@question @owner_actions waiting_work age",
 	"io.registration": report, "io.orientation": report, "io.status": report}
 
 var contents = map[string]Content{} // what the reader called records holds, by ID
@@ -103,6 +103,9 @@ func complete(t *testing.T, who string) map[string]Input {
 	if who == pilot {
 		groups = maps.Clone(outsidePilot)
 	}
+	if who == newWork {
+		groups["io.progress"], groups["inputs.task.implementation_envelope"] = report, "change_size_limit size_exception size_statement"
+	}
 	for i := range kinds {
 		groups["tools."+toolFor(kinds, i)] = "@input @output category exposed_name need purpose effects invocation errors"
 	}
@@ -119,7 +122,7 @@ func complete(t *testing.T, who string) map[string]Input {
 		given["tools."+toolFor(kinds, i)+".category"] = Input{Text: kind}
 		given["tools."+toolFor(kinds, i)+".need"] = Input{Text: []string{"required", "optional"}[i%2]}
 	}
-	for _, name := range strings.Fields("result context_request blocker submission_status contract_error registration orientation status") {
+	for _, name := range strings.Fields("result context_request blocker submission_status contract_error registration orientation status progress") {
 		if name = "io." + name + ".destination"; given[name].Text != "" {
 			given[name] = Input{Text: "/out/" + given[name].Text}
 		}

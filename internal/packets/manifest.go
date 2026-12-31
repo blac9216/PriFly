@@ -37,7 +37,7 @@ type Assignment struct {
 	// Subject is the record revision that the job works on. assignment.subject must name it.
 	Subject attempts.Subject
 	// Given, Readers and Limit are as for ForJob. The formats of the job's answers are not
-	// given: Build adds them as io.result.schema and the schema of each of the three reports.
+	// given: Build adds them as io.result.schema and the schema of each other report.
 	Given   map[string]Input
 	Readers map[string]Reader
 	Limit   int
@@ -83,7 +83,7 @@ func (m Manifest) Promise() results.Promise { return m.promise }
 
 // reports holds the reports whose formats this repository defines, with their files.
 var reports = map[string]string{"result": "result_body.1.json", "context_request": "context_request.1.json",
-	"blocker": "blocker.1.json", "contract_error": "contract_error.1.json"}
+	"blocker": "blocker.1.json", "contract_error": "contract_error.1.json", "progress": "size_statement.1.json"}
 
 // Build puts together the instructions and the manifest of the job that planning bundles call
 // name. The same assignment always gives the same bytes. A job whose contents schema formats
@@ -96,6 +96,9 @@ func Build(ctx context.Context, name string, a Assignment, formats *results.Regi
 	given := map[string]Input{}
 	maps.Copy(given, a.Given)
 	for _, report := range slices.Sorted(maps.Keys(reports)) {
+		if report == "progress" && name != newWork {
+			continue
+		}
 		field := "io." + report + ".schema"
 		if _, ok := given[field]; ok {
 			return Manifest{}, refuse(field, Undeclared)
