@@ -607,7 +607,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "ActiveBlockers Admitted Attention Binding Blockers Blocking Body Candidate Certificate Close Copy Discard EndedBlocked Events Factory Filed GrantPrefixes LastAudit Later Launch Launches Links List Named Obligations Open OpenGrants OpenedByWorkers Pieces Prerequisites Proved Raised Record Reports Repository Result Revision SameRows Sequence Size Sizes Stopped Storage StuckOver Testing Unjudged Unsettled UserHeld Whole "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "ActiveBlockers Admitted Artifacts Attention Binding Blockers Blocking Body Candidate Certificate Close Commits Copy Discard EndedBlocked Events Factory Filed GrantPrefixes LastAudit Later Launch Launches Links List Named Obligations Open OpenGrants OpenedByWorkers Pieces Prerequisites Proved Published Raised Record Reports Repository Result Revision Roots SameRows Sequence Size Sizes Stopped Storage StuckOver Testing Unjudged Unsettled UserHeld WayBack Whole "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "
@@ -809,5 +809,80 @@ func TestTheLastAudit(t *testing.T) {
 	holds(t, state, "audit 2026-12-30T00:02:03.000000000Z 4 "+first.Image+" none 2", "audit 2026-12-30T00:02:03.000000001Z 6 "+second.Image+" 2026-12-29T23:02:03.000000000Z 4")
 	if n := strings.Count(state, "audit 2026"); n != 3 {
 		t.Errorf("%d audits", n)
+	}
+}
+
+func TestTheRecoveryRoots(t *testing.T) {
+	d, _ := opened(t)
+	v := &View{db: d.read}
+	root := func(n int, lineage string, position int64) map[string]any {
+		b := strings.Repeat(fmt.Sprint(n), 64)
+		r := fixtureRecord(t, "recovery_root", 0, tid("rrm", n), 1, map[string]any{"lineage": lineage, "position": position, "image_digest": b})
+		r["manifest"].(map[string]any)["location"], r["manifest"].(map[string]any)["digest"] = "r2:roots/"+b, b
+		return r
+	}
+	for i, r := range []map[string]any{root(1, "a/", 10000), root(2, "a/", 30000), root(3, "b/", 90000), root(4, "a/", 20000)} {
+		w := change(i+1, r)
+		body := func(txid, image string) []byte {
+			return fmt.Appendf(nil, `{"lineage":"l%d","txid":%q,"image_sha256":%q}`, i, txid, image)
+		}
+		w.Receipt = &Receipt{tid("upd", i+1), 7, int64(i + 10), body([]string{"000000000000001f", "00000000000000ff", "000000000000001f", "0000000000000100"}[i], []string{"x", "x", "y", "x"}[i])}
+		unproved := w
+		unproved.Proofs = nil
+		if _, err := d.Write(ctx, unproved); !errors.Is(err, ErrUnproved) {
+			t.Errorf("a manifest that is nowhere: %v", err)
+		}
+		must(t, d, w)
+	}
+	again := change(5, root(5, "b/", 1)) // the same position and image in a new lineage
+	again.Receipt = &Receipt{tid("upd", 5), 8, 14, []byte(`{"lineage":"l4","txid":"0000000000000100","image_sha256":"x"}`)}
+	must(t, d, again)
+	roots, err := v.Roots(ctx, "a/")
+	if len(roots) != 3 || roots[0] != (Root{30000, 1, strings.Repeat("2", 64)}) || roots[1].Position != 20000 || roots[2].Position != 10000 || err != nil {
+		t.Errorf("%v, %v", roots, err)
+	}
+	for _, c := range []struct {
+		lineage      string
+		at, snapshot uint64
+		want         WayBack
+		warns        string
+	}{
+		{"a/", 30500, 30100, WayBack{500, 500, 30500}, ""},
+		{"a/", 30500, 30000, WayBack{500, 10500, 30500}, "one ticket has 8192"}, // the newest root is restored from the same snapshot
+		{"b/", 98192, 98000, WayBack{8192, 8192, 98192}, ""},
+		{"b/", 98193, 98000, WayBack{8193, 8193, 98193}, "one ticket has 8192"},
+		{"c/", 24576, 24000, WayBack{24576, 24576, 24576}, "one ticket has 8192"},
+		{"a/", 30000, 29000, WayBack{0, 10000, 30000}, "one ticket has 8192"},
+		{"a/", 25000, 24900, WayBack{5000, 5000, 25000}, ""}, // not over a later root
+		{"b/", 90001, 0, WayBack{1, 90001, 90001}, "the control grant has 24576"},
+		{"c/", 24577, 24000, WayBack{24577, 24577, 24577}, "the control grant has 24576"},
+	} {
+		w, err := v.WayBack(ctx, c.lineage, c.at, c.snapshot)
+		if warn := w.Warn(); err != nil || w != c.want || (warn == nil) != (c.warns == "") || warn != nil && (!errors.Is(warn, ErrFar) || !strings.Contains(warn.Error(), c.warns)) {
+			t.Errorf("%+v: %+v, %v, %v", c, w, warn, err)
+		}
+	}
+	all, err := v.Artifacts(ctx, 2)
+	if one := strings.Repeat("1", 64); len(all) != 2 || all[0] != (Artifact{one, "r2:roots/" + one, 300}) || all[1].Location != "r2:roots/"+strings.Repeat("2", 64) || err != nil {
+		t.Errorf("%v, %v", all, err)
+	}
+	for _, c := range []struct {
+		position uint64
+		image    string
+		lineage  string
+		sequence int64
+	}{{31, "x", "l0", 10}, {31, "y", "l2", 12}, {255, "x", "l1", 11}, {32, "x", "", 0}, {255, "y", "", 0}, {256, "x", "l4", 14}} {
+		if lineage, sequence, found, err := v.Published(ctx, c.position, c.image); lineage != c.lineage || sequence != c.sequence || found != (c.lineage != "") || err != nil {
+			t.Errorf("%+v: %q, %d, %t, %v", c, lineage, sequence, found, err)
+		}
+	}
+	second := root(1, "a/", 100)
+	second["revision"] = int64(2)
+	later := root(6, "a/", 400)
+	later["application_sequence"] = int64(9)
+	for name, r := range map[string]map[string]any{"a second revision": second, "a sequence that doesn't exist": later} {
+		if _, err := d.Write(ctx, change(9, r)); err == nil {
+			t.Errorf("%s was stored", name)
+		}
 	}
 }

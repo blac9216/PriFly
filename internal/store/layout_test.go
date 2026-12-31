@@ -19,7 +19,7 @@ var kinds = map[string]string{
 	"wi": "work_item", "dep": "work_item_dependency", "blk": "work_item_blocker", "att": "worker_attempt",
 	"fnd": "finding", "rvr": "review_result", "vt": "validation_target", "ann": "package_annotation",
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
-	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "plr": "planning_record", "pol": "policy",
+	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "rrm": "recovery_root", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
 	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "crt": "acceptance_certificate", "irv": "incomplete_review",
 }
@@ -89,7 +89,7 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn", "wct", "cnd", "crt", "irv"}
+var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn", "wct", "cnd", "crt", "irv", "rrm"}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
@@ -103,7 +103,8 @@ func lateData() string {
 	s += revision(id("crt", 1), 1, 1) + fmt.Sprintf("INSERT INTO acceptance_certificate VALUES ('%s', 1, '%s', '%s', '%s');\n", id("crt", 1), id("wi", 1), id("cnd", 1), id("rvr", 1))
 	s += revision(id("irv", 1), 1, 1) + fmt.Sprintf("INSERT INTO incomplete_review VALUES ('%s', 1, '%s', '%s');\n", id("irv", 1), id("wi", 1), id("att", 1))
 	s += "INSERT INTO validation_run_target VALUES ('" + id("vrn", 1) + "', '" + id("vt", 1) + "', 1);\n"
-	return s + revision(id("wct", 1), 1, 1) + "INSERT INTO worker_container VALUES ('" + id("wct", 1) + "', 1, '" + id("att", 1) + "', 'CREATE_ARMED', NULL);\n"
+	return s + revision(id("wct", 1), 1, 1) + "INSERT INTO worker_container VALUES ('" + id("wct", 1) + "', 1, '" + id("att", 1) + "', 'CREATE_ARMED', NULL);\n" +
+		revision(id("rrm", 1), 1, 1) + "INSERT INTO recovery_root VALUES ('" + id("rrm", 1) + "', 1, 'l', 1, 1, '" + digest(nil) + "');\n"
 }
 
 func layoutDB(t *testing.T) *sql.DB {
@@ -409,6 +410,13 @@ func TestLayoutRefuses(t *testing.T) {
 		"audit digest short":              fmt.Sprintf("UPDATE publication_audit SET image_digest = '%s'", okSum[:63]),
 		"audit held since no time":        "UPDATE publication_audit SET held_since = '0'",
 		"audit of no transaction":         "UPDATE publication_audit SET application_sequence = 9",
+		"root in a second revision":       revision(id("rrm", 1), 2, 1) + "UPDATE recovery_root SET revision = 2",
+		"root without its revision":       "UPDATE recovery_root SET revision = 2",
+		"root of no transaction":          "UPDATE recovery_root SET application_sequence = 9",
+		"root of no lineage":              "UPDATE recovery_root SET lineage = ''",
+		"root of no position":             "UPDATE recovery_root SET position = 0",
+		"root digest upper case":          "UPDATE recovery_root SET image_digest = upper(image_digest)",
+		"root digest short":               fmt.Sprintf("UPDATE recovery_root SET image_digest = '%s'", okSum[:63]),
 		"grant bytes negative":            "UPDATE storage_grant SET bytes = -1",
 		"grant retired by nothing":        revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_bytes = 1",
 		"grant retired with no number":    revision(id("stg", 1), 2, 1) + "UPDATE storage_grant SET revision = 2, retired_by = 'INVENTORY'",
@@ -459,6 +467,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"provider_obligation":   "'%[1]s', 1, 'b', 'PREPARED'",
 		"storage_grant":         "'%[1]s', 1, 1, NULL, NULL",
 		"worker_container":      "'%[1]s', 1, '%[8]s', 'CREATE_ARMED', NULL",
+		"recovery_root":         "'%[1]s', 1, 'l', 1, 1, '%[9]s'",
 	} {
 		// A row whose ID is an existing record of another kind: every constraint but the
 		// table's own prefix check holds. The work item table borrows the project's ID.
@@ -597,8 +606,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 56 {
-		t.Errorf("%d primary key columns, want 56", len(keys))
+	if len(keys) != 57 {
+		t.Errorf("%d primary key columns, want 57", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

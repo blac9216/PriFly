@@ -1,0 +1,19 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:recovery_root:1",
+ "description": "Recovery root (schemas.md): one published position of the database whose stock restore passed an audit, and the manifest in the storage that lists everything outside the database that is needed there. It never changes, and it is supported as long as nothing says otherwise.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "lineage", "position", "application_sequence", "image_digest", "manifest"],
+ "properties": {
+  "kind": {"const": "recovery_root"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^rrm_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "lineage": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "position": {"type": "integer", "minimum": 1},
+  "application_sequence": {"type": "integer", "minimum": 1},
+  "image_digest": {"$ref": "urn:prifly:schema:common:1#/$defs/digest"},
+  "manifest": {"$ref": "urn:prifly:schema:common:1#/$defs/artifact_ref", "properties": {"requirement": {"const": "REQUIRED"}}}
+ }
+}

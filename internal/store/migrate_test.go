@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ import (
 
 // wantFingerprint is the schema fingerprint of a database created fresh from the lineage.
 // A change to any migration, or a new one, changes it, and must change it here as well.
-const wantFingerprint = "dd2b6b5251f9eeb6c4e0b2caefc1df31290b1c82097946fb8d008a6e5c3bd6f9"
+const wantFingerprint = "91915809d18d6811ba65634e1907f949fd26ba9c40f3358ef7d0a1d64edfdd03"
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 13, 15, 53, 29, 67753000, time.FixedZone("x", 3600)) }
 
@@ -394,5 +395,31 @@ func TestFingerprintSeesEverySchemaChange(t *testing.T) {
 	}
 	if got, _ := Fingerprint(ctx, db); got != want {
 		t.Error("rows, or a table created and dropped again, changed the fingerprint")
+	}
+}
+
+// Whoever makes record_revision anew writes its two lists of kinds out again. One that is left out is refused from then on, or can change.
+func TestNoMigrationForgetsAKind(t *testing.T) {
+	lists := []*regexp.Regexp{regexp.MustCompile(`WHEN '\w+' THEN '\w+'`), regexp.MustCompile(`kind NOT IN \(([^)]*)\)`)}
+	was := make([][]string, len(lists))
+	for _, m := range lineage(t) {
+		for i, list := range lists {
+			now := list.FindAllString(m.SQL, -1)
+			if i == 1 && len(now) > 0 {
+				now = regexp.MustCompile(`'\w+'`).FindAllString(now[len(now)-1], -1)
+			}
+			if len(now) == 0 {
+				continue // this one leaves the table as it is
+			}
+			for _, kind := range was[i] {
+				if !slices.Contains(now, kind) {
+					t.Errorf("%s leaves out %s", m.ID, kind)
+				}
+			}
+			was[i] = now
+		}
+	}
+	if len(was[0]) < 20 || len(was[1]) < 7 {
+		t.Error("the lists aren't found any more:", was)
 	}
 }
