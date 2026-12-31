@@ -259,6 +259,7 @@ func TestADamagedRecordTellsNobodyMore(t *testing.T) {
 
 func TestAnAttemptCanSendSoMany(t *testing.T) {
 	l := serve(t)
+	is(t, l.about(t, 100), unknown) // a question doesn't count
 	for n := range 1000 {
 		is(t, l.ask(t, l.of(t, attempts.Progress, 100+n, n+1)), accepted)
 	}
@@ -270,6 +271,11 @@ func TestAnAttemptCanSendSoMany(t *testing.T) {
 	}
 	is(t, l.ask(t, l.of(t, attempts.ContractError, 98, 0)), reject("too_many"))
 	is(t, l.ask(t, l.message(t, 10, `1`)), released(10, 3))
+	_, b := attempts.Bind(l.db.Who(t, 2), start.Add(time.Hour), attempts.Result)
+	if _, err := l.Bind(ctx, command(3), "work_item", b); err != nil {
+		t.Fatal(err)
+	}
+	is(t, l.about(t, 10), released(10, 4)) // the sequence that is published now, not the result's
 	if len(l.delivered) != 1100 || len(l.why) != 3 {
 		t.Errorf("%d delivered, and why the others weren't: %v", len(l.delivered), l.why)
 	}
