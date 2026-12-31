@@ -115,7 +115,7 @@ func TestAskEnds(t *testing.T) {
 	for reply, wait := range map[string]time.Duration{"": 200 * time.Millisecond, `{"error":"no"}`: time.Minute, `{"error":"n"}`: time.Minute} {
 		socket := door(t, func(conn *net.UnixConn) {
 			if conn.Write([]byte(reply)); reply != "" {
-				conn.CloseRead() // the rest of the request fails
+				conn.Close() // as priflyd does. The rest of the request fails
 			}
 		})
 		began := time.Now()
