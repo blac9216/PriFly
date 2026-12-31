@@ -88,20 +88,26 @@ func TestTheRecord(t *testing.T) {
 	again("its own probes made that record", one, one, one, false)
 	r.git("checkout", "-qb", "target")
 	newer := r.commit(map[string]string{"internal/probes/new.go": "new"})
+	newest := r.commit(map[string]string{"cmd/prifly-probes/new.go": "new"})
 	r.git("checkout", "-q", "-")
 	probe(2, "-pack", newer) // they aren't here
 	r.git("checkout", newer, "--", "internal/probes")
 	again("the target has other probes now", one, two, newer, false)
 	probe(2) // and now those of this commit aren't
+	r.git("checkout", newest, "--", "cmd/prifly-probes")
+	again("only its command is another", one, newer, newest, false)
 	r.git("reset", "-q", "--hard")
 	three := r.commit(map[string]string{"internal/a.go": "b"})
 	again("a protection changed", one, two, two, false)
+	back := r.commit(map[string]string{"internal/a.go": "a"})
+	again("it was another, though it's the target's again", three, two, two, false)
 	named := r.commit(map[string]string{"internal/\u00e4.go": "a"})
-	again("one was added whose name Git quotes", three, two, two, false)
+	again("one was added whose name Git quotes", back, two, two, false)
 	r.git("mv", "internal/a.go", "docs/b.md")
 	moved := r.commit(nil)
 	again("one was moved away", named, two, two, false)
 	again("nobody knows that commit", strings.Repeat("a", 40), two, two, false)
+	again("nobody knows the probes' commit", moved, strings.Repeat("a", 40), two, false)
 	again("a commit that is an option for Git", "--quiet", two, two, false)
 	again("the probes' commit is one", moved, "--quiet", two, false)
 	again("no candidate", "", two, two, false)
@@ -149,9 +155,10 @@ func TestTheScript(t *testing.T) {
 	r.commit(map[string]string{"go.mod": "module m\n\ngo 1.27\n"})
 	none := r.commit(map[string]string{"internal/door/d.go": door("shut")})
 	base := r.commit(pack("base's", "0"))
+	shell := []string{"sh"}
 	runs := func(target string, want int, says string, last ...string) {
 		t.Helper()
-		c := exec.Command("sh", append([]string{"-s", target}, last...)...)
+		c := exec.Command(shell[0], append(append(shell[1:], "-s", target), last...)...)
 		c.Stdin, c.Stderr = bytes.NewReader(script), os.Stderr
 		out, _ := c.Output()
 		if c.ProcessState.ExitCode() != want || strings.TrimSpace(strings.ReplaceAll(string(out), `"outcome": "HELD"`, "held")) != says {
@@ -169,6 +176,7 @@ func TestTheScript(t *testing.T) {
 	last := filepath.Join(t.TempDir(), "last.json")
 	r.write(map[string]string{last: ""})
 	runs(base, 0, "base's shut 5 held", last)
+	runs(base, 0, "base's shut 3 held", last+"/none")
 	r.commit(map[string]string{"internal/door/d.go": door("open"), "scripts/probes/run.sh": "exit 0\n"})
 	runs(base, 0, "base's open 3 held")
 	mine := r.commit(pack("mine", "0"))
@@ -177,9 +185,9 @@ func TestTheScript(t *testing.T) {
 	bad := r.commit(pack("mine", "7"))
 	runs(base, 1, "")
 	r.commit(pack("mine", "0"))
-	runs(bad, 7, "mine open 3 held") // the target's found something
+	runs(bad, 2, "mine open 3 held") // the target's found something
 	r.commit(pack("mine", "func() int { p, _ := os.FindProcess(os.Getppid()); _ = p.Signal(os.Interrupt); return 0 }()"))
-	runs(base, 1, "") // someone stopped it
+	runs(base, 2, "") // someone stopped it
 	r.commit(pack("mine\nmine", "0"))
 	runs(base, 1, "") // its own don't build
 	const silent, says = "package main\n\nfunc main() {}\n", "package main\n\nimport \"os\"\n\nfunc main() { os.Stdout.WriteString(`\"outcome\": \"HELD\"`) }\n"
@@ -193,5 +201,18 @@ func TestTheScript(t *testing.T) {
 	runs(mine, 1, "")
 	r.commit(map[string]string{"internal/door/d.go": "package door\n\nconst Was = \"\"\n", "cmd/prifly-probes/main.go": says})
 	runs(base, 3, "")
-	runs("nothing", 128, "")
+	runs("nothing", 2, "")
+	// A program that reads its input leaves the script whole, also for a shell that reads it piece by piece, as bash does. And it
+	// finds nothing there, not even what follows the script.
+	script = append(script, bytes.Repeat([]byte("#\n"), 1<<16)...)
+	const eats = "\n\nimport (\n\"io\"\n\"os\"\n)\n\nfunc init() { if n, _ := io.Copy(io.Discard, os.Stdin); n > 0 { os.Exit(9) } }\n"
+	for _, shell = range [][]string{{"sh"}, {"bash", "--posix"}, {"bash"}} {
+		r.git("checkout", "-q", bad)
+		r.commit(map[string]string{"internal/door/more.go": "package door" + eats})
+		runs(bad, 2, "mine open 3 held")
+		r.git("checkout", "-q", bad)
+		r.commit(pack("own", "0"))
+		r.commit(map[string]string{"internal/probes/more.go": "package probes" + eats})
+		runs(bad, 2, "mine open 3 held")
+	}
 }
