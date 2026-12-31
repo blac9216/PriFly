@@ -44,7 +44,7 @@ func prove(t *testing.T, copier func(p *proving) Replica) *proving {
 	back := httptest.NewServer(p.s3)
 	t.Cleanup(back.Close)
 	at, _ := url.Parse(back.URL)
-	clients := map[string]r2transport.Client{ReaderClient: {Prefix: "db/1/"}, LitestreamClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, PlanClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, SeedClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, CoordinationClient: {Prefix: "coordination.json"}}
+	clients := map[string]r2transport.Client{ReaderClient: {Prefix: "db/1/"}, LitestreamClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, PlanClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, AuditClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, SeedClient: {Secret: r2transport.Hide("door"), Prefix: "db/1/"}, CoordinationClient: {Prefix: "coordination.json"}}
 	p.via = r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: clients, Charge: func(c string, r r2transport.Request) (func(r2transport.Record), error) { return p.Charge(c, r) }, Done: func(r2transport.Record) {}}, &http.Transport{})
 	p.Prover = &Prover{Local: p.db, Factory: p.db.Factory(), Reader: p.via.For(ReaderClient), Meter: &r2transport.Meter{}, Image: &replica.Image{Path: filepath.Join(p.dir, "image.db")}, Lineage: "db/1/", Published: func() (uint64, string, error) { return p.pubAt, p.image, nil }}
 	p.renew(t)

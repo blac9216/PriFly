@@ -14,24 +14,99 @@ import (
 // AuditClient is the transport's client that audits.
 const AuditClient = "audit"
 
-// auditWait is for one restore: no grant serves longer.
-const auditWait = 10 * time.Minute
+// When an audit is due (persistence-and-durability.md, "Full-restore audit").
+const (
+	auditAfter, auditCount, auditIdle = 5 * time.Minute, 20, time.Hour
+	auditWait                         = 10 * time.Minute // for one restore: no grant serves longer
+)
 
 // Audited is a replica that the auditor restores from.
 type Audited interface {
 	Restore(ctx context.Context, client string, at uint64, path string) error
 }
 
-// Auditor restores the published position in full, beside the lane.
+// Auditor restores the published position in full now and then, beside the lane. It stands before the lane's tickets, to
+// hear of each publication.
 type Auditor struct {
+	Tickets
 	Replica   Audited
 	Meter     *r2transport.Meter
 	Dir       string                                      // its restores
 	Published func() (at uint64, image string, err error) // a Frontier's
 	Reads     func() int                                  // the most requests of one audit: a Planner's
+	Stored    func() (*store.Audit, error)                // the last one that the database has
 
 	mu     sync.Mutex
-	result *store.Audit // not published yet
+	at     uint64
+	open   []publication // that no audit covers
+	last   time.Time     // the last audit that passed
+	news   chan struct{} // closed at each change
+	result *store.Audit  // not stored yet
+}
+
+type publication struct {
+	at   uint64
+	when time.Time
+}
+
+// Begin takes up what was known before a restart: the last audit that was stored, or nil. What is published counts as
+// not audited since then.
+func (a *Auditor) Begin(last *store.Audit) error {
+	at, _, err := a.Published()
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.at, a.last, a.news = at, time.Now(), make(chan struct{})
+	if last != nil && last.At.Before(a.last) {
+		a.last = last.At
+	}
+	if last == nil || last.Position < at {
+		a.open = []publication{{at, a.last}}
+	}
+	return nil
+}
+
+// change is called with a.mu held.
+func (a *Auditor) change() {
+	close(a.news)
+	a.news = make(chan struct{})
+}
+
+func (a *Auditor) due() time.Time {
+	idle := a.last.Add(auditIdle)
+	if len(a.open) >= auditCount {
+		return time.Time{}
+	} else if len(a.open) > 0 && a.open[0].when.Add(auditAfter).Before(idle) {
+		return a.open[0].when.Add(auditAfter)
+	}
+	return idle // what is published while an idle audit waits or fails doesn't put it off
+}
+
+// Admit implements Admitter: the auditor passes on what the tickets behind it know of the storage limit.
+func (a *Auditor) Admit(ctx context.Context, published *store.View) error {
+	if t, knows := a.Tickets.(Admitter); knows {
+		return t.Admit(ctx, published)
+	}
+	return nil
+}
+
+// Give implements Tickets. It is called after each publication.
+func (a *Auditor) Give(t *r2transport.Ticket) {
+	a.Tickets.Give(t)
+	at, _, err := a.Published()
+	last, e := a.Stored()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err != nil || at == a.at {
+		return
+	}
+	a.at, a.open = at, append(a.open, publication{at, time.Now()})
+	if a.result != nil && e == nil && last != nil && last.At.Equal(a.result.At) {
+		a.result = nil
+	}
+	a.change()
 }
 
 // Result is the last audit that passed, for the next commit to store, or nil if it is stored.
@@ -45,7 +120,44 @@ func (a *Auditor) Result() *store.Audit {
 func (a *Auditor) passed(at uint64, image string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.result = &store.Audit{Position: at, Image: image, At: time.Now()}
+	now := time.Now()
+	a.result = &store.Audit{Position: at, Image: image, At: now}
+	for len(a.open) > 0 && a.open[0].at <= at {
+		a.open = a.open[1:]
+	}
+	a.last = now
+	a.change()
+}
+
+// Run audits whenever that is due, until ctx ends.
+func (a *Auditor) Run(ctx context.Context) {
+	var pause time.Duration
+	var next time.Time
+	for {
+		a.mu.Lock()
+		due, news := a.due(), a.news
+		a.mu.Unlock()
+		if next.After(due) {
+			due = next
+		}
+		if wait := time.Until(due); wait > 0 {
+			select {
+			case <-news:
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return
+			}
+			continue
+		}
+		if err := a.Audit(ctx); ctx.Err() != nil {
+			return
+		} else if err != nil {
+			pause = min(max(2*pause, 30*time.Second), 5*time.Minute)
+			next = time.Now().Add(pause)
+			continue
+		}
+		pause, next = 0, time.Time{}
+	}
 }
 
 // Audit is the most requests of one audit: a restore, and if that fails its plan, and each file once more.

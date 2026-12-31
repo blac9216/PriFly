@@ -108,7 +108,7 @@ func TestDamagedFilesStayUnresolved(t *testing.T) {
 	for what, damage := range map[string]func(o map[string][]byte){
 		"missing":      func(o map[string][]byte) { delete(o, key) },
 		"truncated":    func(o map[string][]byte) { o[key] = o[key][:len(o[key])/2] },
-		"another byte": func(o map[string][]byte) { o[key] = bytes.Clone(o[key]); o[key][len(o[key])/2]++ },
+		"another byte": func(o map[string][]byte) { o[key] = bytes.Clone(o[key]); o[key][len(o[key])-1]++ },
 		"swapped":      func(o map[string][]byte) { o[key] = o["db/1/"+replicatest.Name(2)] },
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -282,8 +282,10 @@ func TestAWrongLineageDoesNotStart(t *testing.T) {
 		"another restore": func(_ *testing.T, _ *proving, c *copier, _ string, _ *string) {
 			c.stock = func(b []byte) ([]byte, error) { return append(b, 0), nil }
 		},
-		"a restore that fails": func(_ *testing.T, _ *proving, c *copier, _ string, _ *string) {
-			c.stock = func(b []byte) ([]byte, error) { return b, errors.New("away") }
+		"a restore that stops": func(_ *testing.T, p *proving, c *copier, _ string, _ *string) {
+			c.stock = func(b []byte) ([]byte, error) {
+				return b, errors.Join(errors.New("away"), os.WriteFile(p.Image.Path+".new.tmp", b, 0o600))
+			}
 		},
 		"a missing file": func(_ *testing.T, p *proving, c *copier, _ string, _ *string) {
 			c.stock = func(b []byte) ([]byte, error) { clear(p.s3.Objects); return b, nil }
