@@ -199,6 +199,12 @@ func TestTheManifestsSchema(t *testing.T) {
 	}
 }
 
+func inLines(b []byte) string {
+	var out bytes.Buffer
+	_ = json.Indent(&out, b, "", " ")
+	return out.String()
+}
+
 // The instructions are the job's own texts, in reading order, and then the packet, which holds
 // the exact formats and otherwise only what was given.
 func TestInstructions(t *testing.T) {
@@ -233,7 +239,7 @@ func TestInstructions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := built(t, who, a, r); string(got.Instructions) != want+heading+string(p.JSON)+"\n" {
+			if got := built(t, who, a, r); string(got.Instructions) != want+heading+inLines(p.JSON)+"\n" {
 				t.Errorf("%s: other instructions", who)
 			}
 		}
@@ -442,8 +448,9 @@ func TestNothingIsBuilt(t *testing.T) {
 			refused(who, name, a, r, "fixtures: malformed")
 		}
 		a = assigned(t, who)
-		text := string(built(t, who, a, r).Instructions)
-		a.Limit = len(text) - strings.LastIndex(text, "\n\n") - len("\n\n\n") // the packet's own length
+		text, own := built(t, who, a, r).Instructions, bytes.Buffer{}
+		_ = json.Compact(&own, text[bytes.LastIndex(text, []byte("\n\n")):])
+		a.Limit = own.Len() // the packet's own length
 		built(t, who, a, r)
 		a.Limit--
 		refused(who, "a packet over the limit", a, r, "limit: over_the_size_limit")

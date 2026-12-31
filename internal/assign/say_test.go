@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/routes"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/schemas/worker"
 )
 
 var ctx = context.Background()
@@ -109,5 +111,73 @@ func TestWhatIsSaidOfAJob(t *testing.T) {
 	f = saying(t, review, false, "EXECUTION")
 	if may := f.given["authority.allowed_actions"].Text; !strings.Contains(may, "only outside the repository") || !strings.HasSuffix(may, "never change anything at a provider.") || strings.Contains(f.given["environment.expected_state"].Text, "left it") {
 		t.Error("a Reviewer is told what an Implementer is", may)
+	}
+}
+
+func TestTheToolsThatEachHas(t *testing.T) {
+	for _, c := range []struct {
+		job, harness, reads, edits string
+		shown                      []string
+	}{
+		{newWork, "claude-code", "Read", "Edit, Write", []string{"implementer"}},
+		{correct, "codex-cli", "exec_command", "apply_patch", []string{"implementer", "correction"}},
+		{rebase, "codex-cli", "exec_command", "apply_patch", []string{"implementer", "rebaser"}},
+		{review, "claude-code", "Read", "", []string{"reviewer"}},
+	} {
+		f := &filling{given: map[string]packets.Input{}}
+		f.tools(c.harness, c.job)
+		says := func(field, want string) {
+			t.Helper()
+			in := f.given[field]
+			if len(in.References) > 0 {
+				in.Text = string(in.References[0].Attached.Bytes)
+			}
+			if !strings.Contains(in.Text, want) {
+				t.Errorf("%s, %s doesn't say %q: %q", c.job, field, want, in.Text)
+			}
+		}
+		if _, edits := f.given["tools.edit.need"]; edits != (c.job != review) || f.given["tools.edit.exposed_name"].Text != c.edits || f.given["tools.given.exposed_name"].Text != c.reads {
+			t.Errorf("%s has %+v", c.job, f.given)
+		}
+		says("tools.send.invocation", "prifly-worker send KIND BODY.json")
+		says("tools.send.errors", "exit code 1, 4 or 5 run the very same")
+		says("tools.given.output", "a digest that you take of the file is another")
+		for _, tool := range []string{"given", "shell", "check"} { // both harnesses show 30,000 bytes, whatever the length of the lines
+			says("tools."+tool+".output", "more than 20000 bytes")
+			says("tools."+tool+".output", "head -c 20000 FILE, then tail -c +20001 FILE | head -c 20000,")
+		}
+		says("tools.send.effects", "Saves a result and a blocker.")
+		for field, told := range map[string]string{"effects": "Progress is saved if it is a size statement", "invocation": "progress, with -number N", "errors": "old_progress"} {
+			if strings.Contains(f.given["tools.send."+field].Text, told) != (c.job == newWork) {
+				t.Errorf("%s is told of progress: %s", c.job, f.given["tools.send."+field].Text)
+			}
+		}
+		f.reports(c.job)
+		for _, name := range c.shown {
+			if _, err := worker.Files.ReadFile("examples/" + name + ".1.json"); err != nil { // its job isn't built yet
+				if !errors.Is(f.err, candidate.ErrNotYet) || !strings.Contains(f.err.Error(), name) {
+					t.Errorf("%s starts without its example: %v", c.job, f.err)
+				}
+				f.err, c.shown = nil, nil
+			}
+		}
+		if c.shown == nil {
+			continue
+		}
+		if got := ids(f.given, "io.result.example"); f.err != nil || !slices.Equal(got, c.shown) {
+			t.Error(c.job, "has another job's example", got, f.err)
+		}
+		if got := ids(f.given, "io.progress.example"); slices.Equal(got, []string{"size_statement"}) != (c.job == newWork) || (f.given["io.progress.receipt"].Text != "") != (c.job == newWork) {
+			t.Error(c.job, "states a size:", got)
+		}
+		for _, name := range []string{"result", "context_request", "blocker", "contract_error", "submission_status"} {
+			if in := f.given["io."+name+".example"]; f.given["io."+name+".receipt"].Text == "" || len(in.References) == 0 || in.References[0].Authority != "evidence" || !strings.HasPrefix(in.References[0].Source, "made up") {
+				t.Errorf("%s's example isn't marked: %+v", name, in)
+			}
+			says("io."+name+".destination", map[bool]string{true: "status", false: "send"}[name == "submission_status"])
+		}
+		if len(ids(f.given, "io.submission_status.schema")) != 1 {
+			t.Errorf("%+v", f.given)
+		}
 	}
 }

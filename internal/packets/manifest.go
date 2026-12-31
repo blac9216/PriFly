@@ -1,6 +1,7 @@
 package packets
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/results"
@@ -23,6 +25,8 @@ const (
 	WrongSubject Reason = "not_the_assigned_subject" // one that the packet doesn't name
 	TestSchema   Reason = "test_schema"
 	NotBuilt     Reason = "not_as_built" // a manifest that was put together or changed outside Build
+	// LongLine is content that no harness would show whole.
+	LongLine Reason = "line_too_long"
 )
 
 // Pin names one exact revision of something that a manifest covers and doesn't hold.
@@ -43,6 +47,9 @@ type Assignment struct {
 	Limit   int
 	// Files says whether the job's result contract asks for separate files, as for ForJob.
 	Files bool
+	// Folder is where the Worker finds files beside its instructions, and Tool the one that it reads them with. Content that
+	// isn't short goes there, if both are set.
+	Folder, Tool string
 	// Harness is the harness configuration, and Fixtures the evidence from the test runs of
 	// these instructions. Nil is missing. The manifest says so and can't be dispatched.
 	Harness, Fixtures *Pin
@@ -58,6 +65,8 @@ type Manifest struct {
 	Sections attempts.Manifests
 	// Instructions is the exact text that the Worker or Pilot is started with.
 	Instructions []byte
+	// Beside holds the files that belong into the Assignment's Folder, by name.
+	Beside map[string][]byte
 
 	promise results.Promise
 	gap     error
@@ -116,6 +125,10 @@ func Build(ctx context.Context, name string, a Assignment, formats *results.Regi
 		given["io.result.schema"] = Input{References: append(given["io.result.schema"].References, r)}
 		contents = map[string]any{"id": r.ID, "digest": r.Digest, "test": test}
 	}
+	beside, err := a.move(given)
+	if err != nil {
+		return Manifest{}, err
+	}
 	p, err := ForJob(ctx, name, given, a.Readers, a.Limit, a.Files)
 	if err != nil {
 		return Manifest{}, err
@@ -129,6 +142,10 @@ func Build(ctx context.Context, name string, a Assignment, formats *results.Regi
 	if err != nil {
 		return Manifest{}, err
 	}
+	if !shown(m.Instructions) { // of a text that isn't a reference's
+		return Manifest{}, refuse("instructions", LongLine)
+	}
+	m.Beside = beside
 	m.promise = results.Promise{Job: name, Subject: a.Subject, Output: m.Sections.Output}
 	if contents != nil {
 		m.promise.Contents = contents["digest"].(string)
@@ -154,6 +171,59 @@ func BuildForPilot(ctx context.Context, a Assignment) (Manifest, error) {
 }
 
 const pilotJob = "pilot"
+
+const (
+	short = 2000
+	// longest is a line that both harnesses showed whole when that was measured, Codex CLI 0.177.4 and Claude Code 2.1.346.
+	longest = 30_000
+)
+
+// shown says that a harness shows every line whole.
+func shown(text []byte) bool {
+	for line := range bytes.Lines(text) {
+		if len(bytes.TrimSuffix(line, []byte("\n"))) > longest {
+			return false
+		}
+	}
+	return true
+}
+
+// move takes what isn't short out of given, and returns it as files. a's readers then read them. A digest is of the content
+// as it is saved, which for JSON isn't laid out in lines.
+func (a *Assignment) move(given map[string]Input) (map[string][]byte, error) {
+	if a.Folder == "" || a.Tool == "" {
+		return nil, nil
+	}
+	files, contents := map[string][]byte{}, map[string]Content{}
+	readers := map[string]Reader{}
+	maps.Copy(readers, a.Readers)
+	a.Readers = readers
+	a.Readers[a.Tool] = func(_ context.Context, args map[string]string) Content { return contents[args["path"]] }
+	for _, field := range slices.Sorted(maps.Keys(given)) {
+		in := given[field]
+		in.References = slices.Clone(in.References)
+		for i, r := range in.References {
+			if r.Attached == nil || len(r.Attached.Bytes) <= short || !utf8.Valid(r.Attached.Bytes) {
+				continue
+			}
+			text := r.Attached.Bytes
+			var lines bytes.Buffer // a record is saved as one line, and says the same in many
+			if json.Indent(&lines, text, "", " ") == nil {
+				text = lines.Bytes()
+			}
+			if !shown(text) {
+				return nil, refuse(field, LongLine)
+			}
+			name := "input-" + digestOf(r.ID + " " + r.Attached.Revision + " " + r.Attached.Digest)[:16]
+			at := a.Folder + "/" + name
+			files[name], contents[at] = text, *r.Attached
+			r.Attached, r.Reader, r.Args = nil, a.Tool, map[string]string{"path": at}
+			in.References[i] = r
+		}
+		given[field] = in
+	}
+	return files, nil
+}
 
 var schemaID = regexp.MustCompile(`^urn:prifly:schema:[a-z_]+:([1-9][0-9]*)$`)
 
@@ -195,7 +265,11 @@ func pin(job string, texts []prompts.Text, heading string, p Packet, a Assignmen
 		text.WriteString(t.Body + "\n")
 		modules = append(modules, map[string]any{"name": t.Name, "digest": digestOf(t.Body)})
 	}
-	text.WriteString("# " + heading + "\n\n" + string(p.JSON) + "\n")
+	var lines bytes.Buffer // a harness shows its model nothing of a line that is too long
+	if err := json.Indent(&lines, p.JSON, "", " "); err != nil {
+		return Manifest{}, err
+	}
+	text.WriteString("# " + heading + "\n\n" + lines.String() + "\n")
 	m := Manifest{Instructions: []byte(text.String())}
 
 	artifacts, tools, readers, scopes, schemas := map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}
