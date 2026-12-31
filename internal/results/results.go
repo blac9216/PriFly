@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -226,6 +228,52 @@ func (r *Registry) Parse(p Promise, m attempts.Message) (Result, error) {
 	return Result{Body: b, Digest: sha256.Sum256(m.Body), Test: c.test}, nil
 }
 
+// Wrong says what is wrong with the form of a result's body, for the Worker that is to repair it, or "" if nothing
+// is. Of a job without a contents schema only the common body is checked. What it says is at most detail bytes.
+func (r *Registry) Wrong(m attempts.Message) string {
+	b, err := read[Body](m.Body, bodySchema)
+	switch c, ok := r.jobs[m.Job]; {
+	case err != nil:
+		var v Body
+		if e := json.Unmarshal(m.Body, &v); e != nil {
+			return short(e.Error())
+		}
+		if e := check(bodySchema, m.Body); e != nil {
+			return where("", e)
+		}
+		return `an object repeats a member's name, or a number isn't a whole one of at most 64 bits`
+	case !b.resolves():
+		return "a local ID is given twice, or a reference names no item of the right sort"
+	case ok && !valid(c.schema, b.Contents):
+		return where("/contents", check(c.schema, b.Contents))
+	}
+	return ""
+}
+
+const detail = 1000
+
+func short(s string) string { return strings.ToValidUTF8(s[:min(len(s), detail)], "") }
+
+// where names the places that a schema refuses, below the place at.
+func where(at string, err error) string {
+	var v *jsonschema.ValidationError
+	if !errors.As(err, &v) {
+		return short(fmt.Sprint(err))
+	}
+	var all []string
+	var walk func(*jsonschema.ValidationError)
+	walk = func(v *jsonschema.ValidationError) {
+		for _, c := range v.Causes {
+			walk(c)
+		}
+		if len(v.Causes) == 0 {
+			all = append(all, strings.Replace(v.Error(), "at '", "at '"+at, 1))
+		}
+	}
+	walk(v)
+	return short(strings.Join(all, "; "))
+}
+
 // read reads a body that s describes. Every error is a Refusal. The members of a result's
 // contents are not checked here, except that none is repeated.
 func read[T any](raw []byte, s *jsonschema.Schema) (T, error) {
@@ -296,8 +344,15 @@ func (b Body) resolves() bool {
 }
 
 func valid(s *jsonschema.Schema, raw []byte) bool {
+	return check(s, raw) == nil
+}
+
+func check(s *jsonschema.Schema, raw []byte) error {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	return err == nil && s.Validate(doc) == nil
+	if err != nil {
+		return err
+	}
+	return s.Validate(doc)
 }
 
 func compile(doc any) (*jsonschema.Schema, error) {

@@ -207,6 +207,24 @@ func (v *View) of(ctx context.Context, table, where, key string) (b []byte, foun
 	return b, err == nil, err
 }
 
+// Requests returns the request digests of an attempt's saved commands of one type.
+func (v *View) Requests(ctx context.Context, commandType, attempt string) (digests []string, err error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT c.bytes ->> '$.request_digest' FROM command_result a JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
+		JOIN record_content c ON c.digest = r.content WHERE a.command_type = ? AND c.bytes ->> '$.provenance.worker_attempt.id' = ?`, commandType, attempt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		digests = append(digests, d)
+	}
+	return digests, rows.Err()
+}
+
 // UserHeld says whether an attempt's launch holds the Linux user.
 func (v *View) UserHeld(ctx context.Context, user int64) (held bool, err error) {
 	return held, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM attempt_launch WHERE user = ? AND step <> 'RELEASED')", user).Scan(&held)

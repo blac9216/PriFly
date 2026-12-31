@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/schemas/worker"
@@ -371,6 +372,44 @@ func TestSharedDefinitions(t *testing.T) {
 	} {
 		if pair[0] == nil || !reflect.DeepEqual(pair[0], pair[1]) {
 			t.Errorf("%v differs from the stored records' %v", pair[0], pair[1])
+		}
+	}
+}
+
+// Whoever repairs a result is told where its form is wrong, and nobody is told so of one that Parse takes.
+func TestWrongNamesThePlace(t *testing.T) {
+	raw, r := example(t), registry(t, false)
+	for _, c := range [][3]string{
+		{"", "", ""},
+		{`"input_tokens": 1200`, `"input_tokens": "1200"`, "input_tokens"},
+		{`"input_tokens": 1200`, `"input_tokens": -1`, "at '/usage/input_tokens': "},
+		{`"input_tokens": 1200`, `"input_tokens": 1, "input_tokens": 1`, "repeats a member's name"},
+		{`"input_tokens": 1200`, `"input_tokens": 1200, "surely": 1`, "'surely'"},
+		{`"example": true`, `"example": 1`, "at '/contents/example': "},
+		{`["e1", "e2"]`, `["e1", "e9"]`, "local ID"},
+		{`"input_tokens": 1200, "output_tokens": 340`, `"input_tokens": -1, "output_tokens": -2`, "/usage/input_tokens': "},
+		{`"input_tokens": 1200, "output_tokens": 340`, `"input_tokens": -1, "output_tokens": -2`, "/usage/output_tokens': "},
+	} {
+		body := raw
+		if c[0] != "" {
+			body = edit(t, raw, c[0], c[1])
+		}
+		got := r.Wrong(message(body))
+		if _, err := r.Parse(promise, message(body)); (err == nil) != (got == "") || !strings.Contains(got, c[2]) {
+			t.Errorf("%s: %q, but Parse says %v", c[1], got, err)
+		}
+	}
+	twice := message(`{"schema_version": 1, "artifacts": [], "evidence": [], "findings": [], "usage": {}, "limitations": [], "contents": {}}`)
+	if got := (&Registry{}).Wrong(twice); got != "" {
+		t.Errorf("a job without a contents schema: %q", got)
+	}
+	if got := r.Wrong(twice); !strings.Contains(got, "/contents") {
+		t.Errorf("contents: %q", got)
+	}
+	for _, first := range []string{"", "x"} { // one of them is cut inside a letter
+		long := edit(t, raw, `"input_tokens": 1200`, `"`+first+strings.Repeat("ü", detail)+`": 1`)
+		if got := r.Wrong(message(long)); len(got) > detail || len(got) < detail-1 || !utf8.ValidString(got) {
+			t.Errorf("%d bytes: %q", len(got), got)
 		}
 	}
 }
