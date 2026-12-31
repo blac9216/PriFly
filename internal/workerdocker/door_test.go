@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -71,12 +70,16 @@ func TestOnlyTheAttemptsUserIsAnswered(t *testing.T) {
 	if (&Doors{Given: s.Given}).Open(ctx, a) == nil {
 		t.Error("a door without the engine's ID")
 	}
-	all, errs := sync.WaitGroup{}, [20]error{}
-	for i := range errs {
-		all.Go(func() { errs[i] = s.Open(ctx, a) })
+	opened := make(chan error, 1)
+	s.mu.Lock() // as while another one opens it
+	go func() { opened <- s.Open(ctx, a) }()
+	select {
+	case <-opened:
+		t.Fatal("it didn't wait")
+	case <-time.After(50 * time.Millisecond):
 	}
-	all.Wait()
-	must(t, errors.Join(errs[:]...))
+	s.mu.Unlock()
+	must(t, <-opened)
 	first := s.open[att(1)]
 	must(t, s.Open(ctx, a))
 	socket := filepath.Join(s.Given, att(1), Socket)
@@ -178,6 +181,9 @@ func TestEachStepIsPublishedFirst(t *testing.T) {
 		"POST " + at + "/restart?t=3 web:START_ARMED@5", "POST " + at + "/restart?t=10 web:START_ARMED@6", "DELETE " + at + "?force=true&v=1 web:START_ARMED@6", "GET " + at + "/json? web:START_ARMED@6"}; !slices.Equal(seen, want) || r.steps(t) != "" || len(e.boxes) != 0 {
 		t.Errorf("%q %s %v", seen, r.steps(t), e.boxes)
 	}
+	for n := range 9 { // it may have 8, and each gets a name of its own
+		s.want(t, 3, "POST /containers/create", image, []int{201, 409}[n/8], "")
+	}
 }
 
 // What the engine didn't do, or may have done, is saved as that.
@@ -196,16 +202,18 @@ func TestWhatTheEngineDoesNotDo(t *testing.T) {
 	}
 	s.want(t, 4, "POST /containers/"+id[:11]+"/start", nil, 404, "No such container")
 	s.want(t, 4, "POST /containers/x%2Fweb/start", nil, 404, "No such container")
-	for _, call := range []string{"POST /containers/web/restart?signal=KILL", "POST /containers/web/restart?t=11", "POST /containers/web/restart?t=-1", "POST /containers/web/restart?t=", start + "?t=1", remove + "?link=1", create + "b&platform=linux/arm64", create + "b&name=c"} {
+	for _, call := range []string{"POST /containers/web/restart?signal=KILL", "POST /containers/web/restart?t=11", "POST /containers/web/restart?t=-1", "POST /containers/web/restart?t=", "POST /containers/web/restart?t=5;t=99", start + "?x;y=1", start + "?t=1", remove + "?link=1", create + "b&platform=linux/arm64", create + "b&name=c"} {
 		s.want(t, 4, call, image, 403, "chosen")
 	}
-	s.want(t, 4, create+"b", object{"Image": img, "Cmd": []string{strings.Repeat("x", 1<<20)}}, 403, "1 MiB")
+	s.want(t, 4, create+"b", object{"Image": img, "Cmd": []string{strings.Repeat("x", 64<<10)}}, 403, "64 KiB")
 	s.want(t, 4, create+"b", object{"Image": "alpine"}, 403, "digest")
 	s.want(t, 4, create+"web", image, 409, "of this name")
-	e.change(func() { e.refuse = map[string]int{"POST": 409, "DELETE": 409} })
-	s.want(t, 4, create+"b", image, 409, `{"message":"refused"}`) // there is none, and its name is free
-	s.want(t, 4, create+"z", image, 409, "refused")               // there is one, whoever made it
-	s.want(t, 4, remove, nil, 409, "refused")                     // it runs
+	for _, status := range []int{400, 404, 409} {
+		e.change(func() { e.refuse = map[string]int{"POST": status, "DELETE": 409} })
+		s.want(t, 4, create+"b", image, status, `{"message":"refused"}`) // there is none, and its name is free
+	}
+	s.want(t, 4, create+"z", image, 409, "refused") // there is one, whoever made it
+	s.want(t, 4, remove, nil, 409, "refused")       // it runs
 	s.want(t, 4, start, nil, 409, "refused")
 	if got := r.steps(t); got != "web:START_ARMED@3 z:CREATE_ARMED@1" {
 		t.Error(got)
@@ -219,15 +227,13 @@ func TestWhatTheEngineDoesNotDo(t *testing.T) {
 	}
 	e.change(func() { e.refuse = nil })
 	s.want(t, 4, remove, nil, 204, "") // it was gone
+	s.want(t, 4, create, image, 201, "")
 	e.change(func() { e.lose, e.stays = "POST /containers/create", true })
+	s.want(t, 4, "DELETE /containers/"+fmt.Sprintf("%064x", len(e.calls)), nil, 500, "still there")
 	s.want(t, 3, create+"c", image, 500, "EOF")
-	e.change(func() { e.lose = "" })
 	s.want(t, 3, create+"c", image, 409, "of this name") // it isn't asked for again
 	s.want(t, 3, "POST /containers/c/start", nil, 404, "No such container")
-	s.want(t, 4, create, image, 201, "")
-	s.want(t, 4, create, image, 201, "") // each has a name of its own
-	s.want(t, 4, "DELETE /containers/"+fmt.Sprintf("%064x", len(e.calls)), nil, 500, "still there")
-	if all, err := r.Live(ctx); err != nil || len(all) != 5 || len(e.boxes) != 4 || !strings.Contains(fmt.Sprint(e.calls), "?force=false&v=1") {
+	if all, err := r.Live(ctx); err != nil || len(all) != 4 || len(e.boxes) != 3 || !strings.Contains(fmt.Sprint(e.calls), "?force=false&v=1") {
 		t.Error(all, err, e.boxes, e.calls)
 	}
 }
@@ -245,46 +251,71 @@ func TestAClosedAttemptStartsNothing(t *testing.T) {
 	for _, call := range []string{"/web/start", "/web/restart", "/create?name=b"} {
 		s.want(t, 3, "POST /containers"+call, image, 403, "is closed")
 	}
-	r.db.Port.Fail.Store(new(context.CancelFunc(func() {})))
 	defer func(was time.Duration) { timeout = was }(timeout)
 	timeout = 200 * time.Millisecond
+	e.change(func() { e.before = func(string) { r.db.Port.Fail.Store(new(context.CancelFunc(func() {}))) } })
+	s.want(t, 4, "POST /containers/create?name=made", image, 500, "not published") // but nobody saved its ID
 	for _, call := range []string{"/web/start", "/web/restart", "/create?name=b"} {
 		s.want(t, 4, "POST /containers"+call, image, 500, "not published")
 	}
-	if len(e.calls) != 2 {
+	if len(e.calls) != 3 {
 		t.Error(e.calls)
 	}
 }
 
-// shut waits for what is being made. What waited behind that is never made, also when its client has left.
+// shut waits for what is being made or started. What waited behind that is never done, also when its client has left.
 func TestShutEndsWhatIsUnderWay(t *testing.T) {
 	r := begin(t)
 	s, e := doors(t, r.Keeper)
-	d := s.mine(t, 3)
-	begun, finish, done, over := make(chan bool, 9), make(chan bool), make(chan int, 2), make(chan bool)
-	e.before = func(string) { begun <- true; <-finish }
-	left, leave := context.WithCancel(ctx)
-	ask := func(name string) {
-		w := httptest.NewRecorder()
-		d.handler().ServeHTTP(w, httptest.NewRequestWithContext(left, "POST", "/containers/create?name="+name, strings.NewReader(`{"Image": "`+img+`"}`)))
-		done <- w.Code
+	s.mine(t, 3)
+	s.want(t, 3, "POST /containers/create?name=web", image, 201, "")
+	for first, code := range map[string]int{"create?name=a": 201, "web/start": 204} {
+		delete(s.open, att(3))
+		d := s.mine(t, 3)
+		begun, finish, done, over := make(chan bool, 9), make(chan bool), make(chan int, 4), make(chan bool)
+		e.change(func() { e.before = func(string) { begun <- true; <-finish } })
+		left, leave := context.WithCancel(ctx)
+		ask := func(call string) {
+			w := httptest.NewRecorder()
+			d.handler().ServeHTTP(w, httptest.NewRequestWithContext(left, "POST", "/containers/"+call, strings.NewReader(`{"Image": "`+img+`"}`)))
+			done <- w.Code
+		}
+		go ask(first)
+		<-begun
+		leave()
+		for _, call := range []string{"create?name=b", "web/start", "web/restart"} {
+			go ask(call)
+		}
+		go func() { d.shut(); close(over) }()
+		select {
+		case <-over:
+			t.Fatal("it didn't wait")
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(finish)
+		if a, b, c, d := <-done, <-done, <-done, <-done; a+b+c+d != code+3*403 {
+			t.Error(first, a, b, c, d)
+		}
+		<-over
 	}
-	go ask("a")
-	<-begun
-	leave()
-	go ask("b")
-	go func() { d.shut(); close(over) }()
-	for !d.closed.Load() {
-		time.Sleep(time.Millisecond)
+	if got := r.steps(t); got != "a:CREATE_OBSERVED@2 web:START_ARMED@3" || len(e.calls) != 3 {
+		t.Error(got, e.calls)
 	}
-	select {
-	case <-over:
-		t.Error("it didn't wait")
-	case <-time.After(50 * time.Millisecond):
+}
+
+// A request that doesn't come whole is ended, so what an attempt can make PriFly hold is little, and not for long.
+func TestARequestThatDoesNotCome(t *testing.T) {
+	defer func(was time.Duration) { timeout = was }(timeout)
+	timeout = 200 * time.Millisecond
+	s, _ := doors(t, nil)
+	s.mine(t, 1)
+	for begins, says := range map[string]string{"": "", "GET /x HTTP/1.1\r\n": "", "POST /containers/create HTTP/1.1\r\nHost: door\r\nContent-Length: 9\r\n\r\n{": "didn't come whole"} {
+		c, err := net.Dial("unix", filepath.Join(s.Given, att(1), Socket))
+		must(t, err)
+		io.WriteString(c, begins)
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if got, err := io.ReadAll(c); err != nil || !strings.Contains(string(got), says) {
+			t.Errorf("%q: %s %v", begins, got, err)
+		}
 	}
-	close(finish)
-	if a, b := <-done, <-done; a+b != 201+403 || r.steps(t) != "a:CREATE_OBSERVED@2" {
-		t.Error(a, b, r.steps(t))
-	}
-	<-over
 }

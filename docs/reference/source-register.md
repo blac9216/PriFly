@@ -335,8 +335,7 @@ On 30 December 2026, for #743 (the three early publication proofs moved from `go
 vulnerability finding changed. The same was done for #753, when the jobs `q13-accept` and `docker` were added.
 A license identifier is the cited official source's classification, not legal advice. A fact
 that was not verified is `UNKNOWN`.
-On the same day, for #804 (the Workers' own engine), S86 was added, the tool table gained a row for its
-image, and the rows of Docker name its proof.
+On the same day, for #804 (the Workers' own engine), S86 and a row for its image were added.
 
 ### source-s53
 **S53 — Go toolchain go1.27.5.** [Official release index](https://go.dev/dl/?mode=json&include=all), [linux/amd64 archive](https://go.dev/dl/go1.27.5.linux-amd64.tar.gz), [license classification for `std@go1.27.5`](https://pkg.go.dev/std@go1.27.5?tab=licenses), [license at the tag](https://go.googlesource.com/go/+/refs/tags/go1.27.5/LICENSE) and [BoringCrypto license at the tag](https://go.googlesource.com/go/+/refs/tags/go1.27.5/src/crypto/internal/boring/LICENSE), read 11 December 2026 for [#399](https://github.com/blac9216/PriFly/issues/399). Supplies the toolchain version, the go.dev archive digest and the licenses below. The index is a rolling page; on the read date it listed go1.27.5 as stable and as its newest release, and the archive downloaded from go.dev passed `sha256sum -c` against the linux/amd64 digest in the index's `sha256` field. Both license files in that archive are byte-identical to go1.27.1's, the toolchain this entry named from 16 September 2026 until #399. The recorded digest identifies only the go.dev linux/amd64 archive. CI's `go` job and the local Go-suite recipe in [testing.md](../process/testing.md) both install that archive, and both check the download against the digest pinned in `.github/workflows/go-checks.yml` ([S59](#source-s59)), not against a live read of the index.

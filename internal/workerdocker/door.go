@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/launcher"
 )
@@ -84,7 +85,7 @@ func (o own) Accept() (net.Conn, error) {
 
 // serve answers the attempt's user on l until shut.
 func (d *Door) serve(l net.Listener) {
-	d.server = &http.Server{Handler: d.handler(), MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)}
+	d.server = &http.Server{Handler: d.handler(), MaxHeaderBytes: 16 << 10, ReadHeaderTimeout: timeout, ErrorLog: log.New(io.Discard, "", 0)}
 	go d.server.Serve(own{l, d.User, make(chan struct{}, atOnce)})
 }
 
@@ -150,13 +151,7 @@ func (d *Door) handler() http.Handler {
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, refused{fmt.Sprintf("%s %.100s", r.Method, r.URL.Path), "it isn't among the calls that a Worker may make"})
 	})
-	on("POST /containers/create", func(w http.ResponseWriter, r *http.Request) error {
-		id, err := d.make(w, r)
-		if err == nil {
-			say(w, http.StatusCreated, object{"Id": id, "Warnings": []string{}})
-		}
-		return err
-	}, "name")
+	on("POST /containers/create", d.make, "name")
 	container := func(pattern string, f func(r *http.Request, c Container) error, known ...string) {
 		on(pattern, func(w http.ResponseWriter, r *http.Request) error {
 			c, err := d.find(r.Context(), r.PathValue("id"))
@@ -173,6 +168,7 @@ func (d *Door) handler() http.Handler {
 	container("POST /containers/{id}/restart", func(r *http.Request, c Container) error { return d.start(r, c, "/restart", r.URL.Query()) }, "t")
 	container("DELETE /containers/{id}", d.remove, "force", "v")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout)) // for the rest of the request
 		if part := version.FindStringSubmatch(r.URL.Path); part != nil {
 			r.URL.Path, r.URL.RawPath = part[1], strings.TrimPrefix(r.URL.RawPath, strings.TrimSuffix(r.URL.Path, part[1]))
 		}
@@ -182,6 +178,9 @@ func (d *Door) handler() http.Handler {
 
 // knows refuses a request with another setting in its address than these.
 func knows(r *http.Request, known []string) error {
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+		return refused{"the address", "not all that is chosen in it can be read"}
+	}
 	for key, v := range r.URL.Query() {
 		if len(v) > 1 || !slices.Contains(known, key) && v[0] != "" {
 			return refused{fmt.Sprintf("%.80q", key), "it can't be chosen, or not twice"}
@@ -208,18 +207,18 @@ func (d *Door) find(ctx context.Context, what string) (Container, error) {
 }
 
 // make has a container made: armed, asked for once, and saved with its ID. After a lost answer it stays armed.
-func (d *Door) make(w http.ResponseWriter, r *http.Request) (id string, err error) {
+func (d *Door) make(w http.ResponseWriter, r *http.Request) error {
 	name := cmp.Or(r.URL.Query().Get("name"), newID("c"))
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
-		return "", refused{"the request", "it is longer than 1 MiB, or ended early"}
+		return refused{"the request", "it is longer than 64 KiB, or didn't come whole"}
 	}
 	settings, err := d.create(name, body)
 	if err != nil {
-		return "", err
+		return err
 	}
 	ctx := r.Context()
-	err = d.alone(func() error {
+	return d.alone(func() error {
 		c, err := d.keep.Create(ctx, d.Attempt, d.id, name, fmt.Sprintf("%x", sha256.Sum256(settings)))
 		if err != nil {
 			return err
@@ -231,11 +230,11 @@ func (d *Door) make(w http.ResponseWriter, r *http.Request) (id string, err erro
 		} else if err != nil {
 			return err
 		}
-		id = got.ID
-		_, err = d.keep.Step(ctx, c, "CREATE_OBSERVED", id)
+		if _, err = d.keep.Step(ctx, c, "CREATE_OBSERVED", got.ID); err == nil {
+			say(w, http.StatusCreated, object{"Id": got.ID, "Warnings": []string{}})
+		}
 		return err
 	})
-	return id, err
 }
 
 // start has it started. Each start is armed anew.

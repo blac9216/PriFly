@@ -1,6 +1,5 @@
 # The Workers' own container engine (PRD 13.6). It is never the engine that runs PriFly, and only PriFly's controller
-# reaches it. It starts with the rest of the stack, as a second file:
-#   docker compose -f deploy/runtime/compose.yaml -f deploy/worker-engine/compose.yaml up -d
+# reaches it. It starts with the stack: docker compose -f deploy/runtime/compose.yaml -f deploy/worker-engine/compose.yaml up -d
 # Nothing in it is worth keeping: without its two volumes it starts as another engine, and has nothing of the first one.
 name: prifly
 services:
@@ -11,8 +10,8 @@ services:
     privileged: true
     network_mode: none # no port, no download: PriFly brings the images
     restart: always
-    # The group is the controller's. The socket is open to it and to root.
-    entrypoint: [dockerd, --host=unix:///run/worker-engine/s, --group=10003, --bridge=none, --exec-root=/run/docker, --pidfile=/run/docker.pid]
+    # The image's dind lets the engine limit containers under control groups of version 2. The group is the controller's.
+    entrypoint: [dind, dockerd, --host=unix:///run/worker-engine/s, --group=10003, --bridge=none, --exec-root=/run/docker, --pidfile=/run/docker.pid]
     tmpfs: [/run] # after a kill, what an earlier start left there would keep it from starting
     cpus: 2
     mem_limit: 4g

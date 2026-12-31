@@ -22,7 +22,9 @@ is "its network and limits" "$(docker inspect -f '{{with .HostConfig}}{{.Network
 inside sh -c 'tar -C / -c bin lib | docker -H unix:///run/worker-engine/s import - t' >/dev/null
 engine network create --internal -o com.docker.network.bridge.gateway_mode_ipv4=isolated n >/dev/null
 echo hello | "${SUDO[@]}" tee "$PRIFLY_HOME/work/f" >/dev/null
-is "a container of it reads" "$(engine run --rm --network n --memory 64m --cpus 1 --pids-limit 32 -v "$PRIFLY_HOME/work:/w" t cat /w/f)" hello
+reads() { engine run --rm --network n --memory 64m --cpus 1 --pids-limit 32 -v "$PRIFLY_HOME/work:/w" t cat /w/f; }
+is "a container of it reads, with control groups $(stat -fc %T /sys/fs/cgroup)" "$(reads)" hello
 "${SUDO[@]}" kill -9 "$(docker inspect -f '{{.State.Pid}}' "$at")"
 for _ in $(seq 150); do [[ "$(docker inspect -f '{{.RestartCount}}' "$at")" == 0 ]] || break; sleep 0.2; done
 is "its ID after it was killed" "$(up)" "$id"
+is "a container of it reads after that" "$(reads)" hello
