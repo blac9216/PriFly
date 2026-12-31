@@ -64,6 +64,11 @@ func Serve(listener net.Listener, answer func(net.Conn)) error {
 	}
 }
 
+// Final is a reason to refuse that the same request would meet again. Another error may be one of this moment.
+type Final string
+
+func (f Final) Error() string { return string(f) }
+
 const requestLimit = 1 << 20 // bytes
 
 // Receive reads the request, if one of these users runs the other side. An error is a reason to refuse.
@@ -77,15 +82,23 @@ func ReceiveUpTo(size int64, conn net.Conn, limit time.Duration, request any, us
 		return user, err
 	}
 	if !slices.Contains(users, user) {
-		return user, fmt.Errorf("user %d may ask nothing here", user)
+		return user, Final(fmt.Sprintf("user %d may ask nothing here", user))
 	}
 	conn.SetReadDeadline(time.Now().Add(limit))
-	from := json.NewDecoder(io.LimitReader(conn, size))
+	upTo := &io.LimitedReader{R: conn, N: size}
+	from := json.NewDecoder(upTo)
 	from.DisallowUnknownFields()
-	if err := from.Decode(request); err != nil {
+	err = from.Decode(request)
+	halted := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	switch {
+	case err == nil:
+		return user, nil
+	case halted && upTo.N == 0:
+		return user, Final(fmt.Sprintf("not a request: it has more than %d bytes", size))
+	case halted || errors.As(err, new(net.Error)): // the rest didn't come
 		return user, fmt.Errorf("not a request: %w", err)
 	}
-	return user, nil
+	return user, Final("not a request: " + err.Error())
 }
 
 // Send sends a reply. If it fails, the other side does not know what was done.
