@@ -115,7 +115,7 @@ func TestAWorkerSendsEachKindAndItsResult(t *testing.T) {
 	l.expect(t, 0, accepted, "-number", "2", "send", "progress", doc)
 	l.expect(t, 0, accepted, "send", "context_request", doc)
 	l.expect(t, 0, accepted, "send", "contract_error", doc)
-	l.expect(t, 3, `{"outcome":"rejected","reason":"not_allowed","provisional":true}`, "send", "blocker", doc)
+	l.expect(t, 3, `{"outcome":"rejected","reason":"not_allowed","command_id":"blocker","published_sequence":2,"generation":7}`, "send", "blocker", l.body(t, blockedBy("a")))
 	l.expect(t, 5, unknown, "status", l.ids(t)["blocker"])
 	l.expect(t, 0, accepted, "status", l.ids(t)["context_request"])
 	l.gone = true
@@ -215,7 +215,7 @@ func TestTheCommandTrustsNoAnswer(t *testing.T) {
 }
 
 func TestWrongUseSendsNothing(t *testing.T) {
-	l := worker(t, attempts.Blocker)
+	l := worker(t)
 	doc := l.body(t, `1`)
 	for _, args := range [][]string{{}, {"status"}, {"status", ""}, {"status", "a", "b"}, {"send", "result"}, {"send", "result", doc}, {"-status", "done", "send", "result", doc}, {"send", "progress", doc}, {"-number", "-1", "send", "progress", doc}, {"send", "blockers", doc},
 		{"-number", "1", "send", "blocker", doc}, {"-status", "completed", "send", "blocker", doc}, {"ask", "blocker", doc}, {"send", "blocker", doc, doc}, {"-x"}} {
@@ -232,7 +232,7 @@ func TestWrongUseSendsNothing(t *testing.T) {
 	if len(l.ids(t)) != 0 || len(l.delivered)+len(l.why) != 0 {
 		t.Error("something was kept or sent:", l.ids(t), l.delivered, l.why)
 	}
-	l.expect(t, 0, accepted, "send", "blocker", l.body(t, `"`+strings.Repeat("<", 60<<10)+`"`))
+	l.expect(t, 0, accepted, "send", "contract_error", l.body(t, `"`+strings.Repeat("<", 60<<10)+`"`))
 }
 
 // The command holds no database code.

@@ -204,10 +204,31 @@ func (v *View) Sizes(ctx context.Context, item string, since int64) (out [][]byt
 		WHERE a.work_item_id = ? AND f.application_sequence > ? ORDER BY r.application_sequence`, item, since)
 }
 
+// Reports counts an attempt's saved reports of one type.
+func (v *View) Reports(ctx context.Context, attempt, kind string) (n int, err error) {
+	return n, v.db.QueryRowContext(ctx, "SELECT count(*) FROM attempt_report WHERE worker_attempt_id = ? AND report_type = ?", attempt, kind).Scan(&n)
+}
+
 // Blockers returns the bytes of a Work Item's active blockers, by their ID.
 func (v *View) Blockers(ctx context.Context, item string) (out [][]byte, err error) {
 	return v.records(ctx, `SELECT c.bytes FROM work_item_blocker a JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
 		JOIN record_content c ON c.digest = r.content WHERE a.work_item_id = ? AND a.state = 'ACTIVE' ORDER BY a.id`, item)
+}
+
+// EndedBlocked returns the IDs of the attempts that ended after a blocker that nothing came of yet: no blocker of their Work Item.
+// The caller reads their results, because SQLite's JSON functions stop at 1,000 levels, and one message with more fails the whole query.
+func (v *View) EndedBlocked(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, `SELECT a.id FROM worker_attempt a WHERE a.state = 'TERMINATED' AND a.work_item_id IS NOT NULL
+		AND EXISTS (SELECT 1 FROM attempt_report p WHERE p.worker_attempt_id = a.id AND p.report_type = 'BLOCKER')
+		AND NOT EXISTS (SELECT 1 FROM work_item_blocker b JOIN record_revision r ON r.record_id = b.id JOIN record_content c ON c.digest = r.content
+			WHERE b.work_item_id = a.work_item_id AND json_extract(CAST(c.bytes AS TEXT), '$.provenance.worker_attempt.id') = a.id
+			AND json_extract(CAST(c.bytes AS TEXT), '$.cause') IS NULL) ORDER BY a.id`)
+}
+
+// Stopped returns the bytes of the messages with an attempt's blockers, in the order they were saved.
+func (v *View) Stopped(ctx context.Context, attempt string) (out [][]byte, err error) {
+	return v.records(ctx, `SELECT m.bytes FROM attempt_report p JOIN record_revision r ON r.record_id = p.id JOIN artifact_blob m ON m.digest = p.message_digest
+		WHERE p.worker_attempt_id = ? AND p.report_type = 'BLOCKER' ORDER BY r.application_sequence`, attempt)
 }
 
 func (v *View) of(ctx context.Context, table, where, key string) (b []byte, found bool, err error) {

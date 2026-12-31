@@ -130,19 +130,22 @@ A Worker sends each message with its attempt's secret. [`message.1.json`](../../
 |---|---|
 | `result` | The only kind that can end an attempt. `status` is `completed` or `incomplete`: the Worker's own claim, which decides nothing. |
 | `progress` | Carries a `number` that must increase. Only the latest is kept. It is not saved, and a controller restart loses it. With a `size_statement` ([format](../../schemas/worker/size_statement.1.json)) it says how large the change will be, and is saved: see below. |
-| `context_request`, `blocker`, `contract_error` | Provisional, like `progress`: they satisfy no gate and end nothing. |
+| `blocker` | Says what stops the Worker. It is saved, satisfies no gate and ends nothing: see below. |
+| `context_request`, `contract_error` | Provisional, like `progress`: they satisfy no gate and end nothing. |
 
 | Receipt | Meaning |
 |---|---|
 | `released` | The right attempt delivered the message. It is never evidence that the content is right. |
 | `rejected` | With a reason. A message that fails authentication gets `refused`, and only the controller learns what was wrong. The others are `too_large`, `malformed`, `command_conflict`, `not_allowed`, `expired`, `not_running`, `already_ended`, `old_progress` and `too_many`. |
-| `unresolved` | A result or a size statement was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
+| `unresolved` | A result, a size statement or a blocker was accepted and its publication is not known yet. Send the same bytes again; never make a new command ID. |
 
-A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. The other kinds are `provisional`, as their receipts say, and carry none of these.
+A result's receipt also carries `published_sequence` and `generation`, its `command_id`, and the record it `changed` once released, or what to do `next` while unresolved. So does the receipt of a size statement or a blocker. The others are `provisional`, as their receipts say, and carry none of these.
 
 **A size statement is answered as a result is**, except that it ends nothing: only `released` acknowledges it, also after a restart, and it names the attempt report that was saved. It is about the attempt's own Work Item, and an attempt can save 8. Only an attempt with the role `implementer` can state one; any other gets `not_allowed`. The item's next attempt needs none, until the owner releases a newer plan that proposes the item: then no attempt from before it counts. One over the [change size limit](../explanation/delivery-planning.md#the-change-size-limit) opens a blocker for the item, unless the plan names the item as an exception. The receipt doesn't say so: the Worker knows the limit and stops by itself.
 
-`prifly-worker` sends the messages over the attempt's own socket. The answer `not_known` is no receipt: PriFly can't say what became of the message, or remembers none with that ID. A result or a size statement gets it as long as it is not saved, for example while the storage fails. A result is still judged by the moment it first arrived, which only a controller restart forgets; a size statement by the moment it can be saved. `prifly-worker` takes the same kind, content, number and status for the same message. It waits 45 seconds, unless told otherwise. After that the outcome is unknown to it, so whoever serves the socket (#75) has to answer `unresolved` sooner. What the sender does:
+**A blocker is saved and answered in the same way**, at most 8 in an attempt. It ends nothing, and a result can still follow. If the attempt ends without a result with the status `completed`, its Work Item gets one blocker, with everything that the attempt reported, in the Worker's own words and quoted.
+
+`prifly-worker` sends the messages over the attempt's own socket. The answer `not_known` is no receipt: PriFly can't say what became of the message, or remembers none with that ID. A result, a size statement or a blocker gets it as long as it is not saved, for example while the storage fails. A result is still judged by the moment it first arrived, which only a controller restart forgets; the others by the moment they can be saved. `prifly-worker` takes the same kind, content, number and status for the same message. It waits 45 seconds, unless told otherwise. After that the outcome is unknown to it, so whoever serves the socket (#75) has to answer `unresolved` sooner. What the sender does:
 
 | Answer | Next |
 |---|---|
@@ -150,7 +153,7 @@ A result's receipt also carries `published_sequence` and `generation`, its `comm
 | `malformed`, `too_large` | Correct the message. The corrected one is a new message. |
 | `old_progress` | Send it as a new message with a higher number, also a size statement that nobody saved. |
 | `not_running` | Nothing now. The attempt is not known to run. |
-| `too_many` | Send no more of this kind. After 1,000 messages that are not results, `progress` and `context_request` get this, and after 1,100 the others too. A ninth size statement gets it as well. A result is still taken. |
+| `too_many` | Send no more of this kind. After 1,000 messages that are not results, `progress` and `context_request` get this, and after 1,100 the others too. A ninth size statement or blocker gets it as well. A result is still taken. |
 | `refused`, `not_allowed`, `expired`, `already_ended`, `command_conflict` | Stop. Sending it again changes nothing. |
 
 Factory remembers accepted messages, not rejected ones. The command ID of a remembered message, with the same bytes, gets the answer already given, also after the attempt stopped or the secret expired, but never under another generation. That ID with other bytes is a `command_conflict`. Once a result is accepted, no new message is.

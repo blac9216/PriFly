@@ -16,7 +16,7 @@ type Keeper interface {
 	Load(ctx context.Context, attempt string) (attempts.Binding, bool, error)
 	// Arrived notes when a result came, so that it isn't late because nobody can judge it yet.
 	Arrived(ctx context.Context, attempt string, presented, raw []byte) error
-	// Accept answers a result, or progress with a size statement. progress is the latest number. An error means that it is neither accepted nor refused.
+	// Accept answers a result, or a report that is saved: a blocker, or progress with a size statement. progress is the latest number. An error means that it is neither accepted nor refused.
 	Accept(ctx context.Context, attempt string, presented, raw []byte, running bool, progress int64) (attempts.Reply, attempts.Reason, error)
 	// Status says what a saved message's answer is now, and whether it is known.
 	Status(ctx context.Context, attempt, command string) (attempts.Reply, bool, error)
@@ -34,7 +34,7 @@ func most(k attempts.Kind) int {
 	return 1100
 }
 
-// Server answers one attempt's messages. A result and a size statement go to Keeper. The other kinds are kept in
+// Server answers one attempt's messages. A result and the reports that are saved go to Keeper. The other kinds are kept in
 // memory only, so a restart forgets them.
 type Server struct {
 	Attempt    string
@@ -81,11 +81,11 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 	if m.Kind == attempts.Result && s.Keeper.Arrived(ctx, s.Attempt, q.Secret, q.Message) != nil {
 		return Response{NotKnown: true}, true
 	}
-	size, err := results.ParseSize(m)
+	report, what, err := results.ParseSaved(m)
 	if err != nil {
-		return s.rejected(attempts.Malformed, "size_statement"), true
+		return s.rejected(attempts.Malformed, what), true
 	}
-	kept := m.Kind == attempts.Result || size != nil
+	kept := m.Kind == attempts.Result || report != nil
 	running, known := s.Running(ctx)
 	if !known {
 		return Response{NotKnown: true}, true
@@ -106,7 +106,7 @@ func (s *Server) Answer(ctx context.Context, q Request) (Response, bool) {
 		}
 	}
 	d := attempts.Decide(b, q.Secret, q.Message, attempts.State{Now: s.Now(), Generation: s.Generation, Running: running, Progress: s.progress, Earlier: earlier})
-	if size != nil && s.waiting > 0 {
+	if report != nil && s.waiting > 0 {
 		return Response{NotKnown: true}, true
 	} else if kept && d.Receipt.Reason != attempts.Conflict {
 		return s.saved(ctx, q, m.Number, running), true

@@ -163,7 +163,7 @@ func TestEachKindHasItsAnswer(t *testing.T) {
 	is(t, l.ask(t, request), accepted)
 	is(t, l.ask(t, l.of(t, attempts.ContractError, 21, 0)), accepted)
 	is(t, l.ask(t, l.of(t, attempts.Progress, 22, 1)), reject("old_progress"))
-	is(t, l.ask(t, l.of(t, attempts.Blocker, 23, 0)), reject("not_allowed"))
+	is(t, l.ask(t, l.stuck(t, 23, "a")), rejected("not_allowed", 23, 2))
 	is(t, l.about(t, 23), unknown)
 	is(t, l.about(t, 39), unknown)
 	is(t, l.about(t, 20), accepted)
@@ -258,21 +258,19 @@ func TestADamagedRecordTellsNobodyMore(t *testing.T) {
 }
 
 func TestAnAttemptCanSendSoMany(t *testing.T) {
-	l := serve(t, attempts.Blocker)
+	l := serve(t)
 	for n := range 1000 {
 		is(t, l.ask(t, l.of(t, attempts.Progress, 100+n, n+1)), accepted)
 	}
 	is(t, l.ask(t, l.of(t, attempts.Progress, 99, 1001)), reject("too_many"))
 	is(t, l.ask(t, l.of(t, attempts.ContextRequest, 97, 0)), reject("too_many"))
 	is(t, l.ask(t, l.of(t, attempts.Progress, 100, 1)), accepted) // a resend
-	for n := range 50 {
+	for n := range 100 {
 		is(t, l.ask(t, l.of(t, attempts.ContractError, 2000+n, 0)), accepted)
-		is(t, l.ask(t, l.of(t, attempts.Blocker, 2100+n, 0)), accepted)
 	}
 	is(t, l.ask(t, l.of(t, attempts.ContractError, 98, 0)), reject("too_many"))
-	is(t, l.ask(t, l.of(t, attempts.Blocker, 96, 0)), reject("too_many"))
 	is(t, l.ask(t, l.message(t, 10, `1`)), released(10, 3))
-	if len(l.delivered) != 1100 || len(l.why) != 4 {
+	if len(l.delivered) != 1100 || len(l.why) != 3 {
 		t.Errorf("%d delivered, and why the others weren't: %v", len(l.delivered), l.why)
 	}
 }

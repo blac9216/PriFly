@@ -11,14 +11,14 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// statements is how many size statements one attempt may save. A Worker that learns more states
-// the size again, and each statement is kept.
-const statements = 8
+// reports is how many size statements, and how many blockers, one attempt may save. Each one is a transaction of its own, so
+// a Worker that goes on for ever must not fill the lane.
+const reports = 8
 
 // implementer is the role whose attempts state a size: no other one starts a Work Item's change.
 const implementer = "implementer"
 
-// Statement is attempt_report.1.json for a size statement, without what the writer adds.
+// Statement is attempt_report.1.json without what the writer adds. A Worker's blocker has no Work Item and no size.
 type Statement struct {
 	Kind          string `json:"kind"`
 	SchemaVersion int    `json:"schema_version"`
@@ -30,39 +30,48 @@ type Statement struct {
 		Digest string `json:"digest"`
 		Size   int    `json:"size"`
 	} `json:"message"`
-	WorkItem ref `json:"work_item"`
-	Size     struct {
-		NetLines int64    `json:"net_lines"`
-		Files    int64    `json:"files"`
-		Read     []string `json:"read"`
-	} `json:"size"`
+	WorkItem ref  `json:"work_item,omitzero"`
+	Size     Size `json:"size,omitzero"`
 }
 
-func stated(r record, s *results.SizeStatement, digest string, length int) (one Statement) {
-	one = Statement{Kind: "attempt_report", SchemaVersion: 1, ID: newID("rpt"), Revision: 1, Type: "SIZE_STATEMENT", Attempt: r.Attempt, WorkItem: ref{"work_item", s.WorkItem}}
+// Size is what a size statement expects, and what was read for it.
+type Size struct {
+	NetLines int64    `json:"net_lines"`
+	Files    int64    `json:"files"`
+	Read     []string `json:"read"`
+}
+
+// reportTypes is the command type of each kind of message that is a report.
+var reportTypes = map[attempts.Kind]string{attempts.Progress: SizeType, attempts.Blocker: StuckType}
+
+// keep is what saves a report that the rules accept: a size statement with the blocker that it opens, or a Worker's blocker, which
+// opens none while the attempt can still return a result.
+func keep(ctx context.Context, v *store.View, r record, report any, digest string, length int) ([]change, error) {
+	one := Statement{Kind: "attempt_report", SchemaVersion: 1, ID: newID("rpt"), Revision: 1, Type: "BLOCKER", Attempt: r.Attempt}
 	one.Message.Digest, one.Message.Size = digest, length
-	one.Size.NetLines, one.Size.Files, one.Size.Read = s.NetLines, s.Files, s.Read
-	return one
+	s, _ := report.(*results.SizeStatement)
+	if s == nil {
+		return []change{{"attempt_report.blocker_reported", one}}, nil
+	}
+	one.Type, one.WorkItem, one.Size = "SIZE_STATEMENT", ref{"work_item", s.WorkItem}, Size{s.NetLines, s.Files, s.Read}
+	blockers, err := tooLarge(ctx, v, one)
+	return append([]change{{"attempt_report.size_stated", one}}, blockers...), err
 }
 
-// fits says why a statement that the rules accept can't be saved, or "".
-func fits(ctx context.Context, v *store.View, r record, s *results.SizeStatement) (attempts.Reason, error) {
-	if r.Role != implementer {
-		return attempts.NotAllowed, nil
-	} else if s.WorkItem != r.item {
-		return attempts.Malformed, nil
-	}
-	saved, err := sizes(ctx, v, s.WorkItem, 0)
-	n := 0
-	for _, one := range saved {
-		if one.Attempt == r.Attempt {
-			n++
+// fits says why a report that the rules accept can't be saved, or "".
+func fits(ctx context.Context, v *store.View, r record, report any) (attempts.Reason, error) {
+	kind := "BLOCKER"
+	if s, _ := report.(*results.SizeStatement); s != nil {
+		if kind = "SIZE_STATEMENT"; r.Role != implementer {
+			return attempts.NotAllowed, nil
+		} else if s.WorkItem != r.item {
+			return attempts.Malformed, nil
 		}
 	}
-	if n >= statements {
-		return attempts.TooMany, err
+	if n, err := v.Reports(ctx, r.Attempt.ID, kind); err != nil || n < reports {
+		return "", err
 	}
-	return "", err
+	return attempts.TooMany, nil
 }
 
 func sizes(ctx context.Context, v *store.View, item string, since int64) ([]Statement, error) {
@@ -87,10 +96,9 @@ func Stated(ctx context.Context, v *store.View, item string, released int64) (*S
 	return &all[len(all)-1], nil
 }
 
-// sized is Status for a size statement.
+// sized is Status for a report.
 func (k *Keeper) sized(ctx context.Context, attempt, command string) (reply attempts.Reply, known bool, err error) {
 	var c struct {
-		Type       string `json:"command_type"`
 		Provenance struct {
 			Attempt ref `json:"worker_attempt"`
 		}
@@ -100,7 +108,7 @@ func (k *Keeper) sized(ctx context.Context, attempt, command string) (reply atte
 	if err == nil && found {
 		err = json.Unmarshal(saved.Result, &c)
 	}
-	if err != nil || c.Type != SizeType || c.Provenance.Attempt.ID != attempt || len(c.Released.Changed) == 0 {
+	if err != nil || c.Provenance.Attempt.ID != attempt || len(c.Released.Changed) == 0 || c.Released.Changed[0].Kind != "attempt_report" {
 		return reply, false, err
 	}
 	err = k.Published.Read(func(v *store.View) error {

@@ -148,8 +148,9 @@ func TestWhichStatementsAreRefused(t *testing.T) {
 	is(t, l.ask(t, l.sizing(t, 30, 30, 1)), rejected("too_many", 30, 10))
 	if err := l.Published.Read(func(v *store.View) error { // each attempt has its own eight
 		reason, err := fits(ctx, v, record{Attempt: ref{"worker_attempt", tid("att", 2)}, Role: implementer, item: tid("wi", 1)}, &results.SizeStatement{WorkItem: tid("wi", 1)})
-		is(t, string(reason), "")
-		return err
+		blocked, err2 := fits(ctx, v, record{Attempt: ref{"worker_attempt", tid("att", 2)}, Role: "reviewer"}, results.Blocker{}) // any role can get stuck
+		is(t, string(reason+blocked), "")
+		return errors.Join(err, err2)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -236,13 +237,6 @@ func TestTheNextAttemptNeedsNoStatement(t *testing.T) {
 			t.Errorf("a damaged statement is no error: %s", bytes)
 		}
 	}
-	// Then nobody can count the attempt's statements, and it saves no other one.
-	if err := again.db.Store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if reply, _, err := open(t, l.db.Dir, "damaged0").Accept(ctx, tid("att", 1), l.secret, l.sizing(t, 11, 2, 1), true, 0); err == nil {
-		t.Errorf("saved though the others can't be read: %+v", reply)
-	}
 }
 
 // blocked is what is published of an item's active blockers.
@@ -294,7 +288,7 @@ func TestASizeOverTheLimitBlocksTheItem(t *testing.T) {
 // opens is the reasons of the blockers that a statement of 900 lines would open after one more statement on the database.
 func (r *rig) opens(t *testing.T, name, statement string) (why string) {
 	if err := query.New(r.changed(t, name, statement)).Read(func(v *store.View) error {
-		all, err := tooLarge(ctx, v, stated(record{}, &results.SizeStatement{WorkItem: tid("wi", 1), NetLines: 900}, "", 0))
+		all, err := tooLarge(ctx, v, Statement{Kind: "attempt_report", Type: "SIZE_STATEMENT", WorkItem: ref{"work_item", tid("wi", 1)}, Size: Size{NetLines: 900}})
 		for _, c := range all {
 			b := c.rec.(map[string]any)
 			why += b["reason"].(string)
@@ -370,4 +364,41 @@ func TestFirstCode(t *testing.T) {
 	if _, err := r.FirstCode(ctx, tid("att", 9)); err == nil {
 		t.Error("an attempt that is nowhere was judged")
 	}
+}
+
+// blockedBy is the body of a blocker with these words, and stuck a message with it.
+func blockedBy(why string) string {
+	words, _ := json.Marshal(why)
+	return fmt.Sprintf(`{"schema_version": 1, "blocked": %s, "causes": [{"sort": "INPUT", "problem": "MISSING", "source": {"name": "a", "revision": "UNKNOWN"}}], "tried": [], "still_valid": []}`, words)
+}
+
+func (r *rig) stuck(t *testing.T, n int, why string) []byte {
+	return bytes.Replace(progress(r.message(t, n, blockedBy(why))), []byte(`"progress","number":1`), []byte(`"blocker"`), 1)
+}
+
+func TestABlockerIsSavedFirst(t *testing.T) {
+	l := serve(t, attempts.Blocker)
+	raw := l.stuck(t, 10, "one")
+	is(t, l.ask(t, bytes.Replace(raw, []byte("MISSING"), []byte("GONE"), 1)), `{"outcome":"rejected","reason":"malformed"}`)
+	l.db.Port.Fail.Store(new(context.CancelFunc))
+	is(t, l.ask(t, raw), unresolved(10, 2))
+	is(t, l.about(t, 10), unresolved(10, 2))
+	is(t, l.ask(t, l.of(t, attempts.Progress, 11, 1)), accepted)
+	l.works(t)
+	is(t, l.about(t, 10), reported(10, 3))
+	l.restart(t)
+	is(t, l.ask(t, raw), reported(10, 3))
+	is(t, l.ask(t, l.stuck(t, 10, "two")), rejected("command_conflict", 10, 3))
+	for n, kind := range []attempts.Kind{attempts.ContextRequest, attempts.ContractError} {
+		is(t, l.ask(t, l.of(t, kind, 14+n, 0)), accepted)
+	}
+	// It ends nothing, and opens nothing while the attempt can still return a result.
+	is(t, l.sizes(t, 1)+l.blocked(t, 1), "")
+	is(t, l.ask(t, l.sizing(t, 13, 2, 200)), reported(13, 4))
+	for n := 2; n <= reports; n++ {
+		is(t, l.ask(t, l.stuck(t, 20+n, "again")), reported(20+n, 3+n))
+	}
+	is(t, l.ask(t, l.stuck(t, 30, "again")), rejected("too_many", 30, 11))
+	is(t, l.ask(t, l.sizing(t, 31, 3, 200)), reported(31, 12)) // each is counted alone
+	is(t, l.ask(t, l.message(t, 39, `1`)), released(39, 13))
 }

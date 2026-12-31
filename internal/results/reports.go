@@ -102,3 +102,15 @@ func ParseSize(m attempts.Message) (*SizeStatement, error) {
 	}
 	return &b.Size, nil
 }
+
+// ParseSaved reads the body of m, a message that attempts.Decide accepted, if it is a report that is saved: a Blocker or a
+// *SizeStatement. It is nil for every other message. what names the format that a body breaks.
+func ParseSaved(m attempts.Message) (r any, what attempts.Reason, err error) {
+	if m.Kind == attempts.Blocker {
+		r, err := ParseReport(m)
+		return r, "blocker", err
+	} else if size, err := ParseSize(m); size != nil || err != nil {
+		return size, "size_statement", err
+	}
+	return nil, "", nil
+}

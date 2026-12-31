@@ -1,4 +1,4 @@
-// Package saved keeps the bindings of Worker Attempts and their size statements, and accepts each
+// Package saved keeps the bindings of Worker Attempts, their size statements and their blockers, and accepts each
 // attempt's one final result. The rules are package attempts's, and the publication lane makes them hold when
 // messages come at once: a result is decided on the published state, while nothing else is pending.
 package saved
@@ -28,6 +28,7 @@ const (
 	BindType   = "attempt.bind"
 	AcceptType = "attempt.accept_result"
 	SizeType   = "attempt.state_size"
+	StuckType  = "attempt.report_blocker"
 )
 
 // Types is what the lane must know of them. A message that is rejected is not stored: whether it
@@ -35,11 +36,11 @@ const (
 // for what its attempt published before. The others are gates, so each publishes alone.
 func Types() map[string]publication.Type {
 	ends := publication.Type{Control: true} // else no attempt could be stopped or cleaned up at the storage limit
-	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: ends, CancelType: ends, EndType: ends, AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}}
+	return map[string]publication.Type{BindType: {}, ClaimType: {}, StepType: ends, CancelType: ends, EndType: ends, AcceptType: {Needs: []string{BindType, ClaimType, StepType, CancelType, EndType}, ForgetsRejections: true}, SizeType: {ForgetsRejections: true}, StuckType: {ForgetsRejections: true}, BlockType: {}}
 }
 
 // ErrNotResult is returned for an authenticated message of which nothing is saved.
-var ErrNotResult = errors.New("the message is neither a final result nor a size statement")
+var ErrNotResult = errors.New("the message is neither a final result nor a report that is saved")
 
 // ErrNotSaved is returned for a message that could not be decided in time, because the lane was
 // not free. It was neither accepted nor refused, and its sender sends the same bytes again.
@@ -310,8 +311,8 @@ func (k *Keeper) since(attempt string, digest [sha256.Size]byte) time.Time {
 	return now
 }
 
-// Accept answers the message raw, sent with the secret presented, for an attempt: a result, or
-// progress with a size statement. running says whether the attempt runs, and progress is the latest
+// Accept answers the message raw, sent with the secret presented, for an attempt: a result, a
+// blocker, or progress with a size statement. running says whether the attempt runs, and progress is the latest
 // progress number that is known. When ctx ends first, the outcome is unresolved if the message is
 // saved, and ErrNotSaved if it isn't. A storage failure never rejects a result: it is judged by
 // the moment it first arrived. why is the controller's own reason for a rejection.
@@ -328,39 +329,38 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 	}
 	var m attempts.Message
 	_ = json.Unmarshal(raw, &m) // without its length or its form it is refused below
-	size, bad := results.ParseSize(m)
+	report, what, bad := results.ParseSaved(m)
 	if d.Receipt.Reason == attempts.TooLarge || d.Receipt.Reason == attempts.Malformed || bad != nil {
 		if bad != nil {
-			d.Why, d.Receipt = "size_statement", attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Malformed}
+			d.Why, d.Receipt = what, attempts.Receipt{Outcome: attempts.Rejected, Reason: attempts.Malformed}
 		}
 		var seq int64
 		err := k.Published.Read(func(v *store.View) error { seq = v.Sequence(); return nil })
 		return attempts.Reply{Receipt: d.Receipt, Sequence: &seq, Generation: k.Generation}, d.Why, err
-	} else if m.Kind != attempts.Result && size == nil {
+	} else if m.Kind != attempts.Result && report == nil {
 		return attempts.Reply{}, "", ErrNotResult
 	}
 	typ, kind := AcceptType, "attempt_binding"
-	if size != nil {
-		typ, kind = SizeType, "attempt_report"
+	if report != nil {
+		typ, kind = reportTypes[m.Kind], "attempt_report"
 	}
 	sum := sha256.Sum256(raw)
 	c := store.Command{ID: m.CommandID, Type: typ, TypeVersion: 1, Actor: k.Actor, Attempt: attempt, Route: by, Correlation: m.Run, RequestDigest: hex.EncodeToString(sum[:])}
 	a, err := k.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
 		r, d, err := k.decide(ctx, v, attempt, presented, raw, k.since(attempt, sum), running, progress)
-		if err == nil && d.Message != nil && size != nil {
-			d.Receipt.Reason, err = fits(ctx, v, r, size)
+		if err == nil && d.Message != nil && report != nil {
+			d.Receipt.Reason, err = fits(ctx, v, r, report)
 			if d.Why = d.Receipt.Reason; err == nil && d.Why == "" {
-				one := stated(r, size, c.RequestDigest, len(raw))
-				blockers, err := tooLarge(ctx, v, one)
+				changes, err := keep(ctx, v, r, report, c.RequestDigest, len(raw))
 				if err != nil {
 					return store.Write{}, err
 				}
-				return written([][]byte{raw}, append([]change{{"attempt_report.size_stated", one}}, blockers...)...)
+				return written([][]byte{raw}, changes...)
 			}
 		}
 		if err != nil {
 			return store.Write{}, err
-		} else if d.Message == nil || size != nil {
+		} else if d.Message == nil || report != nil {
 			why = d.Why
 			return store.Write{Rejected: &store.Rejection{Reason: string(d.Receipt.Reason)}}, nil
 		}
