@@ -213,7 +213,8 @@ func Begin(t *testing.T, types map[string]publication.Type) *DB {
 		Fixture(t, "project", 0, ID("prj", 1), map[string]any{"documentation_locations": none}),
 		Fixture(t, "repository", 0, ID("repo", 1), map[string]any{"project": project, "capabilities": none, "protection_evidence": nil}),
 		Fixture(t, "requirement", 0, ID("req", 1), map[string]any{"project": project, "edges": none}),
-		Fixture(t, "delivery_baseline", 0, ID("dbl", 1), map[string]any{"project": project, "members": []any{exact("requirement", "req")}, "predecessor": nil, "evidence": none}),
+		Fixture(t, "delivery_baseline", 0, ID("dbl", 1), map[string]any{"project": project, "members": []any{exact("requirement", "req")}, "predecessor": nil, "evidence": none,
+			"thresholds": []any{map[string]any{"name": "change size limit", "value": 300, "unit": "net lines"}, map[string]any{"name": "change size limit", "value": 15, "unit": "files"}}}),
 		Fixture(t, "policy", 0, ID("pol", 1), nil), Fixture(t, "planning_record", 0, ID("plr", 1), nil), Fixture(t, "phase_release", 0, ID("phr", 1), nil), Fixture(t, "review_package", 0, ID("pkg", 1), nil),
 		Fixture(t, "constraint", 0, ID("cst", 1), nil), Fixture(t, "implementation_envelope", 0, ID("ien", 1), nil), Fixture(t, "execution_envelope", 0, ID("xen", 1), nil),
 		item(t, 1), item(t, 2), attempt(t, 1, "RUNNING"), attempt(t, 2, "RUNNING"))

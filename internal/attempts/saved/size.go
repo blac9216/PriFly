@@ -115,6 +115,65 @@ func (k *Keeper) sized(ctx context.Context, attempt, command string) (reply atte
 	return reply, err == nil, err
 }
 
+// limitName is the name that a Delivery Baseline's thresholds have for the change size limit, one in each unit.
+const limitName = "change size limit"
+
+// tooLarge is the blocker for a statement over the change size limit, or none. The plan may name the item as an
+// exception, and an item needs only one such blocker at a time. A plan without a limit blocks too, because nothing then says
+// that the size is allowed.
+func tooLarge(ctx context.Context, v *store.View, s Statement) ([]change, error) {
+	var item struct {
+		Baseline  attempts.Ref               `json:"delivery_baseline"`
+		Predicted struct{ Exception string } `json:"predicted_size"`
+	}
+	var baseline struct {
+		Thresholds []struct {
+			Name, Unit string
+			Value      int64
+		}
+	}
+	if err := current(ctx, v, s.WorkItem.ID, &item); err != nil {
+		return nil, err
+	} else if err := current(ctx, v, item.Baseline.ID, &baseline); err != nil || item.Predicted.Exception != "" {
+		return nil, err
+	}
+	most := map[string]int64{}
+	for _, t := range baseline.Thresholds {
+		if t.Name == limitName {
+			most[t.Unit] = t.Value
+		}
+	}
+	lines, ok := most["net lines"]
+	files, ok2 := most["files"]
+	reason := "The plan doesn't limit both the net lines and the files of a change"
+	if ok && ok2 {
+		if s.Size.NetLines <= lines && s.Size.Files <= files {
+			return nil, nil
+		}
+		reason = fmt.Sprintf("The change size limit is %d net lines and %d files", lines, files)
+	}
+	active, err := v.Blockers(ctx, s.WorkItem.ID)
+	for _, raw := range active {
+		var b struct{ Cause attempts.Ref }
+		var cause Statement
+		if err = whole(raw, err, &b); err == nil && b.Cause.Kind == s.Kind {
+			err = current(ctx, v, b.Cause.ID, &cause)
+		}
+		if err != nil || cause.Type == s.Type {
+			return nil, err
+		}
+	}
+	return []change{{"work_item_blocker.opened", map[string]any{"kind": "work_item_blocker", "schema_version": 1, "id": "", "revision": 1, "work_item": s.WorkItem, "state": "ACTIVE",
+		"reason": fmt.Sprintf("%s, and an attempt expects %d net lines in %d files.", reason, s.Size.NetLines, s.Size.Files), "cause": attempts.Ref{Kind: s.Kind, ID: s.ID, Revision: 1},
+		"clear_condition": "A newer released plan that divides the Work Item. A higher limit in it counts for the pieces, not for this item."}}}, err
+}
+
+// current reads the current revision of a record that must be there.
+func current(ctx context.Context, v *store.View, id string, to any) error {
+	b, _, err := v.Record(ctx, id)
+	return whole(b, err, to) // no bytes are no record
+}
+
 // NotJudged is what FirstCode says until the attempt's record has another value.
 const NotJudged = "NOT_JUDGED"
 

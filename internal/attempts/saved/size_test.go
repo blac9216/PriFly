@@ -245,6 +245,115 @@ func TestTheNextAttemptNeedsNoStatement(t *testing.T) {
 	}
 }
 
+// blocked is what is published of an item's active blockers.
+func (r *rig) blocked(t *testing.T, item int) (s string) {
+	t.Helper()
+	if err := r.Published.Read(func(v *store.View) error {
+		all, err := v.Blockers(ctx, tid("wi", item))
+		for _, raw := range all {
+			var b struct {
+				State, Reason string
+				Cause         ref
+				Clears        string `json:"clear_condition"`
+			}
+			err = errors.Join(err, whole(raw, nil, &b))
+			s += fmt.Sprintf("%s %s: %s Clears: %s; ", b.State, b.Cause.Kind, b.Reason, b.Clears)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+const clears = "A newer released plan that divides the Work Item. A higher limit in it counts for the pieces, not for this item."
+const tooMany = "ACTIVE attempt_report: The change size limit is 300 net lines and 15 files, and an attempt expects %d net lines in %d files. Clears: " + clears + "; "
+
+func TestASizeOverTheLimitBlocksTheItem(t *testing.T) {
+	for _, c := range []struct{ lines, files int }{{300, 15}, {301, 3}, {-5, 16}} {
+		l := serve(t)
+		raw := bytes.Replace(l.sizing(t, 10, 1, c.lines), []byte(`"files":3`), fmt.Appendf(nil, `"files":%d`, c.files), 1)
+		is(t, l.ask(t, raw), reported(10, 3)) // the Worker is told that it is saved, and stops by itself
+		is(t, l.ask(t, raw), reported(10, 3))
+		want := fmt.Sprintf(tooMany, c.lines, c.files)
+		if c.files == 15 {
+			is(t, l.blocked(t, 1), "")
+			want = fmt.Sprintf(tooMany, 900, 3)
+		}
+		is(t, l.ask(t, l.sizing(t, 11, 2, 900)), reported(11, 4)) // one blocker is enough
+		is(t, l.blocked(t, 1), want)
+		is(t, l.blocked(t, 2), "")
+		// A status request names the report too, not the blocker that was saved with it.
+		is(t, l.about(t, 11), reported(11, 4))
+		l.restart(t)
+		is(t, l.about(t, 10), reported(10, 4))
+		is(t, l.about(t, 11), reported(11, 4))
+	}
+}
+
+// opens is the reasons of the blockers that a statement of 900 lines would open after one more statement on the database.
+func (r *rig) opens(t *testing.T, name, statement string) (why string) {
+	if err := query.New(r.changed(t, name, statement)).Read(func(v *store.View) error {
+		all, err := tooLarge(ctx, v, stated(record{}, &results.SizeStatement{WorkItem: tid("wi", 1), NetLines: 900}, "", 0))
+		for _, c := range all {
+			b := c.rec.(map[string]any)
+			why += b["reason"].(string)
+			if b["clear_condition"] != clears {
+				t.Errorf("%s clears by %s", why, b["clear_condition"])
+			}
+		}
+		return err
+	}); err != nil {
+		return "an error"
+	}
+	return why
+}
+
+// What the plan says of the item and of the limit decides, and a plan that can't be read is no permission.
+func TestWhatThePlanSaysOfASize(t *testing.T) {
+	l := serve(t)
+	const set, no = "UPDATE record_content SET bytes = CAST(%s AS BLOB) WHERE kind = '%s'", "The plan doesn't limit both the net lines and the files of a change, and an attempt expects 900 net lines in 0 files."
+	for name, c := range map[string]struct{ kind, to, want string }{
+		"exception": {"work_item", `replace(replace(bytes, ',"project":', ',"predicted_size":{"exception":"one format","files":{"expected":2,"high":3,"low":1},"net_lines":{"expected":2,"high":3,"low":1}},"project":'), '"schema_version":1', '"schema_version":2')`, ""},
+		"none":      {"delivery_baseline", `replace(bytes, 'change size limit', 'another')`, no},
+		"no files":  {"delivery_baseline", `json_remove(bytes, '$.thresholds[1]')`, no},
+		"no lines":  {"delivery_baseline", `json_remove(bytes, '$.thresholds[0]')`, no},
+		"higher":    {"delivery_baseline", `json_set(bytes, '$.thresholds[0].value', 900)`, ""},
+		"damaged":   {"delivery_baseline", `'x'`, "an error"},
+		"no item":   {"work_item", `'x'`, "an error"},
+	} {
+		is(t, l.opens(t, name, fmt.Sprintf(set, c.to, c.kind)), c.want)
+	}
+	// A newer plan's higher limit is not the item's own.
+	const over = "The change size limit is 300 net lines and 15 files, and an attempt expects 900 net lines in 0 files."
+	newer := strings.NewReplacer("OLD", tid("dbl", 1), "NEW", tid("dbl", 2), "DIGEST", strings.Repeat("d", 64)).Replace(`
+		INSERT INTO record_content SELECT 'DIGEST', kind, schema_version, CAST(json_set(bytes, '$.id', 'NEW', '$.thresholds[0].value', 1000) AS BLOB) FROM record_content WHERE kind = 'delivery_baseline';
+		INSERT INTO record_revision (record_id, revision, kind, content, application_sequence) SELECT 'NEW', 1, kind, 'DIGEST', application_sequence FROM record_revision WHERE record_id = 'OLD';
+		INSERT INTO delivery_baseline (id, revision, project_id, predecessor_id) SELECT 'NEW', 1, project_id, id FROM delivery_baseline`)
+	is(t, l.opens(t, "newer", newer), over)
+	if _, _, err := open(t, l.db.Dir, "damaged").Accept(ctx, tid("att", 1), l.secret, l.sizing(t, 10, 1, 900), true, 0); err == nil {
+		t.Error("a statement was saved without its blocker")
+	}
+	// Only an active blocker for the size makes a second one needless.
+	is(t, l.ask(t, l.sizing(t, 11, 1, 900)), reported(11, 3))
+	is(t, l.opens(t, "active", "SELECT 1"), "")
+	is(t, l.opens(t, "cleared", "UPDATE work_item_blocker SET state = 'CLEARED'"), over)
+	is(t, l.opens(t, "other", fmt.Sprintf(set, "json_remove(bytes, '$.cause')", "work_item_blocker")), over)
+	is(t, l.opens(t, "unreadable", fmt.Sprintf(set, "'x'", "work_item_blocker")), "an error")
+	is(t, l.opens(t, "no cause", fmt.Sprintf(set, "json_set(bytes, '$.cause.id', '"+tid("rpt", 9)+"')", "work_item_blocker")), "an error")
+	// A Worker's own report is the cause of another blocker, which may come before or after the one for the size.
+	const add = `
+		INSERT INTO record_content SELECT '%[1]s', kind, schema_version, CAST(json_set(%[3]s, '$.id', '%[2]s') AS BLOB) FROM record_content WHERE kind = '%[4]s';
+		INSERT INTO record_revision (record_id, revision, kind, content, application_sequence) SELECT '%[2]s', 1, kind, '%[1]s', application_sequence FROM record_revision WHERE kind = '%[4]s';`
+	report := fmt.Sprintf(add, strings.Repeat("d", 64), tid("rpt", 1), "json_remove(json_set(bytes, '$.report_type', 'BLOCKER'), '$.size', '$.work_item')", "attempt_report")
+	reported := "json_set(bytes, '$.cause.id', '" + tid("rpt", 1) + "')"
+	is(t, l.opens(t, "reported", report+fmt.Sprintf(set, reported, "work_item_blocker")), over)
+	for name, id := range map[string]string{"before": "blk_" + strings.Repeat("0", 32), "after": "blk_" + strings.Repeat("f", 32)} {
+		is(t, l.opens(t, name, report+fmt.Sprintf(add, strings.Repeat("e", 64), id, reported, "work_item_blocker")+
+			"INSERT INTO work_item_blocker SELECT '"+id+"', 1, work_item_id, state FROM work_item_blocker"), "")
+	}
+}
+
 // Nobody has judged an attempt's first code until its record says so.
 func TestFirstCode(t *testing.T) {
 	r := begin(t)

@@ -140,7 +140,7 @@ type change struct {
 }
 
 // prefixes are of the records that are made here.
-var prefixes = map[string]string{"attempt_binding": "atb", "attempt_launch": "lch"}
+var prefixes = map[string]string{"attempt_binding": "atb", "attempt_launch": "lch", "work_item_blocker": "blk"}
 
 // written is the write that saves the changes, all of them or none.
 func written(bodies [][]byte, changes ...change) (store.Write, error) {
@@ -350,7 +350,12 @@ func (k *Keeper) Accept(ctx context.Context, attempt string, presented, raw []by
 		if err == nil && d.Message != nil && size != nil {
 			d.Receipt.Reason, err = fits(ctx, v, r, size)
 			if d.Why = d.Receipt.Reason; err == nil && d.Why == "" {
-				return written([][]byte{raw}, change{"attempt_report.size_stated", stated(r, size, c.RequestDigest, len(raw))})
+				one := stated(r, size, c.RequestDigest, len(raw))
+				blockers, err := tooLarge(ctx, v, one)
+				if err != nil {
+					return store.Write{}, err
+				}
+				return written([][]byte{raw}, append([]change{{"attempt_report.size_stated", one}}, blockers...)...)
 			}
 		}
 		if err != nil {
