@@ -157,6 +157,10 @@ func (f *Frontier) Publish(ctx context.Context, g Group, t *r2transport.Ticket) 
 			return err
 		}
 	}
+	if len(g.Commands) == 0 { // after a restart: what is stored is proved, and nothing is published
+		f.receipt, f.proving = nil, false
+		return nil
+	}
 	if f.refused != nil {
 		if err := f.other(ctx, t.Retry); f.receipt == nil || err != nil {
 			return err

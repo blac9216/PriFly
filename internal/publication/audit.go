@@ -308,14 +308,32 @@ func (a *Auditor) Audit(ctx context.Context) error {
 	}, at, recorded)
 	if err != nil && !errors.Is(err, replica.ErrMismatch) {
 		// The program doesn't say why it failed, so what it would read is read here.
-		files, e := a.Replica.Files(ctx, AuditClient, at)
-		if e == nil {
-			e = replica.Check(ctx, a.Transport.For(AuditClient), a.Lineage, files)
-		}
-		err = errors.Join(err, e)
+		err = errors.Join(err, a.reread(ctx, at))
 	}
 	a.Restored(at, recorded, err)
 	return err
+}
+
+func (a *Auditor) reread(ctx context.Context, at uint64) error {
+	files, err := a.Replica.Files(ctx, AuditClient, at)
+	if err != nil {
+		return err
+	}
+	return replica.Check(ctx, a.Transport.For(AuditClient), a.Lineage, files)
+}
+
+// Reread is for a restart whose restore failed, while no grant has room for an audit. It reads the published position's
+// files, and charges part. If they are at fault, that is replica.ErrMismatch. Sound files don't count as an audit.
+func (a *Auditor) Reread(ctx context.Context, part *r2transport.Account) error {
+	at, _, err := a.Published()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, auditWait)
+	defer cancel()
+	a.Meter.Use(AuditClient, part)
+	defer a.Meter.Use(AuditClient, nil)
+	return a.reread(ctx, at)
 }
 
 // Guard keeps the coordination record's update from being sent once a mismatch is known. What was sent before can still

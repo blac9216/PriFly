@@ -101,7 +101,7 @@ func (p *publisher) published() (seq int64) {
 // refused. Only the lane may call it, one call at a time, and nothing may be committed meanwhile:
 // a copy that is not at the group's last sequence is not shown.
 func (p *publisher) publish(ctx context.Context, g Group, t *r2transport.Ticket) error {
-	if seq := p.published(); g.Last <= seq {
+	if seq := p.published(); g.Last <= seq && g.First <= g.Last {
 		return nil
 	} else if g.First != seq+1 || int64(len(g.Commands)) != g.Last-seq {
 		return fmt.Errorf("the group %+v is not every command after sequence %d", g, seq)
@@ -111,6 +111,9 @@ func (p *publisher) publish(ctx context.Context, g Group, t *r2transport.Ticket)
 			return fmt.Errorf("publish sequences %d to %d: %w", g.First, g.Last, err)
 		}
 		p.proved = g.Last
+	}
+	if len(g.Commands) == 0 { // after a restart with nothing pending, readers see it already
+		return nil
 	}
 	path := filepath.Join(p.dir, fmt.Sprintf("published-%d.db", g.Last))
 	_ = os.Remove(path) // a failed try or a crash may have left it. Copy refuses one that stays
