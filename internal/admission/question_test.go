@@ -157,6 +157,9 @@ func TestWhatWithdrawsAQuestion(t *testing.T) {
 		if open := r.settled(t, pkg); open.ID != "" || !strings.HasPrefix(text(at(r.published(t, i.ID), "closed", "reason")), "Nothing is asked any more: "+want) {
 			t.Errorf("%s: %+v", want, r.published(t, i.ID))
 		}
+		if told := r.open(t, trouble("package_refused", pkg)); (told.ID != "") != strings.Contains(want, "its checks") { // a Finding and a newer revision have their own records
+			t.Errorf("%s: %+v", want, told)
+		}
 		r, pkg = ready(t)
 		a := r.ask(t, Ask{pkg, execution, Budget{20, 1800}, r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{10, 900}, ""})).Release})
 		change(r, pkg)
@@ -307,7 +310,7 @@ func TestHistoryAsksNothing(t *testing.T) {
 	}
 	r.Releaser.Trusted = bundle.Profile{} // another reason is another message
 	r.settled(t, undecided)
-	if told := r.open(t, trouble("package_refused", undecided)); !strings.Contains(told.Parts["what_happened"].Facts, "untrusted-binding") {
+	if told := r.open(t, trouble("package_refused", undecided)); !strings.Contains(told.Parts["what_happened"].Facts, "untrusted-binding") || r.open(t, trouble("package_refused", pkg)).ID != "" { // history isn't refused
 		t.Errorf("%+v", told)
 	}
 	r.Releaser.Trusted = r.rig.Trusted
