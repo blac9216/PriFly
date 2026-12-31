@@ -40,10 +40,10 @@ func (l *Lane) round(ctx context.Context, p *pending) error {
 }
 
 func (l *Lane) stop(p *pending, err error) error {
-	l.mu.Lock()
-	p.stops, p.next = true, time.Time{}
-	l.mu.Unlock()
 	err = fmt.Errorf("%w: %w", ErrStops, err)
+	l.mu.Lock()
+	p.stops, p.next, p.failed = true, time.Time{}, err // before anyone is told, who may ask Pending at once
+	l.mu.Unlock()
 	if l.OnStop != nil {
 		l.OnStop(err)
 	}
