@@ -87,8 +87,11 @@ func Head(tree string) string {
 	}
 	defer root.Close()
 	read := func(name string) string {
-		for at := path.Clean(name); at != "."; at = path.Dir(at) {
-			if s, err := root.Lstat(at); err != nil || s.IsDir() == (at == path.Clean(name)) || !s.IsDir() && !s.Mode().IsRegular() || !s.IsDir() && s.Size() > 1<<20 {
+		if path.Clean(name) != name { // a ".." after a link leads elsewhere than it seems. Git gives no branch such a name
+			return ""
+		}
+		for at := name; at != "."; at = path.Dir(at) {
+			if s, err := root.Lstat(at); err != nil || s.IsDir() == (at == name) || !s.IsDir() && !s.Mode().IsRegular() || !s.IsDir() && s.Size() > 1<<20 {
 				return ""
 			}
 		}

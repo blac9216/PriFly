@@ -155,6 +155,8 @@ func TestHead(t *testing.T) {
 		"a large file":    {map[string]string{"HEAD": a + strings.Repeat("\n", 1<<20)}, ""},
 		"a link":          {map[string]string{"HEAD": "->there", "there": a}, ""},
 		"a linked folder": {map[string]string{"HEAD": "ref: refs/x\n", "refs": "->other", "other/x": a}, ""},
+		"up from a link":  {map[string]string{"HEAD": "ref: a/../p\n", "p": a, "a": "->sub/deep", "sub/deep/x": "", "sub/p": "|"}, ""}, // to a pipe
+		"and to a file":   {map[string]string{"HEAD": "ref: a/../p\n", "p": "x", "a": "->sub/deep", "sub/deep/x": "", "sub/p": a}, ""},
 		"a pipe":          {map[string]string{"HEAD": "|"}, ""}, // reading one never ends
 		"a folder":        {map[string]string{"HEAD/x": a}, ""},
 		"nothing":         {nil, ""},

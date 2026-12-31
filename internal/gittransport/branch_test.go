@@ -420,6 +420,11 @@ func TestAllPushesHaveOneLimit(t *testing.T) {
 	send("beside one that may have arrived", small, false)
 	k.must(k.b.Reconcile(ctx))
 	send("once it is known that it did", small, true)
+	over, stop := context.WithCancel(ctx)
+	stop()
+	if err := k.b.Published.Read(func(v *store.View) error { return k.c.room(over, v) }); err == nil || errors.Is(err, ErrRoom) {
+		t.Error("the pushes can't be read:", err)
+	}
 	k.c.Since = func(context.Context, *store.View) (int64, error) { return 0, errors.New("not known") }
 	if err := k.b.Send(ctx, push(1)); err == nil || errors.Is(err, ErrRoom) {
 		t.Error("nobody knows since when:", err)
