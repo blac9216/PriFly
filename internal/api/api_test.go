@@ -170,12 +170,15 @@ func TestAQueryIsAnswered(t *testing.T) {
 	if r := ask(t, l.Addr().String(), Request{Operation: "query"}); !strings.Contains(fmt.Sprint(r.Findings), "unknown operation") {
 		t.Errorf("nothing asked for: %+v", r)
 	}
+	asked = query.Ask{}
+	if r := ask(t, l.Addr().String(), Request{Operation: "phase.release", Query: &one}); !strings.Contains(fmt.Sprint(r.Findings), "unknown operation") || asked != (query.Ask{}) {
+		t.Errorf("another operation, beside a query: %+v", r)
+	}
 	other, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	asked = query.Ask{}
 	go (&Server{Actors: map[uint32]string{user + 1: "act_1"}, Wait: time.Minute, Query: s.Query}).Serve(other)
 	if r := ask(t, other.Addr().String(), request); !strings.Contains(fmt.Sprint(r.Findings), "may ask nothing here") || r.Answer != nil || asked != (query.Ask{}) {
 		t.Errorf("another user: %+v", r)

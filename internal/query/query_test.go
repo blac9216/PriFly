@@ -230,14 +230,14 @@ func TestAnswersComeFromPublishedStateAlone(t *testing.T) {
 	if a, err := r.Ask(ctx, Ask{Kind: "worker_attempt", ID: tid("att", 1)}); err != nil || len(a.Links) != 1 || !slices.Equal(a.Rows[0].Evidence, second.Evidence) { // named twice, shown once
 		t.Errorf("%+v %v", a, err)
 	}
-	for revision := range 2 {
+	for revision := range 52 {
 		later := attention(t, tid("atn", 1), "it is odd")
 		later["revision"], later["next_action"] = 2+revision, fmt.Sprint(revision)
 		r.write(t, later)
 	}
 	r.publish(t)
-	if a, err := r.Ask(ctx, Ask{Kind: "attention_item", ID: tid("atn", 1)}); err != nil || a.Rows[0].Revision != 3 || len(a.Links) != 1 || a.Links[0].Relation != "earlier" || a.Links[0].Total != 2 || len(a.Links[0].Rows) != 2 || a.Links[0].Rows[1].Revision != 1 {
-		t.Errorf("%+v %v", a, err)
+	if a, err := r.Ask(ctx, Ask{Kind: "attention_item", ID: tid("atn", 1)}); err != nil || a.Rows[0].Revision != 53 || len(a.Links) != 1 || a.Links[0].Relation != "earlier" || a.Links[0].Total != 52 || len(a.Links[0].Rows) != 50 || a.Links[0].Rows[49].Revision != 3 {
+		t.Errorf("%.2000s %v", fmt.Sprintf("%+v", a), err)
 	}
 }
 
@@ -246,8 +246,9 @@ func TestAFindingThatBlocksIsTheReason(t *testing.T) {
 	r := begin(t)
 	prj, id := ref("project", tid("prj", 1)), ref("finding", tid("fnd", 1))
 	target := fixture(t, "validation_target", 2, tid("vt", 1), map[string]any{"project": prj, "basis": nil, "evidence": nil, "requirements": []any{exact("requirement", tid("req", 1), 1)}, "blockers": []any{id}})
-	r.write(t, target, fixture(t, "finding", 0, tid("fnd", 1), map[string]any{"project": prj, "producer": map[string]any{"worker_attempt": ref("worker_attempt", tid("att", 1)), "role": "REVIEWER"}, "proposal": "PLANNING_CHANGE", "work_item": ref("work_item", tid("wi", 2)),
-		"subject": exact("work_item", tid("wi", 2), 1), "validation_targets": nil, "claim": "it is empty", "blocks": []any{exact("work_item", tid("wi", 2), 1)}}))
+	finding := fixture(t, "finding", 0, tid("fnd", 1), map[string]any{"project": prj, "producer": map[string]any{"worker_attempt": ref("worker_attempt", tid("att", 1)), "role": "REVIEWER"}, "proposal": "PLANNING_CHANGE", "work_item": ref("work_item", tid("wi", 2)),
+		"subject": exact("work_item", tid("wi", 2), 1), "validation_targets": nil, "claim": "it is empty", "blocks": []any{exact("work_item", tid("wi", 2), 1)}})
+	r.write(t, target, finding)
 	r.publish(t)
 	for kind, id := range map[string]string{"validation_target": tid("vt", 1), "work_item": tid("wi", 2)} {
 		list, err := r.Ask(ctx, Ask{Kind: kind})
@@ -268,6 +269,24 @@ func TestAFindingThatBlocksIsTheReason(t *testing.T) {
 	for _, ask := range []Ask{{Kind: "work_item"}, {Kind: "work_item", ID: tid("wi", 1)}} {
 		if a, err := damaged.Ask(ctx, ask); err == nil || !reflect.DeepEqual(a, Answer{Sequence: 3, Generation: 4}) {
 			t.Errorf("%+v %v", a, err)
+		}
+	}
+	next := func(rec map[string]any, revision int, names string, all []any) map[string]any {
+		rec["revision"], rec[names] = revision, all
+		return rec
+	}
+	other := maps.Clone(finding)
+	other["id"], other["claim"] = tid("fnd", 2), "it is late"
+	delete(other, "blocks")
+	r.write(t, other, next(finding, 2, "blocks", []any{exact("work_item", tid("wi", 1), 1)}), next(target, 2, "blockers", []any{ref("finding", tid("fnd", 2))}))
+	r.publish(t)
+	for of, want := range map[[2]string][]string{{"validation_target", tid("vt", 1)}: {"it is late"}, {"work_item", tid("wi", 1)}: {"it is empty", "it waits"}, {"work_item", tid("wi", 2)}: nil} {
+		list, err := r.Ask(ctx, Ask{Kind: of[0]})
+		a, err2 := r.Ask(ctx, Ask{Kind: of[0], ID: of[1]})
+		must(t, errors.Join(err, err2))
+		one := list.Rows[slices.IndexFunc(list.Rows, func(r Row) bool { return r.ID == of[1] })]
+		if !slices.Equal(one.Reason, want) || !slices.Equal(a.Rows[0].Reason, want) { // as the current revisions say, and all of it
+			t.Errorf("%s: %q in the list, %q alone", of, one.Reason, a.Rows[0].Reason)
 		}
 	}
 }
