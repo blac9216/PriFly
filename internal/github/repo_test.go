@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/blac9216/PriFly/internal/github/githubtest"
@@ -261,6 +262,31 @@ func TestWhichOneItIs(t *testing.T) {
 		g.Reads = reads
 		if got, none := look(); none || got.Done || got.Why == "" {
 			t.Error(reads, got)
+		}
+	}
+}
+
+func init() { providerops.Later = func(context.Context, time.Duration) error { return nil } }
+
+// The refusal of the second of two comes while GitHub still makes what the first asked for.
+func TestARefusalWaitsForTheFirst(t *testing.T) {
+	defer func(was func(context.Context, time.Duration) error) { providerops.Later = was }(providerops.Later)
+	g := githubtest.Open(t)
+	r, gone := repo(g), errors.New("gone")
+	for id, how := range []error{nil, gone} {
+		id, asked := fmt.Sprint(id), 0
+		g.Do(func() { g.Mode = "422" })
+		providerops.Later = func(_ context.Context, wait time.Duration) error {
+			if asked++; wait != 15*time.Second {
+				t.Error(wait)
+			}
+			if g.Do(func() { g.Mode, g.Pulls = "", nil }); how == nil {
+				asks(r, id)
+			}
+			return how
+		}
+		if got := asks(r, id); asked != 1 || got.Done != (how == nil) || how != nil && (got.Evidence != "" || !strings.Contains(got.Why, "gone") || !strings.Contains(got.Why, "422")) {
+			t.Errorf("%v, %d: %+v", how, asked, got)
 		}
 	}
 }

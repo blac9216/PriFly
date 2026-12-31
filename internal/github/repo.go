@@ -64,6 +64,10 @@ func short(s string, most int) string {
 // the way, or after the change.
 var refusals = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity, http.StatusTooManyRequests}
 
+// second is how long a refusal waits for another copy of the same request, before the list is read. GitHub ends a request
+// that it hasn't carried out after 10 seconds.
+const second = 15 * time.Second
+
 // errUnsent is wrapped by an error from before anything was sent.
 var errUnsent = errors.New("nothing was sent")
 
@@ -146,7 +150,7 @@ func (r *Repo) made(t thing, id string) bool {
 // change sends one change, once, and says what is known of it then. list reads where its effect would be.
 //
 // A refusal proves nothing by itself: something on the way may have sent the request twice, and then this is the answer to
-// the second. It counts once the list was read, whole, and holds no effect.
+// the second. It counts once the first can't be on its way any more, and the list was read, whole, and holds no effect.
 func (r *Repo) change(ctx context.Context, method, path string, ask any, id string, says func(thing) string, list func() ([]thing, error)) (now providerops.Outcome) {
 	defer func() { now.Evidence, now.Why = short(now.Evidence, limit), short(now.Why, limit) }()
 	var got thing
@@ -160,6 +164,9 @@ func (r *Repo) change(ctx context.Context, method, path string, ask any, id stri
 		return providerops.Outcome{Why: "the answer to it doesn't show it: " + got.said}
 	case !slices.Contains(refusals, status):
 		return providerops.Outcome{Why: fmt.Sprintf("the answer to it doesn't show it: %v", err)}
+	}
+	if gone := providerops.Later(ctx, second); gone != nil {
+		return providerops.Outcome{Why: fmt.Sprintf("it was refused (%v), and nobody waited to see whether it was sent twice: %v", err, gone)}
 	}
 	all, unread := list()
 	seen, none := r.find(all, unread, id, says)

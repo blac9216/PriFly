@@ -26,7 +26,7 @@ type github struct {
 	dir    string       // of the repository there
 	pushes atomic.Int32 // the requests that could change something
 	asked  atomic.Int32 // how often somebody was about to send one
-	mode   atomic.Value // what happens to them: "", "lost" on the way, "no reply", "half a reply" with or without ", and lost", or "sent twice" on the way
+	mode   atomic.Value // what happens to them: "", "lost" on the way, "no reply", "half a reply" with or without ", and lost", "sent twice" on the way, or "the first is late"
 	late   atomic.Value // the last one that was lost. It arrives when it is called
 }
 
@@ -63,13 +63,15 @@ func there(t *testing.T) (g *github, base string) {
 				first := r.Clone(ctx)
 				first.Body = io.NopCloser(bytes.NewReader(body))
 				backend.ServeHTTP(httptest.NewRecorder(), first)
-			case "lost":
+			case "lost", "the first is late":
 				again := r.Clone(ctx)
 				g.late.Store(func() {
 					again.Body = io.NopCloser(bytes.NewReader(body))
 					backend.ServeHTTP(httptest.NewRecorder(), again)
 				})
-				panic(http.ErrAbortHandler)
+				if g.mode.Load() == "lost" {
+					panic(http.ErrAbortHandler)
+				}
 			case "no reply":
 				backend.ServeHTTP(httptest.NewRecorder(), r)
 				panic(http.ErrAbortHandler)
