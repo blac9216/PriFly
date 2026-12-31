@@ -23,6 +23,7 @@ type world struct {
 	objects  map[string][]byte
 	fails    func(key string, at time.Duration) int // the status of a failed create, or 0
 	sends    map[string]int
+	types    []string        // each new one that a create had
 	starts   []time.Duration // of each reservation
 	asked    []string        // what each one reserved
 	open     int             // reservations that were not given back
@@ -140,6 +141,9 @@ func (r *room) Send(ctx context.Context, q storage.Request) (storage.Answer, err
 		return storage.Answer{}, errors.New("no room for a write, or no type")
 	}
 	r.sends[q.Key]++
+	if !slices.Contains(r.types, q.MediaType) {
+		r.types = append(r.types, q.MediaType)
+	}
 	r.writing++
 	r.most = max(r.most, r.writing)
 	d := max(r.takes, 100*time.Millisecond)

@@ -35,7 +35,7 @@ func TestTheStatusShowsWhatWaits(t *testing.T) {
 		ctx, stop := context.WithCancel(context.Background())
 		done, asked := make(chan error), atomic.Bool{}
 		put := func(ctx context.Context, command, body string) {
-			p, err := Of{s, command}.Put(ctx, "text/plain", []byte(body), func(context.Context) error { asked.Store(true); return nil })
+			p, err := Of{s, command}.Put(ctx, "text/"+body, []byte(body), func(context.Context) error { asked.Store(true); return nil })
 			if err == nil && p.Digest != digest([]byte(body)) {
 				err = errors.New("another file's proof")
 			}
@@ -59,8 +59,8 @@ func TestTheStatusShowsWhatWaits(t *testing.T) {
 		u.OnPause(digest([]byte("y")), errors.New("it goes on"), time.Now())
 		stop()
 		leaves()
-		if errors.Join(<-done, <-done) == nil {
-			t.Fatal("stored")
+		if a, b := <-done, <-done; !errors.Is(a, context.Canceled) || !errors.Is(b, context.Canceled) {
+			t.Fatal(a, b)
 		}
 		shows("cmd_1 true 30s true false\n")
 		u.OnPause(digest([]byte("x")), errors.New("held"), time.Time{})
@@ -77,7 +77,9 @@ func TestTheStatusShowsWhatWaits(t *testing.T) {
 		go put(context.Background(), "cmd_4", "z")
 		synctest.Wait()
 		shows("cmd_4 false 0s true true\n")
-		<-done
+		if err := <-done; err != nil || !slices.Equal(slices.Sorted(slices.Values(w.types)), []string{"text/x", "text/y", "text/z"}) {
+			t.Error(err, w.types)
+		}
 	})
 }
 
@@ -116,7 +118,8 @@ func TestTheStatusShowsWhatIsHeld(t *testing.T) {
 		w.takes = 5 * time.Second
 		ctx, stop := context.WithCancel(t.Context())
 		put(ctx, s, "cmd_0")
-		put(t.Context(), s, "cmd_1")
+		all, leave := context.WithCancel(t.Context())
+		put(all, s, "cmd_1")
 		later(time.Second)
 		stop()
 		synctest.Wait()
@@ -128,8 +131,13 @@ func TestTheStatusShowsWhatIsHeld(t *testing.T) {
 		}
 		says(400)
 		later(time.Minute)
-		put(t.Context(), s, "cmd_2")
+		put(all, s, "cmd_2")
 		shows("a final answer", s, 0, "400", "cmd_1", "cmd_2")
+		leave()
+		synctest.Wait()
+		shows("every command has ended", s, 0, "")
+		put(t.Context(), s, "cmd_4")
+		shows("a new command for the held file", s, 0, "400", "cmd_4")
 		if len(w.holds) != 1 {
 			t.Error("the owner hears of it once:", w.holds)
 		}
