@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -243,8 +244,8 @@ func (g *gate) show(rec object) {
 	line("Package", "%s revision %v", at(rec, "package", "id"), at(rec, "package", "revision"))
 	line("Its file", "%s revision %v, SHA-256 %s", src["id"], src["revision"], src["digest"])
 	line("Its bundle", "%s revision %v, SHA-256 %s", bnd["id"], bnd["revision"], bnd["digest"])
-	line("Made by", "%s", bundle.Quote(g.rec["producer"]))
-	line("Scope", "%s", bundle.Quote(rec["scope"]))
+	line("Made by", "%s", strconv.Quote(text(g.rec["producer"]))) // whole, and on one line
+	line("Scope", "%s", strconv.Quote(text(rec["scope"])))
 	line("Budget", "%s", now)
 	if of := text(rec["budget_basis"]); of != "" {
 		line("Its basis", "PriFly's own proposal, and nobody's decision yet: %s", of)

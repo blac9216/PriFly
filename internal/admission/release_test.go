@@ -89,13 +89,18 @@ Confirm before:  2026-12-29T12:15:00Z
 	if g.show(proposed); !strings.Contains(text(proposed["shown"]), "minutes\nIts basis:       PriFly's own proposal, and nobody's decision yet: a sum\n") {
 		t.Error(proposed["shown"])
 	}
+	long := strings.Repeat("ü ", 5000) + "\nBudget:          all"
+	g.rec["producer"], proposed["scope"] = long, long+" of it"
+	if g.show(proposed); !strings.Contains(text(proposed["shown"]), "\nMade by:         \""+strings.Repeat("ü ", 5000)+`\nBudget:          all"`+"\nScope:           \""+strings.Repeat("ü ", 5000)+`\nBudget:          all of it"`+"\nBudget:") {
+		t.Error("the maker or the scope isn't shown whole, each on its line")
+	}
 	r.now = r.now.Add(14 * time.Minute)
 	c := r.confirm(t, a)
 	if c.Release == "" {
 		t.Fatal(why(c.Answer))
 	}
 	got := r.published(t, c.Release)
-	if at(got, "owner_action", "id") != a.Action || at(got, "confirmation", "by") != command(1).Actor || at(got, "confirmation", "at") != "2026-12-29T12:14:00Z" || at(got, "confirmation", "locator") != command(r.n).ID || at(got, "package", "id") != pkg || budgetOf(got["budget"]) != (Budget{10, 900}) || got["initiative"] != bundletest.ID("ini", 1) {
+	if at(got, "owner_action", "id") != a.Action || at(got, "confirmation", "by") != command(1).Actor || at(got, "confirmation", "at") != "2026-12-29T12:14:00Z" || at(got, "confirmation", "locator") != command(r.n).ID || at(got, "package", "id") != pkg || budgetOf(got["budget"]) != (Budget{10, 900}) || got["initiative"] != bundletest.ID("ini", 1) || got["scope"] != "s" {
 		t.Error(got)
 	}
 	if again, err := r.Confirm(ctx, command(r.n), a.Action, a.Digest, a.Phrase); err != nil || again.Release != c.Release {
