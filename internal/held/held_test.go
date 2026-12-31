@@ -132,6 +132,17 @@ func (w *world) exec(t *testing.T, statement string) {
 	}
 }
 
+// offered is what the owner reads about the options.
+func offered(i attention.Item) string {
+	var b strings.Builder
+	for n, o := range i.Parts["options"].Offered {
+		c := i.Parts["cost"].Options[n]
+		fmt.Fprintln(&b, o.Option, "|", o.Consequence, "|", c.Option, "|", c.Cost, "|", c.Undo)
+	}
+	best := i.Parts["options"].Recommendation
+	return b.String() + best.Option + ": " + best.Reason
+}
+
 func ended(done <-chan error) string {
 	synctest.Wait()
 	select {
@@ -168,6 +179,11 @@ func TestTheOwnerHearsOfAHold(t *testing.T) {
 			len(i.Missing()) != 0 || i.Answer != "NEEDED" || i.Urgency != "ACTION_REQUIRED" || i.Parts["options"].Recommendation.Option != "Allow another try" {
 			t.Errorf("%+v", i)
 		}
+		if got := offered(i); got != `Allow another try | PriFly tries again, up to 16 times. If that fails, it asks again. | Allow another try | Up to 16 times the file's size in uploads. | No, but nothing is overwritten.
+Leave it held | The commands that need the file keep waiting. | Leave it held | Nothing. | Yes. You can allow it later.
+Allow another try: It helps once the storage works and accepts PriFly's key.` || !strings.Contains(i.Parts["background"].Text, "stops at once after an answer that is final") {
+			t.Error(got)
+		}
 		if got := w.waits.Waiting(); len(got) != 2 || !got[0].Until.IsZero() {
 			t.Errorf("%+v", got)
 		}
@@ -190,6 +206,11 @@ func TestOtherContentUnderAName(t *testing.T) {
 			}
 			if p := items[0].Parts; !strings.Contains(p["what_happened"].Facts, want) || !strings.Contains(p["what_happened"].Facts, digest("x")) || p["options"].Recommendation.Option != "Leave it held" || len(items[0].Missing()) != 0 {
 				t.Errorf("%s: %+v", want, p)
+			}
+			if got := offered(items[0]); got != `Leave it held | The commands that need the file keep waiting while you look at the storage. | Leave it held | Nothing. | Yes. You can allow it later.
+Allow another try | PriFly tries again. If the other content is still there, it asks again. | Allow another try | Up to 16 times the file's size in uploads. | No, but nothing is overwritten.
+Leave it held: Another try finds the same content until you have removed it.` || !strings.Contains(items[0].Parts["what_happened"].Facts, "The cause: create a/"+digest("x")+": "+storage.ErrOtherBytes.Error()) {
+				t.Error(got, items[0].Parts["what_happened"])
 			}
 		})
 	}
@@ -215,6 +236,30 @@ func TestAnUnclearCommit(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		if len(w.items(t)) != 2 {
 			t.Fatal("not both are told", w.items(t))
+		}
+	})
+}
+
+// Two holds wait while the database is closed. Both are told once it is open again.
+func TestAClosedDatabase(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		if err := errors.Join(w.db.Store.Copy(ctx, filepath.Join(w.db.Dir, "again")), w.db.Published.Read((*store.View).Discard), w.db.Store.Close()); err != nil {
+			t.Fatal(err)
+		}
+		w.OnHold(artifacts.Hold{Digest: digest("x"), Why: storage.ErrFinal, Sends: 1})
+		time.Sleep(10 * time.Second)
+		w.OnHold(artifacts.Hold{Digest: digest("y"), Why: storage.ErrFinal, Sends: 1})
+		time.Sleep(30 * time.Second) // both were tried together once
+		w.mu.Lock()                  // which Run takes before it reads them
+		w.db = attempttest.Open(t, w.db.Dir, "again", attention.Types())
+		w.Desk.Lane = w.db.Lane
+		w.mu.Unlock()
+		if got := w.items(t); len(got) != 0 {
+			t.Fatal("told in a closed database", got)
+		}
+		time.Sleep(25 * time.Second)
+		if got := w.items(t); len(got) != 2 {
+			t.Fatal("not both are told", got)
 		}
 	})
 }

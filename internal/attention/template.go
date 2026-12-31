@@ -19,11 +19,11 @@ type fixed struct {
 var templates = map[string]fixed{
 	"held_upload": {version: 1, source: "FACTORY_CHECK", parts: map[string]string{
 		"needed":         "Say if PriFly may try to save this file again.",
-		"background":     "Each file that a command needs is saved in your storage first. PriFly tries it a fixed number of times.",
+		"background":     "Each file that a command needs is saved in your storage first. PriFly tries it a fixed number of times, and stops at once after an answer that is final, such as a refused key.",
 		"what_happened":  "PriFly sent file {{.digest}} {{.sends}} times since it started, and stopped: {{.why}}",
 		"why_it_matters": "Every command that needs this file waits. The others go on.",
 	}, offered: []Option{
-		{Option: "Allow another try", Consequence: "PriFly tries as often again. If that fails, it asks again.", Reason: "It helps once the storage works and accepts PriFly's key.", Cost: "Up to 16 times the file's size in uploads.", Undo: "No, but nothing is overwritten."},
+		{Option: "Allow another try", Consequence: "PriFly tries again, up to 16 times. If that fails, it asks again.", Reason: "It helps once the storage works and accepts PriFly's key.", Cost: "Up to 16 times the file's size in uploads.", Undo: "No, but nothing is overwritten."},
 		{Option: "Leave it held", Consequence: "The commands that need the file keep waiting.", Cost: "Nothing.", Undo: "Yes. You can allow it later."}}},
 	"other_bytes": {version: 1, source: "FACTORY_CHECK", parts: map[string]string{
 		"needed":         "Find out who wrote other content under a name that is PriFly's. Then say if PriFly may try again.",
