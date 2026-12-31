@@ -15,10 +15,15 @@ import (
 	"github.com/blac9216/PriFly/internal/launcher"
 )
 
-// held is a published launch, and whether it goes on now, or may still be not seen.
+// held is a published launch, whether its Launch works now, and whether it goes on, or may still be not seen.
 type held struct {
 	saved.Held
-	goes bool
+	works, goes bool
+}
+
+// spent says that its launch stopped before any start was allowed.
+func (h held) spent() bool {
+	return !h.goes && slices.Contains([]string{"CLAIMED", "CREATE_ARMED", "CREATE_OBSERVED"}, h.Step)
 }
 
 // there is what one look found.
@@ -36,7 +41,8 @@ func (a *Arms) launches(ctx context.Context) (all []held, err error) {
 	defer a.mu.Unlock()
 	launches, err := a.Keeper.Launches(ctx)
 	for _, h := range launches {
-		all = append(all, held{h, a.goes(h.Attempt.ID)})
+		until, works := a.going[h.Attempt.ID]
+		all = append(all, held{h, works && until.IsZero(), a.goes(h.Attempt.ID)})
 	}
 	return all, err
 }
@@ -46,7 +52,7 @@ func (a *Arms) launches(ctx context.Context) (all []held, err error) {
 func (a *Arms) Spent(ctx context.Context) (spent []string, err error) {
 	all, err := a.launches(ctx)
 	for _, h := range all {
-		if !h.goes && slices.Contains([]string{"CLAIMED", "CREATE_ARMED", "CREATE_OBSERVED"}, h.Step) {
+		if h.spent() {
 			spent = append(spent, h.Attempt.ID)
 		}
 	}
@@ -70,14 +76,22 @@ func (a *Arms) Running(ctx context.Context, attempt string) (running, known bool
 	return slices.Contains([]string{"SEEN_RUNNING", "PANE_KNOWN", "PANE_LOST"}, l.Step), err == nil && !l.Started.IsZero()
 }
 
-// look settles one attempt, or every one if only is empty.
-func (a *Arms) look(ctx context.Context, only string) error {
+// alone waits until nobody else holds looking, and takes it.
+func (a *Arms) alone(ctx context.Context) error {
 	for !a.looking.TryLock() {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(5 * time.Millisecond):
 		}
+	}
+	return nil
+}
+
+// look settles one attempt, or every one if only is empty.
+func (a *Arms) look(ctx context.Context, only string) error {
+	if err := a.alone(ctx); err != nil {
+		return err
 	}
 	defer a.looking.Unlock()
 	// In this order: a pane is started before its container, and what allows a container is published before it is made.

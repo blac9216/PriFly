@@ -100,6 +100,16 @@ func (w *World) List(context.Context) (all []launcher.Container, _ error) {
 	return all, err
 }
 
+func (w *World) Remove(_ context.Context, attempt, id string) error {
+	err := w.call("remove", attempt, id)
+	w.Change(func() {
+		if w.Refuse != "remove" {
+			w.Containers = slices.DeleteFunc(w.Containers, func(c launcher.Container) bool { return c.ID == id })
+		}
+	})
+	return err
+}
+
 func (w *World) Permit(_ context.Context, attempt, id string) error {
 	return w.call("permit", attempt, id)
 }
