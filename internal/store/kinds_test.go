@@ -139,6 +139,8 @@ func everyKind(t *testing.T) Write {
 		fixtureRecord(t, "candidate", 0, tid("cnd", 2), 1, map[string]any{"work_item": item(1), "attempt": attempt(2)}),
 		fixtureRecord(t, "acceptance_certificate", 0, tid("crt", 1), 1, map[string]any{"work_item": item(1), "candidate": exact("candidate", tid("cnd", 2), 1), "attempt": attempt(1)}),
 		fixtureRecord(t, "incomplete_review", 0, tid("irv", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2)}), fixtureRecord(t, "incomplete_review", 0, tid("irv", 2), 1, map[string]any{"work_item": item(1), "attempt": attempt(1)}),
+		fixtureRecord(t, "conversation_entry", 1, tid("cve", 2), 1, map[string]any{"work_item": item(1), "source": exact("review_result", tid("rvr", 1), 1), "predecessor": nil}),
+		fixtureRecord(t, "conversation_entry", 0, tid("cve", 1), 1, map[string]any{"work_item": item(1), "source": exact("candidate", tid("cnd", 1), 1), "predecessor": named("conversation_entry", tid("cve", 2))}),
 		fixtureRecord(t, "verification_evidence", 0, tid("evd", 1), 1, map[string]any{"subject/work_item": item(1), "producer/worker_attempt": attempt(2)}),
 		evidence(t, tid("evd", 2), body, len(body)), fixtureRecord(t, "verification_evidence", 2, tid("evd", 3), 1, nil))
 	w.Events = w.Events[:len(w.Events)-3] // evidence needs no event of its own
@@ -197,6 +199,7 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"candidate", "id, revision, work_item_id, worker_attempt_id, verdict, evidence_id, " + n("updates_id")}: "cnd1 1 wi1 att2 ADMITTED evd1 cnd2\ncnd2 1 wi1 att2 ADMITTED evd1 -",
 		{"acceptance_certificate", "id, revision, work_item_id, candidate_id, review_result_id"}:                 "crt1 1 wi1 cnd2 rvr1",
 		{"incomplete_review", "id, revision, work_item_id, worker_attempt_id"}:                                   "irv1 1 wi1 att2\nirv2 1 wi1 att1",
+		{"conversation_entry", "id, revision, work_item_id, source_id, source_revision, " + n("predecessor_id")}: "cve1 1 wi1 cnd1 1 cve2\ncve2 1 wi1 rvr1 1 -",
 		{"validation_target", "id, revision, project_id, state"}:                                                 "vt1 1 prj1 PENDING_VALIDATION",
 		{"package_annotation", "id, revision, project_id"}:                                                       "ann1 1 prj1",
 		{"review_package", "id, revision, project_id"}:                                                           "pkg1 1 prj1",
@@ -469,7 +472,7 @@ func TestListsAndLinks(t *testing.T) {
 	}
 }
 
-// oddCommits names each Git object of a schema that Commits doesn't list: one that is no commit, base or tree, or has no
+// oddCommits names each Git object of a schema that Commits doesn't list: one that is no commit, base, before or tree, or has no
 // repository beside it or at the record's top, and no exact Work Item there. A tree is part of its commit.
 func oddCommits(schema []byte) (odd []string) {
 	var top map[string]any
@@ -492,7 +495,7 @@ func oddCommits(schema []byte) (odd []string) {
 			walk(name, v, repository)
 		}
 		o, _ := v.(map[string]any)
-		if ref, _ := o["$ref"].(string); strings.HasSuffix(ref, "/git_object") && (!repository || !slices.Contains([]string{"commit", "base", "tree"}, name)) {
+		if ref, _ := o["$ref"].(string); strings.HasSuffix(ref, "/git_object") && (!repository || !slices.Contains([]string{"commit", "base", "before", "tree"}, name)) {
 			odd = append(odd, name)
 		}
 		for name, v := range o {
@@ -543,7 +546,7 @@ func TestEveryCommitIsListed(t *testing.T) {
 	must(t, d, change(2, item, run, fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil), fixtureRecord(t, "repository", 0, tid("repo", 2), 1, nil),
 		fixtureRecord(t, "candidate", 0, tid("cnd", 3), 1, map[string]any{"work_item": exact("work_item", tid("wi", 1), 2), "attempt": named("worker_attempt", tid("att", 1))})))
 	if err := d.Now(ctx, func(v *View) error {
-		for seq, want := range []string{"", "540 a40 b64 e40 f40", "540 a40 b64 e40 f40 a40+ b40+ b64+ c40+ e40+"} {
+		for seq, want := range []string{"", "540 a40 b40 b64 e40 f40", "540 a40 b40 b64 e40 f40 a40+ b40+ b64+ c40+ e40+"} {
 			got, err := v.Commits(ctx, int64(seq))
 			names := make([]string, len(got))
 			for i, c := range got {

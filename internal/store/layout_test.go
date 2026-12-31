@@ -21,7 +21,7 @@ var kinds = map[string]string{
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "rrm": "recovery_root", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
-	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "crt": "acceptance_certificate", "irv": "incomplete_review", "oac": "owner_action",
+	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "crt": "acceptance_certificate", "irv": "incomplete_review", "oac": "owner_action", "cve": "conversation_entry",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -89,7 +89,16 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl", "oac", "pob", "vrn", "wct", "cnd", "crt", "irv", "rrm"}
+var late = []string{"cst", "ien", "xen", "vpl", "oac", "pob", "vrn", "wct", "cnd", "crt", "irv", "rrm", "cve"}
+
+// entry is step n of Work Item item's exchange, about an existing record of a kind, after another step or 0.
+func entry(n, item int, source string, after int) string {
+	before := "NULL"
+	if after > 0 {
+		before = "'" + id("cve", after) + "'"
+	}
+	return revision(id("cve", n), 1, 1) + fmt.Sprintf("INSERT INTO conversation_entry VALUES ('%s', 1, '%s', '%s', 1, %s);", id("cve", n), id("wi", item), id(source, 1), before)
+}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
@@ -102,6 +111,7 @@ func lateData() string {
 	s += revision(id("cnd", 1), 1, 1) + fmt.Sprintf("INSERT INTO candidate VALUES ('%s', 1, '%s', '%s', 'INCOMPLETE', NULL, NULL);\n", id("cnd", 1), id("wi", 1), id("att", 1))
 	s += revision(id("crt", 1), 1, 1) + fmt.Sprintf("INSERT INTO acceptance_certificate VALUES ('%s', 1, '%s', '%s', '%s');\n", id("crt", 1), id("wi", 1), id("cnd", 1), id("rvr", 1))
 	s += revision(id("irv", 1), 1, 1) + fmt.Sprintf("INSERT INTO incomplete_review VALUES ('%s', 1, '%s', '%s');\n", id("irv", 1), id("wi", 1), id("att", 1))
+	s += entry(1, 1, "rvr", 0) + "\n"
 	s += "INSERT INTO validation_run_target VALUES ('" + id("vrn", 1) + "', '" + id("vt", 1) + "', 1);\n"
 	return s + revision(id("wct", 1), 1, 1) + "INSERT INTO worker_container VALUES ('" + id("wct", 1) + "', 1, '" + id("att", 1) + "', 'CREATE_ARMED', NULL);\n" +
 		revision(id("rrm", 1), 1, 1) + "INSERT INTO recovery_root VALUES ('" + id("rrm", 1) + "', 1, 'l', 1, 1, '" + digest(nil) + "');\n"
@@ -344,6 +354,20 @@ func TestLayoutRefuses(t *testing.T) {
 		"second revision of an action":                 "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'owner_action'",
 		"review incomplete twice":                      revision(id("irv", 2), 1, 1) + "INSERT INTO incomplete_review SELECT '" + id("irv", 2) + "', 1, work_item_id, worker_attempt_id FROM incomplete_review",
 
+		"step with an ID of another kind": "UPDATE conversation_entry SET id = '" + id("wi", 2) + "'",
+		"step's work item missing":        "UPDATE conversation_entry SET work_item_id = '" + id("wi", 9) + "'",
+		"step from nothing":               "UPDATE conversation_entry SET source_id = '" + id("rvr", 9) + "'",
+		"step from another revision":      "UPDATE conversation_entry SET source_revision = 9",
+		"step revision missing":           "UPDATE conversation_entry SET revision = 2",
+		"second revision of a step":       "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'conversation_entry'",
+		"the same thing told twice":       entry(2, 1, "rvr", 1),
+		"two first steps":                 entry(2, 1, "cnd", 0),
+		"two steps after one":             entry(2, 1, "cnd", 1) + entry(3, 1, "evd", 1),
+		"step after itself":               entry(2, 1, "cnd", 2),
+		"steps in a ring":                 entry(2, 1, "cnd", 3) + entry(3, 1, "evd", 2),
+		"step after nothing":              entry(2, 1, "cnd", 9),
+		"step after another item's":       entry(2, 2, "cnd", 1),
+
 		"binding attempt missing":         fmt.Sprintf("UPDATE attempt_binding SET worker_attempt_id = '%s'", id("att", 9)),
 		"binding revision missing":        fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
 		"binding with an early result":    fmt.Sprintf("UPDATE attempt_binding SET result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
@@ -547,7 +571,7 @@ func columns(t *testing.T, db *sql.DB) (all []column, notNull []column) {
 // nullable is every column outside a primary key that the layout lets be NULL: an optional
 // reference, or a result not yet recorded. Every other such column is NOT NULL.
 var nullable = map[string]bool{
-	"delivery_baseline.predecessor_id": true, "worker_attempt.predecessor_id": true,
+	"delivery_baseline.predecessor_id": true, "conversation_entry.predecessor_id": true, "worker_attempt.predecessor_id": true,
 	"worker_attempt.terminal_result": true, "worker_attempt.work_item_id": true,
 	"worker_attempt.subject_id": true, "worker_attempt.subject_revision": true, "finding.producing_attempt_id": true,
 	"finding.source_event_id": true, "finding.work_item_id": true, "finding.duplicate_of_id": true,
@@ -608,8 +632,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 58 {
-		t.Errorf("%d primary key columns, want 58", len(keys))
+	if len(keys) != 59 {
+		t.Errorf("%d primary key columns, want 59", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

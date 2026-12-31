@@ -81,6 +81,7 @@ var recordKinds = map[string]recordKind{
 	"candidate":              {columns: []field{{"work_item_id", "work_item/id"}, {"worker_attempt_id", "attempt/id"}, {"verdict", "verdict"}, {"evidence_id", "evidence/id"}, {"updates_id", "updates/id"}}},
 	"acceptance_certificate": {columns: []field{{"work_item_id", "work_item/id"}, {"candidate_id", "candidate/id"}, {"review_result_id", "review/id"}}},
 	"incomplete_review":      {columns: []field{{"work_item_id", "work_item/id"}, {"worker_attempt_id", "attempt/id"}}},
+	"conversation_entry":     {columns: []field{{"work_item_id", "work_item/id"}, {"source_id", "source/id"}, {"source_revision", "source/revision"}, {"predecessor_id", "predecessor/id"}}},
 	"command_result":         {own: true, columns: []field{{"command_type", "command_type"}, {"command_type_version", "command_type_version"}, {"disposition", "disposition"}}},
 	"ledger_event": {own: true, columns: []field{{"application_sequence", "provenance/application_sequence"}, {"event_index", "event_index"},
 		{"event_type", "event_type"}, {"event_type_version", "event_type_version"}, {"subject_id", "subject/id"}, {"subject_revision", "subject/revision"},
