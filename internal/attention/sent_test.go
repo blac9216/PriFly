@@ -101,7 +101,7 @@ func TestOnlyAnObservationHasItsCondition(t *testing.T) {
 // unpublished sends one command while nothing can be published, and again under its ID once that works.
 func unpublished(t *testing.T, r *rig, send func(context.Context) (publication.Answer, error)) Item {
 	t.Helper()
-	r.port.fails = errors.New("the storage fails")
+	r.port.down.Store(true)
 	r.open(t)
 	short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer stop()

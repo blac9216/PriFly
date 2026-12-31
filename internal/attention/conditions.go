@@ -37,6 +37,7 @@ type Kind struct {
 // told is what this run knows of a condition. Whoever holds its turn may look at it and change it.
 type told struct {
 	turn  chan struct{}
+	known bool // the item has these facts for certain. After an outcome that isn't known it may get others later
 	facts string
 }
 
@@ -95,7 +96,7 @@ func (c *Conditions) Raise(ctx context.Context, condition, facts string) error {
 	}
 	defer func() { <-t.turn }()
 	open, about, err := c.open(ctx, condition)
-	if err != nil || open && t.facts == facts {
+	if err != nil || open && t.known && t.facts == facts {
 		return err
 	}
 	kind := Kind{}
@@ -107,9 +108,7 @@ func (c *Conditions) Raise(ctx context.Context, condition, facts string) error {
 		p.NextAction, p.Answer = "Nothing. PriFly goes on by itself once this is over.", "NONE"
 	}
 	err = published(c.Desk.Raise(ctx, c.command(condition), cmp.Or(kind.Template, "factory_check"), map[string]string{"found": facts}, nil, p))
-	if err == nil {
-		t.facts = facts
-	}
+	t.known, t.facts = err == nil, facts
 	return err
 }
 
@@ -122,6 +121,7 @@ func (c *Conditions) End(ctx context.Context, condition string) error {
 	defer func() { <-t.turn }()
 	open, _, err := c.open(ctx, condition)
 	if err == nil && open {
+		t.known = false
 		err = published(c.Desk.Close(ctx, c.command(condition), condition, "It isn't so any more."))
 	}
 	return err

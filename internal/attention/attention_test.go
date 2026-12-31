@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,14 +20,19 @@ import (
 
 var ctx = context.Background()
 
-// port has a ticket for everyone, and publishes unless it has an error.
-type port struct{ fails error }
+// port has a ticket for everyone, and publishes unless it is down.
+type port struct{ down atomic.Bool }
 
 func (*port) Take(ctx context.Context, v *store.View, writes store.Size, had *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
 	return (*attempttest.Port)(nil).Take(ctx, v, writes, had)
 }
-func (*port) Give(*r2transport.Ticket)                                                {}
-func (p *port) Publish(context.Context, publication.Group, *r2transport.Ticket) error { return p.fails }
+func (*port) Give(*r2transport.Ticket) {}
+func (p *port) Publish(context.Context, publication.Group, *r2transport.Ticket) error {
+	if p.down.Load() {
+		return errors.New("the storage fails")
+	}
+	return nil
+}
 
 type rig struct {
 	*Desk
@@ -204,7 +210,7 @@ func TestTheSameCommandGetsItsAnswerAfterItsTemplateChanged(t *testing.T) {
 
 func TestNothingIsReportedBeforeItIsPublished(t *testing.T) {
 	r := begin(t)
-	r.port.fails = errors.New("the storage fails")
+	r.port.down.Store(true)
 	c, facts := r.next(), map[string]string{"decision": "d"}
 	short, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer stop()

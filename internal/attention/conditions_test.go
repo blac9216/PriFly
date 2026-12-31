@@ -111,7 +111,7 @@ func TestWhatPriFlyFindsIsToldOnceForEachCondition(t *testing.T) {
 	}
 
 	// While one waits for the storage, another with nothing to do goes on, and none waits longer than it may.
-	r.port.fails = errors.New("no storage")
+	r.port.down.Store(true)
 	long, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	waits := make(chan error, 1)
@@ -131,9 +131,45 @@ func TestWhatPriFlyFindsIsToldOnceForEachCondition(t *testing.T) {
 		t.Error("one held up the others")
 	}
 	stop()
-	if err := <-waits; err == nil || c.each["sign-in of c"].facts != "" {
+	if err := <-waits; err == nil || c.each["sign-in of c"].known {
 		t.Errorf("it counts as told, and isn't published: %v", err)
 	}
+}
+
+// What is sent in an outage has no known outcome, and is published after it. So nothing that was told before counts then.
+func TestFactsThatComeBackAfterAnOutage(t *testing.T) {
+	r := begin(t)
+	c := &Conditions{Desk: r.Desk, Published: r.published, Actor: tid("act", 1)}
+	outage := func(all ...func(context.Context) error) {
+		t.Helper()
+		r.port.down.Store(true)
+		for _, send := range all {
+			short, end := context.WithTimeout(ctx, 100*time.Millisecond)
+			if err := send(short); err == nil {
+				t.Error("it counts as done, and isn't published")
+			}
+			end()
+		}
+		r.port.down.Store(false)
+		if err := r.Lane.Retry(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one := func() {
+		t.Helper()
+		if err := c.Raise(ctx, "sign-in of a", "one"); err != nil {
+			t.Fatal(err)
+		}
+		if open := r.items(t, "OPEN"); len(open) != 1 || !strings.HasSuffix(open[0].Parts["what_happened"].Facts, ": one") {
+			t.Errorf("%+v", open)
+		}
+	}
+	one()
+	outage(func(ctx context.Context) error { return c.Raise(ctx, "sign-in of a", "two") })
+	one()
+	outage(func(ctx context.Context) error { return c.End(ctx, "sign-in of a") },
+		func(ctx context.Context) error { return c.Raise(ctx, "sign-in of a", "one") })
+	one()
 }
 
 func TestWhatWaitsForTheOwnerAsks(t *testing.T) {
@@ -145,7 +181,7 @@ func TestWhatWaitsForTheOwnerAsks(t *testing.T) {
 		answer  string
 		missing string
 	}{"sign-in of a": {"NONE", "why_it_matters"}, "limit of a": {"NEEDED", "background why_it_matters options cost"},
-		"nobody named this": {"NEEDED", "needed background why_it_matters options cost"}} {
+		"a limit, not a sign-in of a": {"NEEDED", "needed background why_it_matters options cost"}, "nobody named this": {"NEEDED", "needed background why_it_matters options cost"}} {
 		if err := c.Raise(ctx, condition, "x"); err != nil {
 			t.Fatal(err)
 		}
@@ -171,12 +207,16 @@ func TestWhatWaitsForTheOwnerAsks(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if open, err := c.Open(ctx); err != nil || len(open) != 103 {
+	if open, err := c.Open(ctx); err != nil || len(open) != 104 {
 		t.Errorf("%d are open: %v", len(open), err)
 	}
 	c.Published = unread{}
-	if err := c.Raise(ctx, "sign-in of a", "y"); !errors.Is(err, errUnread) {
+	if err := errors.Join(c.End(ctx, "sign-in of a"), c.Raise(ctx, "sign-in of b", "y")); strings.Count(fmt.Sprint(err), errUnread.Error()) != 2 {
 		t.Errorf("told without knowing what is open: %v", err)
+	}
+	c.Published = r.published // and each gave its turn back
+	if err := errors.Join(c.End(ctx, "sign-in of a"), c.Raise(ctx, "sign-in of b", "y")); err != nil {
+		t.Error(err)
 	}
 }
 
