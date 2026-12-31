@@ -29,22 +29,36 @@ type push struct {
 // A Work Item has one branch, and it is never the target of a pull request (PF-GIT-01).
 var workItem = regexp.MustCompile(`^wi_[0-9a-f]{32}$`)
 
+// Scope is the conflict scope of a Work Item's branch.
+func Scope(remote, item string) string { return remote + " prifly/" + item }
+
+// Why a commit was withdrawn before it was armed, if it didn't pass the checks.
+const (
+	NotTaken   = "the commit is refused: "
+	NotChecked = "the commit couldn't be checked: "
+)
+
 // Publish takes a commit from a Worker's tree and prepares its publication as the Work Item's branch. source is the
-// record that authorizes it. The Broker sends it.
+// record that authorizes it. The Broker sends it. If the commit isn't taken, that is saved, and an error.
 func (h *Hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Command, identity, item string, source store.Ref, tree string, k Candidate) (id string, err error) {
 	if !workItem.MatchString(item) {
 		return "", fmt.Errorf("%q is no Work Item", item)
 	}
-	pack, err := h.Take(ctx, tree, k)
-	if err != nil {
-		return "", err
-	}
+	pack, bad := h.Take(ctx, tree, k)
 	branch := "prifly/" + item
 	payload, err := json.Marshal(push{branch, k.Commit, k.Before, pack})
 	if err != nil {
 		return "", err
 	}
-	return b.Prepare(ctx, cmd, providerops.Operation{Profile: Branches, Identity: identity, Target: h.Remote, Conflict: h.Remote + " " + branch, Source: source, Payload: string(payload)})
+	id, err = b.Prepare(ctx, cmd, providerops.Operation{Profile: Branches, Identity: identity, Target: h.Remote, Conflict: Scope(h.Remote, item), Source: source, Payload: string(payload)})
+	if bad == nil || err != nil {
+		return id, errors.Join(bad, err)
+	}
+	why := NotChecked
+	if errors.Is(bad, ErrRefused) {
+		why = NotTaken
+	}
+	return "", errors.Join(bad, b.Withdraw(ctx, id, strings.ToValidUTF8(why+bad.Error(), "\ufffd")))
 }
 
 // what reads an obligation, and refuses one that is not for this repository.

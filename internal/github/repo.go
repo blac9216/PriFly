@@ -69,7 +69,7 @@ var refusals = []int{http.StatusBadRequest, http.StatusUnauthorized, http.Status
 const second = 15 * time.Second
 
 // errUnsent is wrapped by an error from before anything was sent.
-var errUnsent = errors.New("nothing was sent")
+var errUnsent = errors.New(strings.TrimSuffix(providerops.Unsent, ": "))
 
 // tokenless is an error without the token that stood in it. It can be asked whether it was another one, and doesn't give away what it was.
 type tokenless func() (says string, was error)

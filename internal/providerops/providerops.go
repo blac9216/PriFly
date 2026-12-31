@@ -114,6 +114,12 @@ func (b *Book) Prepare(ctx context.Context, c store.Command, o Operation) (id st
 	return id, err
 }
 
+// How the evidence begins of a change that had no effect though the provider didn't refuse it.
+const (
+	NeverArmed = "it was never armed: "
+	Unsent     = "nothing was sent: " // something failed before the first byte
+)
+
 // Withdraw ends an obligation that was never armed. It is known to be unsent. The reason is saved.
 func (b *Book) Withdraw(ctx context.Context, id, why string) error {
 	if strings.TrimSpace(why) == "" {
@@ -123,7 +129,7 @@ func (b *Book) Withdraw(ctx context.Context, id, why string) error {
 		if o.Step != Prepared {
 			return store.ErrStep
 		}
-		o.Step, o.Evidence = Failed, "it was never armed: "+why
+		o.Step, o.Evidence = Failed, NeverArmed+why
 		return nil
 	})
 }
