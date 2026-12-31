@@ -218,6 +218,37 @@ func (v *View) Unjudged(ctx context.Context) (attempts [][]byte, err error) {
 		AND w.state = 'IMPLEMENTING' AND a.id NOT IN (SELECT worker_attempt_id FROM candidate) ORDER BY a.id`)
 }
 
+// Admitted returns the bytes of the candidate that was admitted last for a Work Item, and whether there is one.
+func (v *View) Admitted(ctx context.Context, item string) (b []byte, found bool, err error) {
+	return v.of(ctx, "candidate", "a.verdict = 'ADMITTED' AND a.work_item_id = ? ORDER BY r.application_sequence DESC LIMIT 1", item)
+}
+
+// Certificate returns the bytes of the last Acceptance Certificate of a Work Item, and whether it has one.
+func (v *View) Certificate(ctx context.Context, item string) (b []byte, found bool, err error) {
+	return v.of(ctx, "acceptance_certificate", "a.work_item_id = ? ORDER BY r.application_sequence DESC LIMIT 1", item)
+}
+
+// Blockers returns the IDs of the active blockers of a Work Item.
+func (v *View) Blockers(ctx context.Context, item string) ([][]byte, error) {
+	return v.records(ctx, "SELECT id FROM work_item_blocker WHERE state = 'ACTIVE' AND work_item_id = ? ORDER BY id", item)
+}
+
+const open = `SELECT f.id FROM finding f JOIN record_revision r ON r.record_id = f.id AND r.revision = f.revision JOIN record_content c ON c.digest = r.content
+	WHERE f.proposal <> 'FOLLOW_UP' AND f.treatment <> 'RESOLVED' AND ifnull(f.work_item_id, f.subject_id) = ?1`
+
+// Open returns the IDs of the open Findings that ask a Work Item for more than a follow-up. One that names no Work Item
+// belongs to the one that it is about.
+func (v *View) Open(ctx context.Context, item string) ([][]byte, error) {
+	return v.records(ctx, open+" ORDER BY f.id", item)
+}
+
+// Unsettled returns those of Open that keep a certificate from counting. One that asks for another plan, and that a released
+// plan gave to this very Work Item, doesn't: the merge is part of what settles it.
+func (v *View) Unsettled(ctx context.Context, item string) ([][]byte, error) {
+	return v.records(ctx, open+` AND NOT (f.proposal = 'PLANNING_CHANGE'
+		AND EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.links') l WHERE json_extract(l.value, '$.id') = ?1)) ORDER BY f.id`, item)
+}
+
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
