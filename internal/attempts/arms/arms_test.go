@@ -72,10 +72,10 @@ func (r *rig) plan(t *testing.T, n int) Plan {
 func TestALaunchInOrder(t *testing.T) {
 	r := begin(t)
 	for i, c := range []struct {
-		n      int
-		view   bool
-		places string
-	}{{3, false, attempttest.ID("wi", 3) + "/"}, {4, true, "/" + attempttest.ID("att", 4)}, {25, false, "/"}} {
+		n             int
+		view          bool
+		places, keeps string
+	}{{3, false, attempttest.ID("wi", 3) + "/", "work/" + attempttest.ID("wi", 3)}, {4, true, "/" + attempttest.ID("att", 4), "view/" + attempttest.ID("att", 4)}, {25, false, "/", ""}} {
 		p := r.plan(t, c.n)
 		p.View, r.world.Calls = c.view, nil
 		if err := r.Launch(ctx, p); err != nil {
@@ -92,7 +92,7 @@ func TestALaunchInOrder(t *testing.T) {
 		if err := errors.Join(err, err2, err3); err != nil || got.Identity != p.Identity || got.Identity != b.Identity || sha256.Sum256(got.Secret) != b.SecretDigest || !b.Expires.Equal(p.Expires) || len(b.Allowed) != 2 {
 			t.Errorf("%+v, bound %+v, %v", got.Identity, b.Identity, err)
 		}
-		if l.Step != "START_ARMED" || l.User != int64(user) || l.Container != attempttest.Container(of) || l.Create.Name != "prifly-"+of || !slices.Equal(l.Create.Labels, []string{"prifly.attempt=" + of}) {
+		if l.Step != "START_ARMED" || l.User != int64(user) || l.Container != attempttest.Container(of) || l.Create.Name != "prifly-"+of || !slices.Equal(l.Create.Labels, []string{"prifly.attempt=" + of}) || strings.Join(l.Keeps, " ") != c.keeps {
 			t.Errorf("%+v", l)
 		}
 		r.now = r.now.Add(time.Minute)

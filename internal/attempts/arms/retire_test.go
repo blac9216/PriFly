@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/blac9216/PriFly/internal/attempts/saved"
 	"github.com/blac9216/PriFly/internal/herdr"
 	"github.com/blac9216/PriFly/internal/launcher"
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -87,10 +89,19 @@ func TestTheEndAfterEveryStep(t *testing.T) {
 	}
 }
 
-// forgetful notes whose notes are dropped.
+// forgetful notes whose notes are dropped. It doesn't save the end of refuse, and loses the reply to that of lose.
 type forgetful struct {
 	*saved.Keeper
-	of []string
+	of           []string
+	refuse, lose string
+}
+
+func (k *forgetful) End(ctx context.Context, c store.Command, attempt, removed string) (publication.Answer, error) {
+	if attempt == k.refuse {
+		return publication.Answer{}, lost
+	}
+	a, err := k.Keeper.End(ctx, c, attempt, removed)
+	return a, errors.Join(err, map[string]error{k.lose: lost}[attempt])
 }
 
 func (k *forgetful) Forget(attempt string) { k.of = append(k.of, attempt) }
@@ -102,35 +113,47 @@ func TestWhatIsNotProvedKeepsEverything(t *testing.T) {
 	r.look(t)
 	r.cancel(t, 3)
 	defer r.keeper.Received(attempttest.ID("att", 3))() // a message of a cancelled one holds nothing up
-	for _, how := range []string{"list", "remove"} {
-		if r.world.Refuse = how; !errors.Is(r.Retire(ctx), lost) {
-			t.Error(how)
+	given := r.Given
+	for _, how := range [][2]string{{"list", ""}, {"remove", ""}, {"", "remove"}, {"", ""}} { // refused, its reply lost, and at last a secret that stays
+		r.world.Refuse, r.world.Lose, r.Given = how[0], how[1], map[bool]string{true: "/dev/null", false: given}[how[0]+how[1] == ""]
+		if err := r.Retire(ctx); err == nil || errors.Is(err, lost) == (how[0]+how[1] == "") {
+			t.Error(how, err)
 		}
-		r.want(t, how, 3, "SEEN_RUNNING DRAINING")
+		r.want(t, fmt.Sprint(how), 3, "SEEN_RUNNING DRAINING")
 		if err := r.Launch(ctx, r.plan(t, 24)); !errors.Is(err, saved.ErrHeld) {
 			t.Errorf("%s: its Work Item is free: %v", how, err)
 		}
-		if _, err := os.Stat(filepath.Join(r.Given, attempttest.ID("att", 3))); err != nil {
+		if _, err := os.Stat(filepath.Join(given, attempttest.ID("att", 3))); err != nil {
 			t.Error(err)
 		}
-		r.restart(r.Given)
-		r.world.Refuse = ""
-		r.look(t)
+		r.restart(given)
+		r.world.Refuse, r.world.Lose = "", ""
+		r.look(t) // also once it is gone, and that says nothing about how it ended
 	}
-	r.world.Lose = "remove"
-	if err := r.Retire(ctx); err == nil || !strings.Contains(err.Error(), "the cleanup of "+attempttest.ID("att", 3)+" waits: ") {
-		t.Error(err)
-	}
-	r.look(t) // it is gone, and that says nothing about how it ended
-	r.world.Lose = ""
-	notes := &forgetful{Keeper: r.keeper}
-	r.Keeper = notes
 	r.retire(t)
 	r.ended(t, "proved", 3, "RETIRED", "CANCELLED")
-	if !slices.Equal(notes.of, []string{attempttest.ID("att", 3)}) {
-		t.Errorf("the notes of %q were dropped", notes.of)
-	}
 	r.launch(t, 24)
+}
+
+// A cleanup that fails holds up no other one. An end whose reply was lost is over, and nothing is removed twice for it.
+func TestAnEndThatFails(t *testing.T) {
+	r, one, other := begin(t), attempttest.ID("att", 3), attempttest.ID("att", 4)
+	r.launch(t, 3)
+	r.launch(t, 4)
+	r.cancel(t, 3)
+	r.cancel(t, 4)
+	notes := &forgetful{Keeper: r.keeper, refuse: one, lose: other}
+	r.Keeper, r.world.Calls = notes, nil
+	if err := fmt.Sprint(r.Retire(ctx)); !strings.Contains(err, one+" waits: ") || !strings.Contains(err, other+" waits: ") || notes.of != nil {
+		t.Error(err, notes.of)
+	}
+	r.ended(t, "its reply was lost", 4, "RETIRED", "CANCELLED")
+	notes.refuse, notes.lose = "", ""
+	r.retire(t)
+	r.ended(t, "saved", 3, "RETIRED", "CANCELLED")
+	if slices.Sort(notes.of); !slices.Equal(notes.of, []string{one, other}) || strings.Count(fmt.Sprint(r.world.Calls), " remove ") != 3 {
+		t.Error(notes.of, r.world.Calls)
+	}
 }
 
 // misread is a keeper whose Launches says something else than what is saved.
@@ -171,6 +194,14 @@ func TestNothingIsTakenOfWhatCannotBeRead(t *testing.T) {
 	r.Keeper = misread{r.keeper, func(h *saved.Held) { h.State = "RUNNING" }}
 	r.retire(t)
 	r.want(t, "cancelled since", 3, "PANE_LOST DRAINING")
+	r = begin(t)
+	r.world.Lose = "permit"
+	_ = r.Launch(ctx, r.plan(t, 3))
+	r.restart(r.Given)
+	r.look(t)
+	r.Keeper = misread{r.keeper, func(*saved.Held) { r.world.Containers[0].State = launcher.Running }}
+	r.retire(t)
+	r.want(t, "it runs once that is read", 3, "LAUNCH_UNKNOWN ADMITTED")
 }
 
 // A create whose outcome is unknown frees the Work Item. Its container is removed when it appears, once its ID is saved.
