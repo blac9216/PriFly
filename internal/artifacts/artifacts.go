@@ -87,8 +87,8 @@ type upload struct {
 	sent   int       // by all rounds. It stands still while the artifact is held
 	again  time.Time // no round before this
 
-	most  int // that sent may reach. These three belong to Uploads.mu
-	held  bool
+	most  int            // that sent may reach. These three belong to Uploads.mu
+	held  error          // why, while it is held
 	freed chan time.Time // closed when the owner allows another total
 }
 
@@ -206,7 +206,7 @@ func (u *Uploads) try(ctx context.Context, a *upload, digest, mediaType string, 
 	u.mu.Lock()
 	most, held, freed := a.most, a.held, a.freed
 	u.mu.Unlock()
-	if held {
+	if held != nil {
 		return Proof{}, freed, nil
 	}
 	if wait := time.Until(a.again); wait > 0 {
@@ -266,20 +266,16 @@ func (u *Uploads) hold(ctx context.Context, a *upload, digest string, why error)
 		})
 		h.Damaged = h.Unknown == nil && <-named
 	}
-	u.keep(digest, why)
+	u.KeepHeld(digest, why)
 	u.OnHold(h)
 }
 
 // KeepHeld holds an artifact whose hold was published before a restart. It has to be called before any upload starts.
-func (u *Uploads) KeepHeld(digest string) {
-	u.keep(digest, errors.New("it was stopped before PriFly started, and the owner has a question about it"))
-}
-
-func (u *Uploads) keep(digest string, why error) {
+func (u *Uploads) KeepHeld(digest string, why error) {
 	a := u.of(digest)
 	u.mu.Lock()
 	defer u.mu.Unlock() // the owner's answer comes after this, or the status would show it as held for good
-	a.held = true
+	a.held = why
 	u.OnPause(digest, why, time.Time{})
 }
 
@@ -288,10 +284,10 @@ func (u *Uploads) Allow(digest string) error {
 	a := u.of(digest)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if !a.held {
+	if a.held == nil {
 		return fmt.Errorf("artifact %s is not held", digest)
 	}
-	a.held, a.most = false, a.sent+total
+	a.held, a.most = nil, a.sent+total
 	u.OnPause(digest, errors.New("the owner has allowed it"), time.Now())
 	close(a.freed)
 	a.freed = make(chan time.Time)

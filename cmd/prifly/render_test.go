@@ -62,7 +62,7 @@ func TestCommandArgvRendersASCII(t *testing.T) {
 	}, {
 		name: "attention with the wrong arguments", // question.go, the usage guard
 		args: []string{"attention", nonASCIIArg},
-		want: `prifly: want attention not-clear, end, reword or observe with its arguments (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
+		want: `prifly: want attention not-clear, end, reword, allow or observe with its arguments (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
 	}, {
 		name: "unknown command", // main.go, the dispatch fallthrough
 		args: []string{nonASCIIArg},

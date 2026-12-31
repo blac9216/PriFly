@@ -54,12 +54,18 @@ type Releases interface {
 	Show(ctx context.Context, action string) (admission.Asked, error)
 }
 
+// Held lets a held upload be tried again: a *held.Keeper.
+type Held interface {
+	Allow(context.Context, store.Command) (publication.Answer, error)
+}
+
 // Server answers the owner.
 type Server struct {
 	User      uint32 // the owner's, on this system
 	Actor     string // and here
 	Releases  Releases
 	Desk      *attention.Desk
+	Held      Held
 	Published *query.Snapshot
 	Wait      time.Duration // for the caller, and then for the outcome
 }

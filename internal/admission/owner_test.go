@@ -1,6 +1,7 @@
 package admission_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,10 +13,22 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/admission"
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/owner"
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
 )
+
+// holds allows only one item, at one revision, and only the owner.
+type holds struct{}
+
+func (holds) Allow(_ context.Context, c store.Command) (a publication.Answer, err error) {
+	if *c.Target != (store.Ref{Kind: "attention_item", ID: bundletest.ID("atn", 7), Revision: 3}) || c.Actor != bundletest.ID("act", 5) {
+		return a, attention.ErrNoItem
+	}
+	return publication.Answer{Disposition: publication.Released}, nil
+}
 
 // door is the socket of the owner's door, for a user.
 func door(t *testing.T, releaser *admission.Releaser, user uint32) (socket string) {
@@ -26,7 +39,7 @@ func door(t *testing.T, releaser *admission.Releaser, user uint32) (socket strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	go (&owner.Server{User: user, Actor: bundletest.ID("act", 5), Releases: releaser, Desk: releaser.Desk, Published: releaser.Published, Wait: time.Minute}).Serve(l)
+	go (&owner.Server{User: user, Actor: bundletest.ID("act", 5), Releases: releaser, Desk: releaser.Desk, Held: holds{}, Published: releaser.Published, Wait: time.Minute}).Serve(l)
 	return socket
 }
 

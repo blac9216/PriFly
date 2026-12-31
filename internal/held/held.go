@@ -1,17 +1,21 @@
-// Package held puts an upload that PriFly doesn't try again in front of the owner.
+// Package held puts an upload that PriFly doesn't try again in front of the owner, keeps it held over a restart, and lets
+// the owner allow another total.
 package held
 
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/artifacts"
 	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/storage"
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -24,12 +28,50 @@ const again = 30 * time.Second
 
 // Keeper is between the uploads and the owner. OnHold is for Uploads.
 type Keeper struct {
-	Desk  *attention.Desk
-	Actor string // PriFly's own, which the items are about
+	Uploads   *artifacts.Uploads
+	Desk      *attention.Desk
+	Published *query.Snapshot
+	Actor     string // PriFly's own, which the items are about
 
 	mu    sync.Mutex
 	more  chan struct{}    // closed when holds has more
 	holds []artifacts.Hold // that aren't saved yet
+	ends  map[string]bool  // the commands whose holds are about to end
+}
+
+// ErrPending says that what the last run saved isn't published yet. That may be a hold, or the end of one.
+var ErrPending = errors.New("the lane's group from before the restart isn't published yet")
+
+// Resume holds again what was published as held. It has to be called before any upload starts, and once the lane has no
+// group from before the restart any more.
+func (k *Keeper) Resume(ctx context.Context) error {
+	if _, _, holds := k.Desk.Lane.Pending(); holds {
+		return ErrPending
+	}
+	return k.Published.Read(func(v *store.View) error {
+		for after := ""; ; {
+			items, err := v.List(ctx, "attention_item", "OPEN", after, 100)
+			if err != nil || len(items) == 0 {
+				return err
+			}
+			for _, b := range items {
+				var i attention.Item
+				if err := json.Unmarshal(b, &i); err != nil {
+					return err
+				}
+				if digest, is := held(i); is {
+					k.Uploads.KeepHeld(digest, errors.New(i.Parts["what_happened"].Facts))
+				}
+				after = i.ID
+			}
+		}
+	})
+}
+
+// held is the file whose hold an item is about. Only Factory's own check raises one.
+func held(i attention.Item) (digest string, is bool) {
+	digest, is = strings.CutPrefix(i.Condition, condition)
+	return digest, is && i.Source == "FACTORY_CHECK"
 }
 
 // OnHold takes a hold. Run publishes it.
@@ -95,6 +137,67 @@ func (k *Keeper) tell(ctx context.Context, h artifacts.Hold) bool {
 		Condition: condition + h.Digest, Scope: []attention.Ref{{Kind: "actor", ID: k.Actor}}, Urgency: "ACTION_REQUIRED",
 		NextAction: "Find out why, then allow another try or leave it held.", Answer: "NEEDED"})
 	return a.Disposition == publication.Released // after an error it has none
+}
+
+// Allow is the owner's decision that a held upload is tried again, with another total. c's target is the item as they
+// read it. The hold's end is published first: after a restart in between, the upload starts anew as well. If ctx ends
+// before that is published, the upload goes on as soon as it is. The same command again gets its first answer.
+func (k *Keeper) Allow(ctx context.Context, c store.Command) (publication.Answer, error) {
+	digest, known := "", false
+	if err := k.Published.Read(func(v *store.View) error {
+		var i attention.Item
+		b, _, err := v.Record(ctx, c.Target.ID)
+		_ = json.Unmarshal(b, &i) // of anything else, it is no hold
+		if err == nil {
+			_, known, err = v.Result(ctx, c.ID)
+		}
+		is := false
+		if digest, is = held(i); err == nil && !is {
+			err = attention.ErrNoItem
+		}
+		return err
+	}); err != nil {
+		return publication.Answer{}, err
+	}
+	k.mu.Lock()
+	if known = known || k.ends[c.ID]; !known {
+		if k.ends == nil {
+			k.ends = map[string]bool{}
+		}
+		k.ends[c.ID] = true
+	}
+	k.mu.Unlock()
+	end := func(ctx context.Context) (publication.Answer, error) {
+		return k.Desk.Answer(ctx, c, "The owner allowed another try.")
+	}
+	if known { // it frees nothing twice
+		return end(ctx)
+	}
+	type answer struct {
+		publication.Answer
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		a, err := end(context.WithoutCancel(ctx))
+		for err == nil && a.Disposition == publication.Unresolved { // its commit had no effect, so it is saved anew
+			time.Sleep(again)
+			a, err = end(context.WithoutCancel(ctx))
+		}
+		if err == nil {
+			err = k.Uploads.Allow(digest)
+		}
+		k.mu.Lock()
+		delete(k.ends, c.ID)
+		k.mu.Unlock()
+		done <- answer{a, err}
+	}()
+	select {
+	case a := <-done:
+		return a.Answer, a.err
+	case <-ctx.Done():
+		return publication.Answer{Command: c.ID, Disposition: publication.Unresolved}, nil
+	}
 }
 
 func newID(prefix string) string {

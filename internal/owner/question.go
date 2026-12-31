@@ -45,6 +45,8 @@ func (s *Server) say(ctx context.Context, c store.Command, r Request) (a publica
 		return s.Desk.Reword(ctx, c, w.Parts)
 	case "attention.end":
 		return s.Desk.End(ctx, c, w.Reply)
+	case "attention.allow":
+		return s.Held.Allow(ctx, c)
 	case "attention.observe":
 		c.Target = nil
 		return s.Desk.Observe(ctx, c, attention.Problem{Condition: w.Condition, Scope: w.Scope, Urgency: w.Urgency, NextAction: w.NextAction, Answer: w.Answer}, w.Parts)

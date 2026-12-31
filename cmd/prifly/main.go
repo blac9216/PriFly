@@ -35,6 +35,8 @@ Commands:
                                         Say what isn't clear in a question. That is no answer: it stays open.
   attention reword <socket> <item> <revision>
                                         Put the parts on standard input, as JSON, in place of the same ones.
+  attention allow <socket> <item> <revision>
+                                        Have PriFly try a held upload again.
   attention observe <socket>            Record the observation on standard input, as JSON.
   attention end <socket> <item> <revision> <why>
                                         End an observation.
