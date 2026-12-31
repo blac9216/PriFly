@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +25,10 @@ func TestMain(m *testing.M) {
 	standin()
 }
 
-// standin does what a pattern asks for. It tells its log what it hears.
+// standin does what a pattern asks for. It tells its log what it hears. As the real tools were seen to, it finds uses only in
+// the folders that were there when it started, and says nothing about others.
 func standin() {
+	known, _ := filepath.Glob("[a-z]")
 	fmt.Fprintf(os.Stderr, "started %q %q\n", os.Args[1:], os.Environ())
 	in := lines(os.Stdin)
 	for in.Scan() {
@@ -32,7 +36,10 @@ func standin() {
 		var m message
 		var p struct {
 			Name      string
-			Arguments struct{ Pattern string }
+			Arguments struct {
+				Pattern string
+				Name    string `json:"name_path"`
+			}
 		}
 		_ = json.Unmarshal(in.Bytes(), &m)
 		_ = json.Unmarshal(m.Params, &p)
@@ -47,6 +54,26 @@ func standin() {
 			say(`"result":{}`)
 		case m.Method == "tools/list":
 			say(`"result":{"nextCursor":"more","tools":[{"name":"find_symbol","inputSchema":{"maximum":12345678901234567890}},{"name":"rename_symbol"},{"name":"restart_language_server"},{"name":"find_symbols"},{"name":7}]}`)
+		case p.Name == restart:
+			known, _ = filepath.Glob("[a-z]")
+			say(`"result":{"content":[],"isError":%t}`, len(known) == 0)
+		case what == "write": // somebody changes the tree meanwhile
+			if err := os.WriteFile(rest, []byte("package b // changed\n"), 0o600); err != nil {
+				panic(err)
+			}
+			say(`"result":{"content":[]}`)
+		case p.Name == "find_referencing_symbols":
+			found := map[string]bool{}
+			for _, dir := range known {
+				files, _ := filepath.Glob(dir + "/*.go")
+				for _, f := range files {
+					if b, _ := os.ReadFile(f); strings.Contains(string(b), "a."+p.Arguments.Name+"()") {
+						found[f] = true
+					}
+				}
+			}
+			raw, _ := json.Marshal(found)
+			say(`"result":{"content":[],"structuredContent":{"result":%q}}`, raw)
 		case what == "die":
 			os.Exit(3)
 		case what == "hang":
@@ -69,10 +96,13 @@ type running struct {
 	log   bytes.Buffer
 	ended chan error
 	asked int
+	on    *state // what the last answer rests on
 }
 
 func start(t *testing.T, writes bool) *running {
 	w := &running{world: made(t)}
+	w.repository()
+	tree := Tree{Dir: w.dir, Home: w.home, Writes: writes, Commit: map[bool]string{false: w.one}[writes]}
 	r, in := io.Pipe()
 	out, o := io.Pipe()
 	w.in, w.out, w.ended = in, lines(out), make(chan error, 1)
@@ -84,20 +114,29 @@ func start(t *testing.T, writes bool) *running {
 	})
 	go func() {
 		defer close(w.ended)
-		w.ended <- Serve(t.Context(), Tree{Dir: w.dir, Home: w.home, Writes: writes}, r, o, &w.log)
+		w.ended <- Serve(t.Context(), tree, r, o, &w.log)
 		r.Close()
 		o.Close()
 	}()
 	return w
 }
 
-// ask returns the whole next line. The ID is left out of it only if it is the right one.
+var restsOn = regexp.MustCompile(`,?\{"text":("This answer rests on (?:[^"\\]|\\.)*"),"type":"text"\}`)
+
+// ask returns the whole next line, without what it rests on. The ID is left out of it only if it is the right one.
 func (w *running) ask(method, params string) string {
 	w.asked++
 	id := fmt.Sprintf([]string{`"id":%d,`, `"id":"%d",`}[w.asked%2], 100+w.asked) // as a number and as a text
 	fmt.Fprintf(w.in, `{"jsonrpc":"2.0",%s"method":%q,"params":%s}`+"\n", id, method, params)
 	w.out.Scan() // there is no text after the end
-	return strings.Replace(w.out.Text(), id, "", 1)
+	w.on = nil
+	got := strings.Replace(w.out.Text(), id, "", 1)
+	if found := restsOn.FindStringSubmatch(got); found != nil {
+		var says string
+		_ = json.Unmarshal([]byte(found[1]), &says)
+		_ = json.Unmarshal([]byte(strings.TrimPrefix(says, "This answer rests on ")), &w.on)
+	}
+	return restsOn.ReplaceAllString(got, "")
 }
 
 func (w *running) find(pattern string) string {
@@ -171,7 +210,7 @@ func TestWhatPassesThrough(t *testing.T) {
 	if got := w.find(long); got != `{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":`+string(raw)+`}],"isError":false}}` {
 		t.Errorf("%d bytes: %.300s", len(got), got)
 	}
-	if got := w.find(`raw "result":{"content":[],"structuredContent":{"a":1}}`); got != `{"jsonrpc":"2.0","result":{"content":[],"structuredContent":{"a":1}}}` {
+	if got := w.find(`raw "result":{"content":[],"structuredContent":{"a":1}}`); !strings.HasPrefix(got, `{"jsonrpc":"2.0","result":{"content":[],"isError":false,"structuredContent":{"a":1,"rests_on":{"commit":"`+w.one+`"`) {
 		t.Error(got)
 	}
 	if got := w.find(`raw "error":{"code":1,"message":"no such thing"}`); !strings.Contains(got, `no such thing`) || !strings.Contains(got, `"isError":true`) {
@@ -192,12 +231,12 @@ func TestWhatPassesThrough(t *testing.T) {
 func TestSerenaRefuses(t *testing.T) {
 	for _, method := range []string{"initialize", "ping", "tools/list"} {
 		r, _, out := faked(`{"id":1,"error":{"code":1}}`)
-		if err := r.answer([]byte(`{"id":5,"method":"` + method + `"}`)); err != nil || out.String() != `{"jsonrpc":"2.0","id":5,"error":{"code":1}}`+"\n" {
+		if err := r.answer(t.Context(), []byte(`{"id":5,"method":"`+method+`"}`)); err != nil || out.String() != `{"jsonrpc":"2.0","id":5,"error":{"code":1}}`+"\n" {
 			t.Errorf("%s: %s %v", method, out, err)
 		}
 	}
 	r, _, _ := faked(`{"id":1,"result":{}}`)
-	if r.out, _ = os.Open(os.DevNull); r.answer([]byte(`{"id":5,"method":"ping"}`)) == nil { // open for reading only
+	if r.out, _ = os.Open(os.DevNull); r.answer(t.Context(), []byte(`{"id":5,"method":"ping"}`)) == nil { // open for reading only
 		t.Error("an answer that can't be written is no error")
 	}
 }

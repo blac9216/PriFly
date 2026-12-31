@@ -1,9 +1,16 @@
+//go:build linux
+
 // Command prifly-worker sends a Worker's messages to PriFly, from inside its attempt.
 //
 //	prifly-worker [flags] send result|progress|context_request|blocker|contract_error BODY.json
 //	prifly-worker [flags] status COMMAND_ID
+//	prifly-worker -candidate COMMIT | -writes code DIR HOME
 //
-// It prints the answer as one line of JSON. The same message gets the same command ID each time it
+// "code" is a harness's MCP server on stdin and stdout. It needs no credentials and sends PriFly nothing: it lets a Worker look
+// up the Go code in DIR, a Reviewer its candidate alone, and an Implementer with the tools that write. HOME is a new private
+// folder outside DIR.
+//
+// The others print the answer as one line of JSON. The same message gets the same command ID each time it
 // is sent, so after a lost or unresolved answer the Worker runs the same command again.
 package main
 
@@ -26,12 +33,13 @@ import (
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/attempts/channel"
+	"github.com/blac9216/PriFly/internal/codeintel"
 )
 
 // The exit codes. After failed, unresolved and notKnown the same command is run again.
 const (
 	released   = 0
-	failed     = 1 // the message may have arrived, or not
+	failed     = 1 // the message may have arrived, or not; or looking up code ended with an error
 	rejected   = 3
 	unresolved = 4
 	notKnown   = 5
@@ -49,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	kept := f.String("kept", filepath.Join(os.Getenv("HOME"), ".prifly-worker"), "the folder for messages sent")
 	number := f.Int64("number", 0, "progress only: higher than the last one")
 	status := f.String("status", "", "result only: completed or incomplete")
+	candidate := f.String("candidate", "", "code only: the one commit that may be looked at")
+	writes := f.Bool("writes", false, "code only: with the tools that write")
 	wait := f.Duration("wait", 45*time.Second, "how long to wait for the answer. After that the outcome is unknown")
 	if f.Parse(args) != nil {
 		return usage
@@ -56,6 +66,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fail := func(code int, err error) int {
 		fmt.Fprintf(stderr, "prifly-worker: %s\n", ascii([]byte(err.Error())))
 		return code
+	}
+	if f.Arg(0) == "code" {
+		if f.NArg() != 3 || *writes == (*candidate != "") { // nobody gets the tools that write because something was left out
+			return fail(usage, errors.New("use code DIR HOME, with either -candidate or -writes"))
+		}
+		if err := codeintel.Serve(context.Background(), codeintel.Tree{Dir: f.Arg(1), Home: f.Arg(2), Commit: *candidate, Writes: *writes}, os.Stdin, stdout, stderr); err != nil {
+			return fail(failed, err)
+		}
+		return released
 	}
 	kind := attempts.Kind(f.Arg(1))
 	asks := f.NArg() == 2 && f.Arg(0) == "status" && f.Arg(1) != ""

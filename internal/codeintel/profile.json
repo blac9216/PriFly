@@ -12,5 +12,6 @@
   "language_backend": "LSP", "agent_interface": "tools", "web_dashboard": false, "web_dashboard_open_on_launch": false, "gui_log_window": false,
   "base_modes": [], "default_modes": [], "projects": [], "tool_timeout": 120, "token_count_estimator": "CHAR_COUNT"
  },
- "environment": ["SERENA_USAGE_REPORTING=false", "GOFLAGS=-mod=readonly", "GOPROXY=off", "GOTOOLCHAIN=local"]
+ "environment": ["SERENA_USAGE_REPORTING=false", "GOFLAGS=-mod=readonly", "GOPROXY=off", "GOTOOLCHAIN=local"],
+ "unseen": "Finding nothing proves nothing about these: files that .gitignore names, also committed ones, and generated code among them; other Go modules in this repository; Go files that this platform's default build leaves out; other languages; generated code that is not there; reflection; configuration; other repositories, also one inside this one"
 }
