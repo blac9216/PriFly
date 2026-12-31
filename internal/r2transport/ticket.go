@@ -55,6 +55,9 @@ func (t *Ticket) Class() Class {
 	return a.Class
 }
 
+// LargestTicket sets aside the room of the largest ticket, for one whose bound isn't known yet.
+func (a *Account) LargestTicket() (*Account, error) { return a.Reserve(ticketMost, 0) }
+
 // Round is the ticket for one round: Retry is its own, and nobody else uses the reserve until it ended. End says why no
 // other round can follow, if none can.
 func (t *Ticket) Round() (round *Ticket, end func() error, err error) {

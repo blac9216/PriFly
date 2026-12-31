@@ -119,16 +119,6 @@ func (d *DB) Now(ctx context.Context, f func(*View) error) error {
 // Discard closes the copy and deletes its file.
 func (v *View) Discard() error { return errors.Join(v.db.Close(), os.Remove(v.path)) }
 
-// Whole reads the whole copy, and reports whether something of it is damaged.
-func (v *View) Whole(ctx context.Context) error {
-	var says string
-	err := v.db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&says)
-	if err == nil && says != "ok" {
-		err = fmt.Errorf("integrity check: %s", says)
-	}
-	return err
-}
-
 // Sequence is the last application sequence in the copy.
 func (v *View) Sequence() int64 { return v.sequence }
 

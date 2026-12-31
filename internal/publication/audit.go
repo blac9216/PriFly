@@ -273,9 +273,7 @@ func (a *Auditor) Run(ctx context.Context) {
 
 // Audit is the most requests of one audit: a restore, and if that fails its plan, and each file once more.
 func (p *Planner) Audit() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return 2 * (p.files + int(p.Position()-p.at) + 2*p.lists)
+	return 2 * p.Whole().Requests
 }
 
 // Audit restores the published position once. After an error that is no mismatch it may be tried again.
