@@ -16,12 +16,16 @@ var ctx = context.Background()
 type service struct {
 	mu    sync.Mutex
 	build string
+	asked func()
 }
 
 func (s *service) set(build string) { s.mu.Lock(); s.build = build; s.mu.Unlock() }
 func (s *service) About(context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.asked != nil {
+		s.asked()
+	}
 	if s.build == "" {
 		return "", errors.New("no reply")
 	}

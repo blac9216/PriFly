@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/herdr"
@@ -27,6 +28,7 @@ var (
 // World is the launcher, and with Terminals the terminal server. It notes each call, with the step that is published by
 // then. The reply to the call named Lose is lost, although it worked. The one named Refuse does nothing.
 type World struct {
+	mu           sync.Mutex // held while anything below changes, but not while At or Step runs
 	Step         func() string
 	Calls        []string
 	Lose, Refuse string
@@ -40,7 +42,10 @@ type World struct {
 
 func (w *World) call(t string, about ...string) error {
 	w.now(t)
-	w.Calls = append(w.Calls, strings.Join(append([]string{w.Step(), t}, about...), " "))
+	step := w.Step()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.Calls = append(w.Calls, strings.Join(append([]string{step, t}, about...), " "))
 	if t == w.Lose || t == w.Refuse {
 		return ErrLost
 	}
@@ -51,6 +56,13 @@ func (w *World) now(t string) {
 	if w.At != nil {
 		w.At(t)
 	}
+}
+
+// Change runs f while nobody else uses the World.
+func (w *World) Change(f func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f()
 }
 
 // Container is the ID of an attempt's container.
@@ -72,15 +84,18 @@ func (w *World) Create(_ context.Context, spec launcher.Spec, item, view string)
 	}
 	made := spec.Made()
 	made.ID = Container(attempt)
-	if w.Refuse != "create" {
-		w.Containers = append(w.Containers, made)
-	}
+	w.Change(func() {
+		if w.Refuse != "create" {
+			w.Containers = append(w.Containers, made)
+		}
+	})
 	w.now("made")
 	return made, err
 }
 
-func (w *World) List(context.Context) ([]launcher.Container, error) {
-	err, all := w.call("list"), slices.Clone(w.Containers)
+func (w *World) List(context.Context) (all []launcher.Container, _ error) {
+	err := w.call("list")
+	w.Change(func() { all = slices.Clone(w.Containers) })
 	w.now("listed")
 	return all, err
 }
@@ -94,6 +109,9 @@ type Terminals struct{ *World }
 
 func (w Terminals) Start(_ context.Context, attempt, id string) (herdr.Pane, error) {
 	err := w.call("pane", attempt, id)
+	defer w.now("shown")
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	for i := range w.Containers {
 		if c := &w.Containers[i]; c.ID == id && !w.Still && w.Refuse != "pane" {
 			c.State, c.Started = launcher.Running, Seen
@@ -104,16 +122,17 @@ func (w Terminals) Start(_ context.Context, attempt, id string) (herdr.Pane, err
 		p.Program = herdr.Program{PaneID: "w1:p1", TerminalID: "t1", Server: herdr.Process{PID: 60, Start: "6"}, Process: herdr.Process{PID: 70, Start: "7"}, Argv: []string{"/l", attempt, id}}
 		w.Panes = append(w.Panes, p)
 	}
-	w.now("shown")
 	return herdr.Pane{}, err
 }
 
 func (w Terminals) Look(_ context.Context, p herdr.Program) (now herdr.Watched, _ herdr.Untrusted, _ bool, err error) {
 	err = w.call("look", fmt.Sprint(p))
-	now.State = w.Is
+	w.Change(func() { now.State = w.Is })
 	return now, "", false, err
 }
 
-func (w Terminals) List(context.Context) ([]herdr.Pane, error) {
-	return slices.Clone(w.Panes), w.call("panes")
+func (w Terminals) List(context.Context) (all []herdr.Pane, _ error) {
+	err := w.call("panes")
+	w.Change(func() { all = slices.Clone(w.Panes) })
+	return all, err
 }
