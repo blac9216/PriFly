@@ -134,8 +134,25 @@ func (b *Book) Open(ctx context.Context) (out []Obligation, err error) {
 	return out, err
 }
 
-func open(ctx context.Context, v *store.View) ([]Obligation, error) {
-	all, err := v.Obligations(ctx)
+// History is every obligation that a conflict scope had, the one that changed last first.
+func History(ctx context.Context, v *store.View, conflict string) ([]Obligation, error) {
+	return read(v.History(ctx, conflict))
+}
+
+// Record is one published obligation.
+func Record(ctx context.Context, v *store.View, id string) (o Obligation, err error) {
+	raw, found, err := v.Record(ctx, id)
+	if err != nil || !found {
+		return o, errors.Join(err, store.ErrStep)
+	} else if err := json.Unmarshal(raw, &o); err != nil || o.Kind != kind {
+		return o, errors.Join(err, store.ErrStep)
+	}
+	return o, nil
+}
+
+func open(ctx context.Context, v *store.View) ([]Obligation, error) { return read(v.Obligations(ctx)) }
+
+func read(all [][]byte, err error) ([]Obligation, error) {
 	out := make([]Obligation, len(all))
 	for i, raw := range all {
 		err = errors.Join(err, json.Unmarshal(raw, &out[i]))
@@ -147,13 +164,9 @@ func open(ctx context.Context, v *store.View) ([]Obligation, error) {
 func (b *Book) step(ctx context.Context, id string, how func(*store.View, *Obligation) error) error {
 	c := store.Command{ID: newID("cmd"), Type: StepType, TypeVersion: 1, Actor: b.Actor, Correlation: id, RequestDigest: digest(id)}
 	_, err := released(b.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
-		raw, found, err := v.Record(ctx, id)
-		if err != nil || !found {
-			return store.Write{}, errors.Join(err, store.ErrStep)
-		}
-		var o Obligation
-		if err := json.Unmarshal(raw, &o); err != nil || o.Kind != kind {
-			return store.Write{}, errors.Join(err, store.ErrStep)
+		o, err := Record(ctx, v, id)
+		if err != nil {
+			return store.Write{}, err
 		}
 		if b.Generation < max(o.Generation, o.ArmedBy) {
 			return store.Write{}, ErrGeneration

@@ -390,6 +390,11 @@ func (v *View) Proved(ctx context.Context, location string) (proved bool, err er
 	return proved, err
 }
 
+// History returns the bytes of every provider obligation that a conflict scope had, the one that changed last first.
+func (v *View) History(ctx context.Context, conflict string) ([][]byte, error) {
+	return v.records(ctx, "SELECT c.bytes FROM provider_obligation o JOIN record_revision r ON r.record_id = o.id AND r.revision = o.revision JOIN record_content c ON c.digest = r.content WHERE o.conflict = ? ORDER BY r.application_sequence DESC", conflict)
+}
+
 // Body returns the exact bytes that the database holds under digest.
 func (v *View) Body(ctx context.Context, digest string) (b []byte, err error) {
 	err = v.db.QueryRowContext(ctx, "SELECT bytes FROM artifact_blob WHERE digest = ?", digest).Scan(&b)

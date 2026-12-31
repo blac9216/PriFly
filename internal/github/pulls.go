@@ -1,0 +1,127 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/blac9216/PriFly/internal/providerops"
+	"github.com/blac9216/PriFly/internal/store"
+)
+
+// Pulls is the operation profile for pull requests.
+var Pulls = providerops.ProfileID{Name: "github.pull_request", Version: 1}
+
+// pull is the payload for a new pull request.
+type pull struct {
+	Branch string `json:"branch_obligation"` // that published the head
+	Head   string `json:"head"`
+	Commit string `json:"commit"`
+	Base   string `json:"base"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+
+// Pull is what is known of a pull request that PriFly made: the evidence of the obligation that made it.
+type Pull struct {
+	Number int64  `json:"pull_request"`
+	Head   string `json:"head"` // the commit that PriFly published for it
+}
+
+func (p pull) shown(t thing) string {
+	b, _ := json.Marshal(Pull{t.Number, p.Commit}) // a number and a string can always be written
+	return string(b)
+}
+
+// Made is the pull request that a succeeded obligation made. One that the owner decided names none, and a new one could be
+// a second one, so that is an error. GitHub's own words stand behind its name.
+func Made(o providerops.Obligation) (p Pull, err error) {
+	if err = json.NewDecoder(strings.NewReader(o.Evidence)).Decode(&p); err != nil || p.Number <= 0 {
+		err = fmt.Errorf("%s names no pull request (%.200s): %v", o.ID, o.Evidence, err)
+	}
+	return p, err
+}
+
+// PullScope is the conflict scope of a branch's pull request. What succeeded there last says which one it is.
+func (r *Repo) PullScope(head string) string { return r.Name + " pull request of " + head }
+
+// PreparePull prepares a pull request for a published branch. source is the record that authorizes it. The caller has
+// asked first what succeeded in the branch's PullScope.
+func (r *Repo) PreparePull(ctx context.Context, b *providerops.Book, cmd store.Command, identity string, source store.Ref, branch providerops.Obligation, base, title, body string) (string, error) {
+	var at struct{ Branch, Commit string }
+	if err := json.Unmarshal([]byte(branch.Payload), &at); err != nil {
+		return "", err
+	}
+	if title == "" || strings.ContainsAny(title, "\r\n") || len(title) > 200 {
+		return "", errors.New("a pull request needs a title of one line, and at most 200 bytes")
+	}
+	p := pull{branch.ID, at.Branch, at.Commit, base, title, body}
+	return r.prepare(ctx, b, cmd, strings.Join([]string{title, body, at.Branch, base}, "\n"), providerops.Operation{Profile: Pulls, Identity: identity, Conflict: r.PullScope(at.Branch), Source: source}, p)
+}
+
+func (r *Repo) prepare(ctx context.Context, b *providerops.Book, cmd store.Command, text string, o providerops.Operation, payload any) (string, error) {
+	if err := r.Scan(ctx, text); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	} else if !utf8.ValidString(text) { // JSON would change it
+		return "", fmt.Errorf("%w: it is not valid UTF-8", ErrText)
+	}
+	o.Target, o.Payload = r.Name, string(raw)
+	return b.Prepare(ctx, cmd, o)
+}
+
+// PullProfile makes pull requests.
+type PullProfile struct{ *Repo }
+
+func (r PullProfile) what(o providerops.Obligation) (p pull, err error) {
+	if err = json.Unmarshal([]byte(o.Payload), &p); err == nil && o.Target != r.Name {
+		err = errors.New("it is not for this repository")
+	}
+	return p, err
+}
+
+// Allowed is part of providerops.Profile. The branch must be known to hold the commit.
+func (r PullProfile) Allowed(ctx context.Context, v *store.View, o providerops.Obligation) error {
+	p, err := r.what(o)
+	if err != nil {
+		return err
+	}
+	b, err := providerops.Record(ctx, v, p.Branch)
+	var at struct{ Branch, Commit string }
+	if err = errors.Join(err, json.Unmarshal([]byte(b.Payload), &at)); err != nil {
+		return err
+	}
+	if b.Step != providerops.Succeeded || b.Profile.Name != "github.candidate_branch" || b.Target != r.Remote || at.Branch != p.Head || at.Commit != p.Commit {
+		return fmt.Errorf("%s does not hold %s, as far as is known", p.Head, p.Commit)
+	}
+	return nil
+}
+
+// Send is part of providerops.Profile.
+func (r PullProfile) Send(ctx context.Context, o providerops.Obligation) providerops.Outcome {
+	p, err := r.what(o)
+	if err != nil {
+		return providerops.Outcome{Evidence: "nothing was sent: " + err.Error()}
+	}
+	text := map[string]any{"title": p.Title, "body": p.Body + "\n\n" + marker(o.ID), "head": p.Head, "base": p.Base}
+	return r.change(ctx, http.MethodPost, "/pulls", text, o.ID, p.shown, func() ([]thing, error) { return r.list(ctx, p) })
+}
+
+// list reads every pull request that the branch has or had.
+func (r *Repo) list(ctx context.Context, p pull) ([]thing, error) {
+	owner, _, _ := strings.Cut(r.Name, "/")
+	return r.all(ctx, "/pulls?state=all&head="+url.QueryEscape(owner+":"+p.Head))
+}
+
+// Look is part of providerops.Profile. It doesn't look yet, so what stayed unknown stays so.
+func (r PullProfile) Look(context.Context, providerops.Obligation) providerops.Outcome {
+	return providerops.Outcome{Why: "nobody can look for a pull request yet"}
+}
