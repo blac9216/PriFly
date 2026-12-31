@@ -143,6 +143,15 @@ func TestWhatIsNotProvedKeepsEverything(t *testing.T) {
 	r.launch(t, 24)
 }
 
+func TestADropThatIsNotPublished(t *testing.T) {
+	r := begin(t)
+	ctx, leave := context.WithCancel(ctx)
+	r.db.Port.Fail.Store(&leave)
+	if err := r.Drop(ctx, attempttest.ID("att", 3)); err == nil || !strings.Contains(err.Error(), "not published") {
+		t.Error("it is taken for done:", err)
+	}
+}
+
 // A cleanup that fails holds up no other one. An end whose reply was lost is over, and nothing is removed twice for it.
 func TestAnEndThatFails(t *testing.T) {
 	r, one, other := begin(t), attempttest.ID("att", 3), attempttest.ID("att", 4)

@@ -17,9 +17,13 @@ import (
 	"github.com/blac9216/PriFly/internal/candidate"
 )
 
-func auth(ends any) string {
+func claims(ends any) string {
 	b, _ := json.Marshal(map[string]any{"exp": ends})
-	token := "head." + base64.RawURLEncoding.EncodeToString(b) + ".PLANTED"
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func auth(ends any) string {
+	token := "head." + claims(ends) + ".PLANTED"
 	return fmt.Sprintf(`{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": {"id_token": "id", "access_token": %q, "refresh_token": "LONG-LIVED", "account_id": "acc"}, "last_refresh": "2026-12-28T00:00:00Z", "other": "LONG-LIVED"}`, token)
 }
 
@@ -54,17 +58,21 @@ func TestAnAttemptGetsOnlyWhatItNeedsToWork(t *testing.T) {
 	s.put(t, "claude-main", "sk-ant-oat01-stand_in-00\n")
 	s.put(t, "codex-main", auth(ends.Unix()))
 	for account, want := range map[string]string{"claude-main": "sk-ant-oat01-stand_in-00", "codex-main": `"refresh_token":""`} {
-		got, err := s.For(account, ends.Add(-spare))
+		got, err := s.For(account, ends.Add(-30*time.Minute))
 		if err != nil || !strings.Contains(string(got), want) || strings.Contains(string(got), "LONG-LIVED") || strings.HasSuffix(string(got), "\n") {
 			t.Errorf("%s: %s, %v", account, got, err)
 		}
-		if err := s.Lasts(account, ends.Add(-spare+time.Second)); err == nil || !strings.Contains(err.Error(), "sign in again") {
+		if err := s.Lasts(account, ends.Add(-30*time.Minute+time.Second)); err == nil || !strings.Contains(err.Error(), "sign in again") {
 			t.Error("it ends too early:", err)
 		}
 	}
 	got, _ := s.For("codex-main", start)
-	var is struct{ Tokens map[string]string }
-	if err := json.Unmarshal(got, &is); err != nil || is.Tokens["id_token"] != "id" || is.Tokens["account_id"] != "acc" || !strings.HasSuffix(is.Tokens["access_token"], ".PLANTED") || !strings.Contains(string(got), `"last_refresh":"2026-12-28T00:00:00Z"`) {
+	var is struct {
+		Mode   string          `json:"auth_mode"`
+		Key    json.RawMessage `json:"OPENAI_API_KEY"`
+		Tokens map[string]string
+	}
+	if err := json.Unmarshal(got, &is); err != nil || is.Mode != "chatgpt" || string(is.Key) != "null" || is.Tokens["id_token"] != "id" || is.Tokens["account_id"] != "acc" || !strings.HasSuffix(is.Tokens["access_token"], ".PLANTED") || !strings.Contains(string(got), `"last_refresh":"2026-12-28T00:00:00Z"`) {
 		t.Errorf("%s %v", got, err)
 	}
 }
@@ -75,6 +83,7 @@ func TestWhatIsNoSubscriptionsSignIn(t *testing.T) {
 	for text, account := range map[string]string{
 		"sk-ant-api03-PLANTED-0000": "claude-main",
 		"x sk-ant-oat01-PLANTED-00": "claude-main",
+		"sk-ant-oat01-PLANTED-00 x": "claude-main",
 		"":                          "claude-main",
 		"PLANTED":                   "codex-main",
 		strings.Replace(good, "null", `"PLANTED"`, 1): "codex-main",
@@ -82,6 +91,7 @@ func TestWhatIsNoSubscriptionsSignIn(t *testing.T) {
 		strings.Replace(good, `"id"`, `""`, 1):        "codex-main",
 		strings.Replace(good, `"acc"`, `""`, 1):       "codex-main",
 		strings.Replace(good, "head.", "", 1):         "codex-main",
+		strings.Replace(good, ".PLANTED", "", 1):      "codex-main",
 		auth("PLANTED"):                               "codex-main",
 		auth(start.Add(24 * time.Hour).UnixMilli()):   "codex-main", // milliseconds
 		auth(-1): "codex-main",
@@ -90,6 +100,12 @@ func TestWhatIsNoSubscriptionsSignIn(t *testing.T) {
 		s.put(t, account, text)
 		if got, err := s.For(account, start); err == nil || got != nil || strings.Contains(err.Error(), "PLANTED") {
 			t.Errorf("%q: %s, %v", text, got, err)
+		}
+	}
+	for what, text := range map[string]string{"no exp": strings.Replace(good, "."+claims(start.Add(24*time.Hour).Unix())+".", ".e30.", 1), "an empty one": auth(nil)} {
+		s.put(t, "codex-main", text)
+		if err := s.Lasts("codex-main", start); err == nil || !strings.HasSuffix(err.Error(), "nothing says how long it lasts") {
+			t.Errorf("%s: %v", what, err)
 		}
 	}
 	s.put(t, "claude-main", "sk-ant-oat01-stand_in-00")
@@ -129,6 +145,9 @@ func TestOnlyPriFlyReadsTheSignIns(t *testing.T) {
 		"it is a pipe":            func() error { os.Remove(path); return syscall.Mkfifo(path, 0o600) },
 		"there is no file":        func() error { return os.Remove(path) },
 		"the folder isn't there":  func() error { return os.Rename(s.Dir, s.Dir+"x") },
+		"the folder is a link": func() error {
+			return errors.Join(os.Rename(s.Dir, s.Dir+"x"), os.Symlink(s.Dir+"x", s.Dir))
+		},
 	} {
 		s = signIns(t)
 		path = filepath.Join(s.Dir, "codex-main")

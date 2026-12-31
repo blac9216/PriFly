@@ -114,14 +114,14 @@ func codex(raw []byte) (give []byte, ends time.Time, err error) {
 		return nil, ends, errors.New("it isn't a subscription's")
 	}
 	var claims struct {
-		Exp int64 `json:"exp"`
+		Exp *int64 `json:"exp"`
 	}
 	if m := jwt.FindStringSubmatch(in.Tokens.Access); m == nil {
 		return nil, ends, errors.New("nothing says how long it lasts")
-	} else if b, err := base64.RawURLEncoding.DecodeString(m[1]); err != nil || json.Unmarshal(b, &claims) != nil || claims.Exp > 253402300799 { // the year 9999
+	} else if b, err := base64.RawURLEncoding.DecodeString(m[1]); err != nil || json.Unmarshal(b, &claims) != nil || claims.Exp == nil || *claims.Exp > 253402300799 { // the year 9999
 		return nil, ends, errors.New("nothing says how long it lasts")
 	}
 	give, err = json.Marshal(map[string]any{"auth_mode": in.Mode, "OPENAI_API_KEY": nil, "last_refresh": in.Last,
 		"tokens": map[string]string{"id_token": in.Tokens.ID, "access_token": in.Tokens.Access, "refresh_token": "", "account_id": in.Tokens.Account}})
-	return give, time.Unix(claims.Exp, 0), err
+	return give, time.Unix(*claims.Exp, 0), err
 }
