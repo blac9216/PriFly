@@ -20,7 +20,7 @@ const ImportType = "plan.import"
 
 // Types are the command types of this package.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{ImportType: {Needs: []string{ImportType}}}
+	return map[string]publication.Type{ImportType: {Needs: []string{ImportType, RegisterType}}, RegisterType: {Needs: []string{ImportType, RegisterType}}}
 }
 
 // Importer saves plans.

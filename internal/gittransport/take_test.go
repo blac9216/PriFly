@@ -39,9 +39,10 @@ func (w worker) must(err error) {
 	}
 }
 
+// git runs without the maintenance that a commit starts. It goes on in the background, and a test may copy the folder.
 func (w worker) git(args ...string) string {
 	w.Helper()
-	run := exec.Command("git", append([]string{"-c", "user.name=w", "-c", "user.email=w@example.com"}, args...)...)
+	run := exec.Command("git", append([]string{"-c", "maintenance.auto=false", "-c", "user.name=w", "-c", "user.email=w@example.com"}, args...)...)
 	run.Dir, run.Env = w.tree, append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null")
 	out, err := run.CombinedOutput()
 	if err != nil {

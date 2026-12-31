@@ -150,6 +150,12 @@ func (v *View) Repository(ctx context.Context, project, owner, name string) (id 
 	return id, err
 }
 
+// Repositories returns every repository's current record, by its ID.
+func (v *View) Repositories(ctx context.Context) (out [][]byte, err error) {
+	return v.records(ctx, `SELECT c.bytes FROM repository p JOIN record_revision r ON r.record_id = p.id AND r.revision = p.revision
+		JOIN record_content c ON c.digest = r.content ORDER BY p.id`)
+}
+
 // Prerequisites returns the IDs of the Work Items that one depends on.
 func (v *View) Prerequisites(ctx context.Context, item string) (ids []string, err error) {
 	var joined string
