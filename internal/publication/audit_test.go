@@ -1,13 +1,18 @@
 package publication
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -15,6 +20,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/replica"
+	"github.com/blac9216/PriFly/internal/storage"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -28,6 +34,7 @@ type keeper struct {
 	fails func() error
 	other bool
 	runs  int
+	reads int // of the files, after a restore that failed
 }
 
 func (k *keeper) Restore(ctx context.Context, client string, at uint64, path string) error {
@@ -72,6 +79,13 @@ func (k *keeper) seen() ([]time.Duration, []uint64) {
 	return slices.Clone(k.began), slices.Clone(k.at)
 }
 
+func (k *keeper) Files(context.Context, string, uint64) ([]replica.Part, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.reads++
+	return nil, nil
+}
+
 // A restore that isn't what was recorded, or that ends too late, is no audit. Its room is given back.
 func TestOneAudit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -85,7 +99,7 @@ func TestOneAudit(t *testing.T) {
 		if got := (&Planner{at: 7, files: 7, lists: 2, Position: func() uint64 { return 9 }}).Audit(); got != 2*(7+2+2*2) {
 			t.Errorf("room for %d requests", got)
 		}
-		a := &Auditor{Replica: k, Meter: &r2transport.Meter{}, Dir: t.TempDir(), Published: at, Reads: sixty} // so each needs what the one before gave back
+		a := &Auditor{Replica: k, Meter: &r2transport.Meter{}, Transport: &r2transport.Transport{}, Dir: t.TempDir(), Published: at, Reads: sixty} // so each needs what the one before gave back
 		if err := a.Begin(nil); err != nil {
 			t.Fatal(err)
 		}
@@ -96,11 +110,11 @@ func TestOneAudit(t *testing.T) {
 			err  error
 		}{
 			{"it matches", func() {}, nil},
-			{"another image", func() { k.other = true }, replica.ErrMismatch},
 			{"no storage", func() { k.fails = func() error { return away } }, away},
 			{"none published", func() { a.Published = func() (uint64, string, error) { return 0, "", away } }, away},
 			{"no room", func() { a.Reads = func() int { return 101 } }, context.DeadlineExceeded},
 			{"no grant can have the room", func() { a.Reads = func() int { return 1 << 20 } }, r2transport.ErrTooLarge},
+			{"another image", func() { k.other = true }, replica.ErrMismatch},
 			{"it hangs", func() { k.takes = time.Hour }, context.DeadlineExceeded},
 		} {
 			k.takes, k.other, k.fails, a.Published, a.result, a.Reads = time.Second, false, nil, at, nil, sixty
@@ -141,7 +155,7 @@ func TestOneAudit(t *testing.T) {
 func audited(t *testing.T, test func(t *testing.T, ctx context.Context, p *funds, a *Auditor, k *keeper)) {
 	funded(t, func(t *testing.T, ctx context.Context, p *funds) {
 		k := &keeper{start: time.Now()}
-		a := &Auditor{Tickets: p.Grants, Replica: k, Meter: p.Meter, Dir: p.dir, Reads: func() int { return 100 },
+		a := &Auditor{Tickets: p.Grants, Replica: k, Meter: p.Meter, Transport: &r2transport.Transport{}, Dir: p.dir, Reads: func() int { return 100 },
 			Published: func() (uint64, string, error) {
 				at := p.lane.published()
 				return uint64(at), digest(fmt.Sprint(at)), nil
@@ -318,7 +332,7 @@ func TestALateAuditHoldsSaving(t *testing.T) {
 				t.Fatal("too early:", err)
 			}
 			time.Sleep(time.Second)
-			if err := a.Hold(); !errors.Is(err, ErrOverdue) || !errors.Is(err, away) {
+			if err := a.Hold(); !errors.Is(err, ErrOverdue) || !errors.Is(err, away) || errors.Is(err, replica.ErrMismatch) {
 				t.Fatal("not held:", err)
 			}
 			before, groups := p.stored(t), len(p.port.all())
@@ -437,7 +451,7 @@ func TestAHoldKeepsTheRenewalsNames(t *testing.T) {
 	})
 }
 
-func (a *Auditor) passes(at uint64) { a.passed(at, digest("x")) }
+func (a *Auditor) passes(at uint64) { a.Restored(at, digest("x"), nil) }
 
 func (a *Auditor) uncovered() int {
 	a.mu.Lock()
@@ -488,6 +502,51 @@ func TestAMemberThatLeavesStoresNoAudit(t *testing.T) {
 	}
 }
 
+// V10a, with a stand-in: what is stored isn't what was recorded. Nothing is saved or renewed, a restart changes nothing,
+// and only an explicit recovery, which takes the mark away, ends it.
+func TestAMismatchHoldsUntilRecovery(t *testing.T) {
+	audited(t, func(t *testing.T, ctx context.Context, p *funds, a *Auditor, k *keeper) {
+		p.change(t, 1)
+		k.does(func() { k.other = true })
+		time.Sleep(auditAfter + time.Second)
+		before, groups := p.stored(t), len(p.port.all())
+		p.ask(p.live.Load())
+		short, stop := context.WithTimeout(ctx, 3*time.Hour)
+		defer stop()
+		if ans, err := p.lane.Submit(short, command(2, "project.change", "a"), change(2, 2)); err == nil && ans.Disposition == Released {
+			t.Fatalf("saved: %+v", ans)
+		}
+		k.does(func() { k.other = false })
+		a.Restored(9, digest("9"), nil)
+		a.Restored(9, digest("9"), errors.New("away"))
+		a.Restored(9, digest("9"), fmt.Errorf("later: %w", replica.ErrMismatch))
+		_, seen := k.seen()
+		if got := p.stored(t); got != before || len(p.port.all()) != groups || len(seen) != 1 || p.last(t) != nil || a.Result() != nil || k.reads != 0 {
+			t.Errorf("%s, not %s, audits of %v", got, before, seen)
+		}
+		why := a.Hold().Error()
+		for what, a := range map[string]*Auditor{"now": a, "after a restart": {Dir: a.Dir, Published: a.Published}} {
+			if what != "now" {
+				if err := a.Begin(&store.Audit{Position: 99, At: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.wants = true
+			if hold, allow := a.Hold(), a.Allow(); !errors.Is(hold, replica.ErrMismatch) || errors.Is(hold, ErrOverdue) || !errors.Is(allow, replica.ErrMismatch) || !strings.Contains(hold.Error(), why) || strings.Contains(why, "later") {
+				t.Errorf("%s: %v, %v", what, hold, allow)
+			}
+			a.Run(ctx) // it ends
+		}
+		if err := os.Remove(a.mark()); err != nil {
+			t.Fatal(err)
+		}
+		again := &Auditor{Dir: a.Dir, Published: a.Published}
+		if err := again.Begin(nil); err != nil || again.Hold() != nil {
+			t.Error(err, again.Hold())
+		}
+	})
+}
+
 // What was stored before a restart says whether an audit is late after it.
 func TestARestartKeepsTheClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -520,47 +579,252 @@ func TestARestartKeepsTheClock(t *testing.T) {
 				}
 			}
 		}
+		// What is published just before an idle audit doesn't put it off.
+		if late := (&Auditor{last: now.Add(-59 * time.Minute), open: []publication{{5, now}}}); late.due().Sub(now) != time.Minute {
+			t.Errorf("an idle audit is due in %s", late.due().Sub(now))
+		}
 		away := errors.New("away")
 		a := &Auditor{Dir: t.TempDir(), Published: func() (uint64, string, error) { return 0, "", away }}
 		if err := a.Begin(nil); !errors.Is(err, away) {
 			t.Error(err)
 		}
-	})
-}
-
-// D4-A1, with the real program: a short failure of the storage fails no audit, and a long one passes nothing.
-func TestAuditsWithLitestream(t *testing.T) {
-	r, l := withLitestream(t, "")
-	if _, _, err := r.group(t, 1); err != nil {
-		t.Fatal(err)
-	}
-	r.Meter.Use(CompactionClient, r.grant)
-	image := r.Image.SHA256
-	for what, c := range map[string]struct {
-		status, times int
-		passes        bool
-	}{"sound": {0, 0, true}, "one 503": {503, 1, true}, "three 503": {503, 3, true}, "only 503": {503, 1_000_000, false}, "only 403": {403, 1_000_000, false}, "another image": {}} {
-		times, recorded := c.times, image
-		if what == "another image" {
-			recorded = digest("other")
+		a.Dir, a.Published = "/dev/null", func() (uint64, string, error) { return 5, "", nil }
+		if err := a.Begin(nil); err == nil {
+			t.Error("a mark that can't be read is no mark")
 		}
-		r.s3.Lock()
-		r.s3.Answer = func(*http.Request) int {
-			if times--; times < 0 {
-				return 0
-			}
-			return c.status
-		}
-		r.s3.Unlock()
-		a := &Auditor{Replica: l, Meter: r.Meter, Dir: t.TempDir(), Reads: func() int { return 200 }, Published: func() (uint64, string, error) { return r.Image.At, recorded, nil }}
+		a = &Auditor{Dir: filepath.Join(t.TempDir(), "none"), Published: a.Published}
 		if err := a.Begin(nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := a.Audit(t.Context()); (err == nil) != c.passes || (a.Result() != nil) != c.passes {
-			t.Errorf("%s: %v, %v", what, err, a.Result())
+		ended := false
+		go func() { a.Run(t.Context()); ended = true }()
+		synctest.Wait()
+		a.Restored(5, "", replica.ErrMismatch)
+		if synctest.Wait(); !ended {
+			t.Error("audits go on after a mismatch")
 		}
-		if left, _ := os.ReadDir(a.Dir); len(left) != 0 {
-			t.Error(left)
+		if !errors.Is(a.Hold(), os.ErrNotExist) || !errors.Is(a.Hold(), replica.ErrMismatch) {
+			t.Error("a mark that wasn't kept:", a.Hold())
 		}
+		// While no grant is open no audit runs, and the hold names the restore that failed.
+		a = &Auditor{Dir: t.TempDir(), Published: a.Published, Meter: &r2transport.Meter{}, Reads: func() int { return 1 }}
+		if err := a.Begin(nil); err != nil {
+			t.Fatal(err)
+		}
+		go a.Run(t.Context())
+		a.Restored(5, "", away)
+		if time.Sleep(lateAfter); !errors.Is(a.Hold(), ErrOverdue) || !errors.Is(a.Hold(), away) || a.Result() != nil {
+			t.Errorf("without a grant: %v, %+v", a.Hold(), a.Result())
+		}
+	})
+}
+
+// V10a: a mismatch while a group is in the lane. What wasn't sent isn't sent, and what was sent is settled first.
+func TestNoUpdateIsSentAfterAMismatch(t *testing.T) {
+	for what, c := range map[string]struct{ first, then, sent string }{
+		"not sent":               {"", "", ""},
+		"sent, and not answered": {"lost 503 503 503 503", "", "read"},
+		"sent, and not applied":  {"503 503 503 503 503", "", "read"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := &one{}
+				a := &Auditor{Dir: t.TempDir(), Published: func() (uint64, string, error) { return 0, "", nil }}
+				if err := a.Begin(nil); err != nil {
+					t.Fatal(err)
+				}
+				frontier(t, o)
+				f, err := OpenFrontier(t.Context(), "coordination.json", 7, o, func(k *r2transport.Account) storage.Transport { return a.Guard(o.on(k)) }, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Publish(t.Context(), members(5, 5), o.t); err != nil {
+					t.Fatal("a guard without a mismatch:", err)
+				}
+				if o.do = strings.Fields(c.first); c.first != "" {
+					if err := f.Publish(t.Context(), members(6, 6), o.t); err == nil {
+						t.Fatal("published")
+					}
+				}
+				a.Restored(1, "", replica.ErrMismatch)
+				if _, err := a.Guard(nil).Send(t.Context(), storage.Request{Create: true}); !errors.Is(err, replica.ErrMismatch) {
+					t.Error("a new record:", err)
+				}
+				o.sent, o.do = nil, strings.Fields(c.then)
+				err = f.Publish(t.Context(), members(6, 6), o.t)
+				applied := strings.HasPrefix(c.first, "lost")
+				if (err == nil) != applied || !applied && !errors.Is(err, replica.ErrMismatch) || f.Now().Sequence != map[bool]int64{true: 6, false: 5}[applied] {
+					t.Errorf("%v at %d", err, f.Now().Sequence)
+				}
+				for _, s := range o.sent {
+					if strings.HasPrefix(s, "write") {
+						t.Error("sent", o.sent)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Every restore of the published position counts, also the one that a doubt about the image brings.
+func TestASeedIsAnAudit(t *testing.T) {
+	p, c, g := waiting(t, 503)
+	var got []string
+	p.Restored = func(at uint64, image string, err error) {
+		got = append(got, fmt.Sprint(at, image == digest(string(c.was[2])), err == nil, errors.Is(err, replica.ErrMismatch)))
+	}
+	p.Discard()
+	c.stock = func([]byte) ([]byte, error) { return []byte("other"), nil }
+	p.round(t, g)
+	c.stock = nil
+	if _, err := p.round(t, g); err != nil || !slices.Equal(got, []string{"2 true false true", "2 true true false"}) {
+		t.Error(err, got)
+	}
+}
+
+// A restore of a proof that fails doesn't say why. So an audit runs at once, and again until one ends with an answer.
+func TestAFailedRestoreIsAudited(t *testing.T) {
+	audited(t, func(t *testing.T, _ context.Context, p *funds, a *Auditor, k *keeper) {
+		away := errors.New("away")
+		p.change(t, 1)
+		a.Restored(3, "", away)
+		time.Sleep(time.Second)
+		if began, _ := k.seen(); len(began) != 1 || a.Hold() != nil || a.Result() == nil {
+			t.Errorf("audits at %v, %v", began, a.Hold())
+		}
+		time.Sleep(4 * time.Minute)
+		if began, _ := k.seen(); len(began) != 1 {
+			t.Errorf("audits at %v without a new reason", began)
+		}
+		k.does(func() { k.fails = func() error { return away } })
+		a.Restored(3, "", away)
+		time.Sleep(100 * time.Second)
+		if began, _ := k.seen(); len(began) != 4 { // at once, and after 30 and 90 seconds
+			t.Errorf("audits at %v", began)
+		}
+		k.does(func() { k.fails, k.other = nil, true })
+		if time.Sleep(4 * time.Minute); !errors.Is(a.Hold(), replica.ErrMismatch) {
+			t.Error("damaged files, and no hold:", a.Hold())
+		}
+	})
+}
+
+// A storage that ends in the middle of a file says nothing about the file. If it sends the same bytes as the whole, they do.
+func TestAnAnswerThatIsCutOffIsNoMismatch(t *testing.T) {
+	for _, length := range []string{"5", "50"} {
+		back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", length)
+			_, _ = w.Write([]byte("LTX1\x00"))
+		}))
+		at, _ := url.Parse(back.URL)
+		via := r2transport.New(r2transport.Transport{Storage: at, Bucket: "b", Region: "auto", Clients: map[string]r2transport.Client{AuditClient: {Prefix: "db/1/"}},
+			Charge: func(string, r2transport.Request) (func(r2transport.Record), error) {
+				return func(r2transport.Record) {}, nil
+			}, Done: func(r2transport.Record) {}}, &http.Transport{})
+		err := replica.Check(t.Context(), via.For(AuditClient), "db/1/", []replica.Part{{Level: 9, Name: "x"}})
+		if back.Close(); err == nil || errors.Is(err, replica.ErrMismatch) != (length == "5") {
+			t.Errorf("5 of %s bytes: %v", length, err)
+		}
+	}
+}
+
+// V10a and D4-A1, with the real program.
+func TestAuditsWithLitestream(t *testing.T) {
+	approved, _ := replica.Settings()
+	r, l := withLitestream(t, approved+"snapshot:\n  interval: 3s\nlevels:\n  - interval: 1s\n")
+	r.Meter.Use(CompactionClient, r.grant)
+	var files []replica.Part // a snapshot, a compacted file and a new one
+	for i := 0; len(files) == 0 || files[0].Level != 9 || !slices.ContainsFunc(files, func(p replica.Part) bool { return p.Level == 1 }); i++ {
+		if i == 40 {
+			t.Fatal("no snapshot and compacted file:", files)
+		}
+		time.Sleep(250 * time.Millisecond)
+		_, _, err := r.group(t, 1+i%3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Meter.Use(AuditClient, r.grant)
+		files, err = l.Files(t.Context(), AuditClient, r.Image.At)
+		if r.Meter.Use(AuditClient, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.s3.Lock()
+	at, image, sound := r.Image.At, r.Image.SHA256, maps.Clone(r.s3.Objects)
+	r.s3.Unlock()
+	key := func(level int) string {
+		p := files[slices.IndexFunc(files, func(p replica.Part) bool { return p.Level == level })]
+		return fmt.Sprintf("db/1/%04x/%s", p.Level, p.Name)
+	}
+	snapshot, old := key(9), key(1)
+	refuse := func(status, times int) func(*http.Request) int {
+		return func(q *http.Request) int {
+			if q.Method == "PUT" { // nothing new takes the damaged file's place
+				return 503
+			} else if times--; times < 0 {
+				return 0
+			}
+			return status
+		}
+	}
+	for what, c := range map[string]struct {
+		damage        func(o map[string][]byte)
+		status, times int
+		ends          string
+	}{
+		"sound":                {ends: "passed"},
+		"one 503":              {status: 503, times: 1, ends: "passed"},
+		"three 503":            {status: 503, times: 3, ends: "passed"},
+		"only 503":             {status: 503, times: 1_000_000, ends: "failed"},
+		"only 403":             {status: 403, times: 1_000_000, ends: "failed"},
+		"no snapshot":          {damage: func(o map[string][]byte) { delete(o, snapshot) }, ends: "passed"}, // the smaller files still lead there
+		"a snapshot cut short": {damage: func(o map[string][]byte) { o[snapshot] = o[snapshot][:len(o[snapshot])/2] }, ends: "mismatch"},
+		"no compacted file":    {damage: func(o map[string][]byte) { delete(o, old) }, ends: "passed"},
+		"a gap": {damage: func(o map[string][]byte) {
+			maps.DeleteFunc(o, func(k string, _ []byte) bool { return strings.HasSuffix(k, fmt.Sprintf("-%016x.ltx", at)) })
+		}, ends: "mismatch"},
+		"cut short":    {damage: func(o map[string][]byte) { o[old] = o[old][:len(o[old])/2] }, ends: "mismatch"},
+		"another byte": {damage: func(o map[string][]byte) { o[old] = bytes.Clone(o[old]); o[old][len(o[old])-1]++ }, ends: "mismatch"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			r.s3.Lock()
+			r.s3.Objects, r.s3.Answer = maps.Clone(sound), refuse(c.status, c.times)
+			if c.damage != nil {
+				c.damage(r.s3.Objects)
+			}
+			r.s3.Unlock()
+			a := &Auditor{Replica: l, Transport: r.via, Meter: r.Meter, Lineage: "db/1/", Dir: t.TempDir(), Reads: func() int { return 200 },
+				Published: func() (uint64, string, error) { return at, image, nil }}
+			if err := a.Begin(nil); err != nil {
+				t.Fatal(err)
+			}
+			err := a.Audit(t.Context())
+			got := map[bool]string{true: "passed", false: "failed"}[err == nil]
+			if errors.Is(err, replica.ErrMismatch) {
+				got = "mismatch"
+			}
+			if got != c.ends || (a.Hold() != nil) != (got == "mismatch") || (a.Result() != nil) != (got == "passed") {
+				t.Errorf("%s, not %s: %v; hold %v, result %v", got, c.ends, err, a.Hold(), a.Result())
+			}
+			if left, _ := filepath.Glob(a.Dir + "/audit*"); len(left) != 0 {
+				t.Error(left)
+			}
+			if c.ends != "mismatch" {
+				return
+			}
+			// A proof that begins with a new image meets the same damage first.
+			a.Dir, a.mismatch, a.last, a.open = t.TempDir(), nil, time.Now(), nil
+			r.Discard()
+			r.Restored = a.Restored
+			if err := r.Prover.seed(t.Context(), r.grant); err == nil || a.Hold() == nil && time.Until(a.due()) > 0 {
+				t.Errorf("the proof's restore: %v; an audit is due in %s", err, time.Until(a.due()))
+			}
+			if a.Hold() == nil {
+				_ = a.Audit(t.Context())
+			}
+			if !errors.Is(a.Hold(), replica.ErrMismatch) {
+				t.Error("no hold after it:", a.Hold())
+			}
+		})
 	}
 }

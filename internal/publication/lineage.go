@@ -33,7 +33,11 @@ func (p *Prover) seed(ctx context.Context, a *r2transport.Account) error {
 	if !room() {
 		return ErrNoRestore
 	}
-	if err = p.Image.Seed(ctx, p.restore(a), at, recorded); err != nil && !room() {
+	err = p.Image.Seed(ctx, p.restore(a), at, recorded)
+	if p.Restored != nil { // and never of a restore that didn't begin
+		p.Restored(at, recorded, err)
+	}
+	if err != nil && !room() {
 		err = fmt.Errorf("%w: %w", ErrNoRestore, err)
 	}
 	return err

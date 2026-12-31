@@ -3,12 +3,15 @@ package publication
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/replica"
+	"github.com/blac9216/PriFly/internal/storage"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -28,27 +31,32 @@ var ErrOverdue = errors.New("a full check of what is stored is overdue, and noth
 // Audited is a replica that the auditor restores from.
 type Audited interface {
 	Restore(ctx context.Context, client string, at uint64, path string) error
+	Files(ctx context.Context, client string, at uint64) ([]replica.Part, error)
 }
 
 // Auditor restores the published position in full now and then, beside the lane. It stands before the lane's tickets, and
-// gives none while an audit is late.
+// gives none while an audit is late, or after one found damage.
 type Auditor struct {
 	Tickets
 	Replica   Audited
+	Transport *r2transport.Transport
 	Meter     *r2transport.Meter
-	Dir       string                                      // its restores
+	Lineage   string
+	Dir       string                                      // its restores, and the mark of a mismatch
 	Published func() (at uint64, image string, err error) // a Frontier's
 	Reads     func() int                                  // the most requests of one audit: a Planner's
 	Stored    func() (*store.Audit, error)                // the last one that the database has
 
-	mu     sync.Mutex
-	at     uint64
-	open   []publication // that no audit covers
-	last   time.Time     // the last audit that passed
-	failed error         // the last try's error
-	wants  bool          // room, which a renewal may bring
-	news   chan struct{} // closed at each change
-	result *store.Audit  // not stored yet
+	mu       sync.Mutex
+	at       uint64
+	open     []publication // that no audit covers
+	last     time.Time     // the last audit that passed
+	failed   error         // the last try's error
+	doubt    bool          // a restore failed, and no audit since says why
+	mismatch error
+	wants    bool          // room, which a renewal may bring
+	news     chan struct{} // closed at each change
+	result   *store.Audit  // not stored yet
 }
 
 type publication struct {
@@ -63,6 +71,10 @@ func (a *Auditor) Begin(last *store.Audit) error {
 	if err != nil {
 		return err
 	}
+	b, err := os.ReadFile(a.mark())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.at, a.last, a.news = at, time.Now(), make(chan struct{})
@@ -72,8 +84,13 @@ func (a *Auditor) Begin(last *store.Audit) error {
 	if last == nil || last.Position < at {
 		a.open = []publication{{at, a.last}}
 	}
+	if err == nil {
+		a.mismatch = fmt.Errorf("%w: %s", replica.ErrMismatch, b)
+	}
 	return nil
 }
+
+func (a *Auditor) mark() string { return filepath.Join(a.Dir, "mismatch") }
 
 // change is called with a.mu held.
 func (a *Auditor) change() {
@@ -92,7 +109,7 @@ func (a *Auditor) late() time.Time {
 
 func (a *Auditor) due() time.Time {
 	idle := a.last.Add(auditIdle)
-	if len(a.open) >= auditCount {
+	if a.doubt || len(a.open) >= auditCount {
 		return time.Time{}
 	} else if len(a.open) > 0 && a.open[0].when.Add(auditAfter).Before(idle) {
 		return a.open[0].when.Add(auditAfter)
@@ -109,7 +126,9 @@ func (a *Auditor) Admit(ctx context.Context, published *store.View) error {
 }
 
 func (a *Auditor) hold() error {
-	if !time.Now().Before(a.late()) {
+	if a.mismatch != nil {
+		return a.mismatch
+	} else if !time.Now().Before(a.late()) {
 		return errors.Join(ErrOverdue, a.failed)
 	}
 	return nil
@@ -126,7 +145,7 @@ func (a *Auditor) Hold() error {
 func (a *Auditor) Allow() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.wants {
+	if a.mismatch == nil && a.wants {
 		return nil
 	}
 	return a.hold()
@@ -167,10 +186,27 @@ func (a *Auditor) Result() *store.Audit {
 	return a.result
 }
 
-// passed notes that a restore of the published position at matched.
-func (a *Auditor) passed(at uint64, image string) {
+// Restored says how a restore of a published position ended, whoever ran it: it matched, or it is a mismatch. After
+// another error an audit is due, which finds out whether the files are at fault.
+func (a *Auditor) Restored(at uint64, image string, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if errors.Is(err, replica.ErrMismatch) {
+		if a.mismatch == nil {
+			a.mismatch = errors.Join(err, a.keep(err))
+			a.change()
+		}
+		return
+	} else if a.mismatch != nil || err != nil {
+		if a.mismatch == nil {
+			a.failed = err // also if no grant is open, and so no audit can say more
+			if !a.doubt {
+				a.doubt = true
+				a.change()
+			}
+		}
+		return
+	}
 	now := time.Now()
 	a.result = &store.Audit{Position: at, Image: image, At: now}
 	if late := a.late(); !now.Before(late) {
@@ -179,18 +215,36 @@ func (a *Auditor) passed(at uint64, image string) {
 	for len(a.open) > 0 && a.open[0].at <= at {
 		a.open = a.open[1:]
 	}
-	a.last, a.failed = now, nil
+	a.last, a.failed, a.doubt = now, nil, false
 	a.change()
 }
 
-// Run audits whenever that is due, until ctx ends.
+// keep leaves the mark that holds saving after a restart too. Only an explicit recovery takes it away.
+func (a *Auditor) keep(err error) error {
+	f, e := os.OpenFile(a.mark(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if e != nil {
+		return e
+	}
+	_, e = f.WriteString(err.Error())
+	e = errors.Join(e, f.Sync(), f.Close())
+	d, err := os.Open(a.Dir)
+	if err != nil {
+		return errors.Join(e, err)
+	}
+	return errors.Join(e, d.Sync(), d.Close())
+}
+
+// Run audits whenever that is due, until ctx ends or a mismatch is found.
 func (a *Auditor) Run(ctx context.Context) {
 	var pause time.Duration
 	var next time.Time
 	for {
 		a.mu.Lock()
-		due, news := a.due(), a.news
+		due, stop, news := a.due(), a.mismatch != nil, a.news
 		a.mu.Unlock()
+		if stop {
+			return
+		}
 		if next.After(due) {
 			due = next
 		}
@@ -224,7 +278,7 @@ func (p *Planner) Audit() int {
 	return 2 * (p.files + int(p.Position()-p.at) + 2*p.lists)
 }
 
-// Audit restores the published position once. After an error it may be tried again.
+// Audit restores the published position once. After an error that is no mismatch it may be tried again.
 func (a *Auditor) Audit(ctx context.Context) error {
 	want := func(w bool) {
 		a.mu.Lock()
@@ -254,8 +308,33 @@ func (a *Auditor) Audit(ctx context.Context) error {
 	err = im.Seed(ctx, func(ctx context.Context, at uint64, path string) error {
 		return a.Replica.Restore(ctx, AuditClient, at, path)
 	}, at, recorded)
-	if err == nil {
-		a.passed(at, recorded)
+	if err != nil && !errors.Is(err, replica.ErrMismatch) {
+		// The program doesn't say why it failed, so what it would read is read here.
+		files, e := a.Replica.Files(ctx, AuditClient, at)
+		if e == nil {
+			e = replica.Check(ctx, a.Transport.For(AuditClient), a.Lineage, files)
+		}
+		err = errors.Join(err, e)
 	}
+	a.Restored(at, recorded, err)
 	return err
+}
+
+// Guard keeps the coordination record's update from being sent once a mismatch is known. What was sent before can still
+// be read.
+func (a *Auditor) Guard(t storage.Transport) storage.Transport { return guarded{t, a} }
+
+type guarded struct {
+	storage.Transport
+	a *Auditor
+}
+
+func (g guarded) Send(ctx context.Context, r storage.Request) (storage.Answer, error) {
+	g.a.mu.Lock()
+	err := g.a.mismatch
+	g.a.mu.Unlock()
+	if err != nil && (r.Create || r.On != "") {
+		return storage.Answer{}, err
+	}
+	return g.Transport.Send(ctx, r)
 }

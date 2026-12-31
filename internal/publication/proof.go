@@ -46,8 +46,10 @@ type Prover struct {
 	// Published is the published position, with the digest that was recorded for it.
 	Published func() (at uint64, image string, err error)
 	// Whole is what one restore needs: a Planner's. Without it, no restore is refused for lack of room before it begins.
-	Whole   func() r2transport.Room
-	Lineage string // the replica's prefix. It ends in "/"
+	Whole func() r2transport.Room
+	// Restored is told how each restore of the published position ended: an Auditor's. It may be nil.
+	Restored func(at uint64, image string, err error)
+	Lineage  string // the replica's prefix. It ends in "/"
 
 	synced int64  // the last sequence that was copied
 	at     uint64 // the position that this left. No new image goes on with it, because it may be the reason for the doubt
