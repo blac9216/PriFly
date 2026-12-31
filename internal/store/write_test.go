@@ -115,6 +115,7 @@ func dump(t *testing.T, db *sql.DB) string {
 		"SELECT record_id || ' ' || revision || ' ' || kind || ' ' || content || ' ' || application_sequence FROM record_revision ORDER BY 1",
 		"SELECT digest || ' ' || kind || ' ' || schema_version || ' ' || bytes FROM record_content ORDER BY 1",
 		"SELECT 'receipt ' || update_id || ' ' || generation || ' ' || published_sequence || ' ' || body || ' ' || application_sequence FROM publication_receipt ORDER BY 1",
+		"SELECT 'audit ' || finished_at || ' ' || position || ' ' || image_digest || ' ' || coalesce(held_since, 'none') || ' ' || application_sequence FROM publication_audit ORDER BY 1",
 		"SELECT 'name ' || name || ' ' || revision || ' ' || digest || ' ' || record_id || ' ' || application_sequence FROM record_name ORDER BY 1",
 		"SELECT 'project ' || id || ' ' || revision FROM project ORDER BY 1",
 		"SELECT 'repository ' || id || ' ' || revision || ' ' || project_id FROM repository ORDER BY 1",
@@ -606,7 +607,7 @@ func TestOnlyThisPackageCanWrite(t *testing.T) {
 		t.Fatal(err, unopened)
 	}
 	defer v.Discard()
-	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory Filed GrantPrefixes Launch Launches List Named Obligations OpenGrants Proved Record Repository Result Revision SameRows Sequence Size Storage Testing UserHeld "} {
+	for of, want := range map[reflect.Type]string{reflect.TypeOf(d): "After Close Copy Factory Now Result Write Wrote ", reflect.TypeOf(v): "Attention Binding Body Close Discard Events Factory Filed GrantPrefixes LastAudit Launch Launches List Named Obligations OpenGrants Proved Record Repository Result Revision SameRows Sequence Size Storage Testing UserHeld "} {
 		names := ""
 		for i := range of.NumMethod() {
 			names += of.Method(i).Name + " "
@@ -743,5 +744,35 @@ func TestTheReceiptBefore(t *testing.T) {
 	w.Receipt = &Receipt{tid("upd", 3), 7, 7, []byte("no JSON")}
 	if _, err := d.Write(ctx, w); err == nil {
 		t.Error("a receipt that is no JSON was stored")
+	}
+}
+
+// The audit that ended before a command is stored with it, also if the command is rejected, and once.
+func TestTheLastAudit(t *testing.T) {
+	d, _ := opened(t)
+	last := func() *Audit {
+		a, err := (&View{db: d.read}).LastAudit(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	at := time.Date(2026, 12, 30, 1, 2, 3, 0, time.FixedZone("", 3600))
+	first, second := &Audit{4, strings.Repeat("a", 64), at, time.Time{}}, &Audit{6, strings.Repeat("b", 64), at.Add(time.Nanosecond), at.Add(-time.Hour)}
+	back := &Audit{7, second.Image, at.Add(-time.Minute), at} // the clock was put back during the hold
+	for i, a := range []*Audit{nil, first, first, second, back} {
+		w := change(i + 1)
+		if w.Audit = a; i < 2 {
+			w.Rejected = &Rejection{"STALE_REVISION", "d", "n"}
+		}
+		must(t, d, w)
+		if got := last(); (got == nil) != (a == nil) || a != nil && (got.Position != a.Position || got.Image != a.Image || !got.At.Equal(a.At) || !got.Held.Equal(a.Held)) {
+			t.Errorf("%d: %+v, not %+v", i, got, a)
+		}
+	}
+	state := dump(t, d.read)
+	holds(t, state, "audit 2026-12-30T00:02:03.000000000Z 4 "+first.Image+" none 2", "audit 2026-12-30T00:02:03.000000001Z 6 "+second.Image+" 2026-12-29T23:02:03.000000000Z 4")
+	if n := strings.Count(state, "audit 2026"); n != 3 {
+		t.Errorf("%d audits", n)
 	}
 }

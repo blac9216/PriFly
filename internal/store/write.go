@@ -12,6 +12,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"time"
 )
 
 // Each rule that refuses a write has its own error. A refused write leaves no trace.
@@ -93,6 +94,7 @@ type Write struct {
 	Events   []Event
 	Names    []Name
 	Receipt  *Receipt // of the publication before this command
+	Audit    *Audit   // the last one that passed
 }
 
 // Receipt is the proof of one publication, by the update that made it. A write stores it, whatever becomes of its command,
@@ -101,6 +103,17 @@ type Receipt struct {
 	Update               string
 	Generation, Sequence int64
 	Body                 []byte // JSON
+}
+
+// auditTime sorts as the times do.
+const auditTime = "2006-01-02T15:04:05.000000000Z"
+
+// Audit is a full restore of a published position that matched. It is stored as a Receipt is.
+type Audit struct {
+	Position uint64
+	Image    string // its digest
+	At       time.Time
+	Held     time.Time // since when saving was held until then, if it was
 }
 
 // Name says which record a revision of something outside Factory became, such as a file. A name and
@@ -403,7 +416,7 @@ func (d *DB) Write(ctx context.Context, w Write) (s Stored, err error) {
 		return Stored{}, err
 	}
 	d.at("begin")
-	if err := d.save(ctx, conn, w.Command.ID, seq, rows, w.Bodies, w.Receipt); err != nil {
+	if err := d.save(ctx, conn, w.Command.ID, seq, rows, w.Bodies, w.Receipt, w.Audit); err != nil {
 		return Stored{}, err
 	}
 	for _, n := range w.Names {
@@ -434,7 +447,7 @@ func commitNow(ctx context.Context, conn *sql.Conn) error {
 }
 
 // save writes the rows. The foreign keys are checked at the commit, so the order is free.
-func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64, rows []row, bodies [][]byte, p *Receipt) error {
+func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64, rows []row, bodies [][]byte, p *Receipt, a *Audit) error {
 	exec := func(query string, args ...any) error {
 		_, err := conn.ExecContext(ctx, query, args...)
 		return err
@@ -448,6 +461,16 @@ func (d *DB) save(ctx context.Context, conn *sql.Conn, command string, seq int64
 			return err
 		}
 		d.at("receipt")
+	}
+	if a != nil {
+		var held any
+		if !a.Held.IsZero() {
+			held = a.Held.UTC().Format(auditTime)
+		}
+		if err := exec("INSERT INTO publication_audit VALUES (?, ?, ?, ?, ?) ON CONFLICT (finished_at) DO NOTHING", a.At.UTC().Format(auditTime), int64(a.Position), a.Image, held, seq); err != nil {
+			return err
+		}
+		d.at("audit")
 	}
 	for _, b := range bodies {
 		if err := exec("INSERT INTO artifact_blob (digest, size, bytes) VALUES (?, ?, ?) ON CONFLICT (digest) DO NOTHING", digestOf(b), len(b), b); err != nil {
