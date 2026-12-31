@@ -163,6 +163,18 @@ func (v *View) Binding(ctx context.Context, attempt string) (b []byte, found boo
 	return v.of(ctx, "attempt_binding", "a.worker_attempt_id = ?", attempt)
 }
 
+// Candidate returns the bytes of the first that was judged of a Worker Attempt's result, and whether it was.
+func (v *View) Candidate(ctx context.Context, attempt string) (b []byte, found bool, err error) {
+	return v.of(ctx, "candidate", "a.updates_id IS NULL AND a.worker_attempt_id = ?", attempt)
+}
+
+// Unjudged returns the IDs of the Worker Attempts that completed for a Work Item that is being implemented, and whose
+// result is not judged.
+func (v *View) Unjudged(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, `SELECT a.id FROM worker_attempt a JOIN work_item w ON w.id = a.work_item_id WHERE a.terminal_result = 'COMPLETED'
+		AND w.state = 'IMPLEMENTING' AND a.id NOT IN (SELECT worker_attempt_id FROM candidate) ORDER BY a.id`)
+}
+
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)

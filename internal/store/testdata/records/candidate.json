@@ -1,0 +1,27 @@
+{
+ "valid": [
+  {"kind": "candidate", "schema_version": 1, "id": "cnd_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "work_item": {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 2}, "attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000002"}, "verdict": "ADMITTED", "base": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "dddddddddddddddddddddddddddddddddddddddd", "evidence": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}},
+  {"kind": "candidate", "schema_version": 1, "id": "cnd_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "work_item": {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 2}, "attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000002"}, "verdict": "INCOMPLETE", "missing": ["nothing shows outcome \"O1\""]},
+  {"kind": "candidate", "schema_version": 1, "id": "cnd_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "work_item": {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 2}, "attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000002"}, "verdict": "UNCHECKED", "missing": ["the disk is full"]},
+  {"kind": "candidate", "schema_version": 1, "id": "cnd_00000000000000000000000000000001", "revision": 1, "provenance": {"actor": {"kind": "actor", "id": "act_00000000000000000000000000000001"}, "worker_attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000001"}, "route": {"kind": "route", "id": "rte_00000000000000000000000000000001"}, "causation": {"kind": "command_result", "id": "cmd_00000000000000000000000000000001"}, "application_sequence": 3}, "work_item": {"kind": "work_item", "id": "wi_00000000000000000000000000000001", "revision": 2}, "attempt": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000002"}, "verdict": "ADMITTED", "base": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree": "dddddddddddddddddddddddddddddddddddddddd", "evidence": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}, "updates": {"kind": "candidate", "id": "cnd_00000000000000000000000000000002", "revision": 1}}
+ ],
+ "optional": ["/updates"],
+ "zero": [],
+ "adverse": [
+  {"name": "id of another kind", "set": "/id", "value": "evd_00000000000000000000000000000001", "at": "/id"},
+  {"name": "a second revision", "set": "/revision", "value": 2, "at": "/revision"},
+  {"name": "admitted with something missing", "set": "/missing", "value": ["x"], "at": "/missing"},
+  {"name": "admitted with no evidence", "delete": "/evidence", "at": ""},
+  {"name": "admitted with no commit", "delete": "/commit", "at": ""},
+  {"name": "incomplete, and not why", "base": 1, "delete": "/missing", "at": ""},
+  {"name": "incomplete with nothing missing", "base": 1, "set": "/missing", "value": [], "at": "/missing"},
+  {"name": "incomplete with evidence", "base": 1, "set": "/evidence", "value": {"kind": "verification_evidence", "id": "evd_00000000000000000000000000000001", "revision": 1}, "at": "/evidence"},
+  {"name": "incomplete with a commit", "base": 1, "set": "/commit", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": "/commit"},
+  {"name": "incomplete with a tree", "base": 1, "set": "/tree", "value": "dddddddddddddddddddddddddddddddddddddddd", "at": "/tree"},
+  {"name": "incomplete with a base", "base": 1, "set": "/base", "value": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "at": "/base"},
+  {"name": "incomplete, and an update", "base": 1, "set": "/updates", "value": {"kind": "candidate", "id": "cnd_00000000000000000000000000000002", "revision": 1}, "at": "/updates"},
+  {"name": "an update of an attempt", "base": 3, "set": "/updates", "value": {"kind": "worker_attempt", "id": "att_00000000000000000000000000000002", "revision": 1}, "at": "/updates/kind"},
+  {"name": "a guessed verdict", "base": 2, "set": "/verdict", "value": "ACCEPTED", "at": "/verdict"},
+  {"name": "a work item of another kind", "set": "/work_item", "value": {"kind": "project", "id": "prj_00000000000000000000000000000001", "revision": 1}, "at": "/work_item/kind"}
+ ]
+}

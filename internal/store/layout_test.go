@@ -21,7 +21,7 @@ var kinds = map[string]string{
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
-	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container",
+	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -89,7 +89,7 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn", "wct"}
+var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn", "wct", "cnd"}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
@@ -99,6 +99,7 @@ func lateData() string {
 	}
 	s += revision(id("pob", 1), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 1) + "', 1, 'a', 'PREPARED');\n"
 	s += revision(id("vrn", 1), 1, 1) + "INSERT INTO validation_run VALUES ('" + id("vrn", 1) + "', 1, '" + id("prj", 1) + "', 'QUEUED');\n"
+	s += revision(id("cnd", 1), 1, 1) + fmt.Sprintf("INSERT INTO candidate VALUES ('%s', 1, '%s', '%s', 'INCOMPLETE', NULL, NULL);\n", id("cnd", 1), id("wi", 1), id("att", 1))
 	s += "INSERT INTO validation_run_target VALUES ('" + id("vrn", 1) + "', '" + id("vt", 1) + "', 1);\n"
 	return s + revision(id("wct", 1), 1, 1) + "INSERT INTO worker_container VALUES ('" + id("wct", 1) + "', 1, '" + id("att", 1) + "', 'CREATE_ARMED', NULL);\n"
 }
@@ -312,6 +313,19 @@ func TestLayoutRefuses(t *testing.T) {
 		"second revision of a design":        "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'design_baseline'",
 		"second revision of a report":        "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'attempt_report'",
 
+		"candidate with a guess":         "UPDATE candidate SET verdict = 'ACCEPTED'",
+		"candidate with no evidence":     "UPDATE candidate SET verdict = 'ADMITTED'",
+		"incomplete with evidence":       "UPDATE candidate SET evidence_id = '" + id("evd", 1) + "'",
+		"evidence that is missing":       "UPDATE candidate SET verdict = 'ADMITTED', evidence_id = '" + id("evd", 9) + "'",
+		"candidate's work item missing":  "UPDATE candidate SET work_item_id = '" + id("wi", 9) + "'",
+		"candidate's attempt missing":    "UPDATE candidate SET worker_attempt_id = '" + id("att", 9) + "'",
+		"candidate revision missing":     "UPDATE candidate SET revision = 2",
+		"second revision of a candidate": "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'candidate'",
+		"attempt judged twice":           revision(id("cnd", 2), 1, 1) + "INSERT INTO candidate SELECT '" + id("cnd", 2) + "', 1, work_item_id, worker_attempt_id, verdict, NULL, NULL FROM candidate",
+		"update of nothing":              "UPDATE candidate SET verdict = 'ADMITTED', evidence_id = '" + id("evd", 1) + "', updates_id = '" + id("cnd", 9) + "'",
+		"update of itself":               "UPDATE candidate SET verdict = 'ADMITTED', evidence_id = '" + id("evd", 1) + "', updates_id = id",
+		"update that isn't admitted":     revision(id("cnd", 2), 1, 1) + "INSERT INTO candidate SELECT '" + id("cnd", 2) + "', 1, work_item_id, worker_attempt_id, verdict, NULL, id FROM candidate",
+
 		"binding attempt missing":         fmt.Sprintf("UPDATE attempt_binding SET worker_attempt_id = '%s'", id("att", 9)),
 		"binding revision missing":        fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
 		"binding with an early result":    fmt.Sprintf("UPDATE attempt_binding SET result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
@@ -421,6 +435,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"execution_envelope":      "'%[1]s', 1, '%[3]s'",
 		"verification_plan":       "'%[1]s', 1, '%[3]s', '%[1]s'",
 
+		"candidate":             "'%[1]s', 1, '%[2]s', '%[8]s', 'ADMITTED', '" + id("evd", 1) + "', '" + id("cnd", 1) + "'",
 		"verification_evidence": "'%[1]s', 1, '%[3]s', NULL, NULL, '%[9]s', 1, NULL",
 		"attention_item":        "'%[1]s', 1, 'OBSERVATION', 'BLOCKING', 'c', '2026-12-29T00:00:00Z', 'OPEN', NULL, NULL",
 		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
@@ -460,6 +475,7 @@ func TestLayoutRefuses(t *testing.T) {
 	for name, stmt := range map[string]string{
 		"a second command in a transaction":   cmd2 + fmt.Sprintf("INSERT INTO application_transaction VALUES (2, '%s')", id("cmd", 2)),
 		"a revision of its own kind":          strings.Replace(strings.Replace(other, "'work_item'", "'project'", 2), "x'01'", "x'02'", 1),
+		"an update of a candidate":            revision(id("cnd", 2), 1, 1) + fmt.Sprintf("INSERT INTO candidate SELECT '%s', 1, work_item_id, worker_attempt_id, 'ADMITTED', '%s', id FROM candidate", id("cnd", 2), id("evd", 1)),
 		"evidence of no bytes held elsewhere": "UPDATE verification_evidence SET artifact_size = 0, inline_digest = NULL",
 		"a second blob":                       fmt.Sprintf("INSERT INTO artifact_blob VALUES ('%s', 1, x'01')", digest([]byte{1})),
 	} {
@@ -513,7 +529,7 @@ var nullable = map[string]bool{
 	"verification_evidence.inline_digest": true, "attention_item.owner_action_id": true,
 	"attention_item.owner_action_digest": true, "attempt_report.work_item_id": true,
 	"attempt_binding.result_command_id": true, "attempt_binding.result_digest": true, "attempt_binding.result_size": true,
-	"attempt_launch.container": true, "worker_container.container": true, "storage_grant.retired_by": true, "storage_grant.retired_bytes": true, "publication_audit.held_since": true,
+	"attempt_launch.container": true, "worker_container.container": true, "candidate.evidence_id": true, "candidate.updates_id": true, "storage_grant.retired_by": true, "storage_grant.retired_bytes": true, "publication_audit.held_since": true,
 }
 
 // TestLayoutRefusesNull checks that exactly the columns outside nullable are NOT NULL, and
@@ -565,8 +581,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 53 {
-		t.Errorf("%d primary key columns, want 53", len(keys))
+	if len(keys) != 54 {
+		t.Errorf("%d primary key columns, want 54", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

@@ -131,6 +131,8 @@ func everyKind(t *testing.T) Write {
 		fixtureRecord(t, "validation_target", 0, tid("vt", 1), 1, nil), fixtureRecord(t, "package_annotation", 0, tid("ann", 1), 1, nil),
 		fixtureRecord(t, "attention_item", 0, tid("atn", 1), 1, nil), fixtureRecord(t, "attention_item", 1, tid("atn", 2), 1, nil),
 		report(t, 0, tid("rpt", 1), 1, body), report(t, 1, tid("rpt", 2), 2, []byte("a blocker")),
+		fixtureRecord(t, "candidate", 3, tid("cnd", 1), 1, map[string]any{"work_item": item(1), "attempt": attempt(2), "updates": exact("candidate", tid("cnd", 2), 1)}),
+		fixtureRecord(t, "candidate", 0, tid("cnd", 2), 1, map[string]any{"work_item": item(1), "attempt": attempt(2)}),
 		fixtureRecord(t, "verification_evidence", 0, tid("evd", 1), 1, map[string]any{"subject/work_item": item(1), "producer/worker_attempt": attempt(2)}),
 		evidence(t, tid("evd", 2), body, len(body)), fixtureRecord(t, "verification_evidence", 2, tid("evd", 3), 1, nil))
 	w.Events = w.Events[:len(w.Events)-3] // evidence needs no event of its own
@@ -184,13 +186,14 @@ func TestEveryKindReadsBack(t *testing.T) {
 		{"finding", "id, revision, project_id, subject_id, subject_revision, " + n("producing_attempt_id") + ", " + n("source_event_id") + ", proposal, treatment, " +
 			n("work_item_id") + ", " + n("duplicate_of_id")}: "fnd1 1 prj1 wi1 1 att2 - CURRENT_CORRECTION AWAITING_TRIAGE wi2 -\n" +
 			"fnd2 1 prj1 wi2 1 - " + tid("evt", 100) + " PLANNING_CHANGE AWAITING_AUTHORITY - -\nfnd3 1 prj1 wi1 1 att2 - FOLLOW_UP RESOLVED - fnd1",
-		{"review_result", "id, revision, work_item_id, review_attempt_id, round, verdict"}: "rvr1 1 wi1 att2 3 CHANGES_REQUESTED",
-		{"review_result_finding", "review_result_id, finding_id"}:                          "rvr1 fnd1\nrvr1 fnd3",
-		{"validation_target", "id, revision, project_id, state"}:                           "vt1 1 prj1 PENDING_VALIDATION",
-		{"package_annotation", "id, revision, project_id"}:                                 "ann1 1 prj1",
-		{"review_package", "id, revision, project_id"}:                                     "pkg1 1 prj1",
-		{"phase_release", "id, revision, project_id"}:                                      "phr1 1 prj1",
-		{"design_baseline", "id, revision, project_id"}:                                    "dsb1 1 prj1",
+		{"review_result", "id, revision, work_item_id, review_attempt_id, round, verdict"}:                       "rvr1 1 wi1 att2 3 CHANGES_REQUESTED",
+		{"review_result_finding", "review_result_id, finding_id"}:                                                "rvr1 fnd1\nrvr1 fnd3",
+		{"candidate", "id, revision, work_item_id, worker_attempt_id, verdict, evidence_id, " + n("updates_id")}: "cnd1 1 wi1 att2 ADMITTED evd1 cnd2\ncnd2 1 wi1 att2 ADMITTED evd1 -",
+		{"validation_target", "id, revision, project_id, state"}:                                                 "vt1 1 prj1 PENDING_VALIDATION",
+		{"package_annotation", "id, revision, project_id"}:                                                       "ann1 1 prj1",
+		{"review_package", "id, revision, project_id"}:                                                           "pkg1 1 prj1",
+		{"phase_release", "id, revision, project_id"}:                                                            "phr1 1 prj1",
+		{"design_baseline", "id, revision, project_id"}:                                                          "dsb1 1 prj1",
 		{"verification_evidence", "id, revision, project_id, " + n("work_item_id") + ", " + n("worker_attempt_id") + ", artifact_digest, artifact_size, " + n("inline_digest")}: "evd1 1 prj1 wi1 att2 " + remote +
 			" -\nevd2 1 prj1 wi2 - " + held + "\nevd3 1 prj1 - - " + remote + " -",
 		{"attention_item", "id, revision, source, urgency, condition, first_raised_at, state, " + n("owner_action_id") + ", " + n("owner_action_digest")}: "atn1 1 WORKER_RESULT BLOCKING blocker of wi 1 2026-12-29T03:04:05Z OPEN oac1 " +
@@ -395,6 +398,9 @@ func TestLists(t *testing.T) {
 	name := func(b []byte) string {
 		r := decode(t, b)
 		return fmt.Sprint(" ", get(r, "/id"), "@", get(r, "/revision"))
+	}
+	if b, found, err := v.Candidate(ctx, tid("att", 2)); err != nil || !found || short(name(b)) != " cnd2@1" { // the other is an update of it
+		t.Errorf("%s %v %v", b, found, err)
 	}
 	for _, c := range []struct {
 		kind, state, after string
