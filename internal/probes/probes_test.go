@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -385,6 +386,7 @@ func TestWhenItHasToRunAgain(t *testing.T) {
 		"a record of another form":               func(r *Record) { r.Version = 2 },
 		"an unknown outcome":                     func(r *Record) { r.Outcomes[3].Outcome = Unknown },
 		"one that didn't hold":                   func(r *Record) { r.Outcomes[3].Outcome = Broken },
+		"one that held and didn't":               func(r *Record) { r.Outcomes = append([]Outcome{{Pack[0].ID, "", newWork, Broken, nil}}, r.Outcomes...) },
 		"an older pack":                          func(r *Record) { r.Outcomes = r.Outcomes[1:] },
 		"a job that was dropped":                 func(r *Record) { r.Outcomes = r.Outcomes[len(Pack):] },
 		"one that doesn't say what was attacked": func(r *Record) { delete(r.Subjects, newWork) },
@@ -402,5 +404,19 @@ func TestWhenItHasToRunAgain(t *testing.T) {
 	}
 	if _, ok := Reuse(append(raw, 'x'), "b", nil); ok {
 		t.Error("no record")
+	}
+}
+
+// The command is built from nothing but what is guarded.
+func TestGuarded(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", "-f", "{{if and .Module .Module.Main}}{{.ImportPath}}{{end}}", "../../cmd/prifly-probes").Output()
+	deps := strings.Fields(string(out))
+	if err != nil || len(deps) < 5 {
+		t.Fatalf("%v %s", err, out)
+	}
+	for _, dep := range deps {
+		if !guards(strings.TrimPrefix(dep, "github.com/blac9216/PriFly/") + "/x.go") {
+			t.Error("not guarded:", dep)
+		}
 	}
 }
