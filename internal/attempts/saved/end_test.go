@@ -284,3 +284,28 @@ func TestAFullStorageHoldsNoAttempt(t *testing.T) {
 		}
 	}
 }
+
+func TestSeen(t *testing.T) {
+	r := admitted(t)
+	see := func(id, want string) {
+		t.Helper()
+		s, found, err := r.Seen(ctx, id)
+		if got := fmt.Sprintf("%t %s %s %s %s %s %s", found, s.Role, s.State, s.Step, s.Cancelled, s.Result, s.WorkItem); err != nil || strings.TrimRight(got, " ") != want {
+			t.Errorf("%s: %q, want %q, %v", id, got, want, err)
+		}
+	}
+	item := " " + tid("wi", 3)
+	see(tid("att", 3), "true IMPLEMENTER ADMITTED   "+item)
+	see(tid("wi", 1), "false") // another kind of record
+	see(tid("att", 99), "false")
+	r.goes(t, 3, running...)
+	see(tid("att", 3), "true IMPLEMENTER RUNNING SEEN_RUNNING  "+item)
+	if err := r.does(3, "cancel", ""); err != nil {
+		t.Fatal(err)
+	}
+	see(tid("att", 3), "true IMPLEMENTER DRAINING SEEN_RUNNING why "+item)
+	if err := r.does(3, "end", said(3, "START_ARMED").Container); err != nil {
+		t.Fatal(err)
+	}
+	see(tid("att", 3), "true IMPLEMENTER TERMINATED RETIRED why CANCELLED"+item)
+}

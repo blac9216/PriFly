@@ -27,6 +27,7 @@ type Attempts struct {
 	// Deliver is given each accepted message that is not a result, and Log what an operator may want to know.
 	Deliver func(attempt string, m attempts.Message)
 	Log     func(string)
+	Bad     func() string // why nothing may be launched: a Health's
 
 	mu        sync.Mutex
 	stopped   bool
@@ -54,6 +55,11 @@ func (a *Attempts) Missing(ctx context.Context) (out []string) {
 	out = a.Services.Missing(ctx)
 	if why := a.Arms.Stopped(); why != "" {
 		out = append(out, why)
+	}
+	if a.Bad != nil {
+		if why := a.Bad(); why != "" {
+			out = append(out, why)
+		}
 	}
 	held, err := a.Keeper.Launches(ctx)
 	if err != nil {
