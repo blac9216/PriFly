@@ -71,7 +71,8 @@ type Uploads struct {
 	Named func(ctx context.Context, digest string) (bool, error)
 	// OnHold tells the owner, once for each hold.
 	OnHold func(Hold)
-	// OnPause is for the status.
+	// OnPause is for the status: why an artifact isn't tried now, and until when. No time means that the owner decides.
+	// It may not call Uploads.
 	OnPause func(digest string, why error, until time.Time)
 
 	mu  sync.Mutex
@@ -246,8 +247,9 @@ func (u *Uploads) try(ctx context.Context, a *upload, digest, mediaType string, 
 	// The command ends here, or its place never came. Neither says anything of the sends before.
 	if s.sent == 0 { // another command still has this round
 		a.rounds--
-	} else {
+	} else { // the others wait too
 		a.again = time.Now().Add(pause)
+		u.OnPause(digest, fmt.Errorf("the command that sent it has ended: %w", err), a.again)
 	}
 	return Proof{}, nil, err
 }
@@ -264,16 +266,21 @@ func (u *Uploads) hold(ctx context.Context, a *upload, digest string, why error)
 		})
 		h.Damaged = h.Unknown == nil && <-named
 	}
-	u.KeepHeld(digest)
+	u.keep(digest, why)
 	u.OnHold(h)
 }
 
 // KeepHeld holds an artifact whose hold was published before a restart. It has to be called before any upload starts.
 func (u *Uploads) KeepHeld(digest string) {
+	u.keep(digest, errors.New("it was stopped before PriFly started, and the owner has a question about it"))
+}
+
+func (u *Uploads) keep(digest string, why error) {
 	a := u.of(digest)
 	u.mu.Lock()
+	defer u.mu.Unlock() // the owner's answer comes after this, or the status would show it as held for good
 	a.held = true
-	u.mu.Unlock()
+	u.OnPause(digest, why, time.Time{})
 }
 
 // Allow is the owner's decision to try a held artifact again, with another total. Every command that waits goes on.
@@ -285,6 +292,7 @@ func (u *Uploads) Allow(digest string) error {
 		return fmt.Errorf("artifact %s is not held", digest)
 	}
 	a.held, a.most = false, a.sent+total
+	u.OnPause(digest, errors.New("the owner has allowed it"), time.Now())
 	close(a.freed)
 	a.freed = make(chan time.Time)
 	return nil

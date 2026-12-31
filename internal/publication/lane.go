@@ -89,7 +89,7 @@ type Decide func(published *store.View) (store.Write, error)
 
 // Submit runs one command. Its outcome is unresolved when ctx ends first, and the command may
 // still be published later, or never have entered the lane. The same ID with the same request
-// digest then gives the original outcome, and with another digest ErrConflict.
+// digest from the same actor then gives the original outcome, and any other ErrConflict.
 //
 // A command commits only with a ticket for its publication. While there is no room for one, it
 // waits outside the lane, and is decided again when it comes back.
@@ -338,9 +338,9 @@ func (l *Lane) holding(command string) *pending {
 
 // wait waits for the pending group's publication, or answers that the outcome is unresolved.
 func (l *Lane) wait(ctx context.Context, c store.Command, p *pending) (Answer, error) {
-	// Other bytes conflict, published or not.
+	// Another request conflicts, published or not.
 	if s, found, err := l.db.Result(context.WithoutCancel(ctx), c.ID); err == nil && found {
-		if _, err := published(c.ID, c.RequestDigest, s); err != nil {
+		if _, err := published(c, s); err != nil {
 			return Answer{}, err
 		}
 	}
@@ -379,7 +379,7 @@ func (l *Lane) settled(ctx context.Context, c store.Command) (a Answer, found bo
 			return err
 		}
 		found = true
-		if a, err = published(c.ID, c.RequestDigest, s); err == nil {
+		if a, err = published(c, s); err == nil {
 			a.Sequence, a.Generation = v.Sequence(), l.generation
 		}
 		return err
@@ -393,7 +393,7 @@ func (l *Lane) Saved(ctx context.Context, c store.Command) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	if _, err = published(c.ID, c.RequestDigest, s); errors.Is(err, ErrConflict) {
+	if _, err = published(c, s); errors.Is(err, ErrConflict) {
 		return false, nil
 	}
 	return err == nil, err

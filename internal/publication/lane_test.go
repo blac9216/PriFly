@@ -229,7 +229,10 @@ func TestReleasesOnlyWhatIsPublished(t *testing.T) {
 	}
 	want(t, r.submit(t, gone, command(2, "project.change", "b"), nil), Unresolved, 1, 0)
 	want(t, r.submit(t, bg, command(1, "project.change", "a"), nil), Released, 1, 2)
+	another := command(2, "project.change", "b")
+	another.Actor = tid("act", 2)
 	r.submit(t, gone, command(2, "project.change", "x"), nil, ErrConflict)
+	r.submit(t, gone, another, nil, ErrConflict) // while the first still waits
 	waiting := make(chan Answer)
 	go func() { waiting <- r.submit(t, bg, command(3, "project.change", "c"), change(3, 3)) }()
 	r.port.set(nil)
@@ -239,6 +242,12 @@ func TestReleasesOnlyWhatIsPublished(t *testing.T) {
 	want(t, <-waiting, Released, 3, 2)
 	want(t, r.submit(t, bg, command(2, "project.change", "b"), nil), Released, 3, 2) // the sequence published now
 	r.submit(t, bg, command(1, "project.change", "x"), nil, ErrConflict)
+	r.submit(t, bg, another, nil, ErrConflict)
+	for c, is := range map[*store.Command]bool{&another: false, new(command(2, "project.change", "b")): true} {
+		if saved, err := r.lane.Saved(bg, *c); saved != is || err != nil {
+			t.Errorf("the command of %s is saved: %t %v", c.Actor, saved, err)
+		}
+	}
 	r.sees(t, "sequence 3, project 3, 3 events")
 }
 
@@ -355,6 +364,9 @@ func TestARestartFinishesItsPendingGroup(t *testing.T) {
 		t.Fatalf("the child ended with %v: %s", err, out)
 	}
 	r = begin(t, open(t, r.dir, &remote{}))
+	another := command(1, "project.change", "a")
+	another.Actor = tid("act", 2)
+	r.submit(t, gone, another, nil, ErrConflict)
 	want(t, r.submit(t, gone, command(1, "project.change", "a"), nil), Unresolved, 0, 0)
 	want(t, r.submit(t, gone, command(2, "project.change", "b"), nil), Unresolved, 0, 0)
 	r.sees(t, "sequence 0, project 0, 0 events")

@@ -23,6 +23,7 @@ type world struct {
 	objects  map[string][]byte
 	fails    func(key string, at time.Duration) int // the status of a failed create, or 0
 	sends    map[string]int
+	types    []string        // each new one that a create had
 	starts   []time.Duration // of each reservation
 	asked    []string        // what each one reserved
 	open     int             // reservations that were not given back
@@ -59,6 +60,11 @@ func (w *world) uploads() *Uploads { // as after a restart
 		},
 		OnHold: func(h Hold) { w.holds = append(w.holds, h) },
 		OnPause: func(digest string, why error, until time.Time) {
+			if time.Until(until) <= 0 { // it is held, or goes on
+				return
+			}
+			w.mu.Lock() // several commands may tell it at once
+			defer w.mu.Unlock()
 			w.pauses = append(w.pauses, time.Until(until))
 			w.told = append(w.told, fmt.Sprint(digest, errors.Is(why, storage.ErrRanOut)))
 		}}
@@ -135,6 +141,9 @@ func (r *room) Send(ctx context.Context, q storage.Request) (storage.Answer, err
 		return storage.Answer{}, errors.New("no room for a write, or no type")
 	}
 	r.sends[q.Key]++
+	if !slices.Contains(r.types, q.MediaType) {
+		r.types = append(r.types, q.MediaType)
+	}
 	r.writing++
 	r.most = max(r.most, r.writing)
 	d := max(r.takes, 100*time.Millisecond)
@@ -646,7 +655,7 @@ func TestAQuestionHasTwoSeconds(t *testing.T) {
 				if _, err2 := u.Put(t.Context(), "x", third, yes); err != nil || err2 != nil || time.Since(w.start) > c.took+200*time.Millisecond {
 					t.Errorf("%s at question %d: the others after %v: %v, %v", name, hangs+1, time.Since(w.start), err, err2)
 				}
-				if done.Wait(); len(w.places)+w.open+len(w.told) != 0 {
+				if done.Wait(); len(w.places)+w.open != 0 || len(w.told) != 2*sends {
 					t.Errorf("%s at question %d: %d places taken, %d open, told %v", name, hangs+1, len(w.places), w.open, w.told)
 				}
 				w.fails = func(string, time.Duration) int { return 0 }

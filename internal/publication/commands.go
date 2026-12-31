@@ -8,7 +8,7 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// ErrConflict is returned for a command ID that is already taken by other request bytes.
+// ErrConflict is returned for a command ID that is already taken by other request bytes or another sender.
 var ErrConflict = errors.New("this command ID belongs to another request")
 
 // Type is what the lane must know of a command type.
@@ -68,8 +68,13 @@ type Answer struct {
 }
 
 // published is the answer that a stored and published result gives, or ErrConflict.
-func published(command, requestDigest string, s store.Stored) (Answer, error) {
+func published(c store.Command, s store.Stored) (Answer, error) {
 	var r struct {
+		Provenance struct {
+			Actor struct {
+				ID string `json:"id"`
+			} `json:"actor"`
+		} `json:"provenance"`
 		RequestDigest string      `json:"request_digest"`
 		Disposition   Disposition `json:"disposition"`
 		Released      struct {
@@ -82,12 +87,12 @@ func published(command, requestDigest string, s store.Stored) (Answer, error) {
 		} `json:"rejected"`
 	}
 	if err := json.Unmarshal(s.Result, &r); err != nil {
-		return Answer{}, fmt.Errorf("the stored result of %s: %w", command, err)
+		return Answer{}, fmt.Errorf("the stored result of %s: %w", c.ID, err)
 	}
-	if r.RequestDigest != requestDigest {
-		return Answer{}, fmt.Errorf("%s: %w", command, ErrConflict)
+	if r.RequestDigest != c.RequestDigest || r.Provenance.Actor.ID != c.Actor {
+		return Answer{}, fmt.Errorf("%s: %w", c.ID, ErrConflict)
 	}
-	a := Answer{Command: command, Disposition: r.Disposition, Changed: r.Released.Changed}
+	a := Answer{Command: c.ID, Disposition: r.Disposition, Changed: r.Released.Changed}
 	if r.Rejected != nil {
 		a.Rejection = &store.Rejection{Reason: r.Rejected.Reason, Detail: r.Rejected.Detail, NextAction: r.Rejected.NextAction}
 	}
