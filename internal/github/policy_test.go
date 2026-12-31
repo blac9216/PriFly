@@ -14,19 +14,28 @@ import (
 	"testing"
 )
 
-const main = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const (
+	here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	main = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
 
 // answers are GitHub's, as it gave them for PriFly's own repository on 2026-12-28, cut to what is read. Only names,
 // numbers and the bypass differ.
 func answers() map[string]string {
+	run := `{"id":%d,"name":%q,"head_sha":"` + here + `","status":"completed","conclusion":"success","app":{"id":%d}}`
 	return map[string]string{
 		"":               `{"id":77,"allow_squash_merge":true}`,
 		"/branches/main": `{"commit":{"sha":"` + main + `"},"protected":true,"protection":{"enabled":false}}`,
 		"/rules/branches/main": `[{"type":"pull_request","parameters":{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":true,"required_reviewers":[],"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,"require_extra_approval_for_unattributed_changes":true,"allowed_merge_methods":["merge","squash","rebase"]},"ruleset_source":"one/two","ruleset_id":5},
 			{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"do_not_enforce_on_create":false,"required_status_checks":[{"context":"docs","integration_id":15368},{"context":"go","integration_id":15368}]},"ruleset_source":"one/two","ruleset_id":5},
 			{"type":"non_fast_forward","ruleset_source":"one/two","ruleset_id":6},{"type":"deletion","ruleset_source":"one/two","ruleset_id":6},{"type":"required_linear_history","ruleset_source":"one/two","ruleset_id":6}]`,
-		"/rulesets/5": `{"id":5,"current_user_can_bypass":"never"}`,
-		"/rulesets/6": `{"id":6,"current_user_can_bypass":"never"}`,
+		"/rulesets/5":                     `{"id":5,"current_user_can_bypass":"never"}`,
+		"/rulesets/6":                     `{"id":6,"current_user_can_bypass":"never"}`,
+		"/pulls/3":                        `{"number":3,"state":"open","draft":false,"user":{"login":"app[bot]"},"head":{"ref":"x","sha":"` + here + `","repo":{"full_name":"one/two"}},"base":{"ref":"main"}}`,
+		"/compare/" + main + "..." + here: `{"ahead_by":2,"behind_by":0}`,
+		"/commits/" + here + "/check-runs": `{"total_count":4,"check_runs":[` + fmt.Sprintf(run, 1, "docs", 15368) + "," + fmt.Sprintf(run, 2, "go", 15368) + "," +
+			strings.Replace(fmt.Sprintf(run, 3, "go", 666), "success", "failure", 1) + "," + strings.Replace(fmt.Sprintf(run, 4, "slow", 15368), "completed", "queued", 1) + `]}`,
+		"/pulls/3/reviews": `[]`,
 	}
 }
 
@@ -45,11 +54,19 @@ func rules(t *testing.T) (*Repo, map[string]string, *sync.Mutex) {
 		}
 		if page := q.URL.Query().Get("page"); page != "" {
 			var list []json.RawMessage
-			json.Unmarshal([]byte(answer), &list)
+			in, name := map[string]json.RawMessage{}, "check_runs"
+			if json.Unmarshal([]byte(answer), &list) != nil {
+				json.Unmarshal([]byte(answer), &in)
+				json.Unmarshal(in[name], &list)
+			}
 			var n int
 			fmt.Sscan(page, &n)
-			if answer = "[]"; n <= len(list) {
-				answer = "[" + string(list[n-1]) + "]"
+			one := "[]"
+			if n <= len(list) {
+				one = "[" + string(list[n-1]) + "]"
+			}
+			if answer = one; len(in) > 0 {
+				answer = `{"check_runs":` + one + `}`
 			}
 		}
 		w.Write([]byte(answer))
@@ -70,7 +87,10 @@ func (c change) in(t *testing.T, all map[string]string) {
 	all[c.path] = strings.Replace(all[c.path], c.from, c.to, 1)
 }
 
-const setA, setB, set = "/rulesets/5", "/rulesets/6", "/rules/branches/main"
+const (
+	setA, setB, set = "/rulesets/5", "/rulesets/6", "/rules/branches/main"
+	runs, pr        = "/commits/" + here + "/check-runs", "/pulls/3"
+)
 
 func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 	r, all, _ := rules(t)
@@ -87,7 +107,8 @@ func TestAPolicyThatCanBeAdmitted(t *testing.T) {
 		}
 		all[set] = was
 	}
-	for path, was := range all {
+	for _, path := range []string{"", "/branches/main", set, setA, setB} {
+		was := all[path]
 		delete(all, path)
 		if _, _, err := r.ReadPolicy(ctx, "main"); err == nil || errors.Is(err, ErrPolicy) {
 			t.Errorf("%q can't be read: %v", path, err)

@@ -130,15 +130,20 @@ func (r *Repo) call(ctx context.Context, method, path string, ask, got any) (sta
 
 // all reads every page of a list of pull requests or comments.
 func (r *Repo) all(ctx context.Context, path string) ([]thing, error) {
-	return pages[thing](ctx, r, path)
+	return pages[thing](ctx, r, path, "")
 }
 
 // pages reads every page of a list. One that can't be read whole is an error, because what is missing may be what is asked
-// for.
-func pages[T any](ctx context.Context, r *Repo, path string) (out []T, err error) {
+// for. Some of GitHub's lists come in an object, below a name.
+func pages[T any](ctx context.Context, r *Repo, path, name string) (out []T, err error) {
 	for page := 1; page <= 100; page++ {
 		var raw json.RawMessage
 		status, err := r.call(ctx, http.MethodGet, fmt.Sprintf("%s&per_page=100&page=%d", path, page), nil, &raw)
+		if err == nil && name != "" {
+			var in map[string]json.RawMessage
+			err = json.Unmarshal(raw, &in)
+			raw = in[name]
+		}
 		if err != nil {
 			return nil, err
 		}
