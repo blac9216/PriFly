@@ -11,7 +11,7 @@ import (
 
 // request is the one thing that is asked on a connection.
 type request struct {
-	Do          string // "create", "list", "permit", "remove" or "attach"
+	Do          string // "create", "list", "permit", "remove", "about" or "attach"
 	Spec        *Spec  `json:",omitempty"`
 	Item, View  string `json:",omitempty"` // see Create
 	Attempt, ID string
@@ -35,6 +35,7 @@ type reply struct {
 	Containers []Container `json:",omitempty"`
 	Failed     *Error      `json:",omitempty"`
 	Why        string      `json:",omitempty"` // Failed.Err
+	Build      string      `json:",omitempty"` // about
 
 	// An attach has many replies. One that is Done, or Refused, ends it. After an Unknown one, the pane asks again.
 	Output []byte `json:",omitempty"` // what the terminal showed, or a note
@@ -71,22 +72,32 @@ type Launcher struct {
 var remoteLimit = 3 * callLimit // more than a create takes, which is two calls of the engine
 
 func (l Launcher) call(ctx context.Context, r request) ([]Container, error) {
+	got, err := l.ask(ctx, r)
+	return got.Containers, err
+}
+
+func (l Launcher) ask(ctx context.Context, r request) (got reply, err error) {
 	if err := r.valid(); err != nil {
-		return nil, err
+		return got, err
 	}
-	var got reply
 	if sent, err := Ask(ctx, remoteLimit, l.Socket, l.User, r, &got); err != nil && !sent {
-		return nil, r.failed(Refused, err)
+		return reply{}, r.failed(Refused, err)
 	} else if err != nil {
-		return nil, r.failed(Unknown, err)
+		return reply{}, r.failed(Unknown, err)
 	}
 	if e := got.failed(r); e != nil {
-		return nil, e
+		return reply{}, e
 	}
 	if !got.Done {
-		return nil, r.failed(Unknown, errors.New("the reply does not say what was done"))
+		return reply{}, r.failed(Unknown, errors.New("the reply does not say what was done"))
 	}
-	return got.Containers, nil
+	return got, nil
+}
+
+// About is what the launcher was built from, as buildinfo says it. It is empty if that build wasn't given its commit.
+func (l Launcher) About(ctx context.Context) (string, error) {
+	got, err := l.ask(ctx, request{Do: "about"})
+	return got.Build, err
 }
 
 // Create asks for a container, as Client.Create does, for a user in the range for attempts. It names no path of the

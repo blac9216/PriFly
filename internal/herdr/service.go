@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/buildinfo"
 	"github.com/blac9216/PriFly/internal/launcher"
 )
 
@@ -62,6 +63,8 @@ func (s *Service) answer(conn net.Conn) reply {
 		return reply{Done: true, Panes: []Pane{{Program: *r.Program, Watched: now}}, Text: text, Cut: cut}
 	case "list":
 		return s.list(ctx)
+	case "about":
+		return reply{Done: true, Build: buildinfo.Current().Exact()}
 	case "close":
 		if e := s.Client.closePane(ctx, *r.Program); e != nil {
 			return failure(e)

@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source scripts/qualification/early/launcher/env.sh
 T="$(mktemp -d)" SERVER= PROGRAM= CONTAINER= IMAGE= PRIFLY_HOME=
-export ENGINE="${ENGINE:-/var/run/docker.sock}" PRIFLY_HOME LAUNCHER_BUILD="$T/build" ATTEMPT_FIRST=64100 ATTEMPT_LAST=64109 ENGINE_GROUP DOCKER_ROOT
+export PRIFLY_COMMIT="test-$$" ENGINE="${ENGINE:-/var/run/docker.sock}" PRIFLY_HOME LAUNCHER_BUILD="$T/build" ATTEMPT_FIRST=64100 ATTEMPT_LAST=64109 ENGINE_GROUP DOCKER_ROOT
 ENGINE_GROUP="$(stat -c %g "$ENGINE")" DOCKER_ROOT="$(docker info -f '{{.DockerRootDir}}')"
 SUDO=(); (($(id -u) == 0)) || SUDO=(sudo -n)
 PRIFLY_HOME="$("${SUDO[@]}" mktemp -d /srv/prifly-test-XXXXXX)" # not below /tmp: the launcher would refuse every attempt
@@ -89,7 +89,8 @@ echo "ok   prifly-herdr ended with its server when it could accept nobody"
 
 chmod 755 "$T"
 # As deploy/runtime/compose.yaml says.
-CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/" ./cmd/prifly-launcher
+BUILT=(-ldflags "-X github.com/blac9216/PriFly/internal/buildinfo.Commit=$PRIFLY_COMMIT")
+CGO_ENABLED=0 go build "${BUILT[@]}" -o "$LAUNCHER_BUILD/" ./cmd/prifly-launcher
 install -d -m 700 "$T/serve"; install -t "$T/serve" "$LAUNCHER_BUILD/prifly-launcher"
 "${SUDO[@]}" setcap cap_dac_read_search+ep "$T/serve/prifly-launcher"
 tar -C "$T/serve" --xattrs --xattrs-include=security.capability -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher

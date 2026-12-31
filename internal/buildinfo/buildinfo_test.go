@@ -39,3 +39,11 @@ func TestDefaultsAreNonEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestExact(t *testing.T) {
+	for commit, want := range map[string]string{"": "", "unknown": "", "abc123": "version=dev commit=abc123 schema=v1"} {
+		if got := (Info{"dev", commit, "v1"}).Exact(); got != want {
+			t.Errorf("%q: %q", commit, got)
+		}
+	}
+}
