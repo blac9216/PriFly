@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/attention"
+	"github.com/blac9216/PriFly/internal/bundle"
+	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -102,10 +104,12 @@ func TestAReadyPackageIsAskedAboutOnce(t *testing.T) {
 		t.Error(i)
 	}
 	// To change the budget is the owner's own wish, so its question stands until it ends.
-	r.ask(t, Ask{pkg, execution, Budget{20, 900}, r.list(t)[0].ID})
-	if i := r.settled(t, pkg); i.ID == "" {
-		t.Error("the question about another budget is gone")
+	a = r.ask(t, Ask{pkg, execution, Budget{20, 900}, r.list(t)[0].ID})
+	if err := r.end(ctx, question(pkg), "r"); err != nil {
+		t.Fatal(err)
 	}
+	refuses(t, r.confirm(t, a).Answer, "open question doesn't ask for") // none is open
+	r.ask(t, Ask{pkg, execution, Budget{20, 900}, r.list(t)[0].ID})
 	r.now = r.now.Add(askedFor)
 	if i := r.settled(t, pkg); i.ID != "" {
 		t.Errorf("%+v", i)
@@ -130,5 +134,29 @@ func TestWhatIsProposed(t *testing.T) {
 	r.confirm(t, r.ask(t, Ask{next, execution, Budget{20, 900}, r.list(t)[0].ID}))
 	if i := r.settled(t, pkg); i.ID != "" {
 		t.Errorf("%+v", i)
+	}
+}
+
+// What speaks against a plan withdraws its question, but not the one about another budget for its open release.
+func TestWhatWithdrawsAQuestion(t *testing.T) {
+	for want, change := range map[string]func(*releases, string){
+		"a Finding that blocks the package isn't resolved": func(r *releases, pkg string) {
+			r.write(t, 50, r.finding(t, pkg, 1, store.Ref{Kind: "work_item", ID: bundletest.ID("wi", 1), Revision: 1}))
+		},
+		"Factory holds revision 2 of":             func(r *releases, _ string) { r.newer(t, 2) },
+		"the package no longer passes its checks": func(r *releases, _ string) { r.Releaser.Trusted = bundle.Profile{} },
+	} {
+		r, pkg := ready(t)
+		i := r.settled(t, pkg)
+		change(r, pkg)
+		if open := r.settled(t, pkg); open.ID != "" || !strings.HasPrefix(text(at(r.published(t, i.ID), "closed", "reason")), "Nothing is asked any more: "+want) {
+			t.Errorf("%s: %+v", want, r.published(t, i.ID))
+		}
+		r, pkg = ready(t)
+		a := r.ask(t, Ask{pkg, execution, Budget{20, 1800}, r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{10, 900}, ""})).Release})
+		change(r, pkg)
+		if i := r.settled(t, pkg); i.OwnerAction == nil || i.OwnerAction.Action.ID != a.Action || r.confirm(t, a).Release == "" {
+			t.Errorf("%s: the running budget: %+v", want, i)
+		}
 	}
 }
