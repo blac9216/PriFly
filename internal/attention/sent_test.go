@@ -1,9 +1,14 @@
 package attention
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -28,8 +33,46 @@ func action(option string) *Action {
 	return &Action{Ref{Kind: "owner_action", ID: tid("oac", 1)}, strings.Repeat("d", 64), option}
 }
 
+// asked saves the action that an item can name, with what it names in turn.
+func (r *rig) asked(t *testing.T) {
+	t.Helper()
+	body, c := []byte("a file\n"), r.next()
+	digest := fmt.Sprintf("%x", sha256.Sum256(body))
+	c.Type, c.TypeVersion, c.RequestDigest = RaiseType, 1, digest
+	w := store.Write{Command: c, Bodies: [][]byte{body}}
+	for n, kind := range []string{"policy", "project", "planning_record", "review_package", "owner_action"} {
+		b, err := os.ReadFile("../store/testdata/records/" + kind + ".json")
+		if kind == "review_package" {
+			b = regexp.MustCompile("c{64}|d{64}").ReplaceAll(b, []byte(digest))
+		}
+		var fixture struct{ Valid []map[string]any }
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.UseNumber()
+		if err = errors.Join(err, d.Decode(&fixture)); err != nil {
+			t.Fatal(err)
+		}
+		rec := fixture.Valid[0]
+		rec["revision"] = 1
+		for _, name := range []string{"provenance", "replaces", "predecessor"} {
+			delete(rec, name)
+		}
+		switch kind {
+		case "project":
+			rec["baseline_policy"].(map[string]any)["revision"], rec["documentation_locations"] = 1, []any{}
+		case "review_package":
+			delete(rec["files"].([]any)[0].(map[string]any), "record")
+		}
+		w.Records = append(w.Records, rec)
+		w.Events = append(w.Events, store.Event{ID: tid("evt", 900+n), Type: "t", TypeVersion: 1, Subject: store.Ref{Kind: kind, ID: rec["id"].(string), Revision: 1}})
+	}
+	if a, err := r.Lane.Submit(ctx, c, func(*store.View) (store.Write, error) { return w, nil }); err != nil || a.Disposition != publication.Released {
+		t.Fatal(a, err)
+	}
+}
+
 func TestAPackageAsksInItsProducersWords(t *testing.T) {
 	r, p := begin(t), problem("package")
+	r.asked(t)
 	p.Action = action("go")
 	a, err := r.Ask(ctx, r.next(), "planner", p, whole(planner))
 	i := r.item(t, a, err)

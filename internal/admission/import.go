@@ -15,12 +15,13 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// ImportType is the import's command type. It relies on what earlier imports saved, so it finds them published.
+// ImportType is the import's command type. It relies on what earlier imports saved, so it finds them published. A release does too.
 const ImportType = "plan.import"
 
 // Types are the command types of this package.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{ImportType: {Needs: []string{ImportType}}}
+	needs := []string{ImportType, AskType}
+	return map[string]publication.Type{ImportType: {Needs: []string{ImportType}}, AskType: {Needs: needs}}
 }
 
 // Importer saves plans.

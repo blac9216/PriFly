@@ -21,7 +21,7 @@ var kinds = map[string]string{
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "rrm": "recovery_root", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
-	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "crt": "acceptance_certificate", "irv": "incomplete_review",
+	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "crt": "acceptance_certificate", "irv": "incomplete_review", "oac": "owner_action",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -83,18 +83,18 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 		id("dep", 1), id("blk", 1), id("att", 1), id("job", 1), id("rvr", 1), id("evt", 1), id("fnd", 1),
 		id("vt", 1), id("ann", 1), digest(blob), len(blob), blob, id("evd", 1), id("atb", 1), id("lch", 1), id("atn", 1), id("oac", 1), id("rpt", 1), id("stg", 1), id("upd", 1))
 	for _, p := range []string{"plr", "pol", "pkg", "phr", "dsb"} {
-		fmt.Fprintf(&b, "INSERT INTO %s VALUES ('%s', 1, '%s');\n", kinds[p], id(p, 1), id("prj", 1))
+		fmt.Fprintf(&b, "INSERT INTO %s (id, revision, project_id) VALUES ('%s', 1, '%s');\n", kinds[p], id(p, 1), id("prj", 1))
 	}
 	return b.String()
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn", "wct", "cnd", "crt", "irv", "rrm"}
+var late = []string{"cst", "ien", "xen", "vpl", "oac", "pob", "vrn", "wct", "cnd", "crt", "irv", "rrm"}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
 	s := ""
-	for i, table := range []string{"plan_constraint", "implementation_envelope", "execution_envelope", "verification_plan"} {
+	for i, table := range []string{"plan_constraint", "implementation_envelope", "execution_envelope", "verification_plan", "owner_action"} {
 		s += revision(id(late[i], 1), 1, 1) + fmt.Sprintf("INSERT INTO %s VALUES ('%s', 1, '%s'%s);\n", table, id(late[i], 1), id("prj", 1), map[bool]string{true: ", '" + id("wi", 1) + "'"}[i == 3])
 	}
 	s += revision(id("pob", 1), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 1) + "', 1, 'a', 'PREPARED');\n"
@@ -341,6 +341,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"incomplete review's attempt missing":          "UPDATE incomplete_review SET worker_attempt_id = '" + id("att", 9) + "'",
 		"incomplete review revision missing":           "UPDATE incomplete_review SET revision = 2",
 		"second revision of what it lacks":             "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'incomplete_review'",
+		"second revision of an action":                 "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'owner_action'",
 		"review incomplete twice":                      revision(id("irv", 2), 1, 1) + "INSERT INTO incomplete_review SELECT '" + id("irv", 2) + "', 1, work_item_id, worker_attempt_id FROM incomplete_review",
 
 		"binding attempt missing":         fmt.Sprintf("UPDATE attempt_binding SET worker_attempt_id = '%s'", id("att", 9)),
@@ -555,6 +556,7 @@ var nullable = map[string]bool{
 	"attention_item.owner_action_digest": true, "attempt_report.work_item_id": true,
 	"attempt_binding.result_command_id": true, "attempt_binding.result_digest": true, "attempt_binding.result_size": true,
 	"attempt_launch.container": true, "worker_container.container": true, "candidate.evidence_id": true, "candidate.updates_id": true, "storage_grant.retired_by": true, "storage_grant.retired_bytes": true, "publication_audit.held_since": true,
+	"phase_release.initiative_id": true, "phase_release.owner_action_id": true, "phase_release.replaces_id": true,
 }
 
 // TestLayoutRefusesNull checks that exactly the columns outside nullable are NOT NULL, and
@@ -606,8 +608,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 57 {
-		t.Errorf("%d primary key columns, want 57", len(keys))
+	if len(keys) != 58 {
+		t.Errorf("%d primary key columns, want 58", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

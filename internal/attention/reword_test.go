@@ -20,6 +20,7 @@ func (r *rig) at(actor int, i Item) store.Command {
 
 func TestARewordingChangesOnlyWords(t *testing.T) {
 	r, p := begin(t), problem("package")
+	r.asked(t)
 	p.Action = action("wait")
 	a, err := r.Ask(ctx, r.next(), "planner", p, whole(planner))
 	first := r.item(t, a, err)
@@ -93,6 +94,7 @@ func TestARewordingChangesOnlyWords(t *testing.T) {
 
 func TestADraftOutlivesTheNextRaise(t *testing.T) {
 	r := begin(t)
+	r.asked(t)
 	raise := func(name, fact, words, answer string) Item {
 		p := problem(name)
 		p.Answer = answer
@@ -162,6 +164,7 @@ func TestEachSendersWordsStay(t *testing.T) {
 // Whatever Pilot wrote, a problem that comes back is recorded.
 func TestWordsNeverStopARaise(t *testing.T) {
 	r, draft, own := begin(t), whole(from(pilot)), whole(planner)
+	r.asked(t)
 	recommends := whole(planner)["options"]
 	recommends.Recommendation.Option = "wait"
 	costs := own["cost"]
