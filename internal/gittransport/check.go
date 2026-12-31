@@ -86,10 +86,52 @@ func (c *Copy) secrets(ctx context.Context, dir string, k Candidate) error {
 
 // Text says whether there is a secret in a text that is to be published. Its answers are of the same two kinds as Take's.
 func (c *Copy) Text(ctx context.Context, text string) error {
-	return c.scan(ctx, func(_ context.Context, to io.Writer) error {
-		_, err := io.WriteString(to, "+++ the text\n@@ @@\n+"+strings.ReplaceAll(text, "\n", "\n+"))
-		return err
-	})
+	return c.scan(ctx, func(_ context.Context, to io.Writer) error { _, err := io.WriteString(to, added(text)); return err })
+}
+
+// added is a diff that adds a text.
+func added(text string) string {
+	return "+++ the text\n@@ @@\n+" + strings.ReplaceAll(text, "\n", "\n+")
+}
+
+// ErrHidden says that a text may still hold a secret, so none of it is shown.
+var ErrHidden = errors.New("not shown, because a secret may be in it")
+
+// secrets is a refusal with the first and the last line of each secret, as the scanner counts them.
+type secrets struct {
+	error
+	lines [][2]int
+}
+
+func (s secrets) Unwrap() error { return s.error }
+
+// Hide returns a text without the lines in which gitleaks finds a secret. One that a terminal broke into two lines isn't found.
+func (c *Copy) Hide(ctx context.Context, text string) (string, error) {
+	var in secrets
+	if err := c.Text(ctx, text); err == nil {
+		return text, nil
+	} else if !errors.As(err, &in) {
+		return "", err
+	}
+	var scanned strings.Builder
+	if _, err := pass(&scanned, strings.NewReader(added(text)), 0); err != nil {
+		return "", err
+	}
+	lines, at := strings.Split(text, "\n"), 0
+	for i, line := range strings.Split(scanned.String(), "\n")[ahead+2:] { // after the empty lines, the name and the @@
+		if at == len(lines) || line != lines[at] {
+			continue // pass put an empty line there
+		}
+		if slices.ContainsFunc(in.lines, func(s [2]int) bool { return s[0] <= i+ahead+3 && i+ahead+3 <= s[1] }) {
+			lines[at] = "[a line with a secret]"
+		}
+		at++
+	}
+	text = strings.Join(lines, "\n")
+	if err := c.Text(ctx, text); err != nil { // pass left a line out, and none after it was found again
+		return "", fmt.Errorf("%w: %w", ErrHidden, err)
+	}
+	return text, nil
 }
 
 // scan says whether gitleaks finds a secret in what write writes. It finds mistakes. It can't find what somebody hides.
@@ -123,8 +165,8 @@ func (c *Copy) scan(ctx context.Context, write func(context.Context, io.Writer) 
 		return refused("far too much in it looks like a secret")
 	}
 	type finding struct {
-		RuleID    string
-		StartLine int
+		RuleID             string
+		StartLine, EndLine int
 	}
 	var found []finding
 	if bad := json.Unmarshal([]byte(report.String()), &found); bad != nil || ended != nil && len(found) == 0 {
@@ -134,7 +176,11 @@ func (c *Copy) scan(ctx context.Context, write func(context.Context, io.Writer) 
 	}
 	first := slices.MinFunc(found, func(a, b finding) int { return a.StartLine - b.StartLine })
 	file, _ := read(io.Discard, first.StartLine)
-	return refused("%d places look like a secret, the first in %.300q (%s)", len(found), file, first.RuleID)
+	out := secrets{error: refused("%d places look like a secret, the first in %.300q (%s)", len(found), file, first.RuleID)}
+	for _, f := range found {
+		out.lines = append(out.lines, [2]int{f.StartLine, f.EndLine})
+	}
+	return out
 }
 
 var (
@@ -144,6 +190,8 @@ var (
 	open = regexp.MustCompile(`[=:([{,>\\]\s*$`)
 )
 
+const ahead = 100_000 // empty lines before what is scanned
+
 // pass gives the scanner what is new in a diff, as it stands in the files: without the marks in front, the lines that are
 // taken away, and the old line that Git writes behind @@. It says which file or commit began last before a line of what it
 // gave. If a name holds a secret, the line above already does, so the name isn't given.
@@ -151,7 +199,7 @@ var (
 // The scanner stops at once if what it reads first looks like an archive, so empty lines come first: more than it reads at
 // a time. It reads in parts, and misses what lies across two of them, unless there is an empty line to part them at.
 func pass(to io.Writer, from io.Reader, before int) (file string, err error) {
-	w, r, n := bufio.NewWriter(to), bufio.NewReaderSize(from, 1<<16), 100_000
+	w, r, n := bufio.NewWriter(to), bufio.NewReaderSize(from, 1<<16), ahead
 	_, _ = w.WriteString(strings.Repeat("\n", n)) // Flush gives its error, and that of each Write
 	marks := 0                                    // how many are in front of a line: one for each parent, and none outside of a file's text
 	for begins, out, since := true, false, 0; ; {
