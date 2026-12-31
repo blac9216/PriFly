@@ -2,10 +2,13 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -195,6 +198,45 @@ func TestABadMigrationIsUndone(t *testing.T) {
 	notUpgraded(t, p, path, `no "index finding_by_item"`, fixedNow)
 	if _, err := Upgrade(ctx, path, testFactory, "v-new", fixedNow); err != nil {
 		t.Errorf("after the bad ones: %v", err)
+	}
+}
+
+// Whoever calls it goes on with the earlier PriFly after an error, unless the error says that the new layout may be there.
+func TestAnUpgradeSaysWhatItLeft(t *testing.T) {
+	p := approvedProfile(t)
+	n := len(p.lineage) - 1
+	source := before(t, p, n, "")
+	stopped, stop := context.WithCancel(ctx)
+	path := copied(t, source)
+	p.identity = stop // the last check is done, and only the COMMIT is left
+	if ids, err := p.upgrade(stopped, path, testFactory, "v-new", fixedNow); err != nil || len(ids) != 1 {
+		t.Errorf("cancelled when it is saved: %v %v", ids, err)
+	}
+	if ids, err := Upgrade(ctx, path, testFactory, "v-new", fixedNow); err != nil || len(ids) != 0 {
+		t.Errorf("then the new layout isn't there: %v %v", ids, err)
+	}
+	stopped, stop = context.WithCancel(ctx)
+	path = copied(t, source)
+	if ids, err := p.upgrade(stopped, path, testFactory, "v-new", func() time.Time { stop(); return fixedNow() }); !errors.Is(err, context.Canceled) || errors.Is(err, ErrMaybeUpgraded) || ids != nil {
+		t.Errorf("cancelled in a migration: %v %v", ids, err)
+	}
+	refuses(t, p, path, "is pending, and opening never upgrades")
+	p.identity = func() { // the COMMIT fails, because its file can't be written any more
+		fds, _ := filepath.Glob("/proc/self/fd/*")
+		wal, _ := os.Open(path + "-wal")
+		defer wal.Close()
+		for _, fd := range fds {
+			if to, _ := os.Readlink(fd); to == path+"-wal" {
+				n, _ := strconv.Atoi(filepath.Base(fd))
+				_ = syscall.Dup3(int(wal.Fd()), n, syscall.O_CLOEXEC)
+			}
+		}
+	}
+	if ids, err := p.upgrade(ctx, path, testFactory, "v-new", fixedNow); !errors.Is(err, ErrMaybeUpgraded) || ids != nil {
+		t.Errorf("a COMMIT that fails: %v %v", ids, err)
+	}
+	if _, err := Upgrade(ctx, path, testFactory, "v-new", fixedNow); err != nil {
+		t.Errorf("upgrading again: %v", err)
 	}
 }
 

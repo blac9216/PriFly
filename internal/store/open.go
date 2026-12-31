@@ -66,7 +66,7 @@ type profile struct {
 	driver, sqlite string
 	build          func() (*debug.BuildInfo, bool)
 	lineage        []Migration
-	identity       func() // called before the identity is written, and before an upgrade's last check
+	identity       func() // called before the identity is written, and before an upgrade is saved
 }
 
 func approved() (profile, error) {

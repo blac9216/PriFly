@@ -174,7 +174,8 @@ func readLedger(ctx context.Context, conn *sql.Conn) ([]ledgerRow, error) {
 	return out, rows.Err()
 }
 
-// applyInOne applies ms, each with its ledger row, and then runs last, in one transaction.
+// applyInOne applies ms, each with its ledger row, and then runs last, in one transaction. The context
+// doesn't stop the COMMIT: SQLite may finish one that Go no longer waits for.
 func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVersion string, now func() time.Time, last func() error) (err error) {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
@@ -192,7 +193,7 @@ func applyInOne(ctx context.Context, conn *sql.Conn, ms []Migration, factoryVers
 	if err := last(); err != nil {
 		return err
 	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
+	_, err = conn.ExecContext(context.WithoutCancel(ctx), "COMMIT")
 	return err
 }
 

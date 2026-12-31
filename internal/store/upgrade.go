@@ -7,10 +7,15 @@ import (
 	"time"
 )
 
+// ErrMaybeUpgraded is in the error of an upgrade that failed while it was saved, or after that: the file has the earlier
+// layout or this PriFly's, whole in both cases. Upgrading it again finishes, or finds nothing to do.
+var ErrMaybeUpgraded = errors.New("the upgrade may be saved: upgrade again to know")
+
 // Upgrade brings the database at path, whose layout an earlier PriFly made, to this PriFly's, and returns the IDs of the
-// migrations that it applied: none if the layout is this one already. All of them are applied in one transaction, so a
-// failure or a kill leaves the earlier layout, which only the earlier PriFly opens. Whoever calls it has published the
-// recovery point before, and gives it a restored copy or a database that nothing else uses.
+// migrations that it applied: none if the layout is this one already. All of them are applied in one transaction. An
+// error without ErrMaybeUpgraded means that the file has the earlier layout still, which only the earlier PriFly opens. The
+// context can stop an upgrade until it is saved, and not from then on. After a kill, upgrade again. Whoever calls it has
+// published the recovery point before, and gives it a restored copy or a database that nothing else uses.
 //
 // It refuses, before it changes anything: a file that another connection has open, a damaged row, another Factory's
 // database, a layout that is not exactly what its own migrations make, and migrations that are not the first ones of this
@@ -25,7 +30,11 @@ func Upgrade(ctx context.Context, path, factory, factoryVersion string, now func
 }
 
 func (p profile) upgrade(ctx context.Context, path, factory, factoryVersion string, now func() time.Time) (applied []string, err error) {
+	saving := false
 	defer func() {
+		if err != nil && saving {
+			err = fmt.Errorf("%w: %w", ErrMaybeUpgraded, err)
+		}
 		if err != nil {
 			applied, err = nil, fmt.Errorf("upgrade database %q: %w", path, err)
 		}
@@ -75,7 +84,9 @@ func (p profile) upgrade(ctx context.Context, path, factory, factoryVersion stri
 		if _, err := checkObjects(ctx, conn, p.lineage); err != nil {
 			return err
 		}
+		err := sound(ctx, conn)
 		p.identity()
-		return sound(ctx, conn)
+		saving = err == nil
+		return err
 	})
 }
