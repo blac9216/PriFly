@@ -55,6 +55,8 @@ jobs:
         run: bash scripts/process/check-pr-body.sh "$GITHUB_EVENT_PATH"
       - name: Early-probe preflight self-test
         run: bash scripts/qualification/early/test-preflight.sh
+      - name: Live-run preflight self-test
+        run: bash scripts/qualification/preflight/test-preflight.sh
       - name: Workflow steps and their documentation rows agree
         run: bash scripts/docs/check-ci-agreement.sh --root .
       - name: CI agreement checker regression tests
