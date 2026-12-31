@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"testing"
 
 	"github.com/blac9216/PriFly/internal/bundle"
 )
@@ -23,6 +22,14 @@ type Draft map[string]object
 
 type object = map[string]any
 
+// T is the part of a running test that is used here, so that a command can stand in for one.
+type T interface {
+	Helper()
+	TempDir() string
+	Fatal(...any)
+	Fatalf(string, ...any)
+}
+
 var types = map[string]string{"bsl": "Baseline/v1", "pgr": "PlanningGraph/v1", "rpk": "ReviewPackage/v1", "wi": "WorkItem/v1", "est": "Estimate/v1",
 	"xen": "ExecutionEnvelope/v1", "vt": "ValidationTarget/v1", "qev": "QualityEvaluation/v1", "rel": "PhaseRelease/v1", "ecr": "EstimateCorrection/v1"}
 
@@ -33,7 +40,7 @@ var order = []string{"ecr1", "pgr1", "pgr2", "pgr3", "rpk1", "rel1", "rpk6", "re
 func Name(name string) string { return ID(name[:len(name)-1], int(name[len(name)-1]-'0')) }
 
 // parse reads a JSON object.
-func parse(t testing.TB, s string) (m object) {
+func parse(t T, s string) (m object) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(s), &m); err != nil {
 		t.Fatalf("%v in %s", err, s)
@@ -43,7 +50,7 @@ func parse(t testing.TB, s string) (m object) {
 
 // Plan is a whole plan that Factory accepts: an earlier package with its release, a design and a delivery
 // baseline from it, two Work Items, and the package that proposes them.
-func Plan(t testing.TB) Draft {
+func Plan(t T) Draft {
 	base := `"scope": "s", "obligations": [{"key": "OB1", "statement": "Nothing is lost"}], "members": ["@pgr1", "@ecr1"], "source_package": "@rpk1", "phase_release": "@rel1",
 		"profiles": ["plan-quality/v1"], "policies": ["no paid API"], "constraints": ["C1", "one writer"], "changes": [], "thresholds": [{"name": "restore", "value": 900, "unit": "seconds"}], "evidence": []`
 	pack := func(phase, inputs string) object {
@@ -88,7 +95,7 @@ func Plan(t testing.TB) Draft {
 }
 
 // Evaluation is one of subject, by a trusted reviewer.
-func Evaluation(t testing.TB, subject, producer string) object {
+func Evaluation(t T, subject, producer string) object {
 	return parse(t, `{"subject": "`+subject+`", "producer": "`+producer+`", "reviewer": "reviewer", "profile": "plan-quality/v1", "phase": "DELIVERY_PLANNING", "method": "m", "limitations": ["l"],
 		"results": [{"criterion": "c", "result": "PASS", "reason": "r", "evidence": "@pgr1"}]}`)
 }
@@ -102,7 +109,7 @@ func (d Draft) revision(name string) int {
 }
 
 // Put writes d as a bundle and returns its folder. Its digests are by file name.
-func (d Draft) Put(t testing.TB) (string, map[string]string) {
+func (d Draft) Put(t T) (string, map[string]string) {
 	t.Helper()
 	dir, digests, entries := t.TempDir(), map[string]string{}, []any{}
 	var fill func(any) any
