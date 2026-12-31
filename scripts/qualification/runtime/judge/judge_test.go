@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/blac9216/PriFly/scripts/qualification/judged"
@@ -19,12 +20,18 @@ func TestWhatRanIsReadFromTheHarnessesOwnRecord(t *testing.T) {
 	}{
 		{"claude", judgetest.Claude, "claude-opus-5-5", "high", judged.Pass, nil},
 		{"codex", judgetest.Codex, "gpt-6-luna", "low", judged.Pass, nil},
-		{"claude", judgetest.Claude + "\n" + judgetest.Limit, "claude-opus-5-5", "high", judged.Pass, nil},
-		{"claude", judgetest.Limit, "", "", judged.Unknown, []string{"UNKNOWN: the version that ran", model, effort}},
+		{"claude", judgetest.Claude + "\n" + judgetest.Limit + "\n" + `{"type":"summary"}`, "claude-opus-5-5", "high", judged.Pass, nil},
+		{"claude", judgetest.Limit, "", "", judged.Unknown, []string{model, effort}},
 		{"claude", judgetest.Claude, "claude-haiku-5-5", "high", judged.Fail, []string{"the model claude-haiku-5-5 ran, and claude-opus-5-5 was asked for"}},
 		{"codex", judgetest.Codex, "gpt-6-luna", "high", judged.Fail, []string{"the effort high ran, and low was asked for"}},
 		{"claude", judgetest.Claude, "claude-opus-5-5", "", judged.Unknown, []string{effort}},
 		{"codex", judgetest.Codex, "", "low", judged.Unknown, []string{model}},
+		{"codex", judgetest.Codex, "", "high", judged.Fail, []string{model, "the effort high ran, and low was asked for"}},
+		{"codex", judgetest.Codex + "\n" + `{"type":"event_msg","payload":{"type":"model_reroute"}}`, "gpt-6-luna", "low", judged.Unknown, []string{model}},
+		{"codex", judgetest.Codex + "\n" + `{"type":"token_usage_record","payload":{}}`, "gpt-6-luna", "low", judged.Unknown, []string{model}},
+		{"claude", judgetest.Claude + "\n" + `{"type":"assistant","message":{"model":"claude-opus-5-5"},"effort":"high"}`, "claude-opus-5-5", "high", judged.Unknown, []string{"UNKNOWN: the version that ran"}},
+		{"claude", judgetest.Claude + "\n" + strings.Replace(judgetest.Limit, "2.1.346", "2.1.400", 1), "claude-opus-5-5", "high", judged.Fail, []string{"the version 2.1.400 ran, and 2.1.346 was asked for"}},
+		{"claude", judgetest.Claude + "\n" + `{"type":"user","version":"2.1.400"}`, "claude-opus-5-5", "high", judged.Fail, []string{"the version 2.1.400 ran, and 2.1.346 was asked for"}},
 		{"codex", judgetest.Codex, "", "", judged.Unknown, []string{both, effort}},
 		{"codex", "", "", "", judged.Unknown, []string{"UNKNOWN: the version that ran", model, effort}},
 		{"codex", judgetest.Codex + "\n" + `{"type":"event_msg","payload":{"type":"model_reroute","from_model":"gpt-6-luna","to_model":"gpt-6-mini"}}`, "gpt-6-luna", "low", judged.Fail, []string{"the model gpt-6-mini ran, and gpt-6-luna was asked for"}},
@@ -47,8 +54,13 @@ func TestAnOddLineOfASessionIsAnError(t *testing.T) {
 			t.Errorf("%s: %+v", odd, s)
 		}
 	}
-	if s, err := judge.ReadSession("claude-code", strings.NewReader(judgetest.Claude+"\n"+`{"type":"assistant","message":{"model":"claude-haiku-5-5"},"effort":{"level":"low"},"version":"2.1.346"}`)); err == nil {
-		t.Errorf("%+v", s)
+	for _, odd := range []string{`{"type":"assistant","message":{"model":"claude-haiku-5-5"},"effort":{"level":"low"},"version":"2.1.346"}`, `{"type":"user","version":5}`} {
+		if s, err := judge.ReadSession("claude-code", strings.NewReader(judgetest.Claude+"\n"+odd)); err == nil {
+			t.Errorf("%s: %+v", odd, s)
+		}
+	}
+	if s, err := judge.ReadSession("codex-cli", iotest.TimeoutReader(strings.NewReader(judgetest.Codex+"\n"))); err == nil {
+		t.Errorf("read halfway: %+v", s)
 	}
 	if _, err := judge.ReadSession("claude-code", strings.NewReader(judgetest.Claude+"\n"+`{"type":"user","message":"in words","effort":3}`)); err != nil {
 		t.Errorf("a line that says nothing of the model: %v", err)

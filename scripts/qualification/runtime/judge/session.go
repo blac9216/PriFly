@@ -21,10 +21,10 @@ type Session struct {
 }
 
 // ReadSession reads the session's record of Codex CLI 0.177.4 (~/.codex/sessions/) or of Claude Code 2.1.346
-// (~/.claude/projects/). Claude Code names with each answer the model that gave it. Codex names the model and the effort of
-// each turn, the model whose use it counts, and in an event another one that the provider took. What Claude Code itself says
-// in the place of an answer, such as that the account is at its limit, stands under the model "<synthetic>": no model gave
-// that. A line that is cut, or has another form than these programs give it, could hide one, so it is an error.
+// (~/.claude/projects/). Claude Code names its version on most lines, and with each answer the model that gave it. Codex names
+// the model and the effort of each turn, the model whose use it counts, and in an event another one that the provider took.
+// Claude Code's own notices, such as that the account is at its limit, stand under the model "<synthetic>": no model gave
+// those. A line that is cut, or has another form than these programs give it, could hide one, so it is an error.
 func ReadSession(harness string, from io.Reader) (Session, error) {
 	versions, models, efforts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	lines := bufio.NewReader(from)
@@ -33,11 +33,11 @@ func ReadSession(harness string, from io.Reader) (Session, error) {
 		if err != nil && err != io.EOF {
 			return Session{}, err
 		}
-		var kind struct{ Type string }
+		var kind struct{ Type, Version string }
 		var l struct {
-			Version, Effort string
-			Message         struct{ Model string }
-			Payload         struct {
+			Effort  string
+			Message struct{ Model string }
+			Payload struct {
 				Type, Model, Effort string
 				Version             string `json:"cli_version"`
 				To                  string `json:"to_model"`
@@ -52,9 +52,12 @@ func ReadSession(harness string, from io.Reader) (Session, error) {
 				return Session{}, fmt.Errorf("a line of the session's record is cut or has another form: %v", odd)
 			}
 		}
+		if harness == "claude-code" && kind.Version != "" { // it stands on most lines, and says which program wrote them
+			versions[kind.Version] = true
+		}
 		switch p := l.Payload; {
 		case harness == "claude-code" && kind.Type == "assistant" && l.Message.Model != "<synthetic>":
-			versions[l.Version], models[l.Message.Model], efforts[l.Effort] = true, true, true
+			versions[kind.Version], models[l.Message.Model], efforts[l.Effort] = true, true, true
 		case harness == "codex-cli" && kind.Type == "session_meta":
 			versions[p.Version] = true
 		case harness == "codex-cli" && kind.Type == "turn_context":
