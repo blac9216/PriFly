@@ -178,8 +178,14 @@ func TestTheReseedRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	told := 0 // an auditor learns of a restore that failed, and nothing from one that didn't begin
+	p.Restored = func(_ uint64, _ string, err error) {
+		if told++; !errors.Is(err, away) || errors.Is(err, ErrNoRestore) {
+			t.Error("told:", err)
+		}
+	}
 	for i, want := range [][2]bool{{true, false}, {true, true}, {false, true}} {
-		if _, err := p.Prove(t.Context(), g, p.grant, restores); errors.Is(err, away) != want[0] || errors.Is(err, ErrNoRestore) != want[1] || len(c.seeds) != min(i+1, 2) {
+		if _, err := p.Prove(t.Context(), g, p.grant, restores); errors.Is(err, away) != want[0] || errors.Is(err, ErrNoRestore) != want[1] || len(c.seeds) != min(i+1, 2) || told != len(c.seeds) {
 			t.Errorf("try %d: %v, %d restores", i, err, len(c.seeds))
 		}
 	}
