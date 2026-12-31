@@ -23,6 +23,7 @@ type Thing struct {
 	Number                               int64
 	State, Title, Body, Login, Head, SHA string
 	Base, Repo                           string
+	Merged                               string // the commit that it was merged as
 }
 
 // GitHub answers one request at a time. Test code changes it under Do.
@@ -30,7 +31,8 @@ type GitHub struct {
 	*httptest.Server
 	mu    sync.Mutex
 	Pulls []*Thing
-	SHA   string   // what every branch holds
+	SHA   string // what every branch holds, unless Holds says it
+	Holds func(branch string) string
 	Asked []string // the changes that arrived, and not the reads
 	Mode  string   // of changes: "", "lost" on the way, "no reply", "half a reply", "an odd reply", "done, but 422" if something on the way sent it twice, or an HTTP status
 	Reads string   // of reads: "", an HTTP status, or "endless" for a list with something on every page
@@ -39,9 +41,15 @@ type GitHub struct {
 
 // Open starts one.
 func Open(t *testing.T) *GitHub {
+	g := Start()
+	t.Cleanup(g.Close)
+	return g
+}
+
+// Start starts one without a running test. Its caller closes it.
+func Start() *GitHub {
 	g := &GitHub{SHA: strings.Repeat("a", 40)}
 	g.Server = httptest.NewServer(http.HandlerFunc(g.serve))
-	t.Cleanup(g.Close)
 	return g
 }
 
@@ -119,7 +127,8 @@ func (g *GitHub) do(r *http.Request, path string) (int, any) {
 				return http.StatusUnprocessableEntity, "there is one"
 			}
 		}
-		p := &Thing{Number: int64(1 + len(g.Pulls)), State: "open", Title: ask.Title, Body: ask.Body, Login: Login, Head: ask.Head, SHA: g.SHA, Base: ask.Base, Repo: Name}
+		p := &Thing{Number: int64(1 + len(g.Pulls)), State: "open", Title: ask.Title, Body: ask.Body, Login: Login, Head: ask.Head, Base: ask.Base, Repo: Name}
+		g.moves(p)
 		g.Pulls = append(g.Pulls, p)
 		return http.StatusCreated, shown(p)
 	case part[0] == "pulls" && number > 0 && number <= int64(len(g.Pulls)):
@@ -142,13 +151,16 @@ func page(all []*Thing, page, per string) (int, any) {
 
 func shown(t *Thing) any {
 	return map[string]any{"number": t.Number, "state": t.State, "title": t.Title, "body": t.Body, "user": map[string]string{"login": t.Login},
-		"head": map[string]any{"ref": t.Head, "sha": t.SHA, "repo": map[string]string{"full_name": t.Repo}}, "base": map[string]string{"ref": t.Base}}
+		"head": map[string]any{"ref": t.Head, "sha": t.SHA, "repo": map[string]string{"full_name": t.Repo}}, "base": map[string]string{"ref": t.Base},
+		"merged": t.Merged != "", "merge_commit_sha": t.Merged, "merged_by": map[string]string{"login": Login}}
 }
 
 // moves gives an open pull request what its branch holds now.
 func (g *GitHub) moves(p *Thing) {
 	if p.State == "open" && p.Repo == Name {
-		p.SHA = g.SHA
+		if p.SHA = g.SHA; g.Holds != nil {
+			p.SHA = g.Holds(p.Head)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -13,7 +14,9 @@ import (
 
 func main() {
 	commit, err := prepared.Repository(os.Args[1], prepared.First)
-	if err == nil {
+	hub, e := prepared.Open(os.Args[1])
+	if err = errors.Join(err, e); err == nil {
+		defer hub.Stop()
 		err = prepared.Plan(os.Args[2], "prj_00000000000000000000000000000001", "one/two", commit, nil)
 	}
 	fmt.Println(commit, err)
