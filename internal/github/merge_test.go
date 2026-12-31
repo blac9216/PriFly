@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/providerops"
 	"github.com/blac9216/PriFly/internal/store"
@@ -14,16 +15,20 @@ import (
 const (
 	squashed = "cccccccccccccccccccccccccccccccccccccccc"
 	app      = "app[bot]"
+	compared = "/compare/" + squashed + "...main"
 )
 
 // merged makes GitHub's answers those after somebody's merge with message.
 func merged(all map[string]string, message, by string) {
 	all[pr] = strings.Replace(strings.Replace(all[pr], "open", "closed", 1), `"merged":false`, `"merged":true,"merged_by":{"login":"`+by+`"},"merge_commit_sha":"`+squashed+`"`, 1)
 	all["/commits/"+squashed] = `{"commit":{"message":"` + message + `"}}`
-	all["/compare/"+squashed+"...main"] = `{"behind_by":0}`
+	all[compared] = `{"behind_by":0}`
 }
 
 func merging(t *testing.T) (k *desk, p *MergeProfile, all map[string]string, prepare func() string) {
+	was := providerops.Later
+	t.Cleanup(func() { providerops.Later = was })
+	providerops.Later = func(context.Context, time.Duration) error { return nil }
 	r, all, _ := rules(t)
 	admitted, _, err := r.ReadPolicy(ctx, "main")
 	k = open(t)
@@ -48,6 +53,8 @@ func TestAMerge(t *testing.T) {
 	}
 	_, err := k.b.Prepare(ctx, k.cmd(), providerops.Operation{Profile: Merges, Identity: "app", Target: "x", Conflict: p.MergeScope("other"), Source: source, Payload: "{}"})
 	k.ok(err) // a merge into another branch isn't held up
+	_, err = k.b.Prepare(ctx, k.cmd(), providerops.Operation{Profile: Merges, Identity: "app", Target: "x", Conflict: (&Repo{Name: "one/three"}).MergeScope("main"), Source: source, Payload: "{}"})
+	k.ok(err) // nor one in another repository
 	p.Accepted = func(context.Context, *store.View, Merge) error { return errors.New("held") }
 	if err := k.b.Send(ctx, id); err == nil || k.record(id).Step != providerops.Prepared || all["asked"] != "" {
 		t.Error("not wanted any more:", err, all["asked"])
@@ -61,12 +68,33 @@ func TestAMerge(t *testing.T) {
 		}
 		return nil
 	}
+	providerops.Later = func(context.Context, time.Duration) error { return errors.New("only a refusal is waited for") }
 	k.ok(k.b.Send(ctx, id))
-	if o := k.record(id); o.Step != providerops.Succeeded || o.Evidence != `{"pull_request":3,"head":"`+here+`","merged":"`+squashed+`"}` {
+	if o := k.record(id); o.Identity != "app" || o.Step != providerops.Succeeded || o.Evidence != `{"pull_request":3,"head":"`+here+`","merged":"`+squashed+`"}` {
 		t.Errorf("%s %s%s", o.Step, o.Evidence, o.Unknown)
 	}
 	if want := `{"commit_message":"PriFly-Operation: ` + id + `","commit_title":"Add a thing (#3)","merge_method":"squash","sha":"` + here + `"}`; all["asked"] != want {
 		t.Error(all["asked"])
+	}
+}
+
+// A refusal can be the answer to a second copy of the request, while GitHub still merges for the first.
+func TestARefusedMergeWaitsForTheFirst(t *testing.T) {
+	k, _, all, prepare := merging(t)
+	for _, how := range []error{nil, errors.New("gone")} {
+		maps.Copy(all, answers())
+		id, asked := prepare(), 0 // for how many seconds
+		all["PUT"] = "405"
+		providerops.Later = func(_ context.Context, wait time.Duration) error {
+			if asked += int(wait / time.Second); how == nil {
+				merged(all, trailer(id), app)
+			}
+			return how
+		}
+		k.ok(k.b.Send(ctx, id))
+		if o := k.record(id); asked != 15 || (o.Step == providerops.Succeeded) != (how == nil) || how != nil && (o.Step != providerops.Unknown || !strings.Contains(o.Unknown, "gone") || !strings.Contains(o.Unknown, "405")) {
+			t.Errorf("%v, %d: %s %s%s", how, asked, o.Step, o.Evidence, o.Unknown)
+		}
 	}
 }
 
@@ -79,9 +107,7 @@ func TestAMergeWithoutAnAnswer(t *testing.T) {
 	}{
 		{"no reply", providerops.Succeeded, nil, ""},
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, "x\\n\\n"+trailer(id), app) }, providerops.Succeeded},
-		{"lost", providerops.Unknown, func(a map[string]string, id string) {
-			merged(a, trailer(id)+"\\n\\nCo-authored-by: x", app)
-		}, providerops.Succeeded},
+		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, trailer(id)+"\\n\\nCo-authored-by: x", app) }, providerops.Succeeded},
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, "by hand", "x") }, providerops.Failed},
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, "by hand", app) }, providerops.Unknown},
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, "by hand", "") }, providerops.Unknown},
@@ -94,19 +120,12 @@ func TestAMergeWithoutAnAnswer(t *testing.T) {
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { a[pr] = strings.Replace(a[pr], here, main, 1) }, providerops.Failed},
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { a[pr] = strings.Replace(a[pr], "open", "closed", 1) }, providerops.Unknown},
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { delete(a, pr) }, providerops.Unknown},
+		{"lost", providerops.Unknown, func(a map[string]string, id string) { a[pr] = strings.Replace(a[pr], here, "", 1) }, providerops.Unknown},
+		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, "", "x") }, providerops.Unknown},
 		{"lost", providerops.Unknown, func(a map[string]string, id string) { a[pr] = strings.Replace(a[pr], `"merged"`, `"x"`, 1) }, providerops.Unknown},
-		{"lost", providerops.Unknown, func(a map[string]string, id string) {
-			merged(a, "by hand", "x")
-			delete(a, "/commits/"+squashed)
-		}, providerops.Unknown},
-		{"lost", providerops.Unknown, func(a map[string]string, id string) {
-			merged(a, trailer(id), app)
-			a["/compare/"+squashed+"...main"] = `{"behind_by":1}`
-		}, providerops.Unknown},
-		{"lost", providerops.Unknown, func(a map[string]string, id string) {
-			merged(a, trailer(id), app)
-			a["/compare/"+squashed+"...main"] = `{}`
-		}, providerops.Unknown},
+		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, "by hand", "x"); delete(a, "/commits/"+squashed) }, providerops.Unknown},
+		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, trailer(id), app); a[compared] = `{"behind_by":1}` }, providerops.Unknown},
+		{"lost", providerops.Unknown, func(a map[string]string, id string) { merged(a, trailer(id), app); a[compared] = `{}` }, providerops.Unknown},
 		{"405", providerops.Failed, nil, ""}, {"409", providerops.Failed, nil, ""}, {"403", providerops.Failed, nil, ""}, {"500", providerops.Unknown, nil, ""},
 		{"400", providerops.Failed, nil, ""}, {"401", providerops.Failed, nil, ""}, {"404", providerops.Failed, nil, ""}, {"410", providerops.Failed, nil, ""}, {"422", providerops.Failed, nil, ""}, {"429", providerops.Failed, nil, ""}, {"408", providerops.Unknown, nil, ""},
 		{"sent twice", providerops.Succeeded, nil, ""}, // and the answer is the refusal of the second
@@ -170,5 +189,8 @@ func TestAMergeThatIsNotReadyAnyMore(t *testing.T) {
 	p.Admitted.Branch, p.Name = "main", "one/three"
 	if err := k.b.Send(ctx, id); err == nil || k.record(id).Step != providerops.Prepared {
 		t.Error("another repository:", err)
+	}
+	if o := p.Look(ctx, k.record(id)); o.Done || o.Evidence != "" || !strings.Contains(o.Why, "not for this repository") {
+		t.Errorf("read in another repository: %+v", o)
 	}
 }

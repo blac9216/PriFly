@@ -97,8 +97,14 @@ func (r MergeProfile) Send(ctx context.Context, o providerops.Obligation) provid
 	if errors.Is(err, errUnsent) {
 		return providerops.Outcome{Evidence: err.Error()}
 	}
+	refused := slices.Contains(refusals, status) || status == http.StatusMethodNotAllowed || status == http.StatusConflict
+	if refused { // this may be the answer to a second copy of the request, while GitHub still merges for the first: see Repo.change
+		if gone := providerops.Later(ctx, second); gone != nil {
+			return providerops.Outcome{Why: short(fmt.Sprintf("it was refused (%v), and nobody waited to see whether it was sent twice: %v", err, gone), limit)}
+		}
+	}
 	seen, not := r.look(ctx, o) // the answer alone proves neither that the target has the commit, nor that no copy of the request did it
-	if not && (slices.Contains(refusals, status) || status == http.StatusMethodNotAllowed || status == http.StatusConflict) {
+	if not && refused {
 		return providerops.Outcome{Evidence: "it was refused, and is not merged: " + err.Error()}
 	}
 	return seen
@@ -128,7 +134,7 @@ func (r MergeProfile) look(ctx context.Context, o providerops.Obligation) (seen 
 			Login string `json:"login"`
 		} `json:"merged_by"`
 	}
-	if _, err := r.call(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", m.Seen.Number), nil, &p); err != nil || p.Merged == nil {
+	if _, err := r.call(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", m.Seen.Number), nil, &p); err != nil || p.Merged == nil || p.Head.SHA == "" {
 		return unknown("the pull request can't be read: %v", err)
 	} else if !*p.Merged && p.Head.SHA != m.Seen.Head {
 		// the request names a head that the branch has left behind, and a branch is only ever added to
@@ -145,7 +151,7 @@ func (r MergeProfile) look(ctx context.Context, o providerops.Obligation) (seen 
 		Behind *int `json:"behind_by"`
 	}
 	_, err = r.call(ctx, http.MethodGet, "/commits/"+p.Commit, nil, &c)
-	if _, e := r.call(ctx, http.MethodGet, "/compare/"+p.Commit+"..."+m.Into, nil, &to); err != nil || e != nil || to.Behind == nil {
+	if _, e := r.call(ctx, http.MethodGet, "/compare/"+p.Commit+"..."+m.Into, nil, &to); err != nil || e != nil || to.Behind == nil || c.Commit.Message == "" {
 		return unknown("it is merged, but its commit can't be read: %v", errors.Join(err, e))
 	} else if *to.Behind != 0 {
 		return unknown("it is merged as %s, but %s doesn't contain that", p.Commit, m.Into)
