@@ -152,10 +152,14 @@ func (v *View) Repository(ctx context.Context, project, owner, name string) (id 
 }
 
 // Blocking returns the IDs, joined by spaces, of the unresolved Findings that block one of these records, or that are
-// about one and ask for more than a later improvement.
-func (v *View) Blocking(ctx context.Context, records []string) (ids string, err error) {
+// about one and ask for more than a later improvement. A plan's records bring those that only they name: requirements,
+// constraints and implementation envelopes, and each Work Item's verification plan and dependencies.
+func (v *View) Blocking(ctx context.Context, records []any) (ids string, err error) {
 	list, _ := json.Marshal(records)
-	return ids, v.db.QueryRowContext(ctx, `WITH these AS (SELECT value FROM json_each(?))
+	return ids, v.db.QueryRowContext(ctx, `WITH given AS (SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.revision') AS revision FROM json_each(?)),
+		these AS (SELECT id FROM given
+			UNION SELECT json_extract(t.value, '$.id') FROM given g JOIN record_revision r ON r.record_id = g.id AND r.revision = g.revision JOIN record_content c ON c.digest = r.content, json_tree(CAST(c.bytes AS TEXT)) t WHERE t.type = 'object' AND json_extract(t.value, '$.kind') IN ('requirement', 'constraint', 'implementation_envelope')
+			UNION SELECT id FROM verification_plan WHERE work_item_id IN (SELECT id FROM given) UNION SELECT id FROM work_item_dependency WHERE work_item_id IN (SELECT id FROM given))
 		SELECT coalesce(group_concat(f.id, ' '), '') FROM finding f JOIN record_revision r ON r.record_id = f.id AND r.revision = f.revision JOIN record_content c ON c.digest = r.content
 		WHERE f.treatment <> 'RESOLVED' AND (f.proposal <> 'FOLLOW_UP' AND f.subject_id IN these
 			OR EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.blocks') b WHERE json_extract(b.value, '$.id') IN these))`, string(list)).Scan(&ids)

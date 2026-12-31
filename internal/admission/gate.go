@@ -39,7 +39,7 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 				return
 			}
 			if files[name], err = v.Body(ctx, digest); errors.Is(err, sql.ErrNoRows) {
-				g.refusal, err = invalid("the package can't be put together whole: Factory no longer holds %s, SHA-256 %s", bundle.Quote(name), digest), nil
+				g.refusal, err = &refusal{"INVALID_CONTENT", fmt.Sprintf("the package can't be put together whole: Factory no longer holds %s, SHA-256 %s", bundle.Quote(name), digest), "import a new package with this file, or restore Factory's database"}, nil
 			}
 		}
 		if body("bundle.json", text(at(g.rec, "manifest", "digest"))); err != nil || g.refusal != nil {
@@ -93,22 +93,22 @@ func (g *gate) check(ctx context.Context, v *store.View) (graph object, err erro
 	} else if !same(now, was) {
 		return nil, stale("package %s has changed", id)
 	}
-	subjects := []string{}
+	subjects := []any{}
 	for _, one := range g.rec["files"].([]any) {
 		if ref, ok := one.(object)["record"].(object); ok {
-			subjects = append(subjects, text(ref["id"]))
+			subjects = append(subjects, ref)
 			if ref["kind"] == "planning_record" {
 				graph = ref
 			}
 		}
 	}
 	if g.rec["producer"] == nil {
-		return nil, invalid("who made the package isn't known: %s", text(g.rec["unknown_producer"]))
+		return nil, &refusal{"INVALID_CONTENT", "who made the package isn't known: " + text(g.rec["unknown_producer"]), "import an evaluation of exactly this package, or a new package if its evaluations name different producers"}
 	}
 	if open, err := v.Blocking(ctx, subjects); err != nil {
 		return nil, err
 	} else if open != "" {
-		return nil, invalid("a Finding that blocks the package isn't resolved: %s", open)
+		return nil, &refusal{"INVALID_CONTENT", "a Finding that blocks the package isn't resolved: " + open, "resolve it, or import a corrected plan"}
 	}
 	return graph, nil
 }

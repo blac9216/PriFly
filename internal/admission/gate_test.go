@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ import (
 type releases struct {
 	*rig
 	*Releaser
-	event string // one that the import saved
+	saved []store.Ref // by the import
 }
 
 func ready(t *testing.T) (r *releases, pkg string) {
@@ -29,7 +30,7 @@ func ready(t *testing.T) (r *releases, pkg string) {
 	r = &releases{rig: importer(t, db, v)}
 	r.Releaser = &Releaser{Published: r.rig.Published, Trusted: r.rig.Trusted, Folder: t.TempDir()}
 	a := r.run(t, 1, bundletest.Plan(t))
-	r.event = a.Changed[len(a.Changed)-1].ID
+	r.saved = a.Changed
 	return r, a.Package
 }
 
@@ -37,17 +38,20 @@ func ready(t *testing.T) (r *releases, pkg string) {
 func (r *releases) wrong(t *testing.T, pkg, want string) {
 	t.Helper()
 	g, err := r.gate(ctx, pkg)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		err = r.Releaser.Published.Read(func(v *store.View) error {
+			graph, err := g.check(ctx, v)
+			if err == nil && graph["kind"] != "planning_record" {
+				t.Error(graph)
+			}
+			return err
+		})
 	}
-	err = r.Releaser.Published.Read(func(v *store.View) error {
-		graph, err := g.check(ctx, v)
-		if err == nil && graph["kind"] != "planning_record" {
-			t.Error(graph)
-		}
-		return err
-	})
-	if !errors.As(err, new(*refusal)) && err != nil || err == nil && want != "" || err != nil && (want == "" || !strings.Contains(err.Error(), want)) {
+	var why *refusal
+	if errors.As(err, &why) {
+		err = errors.New("refused: " + why.detail + "; " + why.next)
+	}
+	if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 		t.Errorf("%v, want %q", err, want)
 	}
 	if left, _ := os.ReadDir(r.Folder); len(left) > 0 {
@@ -58,54 +62,72 @@ func (r *releases) wrong(t *testing.T, pkg, want string) {
 func TestAPackageIsCheckedAgain(t *testing.T) {
 	r, pkg := ready(t)
 	r.wrong(t, pkg, "")
-	r.wrong(t, bundletest.ID("pkg", 9), "holds no package")
+	r.wrong(t, bundletest.ID("pkg", 9), `refused: Factory holds no package "`+bundletest.ID("pkg", 9)+`"; correct the plan or what is asked for`)
 	r.wrong(t, bundletest.ID("prj", 1), "holds no package")
 	was := r.Releaser.Trusted
 	r.Releaser.Trusted = bundle.Profile{}
 	r.wrong(t, pkg, "the package no longer passes its checks: 1 findings: ")
 	r.Releaser.Trusted = was
-	const resolved = "a Finding that blocks the package isn't resolved: fnd_"
+	const resolved = "refused: a Finding that blocks the package isn't resolved: fnd_"
 	item := store.Ref{Kind: "work_item", ID: bundletest.ID("wi", 1), Revision: 1}
 	project := store.Ref{Kind: "project", ID: bundletest.ID("prj", 1), Revision: 1}
 	other := r.published(t, item.ID)
 	other["id"] = bundletest.ID("wi", 9)
 	r.write(t, 49, other)
+	wi := func(n int) any { return exact(store.Ref{Kind: "work_item", ID: bundletest.ID("wi", n), Revision: 1}) }
 	for n, c := range []struct { // which Finding stops the package
-		about                  store.Ref
-		proposal, blocks, want string
+		about          store.Ref
+		proposal, want string
+		blocks         []any
 	}{
-		{store.Ref{Kind: "review_package", ID: pkg, Revision: 1}, "PLANNING_CHANGE", "", resolved},
-		{item, "PLANNING_CHANGE", "", resolved},
-		{item, "CURRENT_CORRECTION", "", resolved},
-		{item, "FOLLOW_UP", bundletest.ID("wi", 2), resolved},
-		{project, "FOLLOW_UP", item.ID, resolved},
-		{item, "FOLLOW_UP", "", ""},                     // a later improvement stops nothing
-		{item, "FOLLOW_UP", bundletest.ID("wi", 9), ""}, // and neither does what blocks only another package
-		{project, "PLANNING_CHANGE", "", ""},
+		{item, "CURRENT_CORRECTION", resolved, nil},
+		{item, "FOLLOW_UP", resolved, []any{wi(9), wi(2)}},
+		{project, "FOLLOW_UP", resolved, []any{wi(1)}},
+		{item, "FOLLOW_UP", "", nil},          // a later improvement stops nothing
+		{item, "FOLLOW_UP", "", []any{wi(9)}}, // and neither does what blocks only another package
+		{project, "PLANNING_CHANGE", "", nil},
 	} {
-		f := r.finding(t, pkg, c.about)
-		f["id"], f["proposal"], f["treatment"], f["hold_reason"], f["reconsideration"] = bundletest.ID("fnd", 70+n), c.proposal, "HELD", "h", "r"
+		f := r.finding(t, pkg, 70+n, c.about)
+		f["proposal"], f["treatment"], f["hold_reason"], f["reconsideration"] = c.proposal, "HELD", "h", "r"
 		if c.proposal == "CURRENT_CORRECTION" {
 			f["work_item"] = named("work_item", item.ID)
 		}
 		if c.want != "" {
 			c.want += text(f["id"])[4:]
 		}
-		if c.blocks != "" {
-			f["blocks"] = []any{exact(store.Ref{Kind: "work_item", ID: c.blocks, Revision: 1})}
+		r.write(t, 50+3*n, f)
+		if c.blocks != nil { // its newest revision counts
+			r.advance(t, 51+3*n, text(f["id"]), object{"blocks": c.blocks})
 		}
-		r.write(t, 50+2*n, f)
 		r.wrong(t, pkg, c.want)
-		f = r.published(t, text(f["id"]))
-		f["revision"], f["treatment"] = json.Number("2"), "RESOLVED"
-		f["closure"] = object{"authority": named("actor", command(1).Actor), "rationale": "r", "evidence": f["evidence"]}
-		r.write(t, 51+2*n, f)
+		r.advance(t, 52+3*n, text(f["id"]), object{"treatment": "RESOLVED", "closure": object{"authority": named("actor", command(1).Actor), "rationale": "r", "evidence": f["evidence"]}})
 		r.wrong(t, pkg, "")
 	}
-	one, two := r.finding(t, pkg, item), r.finding(t, pkg, item) // nobody has decided on them yet
-	one["id"], two["id"] = bundletest.ID("fnd", 90), bundletest.ID("fnd", 91)
-	r.write(t, 90, one, two)
-	r.wrong(t, pkg, resolved+text(one["id"])[4:]+" "+text(two["id"]))
+}
+
+// A Finding stops the package if it is about a record of its plan, and not if it is about another plan's or the project's.
+func TestWhatAPackageBrought(t *testing.T) {
+	r, pkg := ready(t)
+	item, ids, open := r.published(t, bundletest.ID("wi", 1)), "", []object{}
+	item["id"] = bundletest.ID("wi", 9)
+	others, kinds := []object{item}, []string{"requirement", "constraint", "implementation_envelope", "verification_plan", "work_item_dependency"}
+	for n, ref := range r.saved[:slices.IndexFunc(r.saved, func(ref store.Ref) bool { return ref.Kind == "ledger_event" })] {
+		open = append(open, r.finding(t, pkg, 100+n, ref))
+		if ref.Kind != "policy" {
+			ids += " " + text(open[len(open)-1]["id"])
+		}
+		if i := slices.Index(kinds, ref.Kind); i >= 0 {
+			other := r.published(t, ref.ID)
+			if kinds[i], other["id"] = "", bundletest.ID(ref.ID[:3], 9); other["work_item"] != nil {
+				other["work_item"] = named("work_item", text(item["id"]))
+			}
+			others = append(others, other)
+			open = append(open, r.finding(t, pkg, 200+n, store.Ref{Kind: ref.Kind, ID: text(other["id"]), Revision: 1}))
+		}
+	}
+	r.write(t, 50, others...)
+	r.write(t, 51, open...)
+	r.wrong(t, pkg, "isn't resolved:"+ids+"; resolve it")
 }
 
 func TestAPackageOfNobodysIsntReleased(t *testing.T) {
@@ -116,7 +138,7 @@ func TestAPackageOfNobodysIsntReleased(t *testing.T) {
 	bundletest.Set("qev1", "subject", "@wi1")(d)
 	d["rpk3"] = d["rpk2"]
 	delete(d, "rpk2")
-	r.wrong(t, r.run(t, 2, d).Package, "who made the package isn't known: no evaluation is of exactly this package")
+	r.wrong(t, r.run(t, 2, d).Package, "who made the package isn't known: no evaluation is of exactly this package; import an evaluation")
 }
 
 // A package is checked before the lane is entered, and may change until then.
@@ -132,13 +154,13 @@ func TestAPackageChangedWhileItWasChecked(t *testing.T) {
 	if err := r.Releaser.Published.Read(func(v *store.View) error {
 		_, err := g.check(ctx, v)
 		return err
-	}); err == nil || err.Error() != "package "+pkg+" has changed" {
+	}); err == nil || *err.(*refusal) != (refusal{"STALE_REVISION", "package " + pkg + " has changed", "ask for the release again, and read what it shows then"}) {
 		t.Error(err)
 	}
 }
 
 // finding is an open one about a record.
-func (r *releases) finding(t *testing.T, pkg string, about store.Ref) object {
+func (r *releases) finding(t *testing.T, pkg string, n int, about store.Ref) object {
 	t.Helper()
 	b, err := os.ReadFile("../store/testdata/records/finding.json")
 	var file struct{ Valid []object }
@@ -155,9 +177,9 @@ func (r *releases) finding(t *testing.T, pkg string, about store.Ref) object {
 	}
 	f := file.Valid[5] // an event reports it
 	delete(f, "provenance")
-	f["revision"], f["subject"], f["scopes"], f["violated"] = json.Number("1"), exact(about), []any{plan}, []any{exact(store.Ref{Kind: "policy", ID: bundletest.ID("pol", 1), Revision: 1})}
+	f["id"], f["revision"], f["subject"], f["scopes"], f["violated"] = bundletest.ID("fnd", n), json.Number("1"), exact(about), []any{plan}, []any{exact(store.Ref{Kind: "policy", ID: bundletest.ID("pol", 1), Revision: 1})}
 	f["evidence"] = []any{r.published(t, pkg)["manifest"]}
-	f["producer"] = object{"source_event": named("ledger_event", r.event)}
+	f["producer"] = object{"source_event": named("ledger_event", r.saved[len(r.saved)-1].ID)}
 	return f
 }
 
@@ -165,25 +187,21 @@ func (r *releases) finding(t *testing.T, pkg string, about store.Ref) object {
 func TestAPackageThatIsntHeldWhole(t *testing.T) {
 	r, pkg := ready(t)
 	rec := r.published(t, pkg)
-	for digest, name := range map[string]string{text(at(rec, "manifest", "digest")): "bundle.json", text(at(rec["files"].([]any)[0], "artifact", "digest")): "ecr1"} {
+	list, file := text(at(rec, "manifest", "digest")), text(at(rec["files"].([]any)[0], "artifact", "digest"))
+	for change, want := range map[string]string{
+		"DELETE FROM artifact_blob WHERE digest = '" + list + "'": `refused: the package can't be put together whole: Factory no longer holds "bundle.json", SHA-256 ` + list + "; import a new package",
+		"DELETE FROM artifact_blob WHERE digest = '" + file + "'": `Factory no longer holds "ecr1", SHA-256 ` + file,
+		"ALTER TABLE artifact_blob RENAME TO gone":                "SQL", // a failed read refuses nothing for good
+		"ALTER TABLE finding RENAME TO gone":                      "SQL",
+	} {
 		at := filepath.Join(t.TempDir(), "copy")
-		if err := r.db.Copy(ctx, at); err != nil {
-			t.Fatal(err)
-		}
+		copied := r.db.Copy(ctx, at)
 		db, err := sql.Open("sqlite", "file:"+at)
-		if err != nil {
+		v, opened := store.OpenView(ctx, at)
+		_, changed := db.Exec(change)
+		if err := errors.Join(copied, err, opened, changed, db.Close()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("DELETE FROM artifact_blob WHERE digest = ?", digest); err != nil {
-			t.Fatal(err)
-		}
-		v, err := store.OpenView(ctx, at)
-		if err = errors.Join(err, db.Close()); err != nil {
-			t.Fatal(err)
-		}
-		was := r.Releaser.Published
-		r.Releaser.Published = query.New(v)
-		r.wrong(t, pkg, `the package can't be put together whole: Factory no longer holds "`+name+`", SHA-256 `+digest)
-		r.Releaser.Published = was
+		(&releases{r.rig, &Releaser{Published: query.New(v), Trusted: r.Releaser.Trusted, Folder: r.Folder}, nil}).wrong(t, pkg, want)
 	}
 }
