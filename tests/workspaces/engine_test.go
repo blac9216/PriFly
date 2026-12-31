@@ -204,8 +204,9 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 	must(0, os.Chown(tree+"/suid", first, first))
 	must(0, os.Chmod(tree+"/suid", 0o755|os.ModeSetuid|os.ModeSetgid))
 	acl := []byte{2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 2, 0, 7, 0, 0x59, 0x15, 1, 0, 4, 0, 0, 0, 255, 255, 255, 255, 16, 0, 7, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255, 255, 255, 255} // user 71001 may do all
-	for _, list := range []string{"system.posix_acl_access", "system.posix_acl_default"} {
-		must(0, unix.Setxattr(tree, list, acl, 0))
+	must(0, errors.Join(unix.Setxattr(tree, "system.posix_acl_access", acl, 0), unix.Setxattr(tree, "system.posix_acl_default", acl, 0)))
+	for i := range 250 { // more names than are read at once
+		must(0, errors.Join(os.WriteFile(fmt.Sprint(tree, "/many", i), nil, 0o600), os.Chown(fmt.Sprint(tree, "/many", i), first, first)))
 	}
 	must(0, os.Symlink(h.socket, tree+"/out"))
 	must(0, unix.Mkfifo(tree+"/pipe\n", 0o000))
@@ -213,9 +214,7 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 
 	open := func(user int) { // whoever has the folders may open them to everybody
 		must(0, os.WriteFile(tree+"/open", []byte("open"), 0o666))
-		for _, dir := range []string{"/all", "/shut"} {
-			must(0, os.MkdirAll(tree+dir, 0o777))
-		}
+		must(0, errors.Join(os.MkdirAll(tree+"/all", 0o777), os.MkdirAll(tree+"/shut", 0o777)))
 		for _, path := range []string{"", "/open", "/all", "/shut"} {
 			must(0, errors.Join(os.Chown(tree+path, user, user), os.Chmod(tree+path, 0o777)))
 		}
@@ -260,9 +259,9 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 		}
 	}
 	must(0, os.Remove(tree+"/root"))
+	must(0, h.Give(item, third, first)) // what was given before the root's file stopped it, and the rest
 	must(0, os.Mkdir(tree+"/m", 0o700))
 	must(0, unix.Mount("none", tree+"/m", "tmpfs", 0, ""))
-	must(0, os.Chown(tree+"/m", first, first))
 	err := h.over.Back("i1", "", "a3", first)
 	unix.Unmount(tree+"/m", 0)
 	if err == nil || !strings.Contains(err.Error(), "another file system") {
