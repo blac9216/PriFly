@@ -71,7 +71,8 @@ capability references and reserved environment; no secrets in issues, logs or sc
 a future execution release may supply it, otherwise Q01 reports the missing authority and
 dependent run waits"; "Unsupported prerequisites are blocked/UNKNOWN, never PASS". Q01
 ([#109](https://github.com/blac9216/PriFly/issues/109)) owns the executable preflight
-that will replace this manual reading.
+that replaces this manual reading for the runs in
+[qualification.md](../how-to/qualification.md).
 
 ### Workflow route for the Q12, Q13 and Q20 live probes
 
