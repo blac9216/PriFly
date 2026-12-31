@@ -31,6 +31,11 @@ func TestGitHubMergesWhatWasAskedFor(t *testing.T) {
 	g, err := Open(dir)
 	ok(t, err)
 	defer g.Stop()
+	other, err := Open(dir)
+	ok(t, err)
+	if other.Stop(); bytes.Equal(g.Certificate(), other.Certificate()) {
+		t.Error("two starts have the same certificate")
+	}
 	ca, tree := t.TempDir()+"/ca.pem", t.TempDir()
 	ok(t, os.WriteFile(ca, g.Certificate(), 0o600))
 	head := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:the token"))

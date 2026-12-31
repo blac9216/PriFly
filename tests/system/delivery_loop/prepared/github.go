@@ -4,10 +4,16 @@ package prepared
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -16,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/github/githubtest"
 )
@@ -39,12 +46,21 @@ func Open(dir string) (*GitHub, error) {
 	if err = errors.Join(err, os.MkdirAll(dir+"/hooks", 0o700), os.WriteFile(dir+"/hooks/update", hook, 0o700)); err != nil {
 		return nil, err
 	}
+	_, key, err := ed25519.GenerateKey(nil) // httptest's own is the same everywhere, and its key is public
+	if err != nil {
+		return nil, err
+	}
+	about := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "prepared"}, NotAfter: time.Now().Add(72 * time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, IsCA: true, BasicConstraintsValid: true}
+	cert, err := x509.CreateCertificate(nil, about, about, key.Public(), key)
+	if err != nil {
+		return nil, err
+	}
 	g := &GitHub{GitHub: githubtest.Start(), dir: dir}
 	g.Holds = func(branch string) string { return g.Read("rev-parse", "--verify", "refs/heads/"+branch) }
 	api := g.Config.Handler
 	g.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { g.serve(w, r, api) })
 	files := &cgi.Handler{Path: path + "/git-http-backend", Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(dir), "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=app"}}
-	g.Git = httptest.NewTLSServer(http.StripPrefix("/repository.git", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	g.Git = httptest.NewUnstartedServer(http.StripPrefix("/repository.git", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, token, _ := r.BasicAuth(); token != "the token" && (r.URL.Query().Get("service") == "git-receive-pack" || strings.HasSuffix(r.URL.Path, "/git-receive-pack")) {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
@@ -57,6 +73,8 @@ func Open(dir string) (*GitHub, error) {
 		r.URL.Path, r.Body, r.ContentLength, r.TransferEncoding = "/"+filepath.Base(dir)+r.URL.Path, io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
 		files.ServeHTTP(w, r)
 	})))
+	g.Git.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}}}
+	g.Git.StartTLS()
 	return g, nil
 }
 
