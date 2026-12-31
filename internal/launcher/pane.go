@@ -68,9 +68,43 @@ func (l Launcher) show(ctx context.Context, out io.Writer, r request) (attached 
 	}
 }
 
+// Typed is what the owner's side of a talk sends: keys, or a new size of their terminal. It sends none before the first
+// reply, or it may be lost.
+type Typed struct {
+	Keys          []byte `json:",omitempty"`
+	Rows, Columns uint16 `json:",omitempty"`
+}
+
+// Talk connects to Pilot's container for the owner, and starts it if a permit allows that. The connection carries Typed
+// one way, and what Shown reads the other. It outlives ctx.
+func (l Launcher) Talk(ctx context.Context, attempt, id string) (net.Conn, error) {
+	return Dial(context.WithoutCancel(ctx), l.Socket, l.User, request{Do: "talk", Attempt: attempt, ID: id})
+}
+
+// Shown writes what comes of a talk to out, until it ends. first is called once the other side can take keys.
+func Shown(conn io.Reader, out io.Writer, first func()) error {
+	for replies := json.NewDecoder(conn); ; first = func() {} {
+		var got reply
+		if err := replies.Decode(&got); err != nil {
+			return errors.New("the connection to Pilot ended. Pilot may still be there")
+		} else if got.Failed != nil {
+			return errors.New(got.Why)
+		}
+		first()
+		if _, err := out.Write(got.Output); err != nil || got.Done {
+			return err
+		}
+	}
+}
+
 // attach sends what the container's terminal shows from now on. It attaches first, and then starts the container if a
 // permit allows it. Its last reply is Done if the container ended or is gone, and Refused if the pane may not see it.
-func (s *Service) attach(conn net.Conn, attempt, id string) reply {
+// With talk, that is Pilot's container, and what the other side sends is typed there.
+func (s *Service) attach(conn net.Conn, attempt, id string, talk bool) reply {
+	whose := "the attempt's container"
+	if talk {
+		whose = "Pilot"
+	}
 	missing := func(err error) bool {
 		e, ok := err.(*Error)
 		return ok && e.Status == http.StatusNotFound
@@ -78,22 +112,34 @@ func (s *Service) attach(conn net.Conn, attempt, id string) reply {
 	// lost is for an error that says nothing about the container, unless that is gone.
 	lost := func(err error) reply {
 		if missing(err) {
-			return reply{Done: true, Output: note("the attempt's container is gone")}
+			return reply{Done: true, Output: note(whose + " is gone")}
 		}
 		return failure(fmt.Errorf("the container engine: %w", err))
 	}
-	ended := reply{Done: true, Output: note("the attempt's container has ended")}
+	ended := reply{Done: true, Output: note(whose + " has ended")}
 	if !exactID.MatchString(id) {
 		return refuse("%q is not an exact container ID", id)
 	}
-	output, err := s.Engine.Attach(context.Background(), id)
+	open := s.Engine.Attach
+	if talk {
+		if got, err := s.Engine.Inspect(context.Background(), id); err != nil {
+			return lost(err)
+		} else if !s.pilots(got) {
+			return refuse("only Pilot takes what is typed")
+		}
+		open = s.Engine.Talk
+	}
+	output, err := open(context.Background(), id)
 	if err != nil {
 		return lost(err)
 	}
 	ctx, over := context.WithCancel(context.Background())
 	defer func() { over(); output.Close() }() // before the last reply, which a slow pane may hold up as well
 	conn.SetReadDeadline(time.Time{})
-	go func() { // it returns when the pane goes away. What the pane may send is dropped
+	go func() { // it returns when the pane goes away. What an attempt's pane may send is dropped
+		if keys, ok := output.(io.Writer); ok {
+			s.pass(ctx, conn, keys, id)
+		}
 		io.Copy(io.Discard, conn)
 		output.Close()
 	}()
@@ -125,6 +171,8 @@ func (s *Service) attach(conn net.Conn, attempt, id string) reply {
 				return
 			}
 		}()
+	case talk:
+		s.send(conn, reply{Output: note("you are back with the Pilot that was there")})
 	}
 	for buffer := make([]byte, 32<<10); err == nil; {
 		var n int
@@ -138,4 +186,32 @@ func (s *Service) attach(conn net.Conn, attempt, id string) reply {
 		return ended
 	}
 	return reply{}
+}
+
+// pass gives Pilot what the owner types, until they leave. It is kept nowhere.
+func (s *Service) pass(ctx context.Context, conn net.Conn, keys io.Writer, id string) {
+	for from := json.NewDecoder(conn); ; {
+		var t Typed
+		if from.Decode(&t) != nil {
+			return
+		}
+		if t.Rows > 0 && t.Columns > 0 {
+			s.Engine.Resize(ctx, id, t.Rows, t.Columns) // a terminal of the wrong size still works
+		}
+		if _, err := keys.Write(t.Keys); err != nil {
+			return
+		}
+	}
+}
+
+// Join carries what each side sends to the other, until one of them ends. Then both are closed.
+func Join(a, b net.Conn) {
+	done := make(chan struct{}, 2)
+	for _, way := range [][2]net.Conn{{a, b}, {b, a}} {
+		way[0].SetDeadline(time.Time{})
+		go func() { io.Copy(way[0], way[1]); done <- struct{}{} }()
+	}
+	<-done
+	a.Close()
+	b.Close()
 }

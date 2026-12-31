@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/buildinfo"
@@ -48,7 +50,7 @@ func (s *Service) answer(conn net.Conn) reply {
 	if err != nil {
 		return refuse("%w", err)
 	}
-	if (r.Do == "attach") != (user == s.HerdR) {
+	if (r.Do == "attach") != (user == s.HerdR) { // "talk" is the controller's: only it knows who the owner is
 		return refuse("user %d may not ask to %q", user, r.Do)
 	}
 	done := reply{Done: true}
@@ -60,6 +62,9 @@ func (s *Service) answer(conn net.Conn) reply {
 		if err := s.allow(*r.Spec); err != nil {
 			return failure(err) // before any file changes its owner
 		}
+		if r.Spec.Pilot && r.Item+r.View != "" {
+			return refuse("Pilot gets no folder of an attempt")
+		}
 		var user int
 		fmt.Sscanf(r.Spec.User, "%d:", &user)
 		if r.Spec.Mounts, err = s.Folders.For(r.Item, r.View, r.Spec.Labels[AttemptLabel], user); err != nil {
@@ -70,8 +75,9 @@ func (s *Service) answer(conn net.Conn) reply {
 			made, err = s.Engine.Create(context.Background(), *r.Spec)
 			done.Containers = []Container{made}
 		}
-	case r.Do == "list":
+	case r.Do == "list" || r.Do == "pilots":
 		done.Containers, err = s.Engine.List(context.Background())
+		done.Containers = slices.DeleteFunc(done.Containers, func(c Container) bool { return s.pilots(c) != (r.Do == "pilots") })
 	case r.Do == "about":
 		done.Build = buildinfo.Current().Exact()
 	case r.Do == "permit":
@@ -83,8 +89,8 @@ func (s *Service) answer(conn net.Conn) reply {
 			return refuse("user %d is not an attempt's", r.User)
 		}
 		err = s.Folders.Back(r.Item, r.View, r.Attempt, int(r.User))
-	case r.Do == "attach":
-		return s.attach(conn, r.Attempt, r.ID)
+	case r.Do == "attach" || r.Do == "talk":
+		return s.attach(conn, r.Attempt, r.ID, r.Do == "talk")
 	default:
 		return refuse("there is no request %q", r.Do)
 	}
@@ -92,4 +98,10 @@ func (s *Service) answer(conn net.Conn) reply {
 		return failure(err)
 	}
 	return done
+}
+
+// pilots says whether c is Pilot's. Its user tells, because only Pilot's container is made with it.
+func (s *Service) pilots(c Container) bool {
+	user, _, _ := strings.Cut(fmt.Sprint(c.Config["User"]), ":")
+	return s.Pilot != 0 && user == fmt.Sprint(s.Pilot)
 }

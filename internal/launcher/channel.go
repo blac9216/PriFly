@@ -12,7 +12,7 @@ import (
 
 // request is the one thing that is asked on a connection.
 type request struct {
-	Do          string // "create", "list", "permit", "remove", "give back", "about" or "attach"
+	Do          string // "create", "list", "permit", "remove", "give back", "about", "attach", "pilots" or "talk"
 	Spec        *Spec  `json:",omitempty"`
 	Item, View  string `json:",omitempty"` // see Create
 	Attempt, ID string
@@ -112,7 +112,7 @@ func (l Launcher) About(ctx context.Context) (string, error) {
 // Create asks for a container, as Client.Create does, for a user in the range for attempts. It names no path of the
 // host, so spec has no Mounts. The launcher adds the attempt's own folder, and those of the Work Item that item names,
 // or of the attempt's view if view names the attempt. Either may be empty. Before it, the launcher gives everything in
-// those to the user: until GiveBack, they are this attempt's, whatever Create returns.
+// those to the user: until GiveBack, they are this attempt's, whatever Create returns. Pilot's has Pilot's own user, and names neither.
 func (l Launcher) Create(ctx context.Context, spec Spec, item, view string) (Container, error) {
 	ask := request{Do: "create", Spec: &spec, Item: item, View: view}
 	made, err := l.call(ctx, ask)
@@ -125,9 +125,14 @@ func (l Launcher) Create(ctx context.Context, spec Spec, item, view string) (Con
 	return made[0], nil
 }
 
-// List is Client.List.
+// List is Client.List without Pilot's containers: they are no attempt's, and would stop every launch.
 func (l Launcher) List(ctx context.Context) ([]Container, error) {
 	return l.call(ctx, request{Do: "list"})
+}
+
+// Pilots is Client.List for Pilot's containers alone.
+func (l Launcher) Pilots(ctx context.Context) ([]Container, error) {
+	return l.call(ctx, request{Do: "pilots"})
 }
 
 // Permit allows one start of this container, for this attempt. The start comes when the attempt's pane attaches.

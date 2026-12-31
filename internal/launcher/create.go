@@ -34,6 +34,7 @@ type Spec struct {
 	Env    []string          // NAME=value. HOME must be in /tmp. Only that and /dev/shm can be written to.
 	User   string
 	Dir    string // the working directory
+	Pilot  bool   // no network, and a smaller share of the host. Only for Pilot's own user
 	Mounts []Mount
 }
 
@@ -124,12 +125,17 @@ func (s Spec) settings() (config, host object) {
 		// A harness needs a terminal. Its input stays open for a later intervention, also after someone detaches.
 		"Tty": true, "OpenStdin": true, "StdinOnce": false,
 	}
+	network, processors, memory := "bridge", 2_000_000_000, 4<<30 // P9a's for an attempt
+	if s.Pilot {
+		// P9a gives no number for Pilot. This is half of an attempt's, so that Pilot can't use up what PriFly itself runs on.
+		network, processors, memory = "none", processors/2, memory/2
+	}
 	host = object{
 		"RestartPolicy": object{"Name": "no", "MaximumRetryCount": 0},
 		"CapDrop":       []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges"}, "ReadonlyRootfs": true,
-		"NanoCpus": 2_000_000_000, "Memory": 4 << 30, "PidsLimit": 256,
-		"MemorySwap":  4 << 30, // memory and swap together, so no swap
-		"NetworkMode": "bridge", "IpcMode": "private", "CgroupnsMode": "private", "Runtime": "runc",
+		"NanoCpus": processors, "Memory": memory, "PidsLimit": 256,
+		"MemorySwap":  memory, // memory and swap together, so no swap
+		"NetworkMode": network, "IpcMode": "private", "CgroupnsMode": "private", "Runtime": "runc",
 		"Tmpfs":       object{"/tmp": "rw,exec,nosuid,nodev,size=1g,mode=1777"}, // exec, else the engine adds noexec
 		"ConsoleSize": []int{40, 120}, "ShmSize": 64 << 20,
 		"Init":      true,                                       // else ended processes stay, and count toward PidsLimit

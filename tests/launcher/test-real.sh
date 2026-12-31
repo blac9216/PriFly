@@ -39,6 +39,6 @@ $sudo setpriv --reuid 10003 --regid 64203 --groups "$ENGINE_GROUP" env "PATH=$PA
   "ENGINE=$ENGINE" "RUN=$RUN" "IMAGE=$IMAGE" "PRIFLY_HOME=$PRIFLY_HOME" "ENGINE_GROUP=$ENGINE_GROUP" \
   "$work/launcher.test" -test.timeout 5m -test.v -test.run Stack | tee --append "$work/log"
 for t in TestRealCreateAndList TestRealMisspelledSetting TestRealSettingsHold TestRealNoWayToTheDoor TestRealInputStaysOut TestRealStart TestRealDigest \
-  TestStackRefusesOthers TestStackLauncherGoesAway TestStackSettings TestStackFolders; do
+  TestStackRefusesOthers TestStackLauncherGoesAway TestStackSettings TestStackFolders TestStackPilot; do
   grep -q "^--- PASS: $t " "$work/log" || { echo "$t did not pass" >&2; exit 1; }
 done

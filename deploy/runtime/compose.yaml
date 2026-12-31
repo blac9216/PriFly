@@ -65,6 +65,7 @@ services:
       - -host=/host
       - -controller=10003
       - -herdr=10001
+      - -pilot=10004
       - -first=${ATTEMPT_FIRST:?}
       - -last=${ATTEMPT_LAST:?}
     volumes:

@@ -4,10 +4,15 @@ package launcher_test
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,5 +223,103 @@ func TestStackFolders(t *testing.T) {
 	status, _ := os.ReadFile("/proc/" + docker(t, "inspect", "--format", "{{.State.Pid}}", stack) + "/status")
 	if !strings.Contains(string(status), "CapEff:\t000000000000000d\n") || !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
 		t.Errorf("the launcher runs with %s", status)
+	}
+}
+
+// talk opens a talk with Pilot. It returns its lines, a way to type, and how it ends.
+func talk(t *testing.T, name, id string) (chan string, *json.Encoder, chan error) {
+	t.Helper()
+	asking, stop := context.WithCancel(ctx)
+	conn, err := service.Talk(asking, name, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop() // a talk outlives what asked for it
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	lines, ready, done := make(chan string, 1<<16), make(chan int), make(chan error, 1)
+	out, in := io.Pipe()
+	go func() {
+		done <- launcher.Shown(conn, in, sync.OnceFunc(func() { close(ready) }))
+		in.Close()
+	}()
+	go func() {
+		for all := bufio.NewScanner(out); all.Scan(); {
+			lines <- all.Text()
+		}
+		close(lines)
+	}()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing came")
+	case err := <-done:
+		done <- err
+	}
+	return lines, json.NewEncoder(conn), done
+}
+
+func TestStackPilot(t *testing.T) {
+	os.Mkdir(home+"/given/p1", 0o755)
+	pilot := spec(t, "p1", "pilot")
+	pilot.User, pilot.Pilot, pilot.Mounts = "10004:10004", true, nil
+	network, user, mount := pilot, pilot, pilot
+	network.Pilot, user.User, mount.Mounts = false, "64100:64100", []launcher.Mount{{Source: home, Target: "/run/prifly/x"}}
+	for _, c := range []struct {
+		spec      launcher.Spec
+		item, why string
+	}{{network, "", "runs as its own user"}, {user, "", "runs as its own user"}, {mount, "", "can't name a path"}, {pilot, "i1", "no folder of an attempt"}} {
+		if _, err := service.Create(ctx, c.spec, c.item, ""); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("want %q, got %v", c.why, err)
+		}
+	}
+	made, err := service.Create(ctx, pilot, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { docker(t, "rm", "--force", made.ID) })
+	got := docker(t, "inspect", "--format", "{{.Config.User}} {{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Source}} {{.Destination}} {{.RW}} {{end}}{{if .HostConfig.CapAdd}}rights {{end}}{{.HostConfig.CapDrop}} {{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}", made.ID)
+	if want := "10004:10004 none " + home + "/given/p1 /run/prifly/given false [ALL] false true 1000000000 2147483648"; got != want {
+		t.Errorf("Pilot has %s", got)
+	}
+	if err := service.Permit(ctx, "p1", made.ID); err != nil {
+		t.Fatal(err)
+	}
+	lines, types, _ := talk(t, "p1", made.ID)
+	until(t, lines, "I am 10004 10004 with 1 way out: open /run/prifly/given/x: read-only file system")
+	types.Encode(launcher.Typed{Rows: 33, Columns: 99})
+	until(t, lines, "size 33 99")
+	types.Encode(launcher.Typed{Keys: []byte("a\x10")})
+	until(t, lines, `key "\x10"`)                      // Ctrl-P comes at once
+	types.Encode(launcher.Typed{Keys: []byte("\x03")}) // Ctrl-C ends nothing
+	until(t, lines, `key "\x03"`)
+
+	worker := attempt(t, "typed", "64100:64109")
+	_, _, refused := talk(t, "typed", worker.ID)
+	if err := <-refused; err == nil || !strings.Contains(err.Error(), "only Pilot") {
+		t.Errorf("a Worker takes keys: %v", err)
+	}
+	all, err := service.List(ctx)
+	own, err2 := service.Pilots(ctx)
+	if err != nil || err2 != nil || len(own) != 1 || own[0].ID != made.ID || !slices.ContainsFunc(all, func(c launcher.Container) bool { return c.ID == worker.ID }) || slices.ContainsFunc(all, func(c launcher.Container) bool { return c.ID == made.ID }) {
+		t.Errorf("Pilot's are %v, the attempts' %v, %v, %v", own, all, err, err2)
+	}
+
+	lines, _, done := talk(t, "p1", made.ID)
+	until(t, lines, "you are back")
+	docker(t, "restart", "--time", "0", stack)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "may still be there") {
+		t.Errorf("without the launcher: %v", err)
+	}
+	for n := 0; n < 100 && err != nil || n == 0; n++ { // until it is back
+		time.Sleep(100 * time.Millisecond)
+		_, err = service.Pilots(ctx)
+	}
+	lines, types, done = talk(t, "p1", made.ID)
+	until(t, lines, "you are back")
+	types.Encode(launcher.Typed{Keys: []byte("q")})
+	until(t, lines, "Pilot has ended")
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }

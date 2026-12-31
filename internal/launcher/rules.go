@@ -14,6 +14,7 @@ import (
 type Users struct {
 	Controller, HerdR uint32 // the users that may ask the launcher. Each has its own requests.
 	First, Last       uint32 // the range that is kept for attempts
+	Pilot             uint32 // whose container has no network, and takes what the owner types. 0: there is none
 }
 
 // Check refuses numbers that would mix the parts. own is the launcher's user, and groups are all of its groups.
@@ -22,7 +23,11 @@ func (u Users) Check(own uint32, groups ...int) error {
 		return fmt.Errorf("%d to %d is not a range of users for attempts", u.First, u.Last)
 	}
 	users := map[uint32]bool{0: true}
-	for _, user := range []uint32{own, u.Controller, u.HerdR} {
+	apart := []uint32{own, u.Controller, u.HerdR}
+	if u.Pilot != 0 {
+		apart = append(apart, u.Pilot)
+	}
+	for _, user := range apart {
 		if users[user] || u.First <= user && user <= u.Last {
 			return fmt.Errorf("user %d is root, has two parts to play, or is in the range for attempts", user)
 		}
@@ -48,12 +53,19 @@ func (u Users) allow(spec Spec) error {
 		return fail("User", "%q is not a user and a group, as two plain numbers other than 0", spec.User)
 	}
 	for _, id := range ids[1:] {
-		if n, _ := strconv.ParseUint(id, 10, 64); n < uint64(u.First) || n > uint64(u.Last) {
+		n, _ := strconv.ParseUint(id, 10, 64)
+		if spec.Pilot != (n == uint64(u.Pilot)) {
+			return fail("Pilot", "Pilot, and nothing else, runs as its own user, not as %q", spec.User)
+		}
+		if !spec.Pilot && (n < uint64(u.First) || n > uint64(u.Last)) {
 			return fail("User", "%q is not in the range for attempts, %d to %d", spec.User, u.First, u.Last)
 		}
 	}
 	for _, m := range spec.Mounts {
 		below := strings.HasPrefix(m.Target, "/run/prifly/")
+		if spec.Pilot && (m.Target != "/run/prifly/given" || !m.ReadOnly) {
+			return fail("Mounts", "Pilot gets only what it is given to read, not %q", m.Target)
+		}
 		if path.Clean(m.Target) != m.Target || !below && m.Target != "/work/tree" && m.Target != "/work/cache" {
 			return fail("Mounts", "%q is not a place for a mount", m.Target)
 		}

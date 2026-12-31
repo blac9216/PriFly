@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -47,9 +48,32 @@ func (c *Client) Attach(ctx context.Context, id string) (io.ReadCloser, error) {
 	return stream, nil
 }
 
+// Talk is Attach for Pilot's container. What it returns is an io.Writer too, and what is written goes to the terminal as
+// typed. The engine would keep Ctrl-P back, as the start of its own way to leave, so that way is Ctrl-], which nobody sends.
+func (c *Client) Talk(ctx context.Context, id string) (io.ReadCloser, error) {
+	_, stream, failed := c.byID(ctx, "talk", "POST", id, "attach?stream=1&stdin=1&stdout=1&stderr=1&detachKeys=ctrl-%5D", http.StatusSwitchingProtocols)
+	if failed != nil {
+		return nil, failed
+	}
+	return typed{stream.(output)}, nil
+}
+
+type typed struct{ output }
+
+func (t typed) Write(p []byte) (int, error) { return t.write(p) }
+
+// Resize gives the container's terminal this size.
+func (c *Client) Resize(ctx context.Context, id string, rows, columns uint16) error {
+	if _, _, failed := c.byID(ctx, "resize", "POST", id, fmt.Sprintf("resize?h=%d&w=%d", rows, columns), http.StatusOK); failed != nil {
+		return failed
+	}
+	return nil
+}
+
 // output hides the connection that it reads from, because that could also write.
 type output struct {
 	read  func([]byte) (int, error)
+	write func([]byte) (int, error)
 	close func() error
 }
 
