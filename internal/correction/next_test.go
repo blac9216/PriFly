@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"strings"
@@ -204,11 +205,6 @@ func TestACandidateNeedsAReviewer(t *testing.T) {
 	r.attempt(3, "FAILED", object{"inputs": list{exact("candidate", tid("cnd", 1), 1)}}) // which isn't a Reviewer's
 	fresh.Last = att3
 	r.gives(fresh)
-	r.item("IMPLEMENTING")
-	r.waits("what follows a correction is not decided yet")
-	r.item("IN_REVIEW")
-	r.attempt(4, "FAILED", object{"role": "REVIEWER", "role_contract": "role.reviewer/v2", "job_contract": "review.candidate/v2", "inputs": list{exact("candidate", tid("cnd", 1), 1)}})
-	r.waits("what follows a review is not decided yet")
 }
 
 func TestWhatStartsNothing(t *testing.T) {
@@ -225,4 +221,225 @@ func TestWhatStartsNothing(t *testing.T) {
 	if _, _, err := r.next(tid("wi", 9)); err == nil || errors.Is(err, candidate.ErrNotYet) || !strings.Contains(err.Error(), tid("wi", 9)) {
 		t.Error(err)
 	}
+}
+
+// reviewed has attempt n, a Reviewer's, say this of candidate c: a verdict, or "" for a review that isn't complete.
+func (r *rig) reviewed(n, c int, verdict string) {
+	r.Helper()
+	r.item("IN_REVIEW")
+	r.attempt(n, "COMPLETED", object{"role": "REVIEWER", "role_contract": "role.reviewer/v2", "job_contract": "review.candidate/v2", "inputs": list{exact("candidate", tid("cnd", c), 1)}})
+	set := object{"work_item": exact("work_item", wi, 1), "attempt": at("worker_attempt", "att", n)}
+	switch verdict {
+	case "":
+		set["candidate"], set["missing"] = exact("candidate", tid("cnd", c), 1), list{"nothing is said of O2"}
+		r.put(r.first("incomplete_review", 0, tid("irv", n), set))
+	case "CHANGES_REQUESTED", "APPROVED":
+		if verdict != "APPROVED" {
+			set["findings"] = list{at("finding", "fnd", 1)}
+		}
+		set["round"], set["verdict"], set["baselines"] = n, verdict, list{exact("delivery_baseline", tid("dbl", 1), 1)}
+		r.put(r.first("review_result", 1, tid("rvr", n), set))
+	}
+}
+
+// found saves Finding n, about Work Item 1.
+func (r *rig) found(n int, set object) {
+	r.Helper()
+	all := object{"validation_targets": nil, "blocks": nil}
+	maps.Copy(all, set)
+	r.put(r.first("finding", 0, tid("fnd", n), all))
+}
+
+func (r *rig) settled(n int) {
+	r.Helper()
+	r.put(r.with(tid("fnd", n), object{"treatment": "RESOLVED", "closure": r.first("finding", 6, "", nil)["closure"]}))
+}
+
+// given has a released plan give Finding n to Work Item 1.
+func (r *rig) given(n int) {
+	r.Helper()
+	r.put(r.with(tid("fnd", n), object{"treatment": "WORK_IN_PROGRESS", "links": list{exact("planning_record", tid("plr", 1), 1), exact("work_item", wi, 1)}}))
+}
+
+func finding(n int, revision int64) store.Ref {
+	return store.Ref{Kind: "finding", ID: tid("fnd", n), Revision: revision}
+}
+
+func said(n int) store.Ref {
+	return store.Ref{Kind: "review_result", ID: tid("rvr", n), Revision: 1}
+}
+
+func TestARequestForChanges(t *testing.T) {
+	r := begin(t)
+	r.judged(1, candidate.Admitted)
+	r.reviewed(3, 1, "not judged")
+	r.found(1, nil)
+	r.found(2, object{"proposal": "FOLLOW_UP"})
+	r.waits("the review of " + att3 + " is not judged")
+	r.reviewed(5, 1, "CHANGES_REQUESTED")
+	want := Step{Job: Correct, After: att1, Last: tid("att", 5), Pattern: att1, Of: cnd1, Review: said(5), Findings: []store.Ref{finding(1, 1)}}
+	r.gives(want)
+	r.put(r.with(tid("fnd", 1), object{"claim": "said better"}))
+	r.found(3, nil)
+	want.Findings = []store.Ref{finding(1, 2), finding(3, 1)}
+	r.gives(want)
+	r.found(4, object{"proposal": "PLANNING_CHANGE", "work_item": nil, "subject": exact("work_item", wi, 1)})
+	r.waits(tid("fnd", 4) + " asks for another plan, which no correction can give")
+	r.given(4)
+	r.gives(want) // and the correction isn't told that one
+
+	r.item("IMPLEMENTING") // and it gives nothing: another correction, not a first implementation
+	r.attempt(6, "FAILED", nil)
+	want.Last, want.After, want.Lacks = tid("att", 6), tid("att", 6), []string{tid("att", 6) + " ended with no result: it is FAILED"}
+	r.gives(want)
+	r.attempt(4, "COMPLETED", nil)
+	r.waits("the result of " + tid("att", 4) + " is not judged")
+	r.judged(4, candidate.Incomplete)
+	want.Last, want.After, want.Lacks = tid("att", 4), tid("att", 4), nothing
+	r.gives(want)
+	r.settled(1)
+	r.settled(3)
+	r.found(7, object{"proposal": "PLANNING_CHANGE"})
+	r.given(7)
+	r.waits(tid("rvr", 5) + " was the last review, and a released plan gave this work all that is open: " + tid("fnd", 4) + ", " + tid("fnd", 7) + ". Only a new Finding that asks for a correction starts one")
+	r.found(8, nil)
+	want.Findings = []store.Ref{finding(8, 1)}
+	r.gives(want)
+	for _, n := range []int{4, 7, 8} {
+		r.settled(n)
+	}
+	r.waits(tid("rvr", 5) + " was the last review, and no Finding is open any more")
+}
+
+func TestAReviewThatGaveNothing(t *testing.T) {
+	r := begin(t)
+	r.judged(1, candidate.Admitted)
+	r.found(1, nil)
+	r.reviewed(3, 1, "")
+	want := Step{Job: Review, After: att3, Last: att3, Pattern: att1, Of: cnd1, Lacks: []string{"nothing is said of O2"}}
+	r.gives(want)
+	for _, result := range []string{"FAILED", "INTERRUPTED"} {
+		r.put(r.with(att3, object{"terminal_result": result}))
+		want.Lacks = []string{att3 + " ended with no result: it is " + result}
+		r.gives(want)
+	}
+	r.put(r.with(att3, object{"terminal_result": "CANCELLED"}))
+	if _, _, err := r.next(wi); !errors.Is(err, candidate.ErrNotYet) || r.asked != att3 {
+		t.Error(err, r.asked)
+	}
+	r.owner, want.Lacks = nil, []string{att3 + " was cancelled"}
+	r.gives(want)
+}
+
+// A review from the start goes on from nobody: work that was sent back unchanged, and a newer candidate.
+func TestAReviewFromTheStart(t *testing.T) {
+	r := begin(t)
+	r.judged(1, candidate.Admitted)
+	r.found(1, nil)
+	r.reviewed(3, 1, "APPROVED")
+	want := Step{Job: Review, Last: att3, Pattern: att1, Of: cnd1}
+	r.gives(want)
+	r.attempt(5, "COMPLETED", nil)
+	r.judged(5, candidate.Admitted)
+	r.reviewed(6, 1, "CHANGES_REQUESTED") // of the older one
+	want.Last, want.Pattern, want.Of = tid("att", 6), tid("att", 5), candidate.Candidate{Ref: store.Ref{ID: tid("cnd", 5)}}
+	r.gives(want)
+}
+
+// accepted has Work Item 1 accepted after review 3, by certificate 1.
+func accepted(t *testing.T) *rig {
+	r := begin(t)
+	r.judged(1, candidate.Admitted)
+	r.reviewed(3, 1, "APPROVED")
+	r.put(r.first("acceptance_certificate", 0, tid("crt", 1), object{"work_item": exact("work_item", wi, 1), "review": exact("review_result", tid("rvr", 3), 1)}))
+	r.item("ACCEPTED")
+	return r
+}
+
+// merge saves obligation n, which rests on this certificate.
+func (r *rig) merge(n int, step, source string) {
+	r.Helper()
+	r.put(r.first("provider_obligation", 0, tid("pob", n), object{"source": exact("acceptance_certificate", source, 1), "conflict": fmt.Sprint("merge ", n), "step": "PREPARED", "armed_by": nil, "unknown": nil, "evidence": nil}))
+	steps := map[string][]object{"FAILED": {{"evidence": "never sent"}}, "SEND_ARMED": {{"armed_by": 7}}, "UNKNOWN": {{"armed_by": 7}, {"unknown": "no reply"}}, "SUCCEEDED": {{"armed_by": 7}, {"evidence": "merged"}}}[step]
+	for i, set := range steps {
+		if set["step"] = "SEND_ARMED"; i == len(steps)-1 {
+			set["step"] = step
+		}
+		r.put(r.with(tid("pob", n), set))
+	}
+}
+
+func TestAcceptedWorkGoesBack(t *testing.T) {
+	r := accepted(t)
+	r.waits("it is ACCEPTED, and nothing has to change")
+	r.item("MERGE_PENDING")
+	r.found(9, object{"proposal": "PLANNING_CHANGE"})
+	r.given(9)
+	r.waits("it is MERGE_PENDING, and nothing has to change")
+	r.found(1, nil)
+	r.reviewed(5, 1, "") // the last review that said something counts
+	r.reviewed(6, 1, "nothing")
+	r.put(r.with(tid("att", 6), object{"terminal_result": "FAILED"}))
+	want := Step{Job: Correct, After: att1, Last: tid("att", 6), Pattern: att1, Of: cnd1, Review: said(3), Findings: []store.Ref{finding(1, 1)}}
+	for _, state := range []string{"ACCEPTED", "MERGE_PENDING"} {
+		r.item(state)
+		r.gives(want)
+	}
+	r.merge(2, "PREPARED", tid("crt", 1))
+	r.merge(1, "PREPARED", tid("crt", 1))
+	r.merge(3, "FAILED", tid("crt", 1))
+	other := object{"work_item": exact("work_item", tid("wi", 2), 1), "attempt": at("worker_attempt", "att", 2), "baselines": list{exact("delivery_baseline", tid("dbl", 1), 1)}}
+	r.put(r.first("review_result", 1, tid("rvr", 9), other))
+	other["review"] = exact("review_result", tid("rvr", 9), 1)
+	r.put(r.first("acceptance_certificate", 0, tid("crt", 2), other))
+	r.merge(7, "SEND_ARMED", tid("crt", 2)) // of another Work Item
+	r.gives(want, tid("pob", 1), tid("pob", 2))
+	for n, step := range []string{"SEND_ARMED", "UNKNOWN", "SUCCEEDED"} {
+		r := accepted(t)
+		r.found(1, nil)
+		r.merge(1, "PREPARED", tid("crt", 1))
+		r.merge(4+n, step, tid("crt", 1))
+		r.waits(fmt.Sprintf("its merge %s is %s", tid("pob", 4+n), step))
+	}
+}
+
+func TestARebaserIsNotRepeated(t *testing.T) {
+	r := accepted(t)
+	r.found(1, nil)
+	r.item("IMPLEMENTING")
+	r.attempt(5, "FAILED", object{"role": "REBASER", "role_contract": "role.rebaser/v2", "job_contract": "rebase.candidate/v2"})
+	r.waits(tid("att", 5) + " was a REBASER's, and that isn't repeated here")
+}
+
+func TestACandidateThatNobodyReviewed(t *testing.T) {
+	r := begin(t)
+	r.judged(1, candidate.Admitted)
+	r.found(1, nil)
+	r.reviewed(3, 1, "CHANGES_REQUESTED") // of the older one
+	r.item("IMPLEMENTING")
+	r.attempt(5, "COMPLETED", nil)
+	r.judged(5, candidate.Admitted)
+	r.waits("nobody has reviewed " + tid("cnd", 5))
+}
+
+func TestABlockedWorkItem(t *testing.T) {
+	r := begin(t)
+	r.judged(1, candidate.Incomplete)
+	again := Step{Job: Again, After: att1, Last: att1, Pattern: att1, Lacks: nothing}
+	r.put(r.first("work_item_blocker", 0, tid("blk", 1), object{"cause": nil, "work_item": at("work_item", "wi", 2)}))
+	r.gives(again)
+	r.put(r.with(tid("blk", 1), object{"work_item": at("work_item", "wi", 1)}))
+	r.waits(tid("blk", 1) + " blocks it")
+	r.put(r.with(tid("blk", 1), object{"state": "CLEARED"}))
+	r.gives(again)
+}
+
+// asks is a Work Item whose candidate 1 was reviewed, with two Findings to correct.
+func asks(t *testing.T) *rig {
+	r := begin(t)
+	r.judged(1, candidate.Admitted)
+	r.found(1, nil)
+	r.found(2, nil)
+	r.reviewed(3, 1, "CHANGES_REQUESTED")
+	return r
 }

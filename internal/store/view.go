@@ -295,6 +295,13 @@ func (v *View) Review(ctx context.Context, attempt string) (b []byte, found bool
 	return v.of(ctx, "incomplete_review", "a.worker_attempt_id = ?", attempt)
 }
 
+// Merges returns the IDs of the provider obligations that rest on a certificate of a Work Item, but for those that are proved
+// not to have happened.
+func (v *View) Merges(ctx context.Context, item string) ([][]byte, error) {
+	return v.records(ctx, `SELECT o.id FROM provider_obligation o JOIN record_revision r ON r.record_id = o.id AND r.revision = o.revision JOIN record_content c ON c.digest = r.content
+		JOIN acceptance_certificate a ON a.id = json_extract(CAST(c.bytes AS TEXT), '$.source.id') WHERE o.step <> 'FAILED' AND a.work_item_id = ? ORDER BY o.id`, item)
+}
+
 // Launch returns the bytes of a Worker Attempt's last launch step, and whether it was claimed.
 func (v *View) Launch(ctx context.Context, attempt string) (b []byte, found bool, err error) {
 	return v.of(ctx, "attempt_launch", "a.worker_attempt_id = ?", attempt)
