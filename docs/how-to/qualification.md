@@ -55,6 +55,8 @@ kept prifly-7-a-factory https://github.com/blac9216/PriFly/issues/7#issuecomment
 
 `scripts/qualification/preflight/preflight.sh close --run-id ID --store DIR --left FILE`
 
-`used` gives the measured bytes, requests and seconds of the AI tools, the copying included. Without it, the whole budget
-stays used. What is kept needs the owner's word. Until a run is closed, no other one may start. Keep the store's folder of
-the run: it is the evidence of what was allowed, and of what was cleaned up.
+`used` gives the measured bytes, requests and seconds of the AI tools, the copying included. Without it, the whole
+budget stays used. What is kept needs the owner's word. If the closing was stopped halfway, run it again before you copy
+anything. If the run is closed already, put both files back as they are: they may count too much, never too little.
+Until a run is closed, no other one may start. Keep the store's folder of the run: it is the evidence of what was
+allowed, and of what was cleaned up.

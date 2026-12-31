@@ -59,6 +59,10 @@ no use of the AI tools|10|HOLD: budget.harness_seconds: only a run with subscrip
 no requests|10|HOLD: budget: a run that uses the storage needs bytes and requests|m['budget']['requests'] = '0'
 earlier use unknown|10|HOLD: p12a.json: what earlier runs used is unknown|os.remove(w + '/store/p12a.json')
 earlier use nonsense|10|HOLD: harness.json: what earlier runs used is unknown|json.dump({'seconds': -1}, open(w + '/store/harness.json', 'w'))
+no bytes|10|HOLD: budget: a run that uses the storage needs bytes and requests|m['budget']['bytes'] = '0'
+time without the AI tools|10|HOLD: budget.harness_seconds: only a run with subscriptions has any, and it needs some|kind('durability'); m['budget']['harness_seconds'] = '1'
+earlier use of something else|10|HOLD: p12a.json: what earlier runs used is unknown|json.dump({'bytes': 1, 'requests': 1, 'more': 1}, open(w + '/store/p12a.json', 'w'))
+earlier use that is no number|10|HOLD: harness.json: what earlier runs used is unknown|json.dump({'seconds': True}, open(w + '/store/harness.json', 'w'))
 earlier run open|10|HOLD: prifly-6-z: an earlier run is not closed|os.mkdir(w + '/store/prifly-6-z'); open(w + '/store/prifly-6-z/preflight.json', 'w')
 used before|10|HOLD: run_id: it was used before|os.mkdir(w + '/store/prifly-7-a'); open(w + '/store/prifly-7-a/closed.json', 'w')
 nothing runs|10|HELD: nothing live may run|del m['storage']
@@ -146,15 +150,18 @@ closing() { # closing SCRIPT: a run from its check to its end
   same() { [[ "$2" == "$3" ]] || { echo "FAIL: $1: $2, want $3"; fails=$((fails + 1)); }; }
   setup "$T/c" pass; check "$1" "$T/c" >/dev/null || true
   same "the whole budget is charged" "$(state)" '{"bytes":1100,"requests":60}{"seconds":700}'
-  same "the record" "$(jq -r '[.manifest.commit[:3], .machine[1], .left_before.requests, (.tools | length > 2), (.unknown | length)] | join(" ")' "$s/prifly-7-a/preflight.json" 2>&1)" "aaa fit 99990 true 1"
+  same "the record" "$(jq -r '[.manifest.commit[:3], .machine[1], .left_before.requests, (.tools | length > 2), (.unknown | length), (.checked_at | fromdate > 0)] | join(" ")' "$s/prifly-7-a/preflight.json" 2>&1)" "aaa fit 99990 true 1 true"
+  got=0; out="$(check "$1" "$T/c")" || got=$?; expect "the same run again" 10 "HOLD: prifly-7-a: an earlier run is not closed" "$got" "$out"
   close "$1" 'removed prifly-7-a/x\n' prifly-7-b; expect "another run's closing" 10 "HOLD: no such run was checked" "$got" "$out"
   close "$1" 'removed x\n' ../x; expect "a run ID that leaves the store" 10 "HOLD: the run ID has another form" "$got" "$out"
   close "$1" ''; expect "nothing listed" 10 "HOLD: nothing is listed, though every run makes something" "$got" "$out"
   close "$1" 'removed prifly-7-a/x\nkept prifly-7-a-db\n'
   expect "kept without a word" 10 'HOLD: line 2 says none of "removed NAME", "kept NAME LINK" and, once, "used BYTES REQUESTS SECONDS"' "$got" "$out"
-  close "$1" 'kept prifly-7-a-db https://github.com/x\n'
+  close "$1" 'kept prifly-7-a-db https://github.com/x/PriFly/issues/7#issuecomment-1\n'
   expect "kept with another link" 10 'HOLD: line 1 says none of "removed NAME", "kept NAME LINK" and, once, "used BYTES REQUESTS SECONDS"' "$got" "$out"
   close "$1" 'used 0 0 0\nused 1 1 1\nremoved prifly-7-a/x\n'; expect "used twice" 10 'HOLD: line 2 says none of "removed NAME", "kept NAME LINK" and, once, "used BYTES REQUESTS SECONDS"' "$got" "$out"
+  close "$1" 'removed prifly-7-a/x\nkept prifly-7-a/x https://github.com/blac9216/PriFly/issues/7#issuecomment-2\n'
+  expect "removed and kept" 10 "HOLD: line 2 names what a line before it names" "$got" "$out"
   close "$1" 'removed prifly-7-ab\n'; expect "another run's thing" 10 "HOLD: line 1 names what isn't this run's" "$got" "$out"
   got=0; out="$(bash "$1" close --run-id prifly-7-a --store "$s" --left "$T/none" 2>&1)" || got=$?
   expect "no list" 2 "Usage: preflight.sh check --manifest FILE --store DIR" "$got" "$out"
@@ -168,7 +175,7 @@ closing() { # closing SCRIPT: a run from its check to its end
   expect closed 0 "CLOSED: 2 resources accounted for, 1 of them kept" "$got" "$out"
   expect "to be put back again" 0 "Now put p12a.json and harness.json back into prifly-ledger/, before anything live goes on (docs/how-to/qualification.md)" "$got" "$out"
   same "what was measured replaces the charge" "$(state)" '{"bytes":400,"requests":30}{"seconds":160}'
-  same "what was kept, and by whose word" "$(jq -r '.resources[1] | .name + " " + .owner_said' "$s/prifly-7-a/closed.json" 2>&1)" "prifly-7-a-db https://github.com/blac9216/PriFly/issues/7#issuecomment-2"
+  same "what was kept, and by whose word" "$(jq -r '"\(.resources[1] | .name + " " + .owner_said) \(.used) \(.closed_at | fromdate > 0)"' "$s/prifly-7-a/closed.json" 2>&1)" "prifly-7-a-db https://github.com/blac9216/PriFly/issues/7#issuecomment-2 [300,20,60] true"
   close "$1" 'used 0 0 0\nremoved prifly-7-a/x\n'; expect "closed twice" 10 "HOLD: the run is closed already" "$got" "$out"
   setup "$T/c" "json.dump({'bytes': 5000, 'requests': 500}, open(w + '/store/p12a.json', 'w'))"; cp "$s/p12a.json" "$T/c/before"
   check "$1" "$T/c" >/dev/null || true; cp "$T/c/before" "$s/p12a.json"; close "$1" 'used 800 40 500\nremoved prifly-7-a/x\n'
@@ -188,6 +195,27 @@ expect "a schema it can't use" 4 "REFUSED: the manifest is invalid" "$got" "$out
 setup "$T/w" pass; mkdir "$T/w/path"; printf '#!/bin/sh\nexit 1\n' >"$T/w/path/boot"; chmod +x "$T/w/path/boot"
 out="$(cd "$T/w" && PATH="$T/w/path:$PATH" PRIFLY_BOOTSTRAP=boot bash "$HERE/preflight.sh" check --manifest manifest.json --store "$T/w/store" 2>&1)" || true
 [[ "$(jq -r '.machine[1]' "$T/w/store/prifly-7-a/preflight.json" 2>&1)" == fit ]] || { echo "FAIL: a bare name: $out"; fails=$((fails + 1)); }
+# Two checks at once: the second one waits, so both can't spend the same rest.
+setup "$T/w" pass; exec 8<"$T/w/store"; flock 8; got=0
+PRIFLY_BOOTSTRAP="$T/w/boot" timeout 5 bash "$HERE/preflight.sh" check --manifest "$T/w/manifest.json" --store "$T/w/store" >/dev/null 2>&1 8<&- || got=$?
+[[ "$got $(ls "$T/w/store")" == "124 harness.json"$'\n'p12a.json ]] || { echo "FAIL: it didn't wait: $got"; fails=$((fails + 1)); }
+exec 8<&-; got=0; out="$(check "$HERE/preflight.sh" "$T/w")" || got=$?; expect "its turn" 0 "It uses these credentials: bootstrap, claude-code, codex-cli, storage" "$got" "$out"
+# A closing that is stopped before each of its five writes, and after them, with more bytes and time used than were asked for, and fewer requests.
+stopped=""
+for n in 0 1 2 3 4 5; do
+  setup "$T/w" pass; check "$HERE/preflight.sh" "$T/w" >/dev/null || true; echo 'used 5000 5 700' >"$T/w/left"; echo 'removed prifly-7-a/x' >>"$T/w/left"
+  sed "s/^def write(path, doc):/stops = iter(range(9))\n&\n    if next(stops) == $n: sys.exit(9)/" "$HERE/preflight.sh" >"$T/tree/scripts/qualification/preflight/stops.sh"
+  end() { got=0; bash "$1" close --run-id prifly-7-a --store "$T/w/store" --left "$T/w/left" >/dev/null 2>&1 || got=$?; }
+  end "$T/tree/scripts/qualification/preflight/stops.sh"
+  stopped+="$n $got $(jq -r .bytes,.requests "$T/w/store/p12a.json" | xargs) $(jq .seconds "$T/w/store/harness.json")"; end "$HERE/preflight.sh"; stopped+=" then $got"$'\n'
+done
+[[ "$stopped" == "0 9 1100 60 700 then 0
+1 9 5100 60 700 then 0
+2 9 5100 60 800 then 0
+3 9 5100 60 800 then 10
+4 9 5100 15 800 then 10
+5 0 5100 15 800 then 10
+" ]] || { echo "FAIL: a closing that is stopped: $stopped"; fails=$((fails + 1)); }
 # The record holds what was checked, also if the file is changed meanwhile.
 setup "$T/w" "script('sed -i s/aaaa/bbbb/g \"\${0%/*}/manifest.json\"; echo fit')"; out="$(check "$HERE/preflight.sh" "$T/w")" || true
 [[ "$(grep -c bbbb "$T/w/manifest.json") $(jq -r .manifest.commit "$T/w/store/prifly-7-a/preflight.json" 2>&1)" == "1 $(printf 'a%.0s' {1..40})" ]] || { echo "FAIL: another record than what was checked: $out"; fails=$((fails + 1)); }

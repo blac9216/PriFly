@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The check before a live qualification run of a released PriFly (docs/how-to/qualification.md), and the closing of the
-# run after it. It asks no provider and changes nothing but the run's own folder in the store: whether a named account
-# works stays UNKNOWN until the run's first step. Every credential is only looked at as a file, never read.
+# run after it. It asks no provider, and changes only the store: the run's own folder, and p12a.json and harness.json.
+# Whether a named account works stays UNKNOWN until the run's first step. Every credential is only looked at as a file,
+# never read.
 # Usage: preflight.sh check --manifest FILE --store DIR
 #            Names everything that is missing, all at once. If nothing is, it writes DIR/RUN_ID/preflight.json, which
 #            the run needs, and charges the run's whole budget to DIR/p12a.json and DIR/harness.json.
@@ -96,6 +97,7 @@ def write(path, doc):
     with open(path + '.new', 'w', encoding='utf-8') as f:
         json.dump(doc, f, indent=1); f.write('\n'); f.flush(); os.fsync(f.fileno())
     os.rename(path + '.new', path)
+    folder = os.open(os.path.dirname(path), os.O_RDONLY); os.fsync(folder); os.close(folder)  # so no later write survives without this one
 
 def used(name, keys):
     try:
@@ -118,6 +120,7 @@ if mode == 'close':
         if (u := re.fullmatch('used ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})', line)) and not spent: spent = [int(x) for x in u.groups()]; continue
         m = re.fullmatch(r'(removed|kept) (\S+)(?: (https://github\.com/blac9216/PriFly/[a-z]+/[0-9]+#issuecomment-[0-9]+))?', line)
         if not m or (m[1] == 'kept') != bool(m[3]): held.append(f'line {n} says none of "removed NAME", "kept NAME LINK" and, once, "used BYTES REQUESTS SECONDS"')
+        elif any(m[2] == x['name'] for x in left): held.append(f'line {n} names what a line before it names')
         elif not re.match(re.escape(subject) + r'(?![a-z0-9])', m[2]): held.append(f"line {n} names what isn't this run's")
         else: left.append({'state': m[1], 'name': m[2], **({'owner_said': m[3]} if m[3] else {})})
     if not left: held.append('nothing is listed, though every run makes something')
@@ -127,11 +130,13 @@ if mode == 'close':
     b, rest, now_used = checked['manifest']['budget'], checked['left_before'], {**p12a, 'harness_seconds': harness['seconds']}
     if any(now_used[k] < limit[k] - rest[k] + int(b[k]) for k in now_used):  # use only grows until this run is closed
         held.append("this run's charge isn't in p12a.json and harness.json: it was never put back"); end()
-    # Closed first: if it is killed after that, too much stays charged, and never too little.
+    # What goes up is written before the run is closed, and what goes down after it. So wherever this is stopped, either
+    # the run is still open and can be closed again, or at least what was measured stays charged.
+    after = {k: now_used[k] - int(b[k]) + n for k, n in zip(('bytes', 'requests', 'harness_seconds'), spent)} if spent else now_used
+    def charge(u): write(f'{store}/p12a.json', {k: u[k] for k in p12a}); write(f'{store}/harness.json', {'seconds': u['harness_seconds']})
+    charge({k: max(after[k], now_used[k]) for k in after})
     write(f'{folder}/closed.json', {'closed_at': now, 'resources': left, 'used': spent})
-    if spent:
-        write(f'{store}/p12a.json', {k: p12a[k] - int(b[k]) + n for k, n in zip(('bytes', 'requests'), spent)})
-        write(f'{store}/harness.json', {'seconds': harness['seconds'] - int(b['harness_seconds']) + spent[2]})
+    charge(after)
     print(f"CLOSED: {len(left)} resources accounted for, {sum(r['state'] == 'kept' for r in left)} of them kept"); print(BACK); sys.exit(0)
 
 m = {k: v for k, v in json.load(open(subject, encoding='utf-8')).items() if v}
