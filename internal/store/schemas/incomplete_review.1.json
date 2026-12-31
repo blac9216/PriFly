@@ -1,0 +1,18 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:incomplete_review:1",
+ "description": "What the result of one review attempt lacks, immutable. It judges nothing of the candidate, which waits for another review.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "work_item", "candidate", "attempt", "missing"],
+ "properties": {
+  "kind": {"const": "incomplete_review"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^irv_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "work_item"}}},
+  "candidate": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "candidate"}}},
+  "attempt": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}},
+  "missing": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}
+ }
+}

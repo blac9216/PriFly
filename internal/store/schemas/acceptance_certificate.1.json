@@ -1,0 +1,30 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:acceptance_certificate:1",
+ "description": "Acceptance Certificate, immutable (acceptance-contract.md): the exact candidate and Work Item revision that were accepted, the attempt that made it, the governing baselines, verification plan, profiles and policy, the independent Review Result, and the evidence manifest. Whether it can still be used is asked anew each time.",
+ "type": "object", "additionalProperties": false,
+ "required": ["kind", "schema_version", "id", "revision", "provenance", "project", "work_item", "candidate", "attempt", "review", "repository", "branch", "commit", "tree", "base", "pull_request", "verification_plan", "baselines", "profiles", "evidence", "limitations"],
+ "properties": {
+  "kind": {"const": "acceptance_certificate"},
+  "schema_version": {"const": 1},
+  "id": {"type": "string", "pattern": "^crt_[0-9a-f]{32}$"},
+  "revision": {"const": 1},
+  "provenance": {"$ref": "urn:prifly:schema:common:1#/$defs/provenance"},
+  "project": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "project"}}},
+  "work_item": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "work_item"}}},
+  "candidate": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "candidate"}}},
+  "attempt": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "worker_attempt"}}},
+  "review": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "review_result"}}},
+  "repository": {"$ref": "urn:prifly:schema:common:1#/$defs/id_ref", "properties": {"kind": {"const": "repository"}}},
+  "branch": {"$ref": "urn:prifly:schema:common:1#/$defs/text"},
+  "commit": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"},
+  "tree": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"},
+  "base": {"$ref": "urn:prifly:schema:common:1#/$defs/git_object"},
+  "pull_request": {"type": "integer", "minimum": 1},
+  "verification_plan": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_plan"}}},
+  "baselines": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"enum": ["design_baseline", "delivery_baseline"]}}}},
+  "profiles": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"enum": ["rubric_profile", "policy"]}}}},
+  "evidence": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/ref", "properties": {"kind": {"const": "verification_evidence"}}}},
+  "limitations": {"type": "array", "uniqueItems": true, "items": {"$ref": "urn:prifly:schema:common:1#/$defs/text"}}
+ }
+}

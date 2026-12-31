@@ -21,7 +21,7 @@ var kinds = map[string]string{
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
-	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate",
+	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "crt": "acceptance_certificate", "irv": "incomplete_review",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -89,7 +89,7 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn", "wct", "cnd"}
+var late = []string{"cst", "ien", "xen", "vpl", "pob", "vrn", "wct", "cnd", "crt", "irv"}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
@@ -100,6 +100,8 @@ func lateData() string {
 	s += revision(id("pob", 1), 1, 1) + "INSERT INTO provider_obligation VALUES ('" + id("pob", 1) + "', 1, 'a', 'PREPARED');\n"
 	s += revision(id("vrn", 1), 1, 1) + "INSERT INTO validation_run VALUES ('" + id("vrn", 1) + "', 1, '" + id("prj", 1) + "', 'QUEUED');\n"
 	s += revision(id("cnd", 1), 1, 1) + fmt.Sprintf("INSERT INTO candidate VALUES ('%s', 1, '%s', '%s', 'INCOMPLETE', NULL, NULL);\n", id("cnd", 1), id("wi", 1), id("att", 1))
+	s += revision(id("crt", 1), 1, 1) + fmt.Sprintf("INSERT INTO acceptance_certificate VALUES ('%s', 1, '%s', '%s', '%s');\n", id("crt", 1), id("wi", 1), id("cnd", 1), id("rvr", 1))
+	s += revision(id("irv", 1), 1, 1) + fmt.Sprintf("INSERT INTO incomplete_review VALUES ('%s', 1, '%s', '%s');\n", id("irv", 1), id("wi", 1), id("att", 1))
 	s += "INSERT INTO validation_run_target VALUES ('" + id("vrn", 1) + "', '" + id("vt", 1) + "', 1);\n"
 	return s + revision(id("wct", 1), 1, 1) + "INSERT INTO worker_container VALUES ('" + id("wct", 1) + "', 1, '" + id("att", 1) + "', 'CREATE_ARMED', NULL);\n"
 }
@@ -325,6 +327,20 @@ func TestLayoutRefuses(t *testing.T) {
 		"update of nothing":              "UPDATE candidate SET verdict = 'ADMITTED', evidence_id = '" + id("evd", 1) + "', updates_id = '" + id("cnd", 9) + "'",
 		"update of itself":               "UPDATE candidate SET verdict = 'ADMITTED', evidence_id = '" + id("evd", 1) + "', updates_id = id",
 		"update that isn't admitted":     revision(id("cnd", 2), 1, 1) + "INSERT INTO candidate SELECT '" + id("cnd", 2) + "', 1, work_item_id, worker_attempt_id, verdict, NULL, id FROM candidate",
+
+		"certificate with an ID of another kind":       "UPDATE acceptance_certificate SET id = '" + id("wi", 2) + "'",
+		"incomplete review with an ID of another kind": "UPDATE incomplete_review SET id = '" + id("wi", 2) + "'",
+		"certificate's work item missing":              "UPDATE acceptance_certificate SET work_item_id = '" + id("wi", 9) + "'",
+		"certificate's candidate missing":              "UPDATE acceptance_certificate SET candidate_id = '" + id("cnd", 9) + "'",
+		"certificate's review missing":                 "UPDATE acceptance_certificate SET review_result_id = '" + id("rvr", 9) + "'",
+		"certificate revision missing":                 "UPDATE acceptance_certificate SET revision = 2",
+		"second revision of a certificate":             "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'acceptance_certificate'",
+		"review accepted twice":                        revision(id("crt", 2), 1, 1) + "INSERT INTO acceptance_certificate SELECT '" + id("crt", 2) + "', 1, work_item_id, candidate_id, review_result_id FROM acceptance_certificate",
+		"incomplete review's item missing":             "UPDATE incomplete_review SET work_item_id = '" + id("wi", 9) + "'",
+		"incomplete review's attempt missing":          "UPDATE incomplete_review SET worker_attempt_id = '" + id("att", 9) + "'",
+		"incomplete review revision missing":           "UPDATE incomplete_review SET revision = 2",
+		"second revision of what it lacks":             "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'incomplete_review'",
+		"review incomplete twice":                      revision(id("irv", 2), 1, 1) + "INSERT INTO incomplete_review SELECT '" + id("irv", 2) + "', 1, work_item_id, worker_attempt_id FROM incomplete_review",
 
 		"binding attempt missing":         fmt.Sprintf("UPDATE attempt_binding SET worker_attempt_id = '%s'", id("att", 9)),
 		"binding revision missing":        fmt.Sprintf("UPDATE attempt_binding SET revision = 2, result_command_id = '%s', result_digest = '%s', result_size = %d", cmd, digest(blob), len(blob)),
@@ -581,8 +597,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 54 {
-		t.Errorf("%d primary key columns, want 54", len(keys))
+	if len(keys) != 56 {
+		t.Errorf("%d primary key columns, want 56", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {

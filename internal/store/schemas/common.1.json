@@ -10,7 +10,7 @@
   "git_object": {"description": "A Git object name: 40 hex digits (SHA-1) or 64 (SHA-256).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
   "typed": {
    "type": "object", "required": ["id"], "$comment": "kind is not listed as required: without it every prefix rule below applies, and no ID meets them all.",
-   "properties": {"kind": {"enum": ["project", "repository", "delivery_baseline", "requirement", "work_item", "work_item_dependency", "work_item_blocker", "worker_attempt", "attempt_binding", "finding", "review_result", "validation_target", "package_annotation", "verification_evidence", "command_result", "ledger_event", "attention_item", "attempt_report", "storage_grant", "owner_action", "attempt_launch", "validation_run", "provider_obligation", "worker_container", "candidate", "worker_job", "actor", "route", "planning_record", "phase_release", "review_package", "policy", "rubric_profile", "change_request", "goal", "constraint", "validation_environment", "lane", "implementation_envelope", "execution_envelope", "workspace", "workspace_lease", "verification_plan", "design_baseline"]}, "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}},
+   "properties": {"kind": {"enum": ["project", "repository", "delivery_baseline", "requirement", "work_item", "work_item_dependency", "work_item_blocker", "worker_attempt", "attempt_binding", "finding", "review_result", "validation_target", "package_annotation", "verification_evidence", "command_result", "ledger_event", "attention_item", "attempt_report", "storage_grant", "owner_action", "attempt_launch", "validation_run", "provider_obligation", "worker_container", "candidate", "acceptance_certificate", "incomplete_review", "worker_job", "actor", "route", "planning_record", "phase_release", "review_package", "policy", "rubric_profile", "change_request", "goal", "constraint", "validation_environment", "lane", "implementation_envelope", "execution_envelope", "workspace", "workspace_lease", "verification_plan", "design_baseline"]}, "id": {"type": "string", "pattern": "^[a-z]+_[0-9a-f]{32}$"}},
    "allOf": [
     {"if": {"properties": {"kind": {"const": "project"}}}, "then": {"properties": {"id": {"pattern": "^prj_"}}}},
     {"if": {"properties": {"kind": {"const": "repository"}}}, "then": {"properties": {"id": {"pattern": "^repo_"}}}},
@@ -37,6 +37,8 @@
     {"if": {"properties": {"kind": {"const": "validation_run"}}}, "then": {"properties": {"id": {"pattern": "^vrn_"}}}},
     {"if": {"properties": {"kind": {"const": "worker_container"}}}, "then": {"properties": {"id": {"pattern": "^wct_"}}}},
     {"if": {"properties": {"kind": {"const": "candidate"}}}, "then": {"properties": {"id": {"pattern": "^cnd_"}}}},
+    {"if": {"properties": {"kind": {"const": "acceptance_certificate"}}}, "then": {"properties": {"id": {"pattern": "^crt_"}}}},
+    {"if": {"properties": {"kind": {"const": "incomplete_review"}}}, "then": {"properties": {"id": {"pattern": "^irv_"}}}},
     {"if": {"properties": {"kind": {"const": "worker_job"}}}, "then": {"properties": {"id": {"pattern": "^job_"}}}},
     {"if": {"properties": {"kind": {"const": "actor"}}}, "then": {"properties": {"id": {"pattern": "^act_"}}}},
     {"if": {"properties": {"kind": {"const": "route"}}}, "then": {"properties": {"id": {"pattern": "^rte_"}}}},
