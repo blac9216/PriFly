@@ -712,12 +712,13 @@ func (w WayBack) Warn() error {
 type Commit struct{ Repository, Name string }
 
 // Commits lists the commits that any revision up to a sequence names, a base too. A tree is part of its commit. A record that
-// names no repository means the one of its Work Item.
+// names no repository means the one of its Work Item, in the revision that it names or else the last one saved by then.
 func (v *View) Commits(ctx context.Context, through int64) ([]Commit, error) {
 	return list(ctx, v, func(c *Commit) []any { return []any{&c.Repository, &c.Name} }, `SELECT DISTINCT
 		coalesce(json_extract(CAST(c.bytes AS TEXT), t.path || '.repository.id'), json_extract(CAST(c.bytes AS TEXT), '$.repository.id'),
 			(SELECT json_extract(CAST(i.bytes AS TEXT), '$.repository.id') FROM record_revision w JOIN record_content i ON i.digest = w.content
-				WHERE w.record_id = json_extract(CAST(c.bytes AS TEXT), '$.work_item.id') AND w.revision = json_extract(CAST(c.bytes AS TEXT), '$.work_item.revision'))), t.atom
+				WHERE w.record_id = json_extract(CAST(c.bytes AS TEXT), '$.work_item.id') AND w.revision = coalesce(json_extract(CAST(c.bytes AS TEXT), '$.work_item.revision'),
+					(SELECT max(l.revision) FROM record_revision l WHERE l.record_id = w.record_id AND l.application_sequence <= r.application_sequence)))), t.atom
 		FROM record_revision r JOIN record_content c ON c.digest = r.content, json_tree(CAST(c.bytes AS TEXT)) t
 		WHERE r.application_sequence <= ? AND t.key IN ('commit', 'base') AND t.type = 'text' ORDER BY 1, 2`, through)
 }

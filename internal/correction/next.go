@@ -26,9 +26,11 @@ const (
 // Step is the next attempt of a Work Item.
 type Step struct {
 	Item, Job string
-	After     string // the attempt that it goes on from, or "" for an independent start
-	Last      string // the Work Item's last attempt, so that no two starts can be taken for one
-	Pattern   string // the attempt that was given what this one is given too: the plan, the baselines and the release
+	After     string      // the attempt that it goes on from, or "" for an independent start
+	Last      string      // the Work Item's last attempt, so that no two starts can be taken for one
+	Pattern   string      // the attempt that was given what this one is given too: the plan, the baselines and the release
+	Plan      []store.Ref // the same for a first attempt, which has no Pattern
+	Target    string      // the commit of the target branch that a first attempt or a Rebaser begins on
 	// Of is the candidate that is reviewed or corrected, Review what was said of it last, and Findings what is to be corrected.
 	Of       candidate.Candidate
 	Review   store.Ref
