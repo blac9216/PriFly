@@ -1,6 +1,7 @@
 package admission
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,5 +114,30 @@ func TestWhatCannotBeAskedFor(t *testing.T) {
 		"no minutes":      {Ask{pkg, "EXECUTION", Budget{9, 0}}, "at least one"},
 	} {
 		t.Run(name, func(t *testing.T) { refuses(t, r.ask(t, c.ask).Answer, c.want) })
+	}
+	spent := r.Spent
+	r.Spent = func(context.Context, *store.View, string) (Budget, error) { return Budget{}, errors.New("unread") }
+	if _, err := r.Ask(ctx, command(80), ask); err == nil {
+		t.Error("nobody knows what is spent")
+	}
+	f := r.finding(t, pkg, 70, store.Ref{Kind: "work_item", ID: bundletest.ID("wi", 1), Revision: 1})
+	f["proposal"], f["work_item"], r.Spent = "CURRENT_CORRECTION", named("work_item", bundletest.ID("wi", 1)), spent
+	r.write(t, 50, f)
+	refuses(t, r.ask(t, ask).Answer, "isn't resolved")
+	if slices.Contains(r.events(t), "release.asked") {
+		t.Error("an action is saved")
+	}
+}
+
+// Each part of an action is of the revision that it names, also when Factory holds a newer one.
+func TestTheScopeIsThePackagesOwn(t *testing.T) {
+	r, pkg := ready(t)
+	plan := r.published(t, text(r.finding(t, pkg, 1, store.Ref{})["scopes"].([]any)[0].(object)["id"]))
+	of := r.published(t, pkg)
+	plan["revision"], plan["scope"], of["revision"] = json.Number("2"), "wider", json.Number("2")
+	r.write(t, 90, plan, of)
+	got := r.published(t, r.ask(t, Ask{pkg, "EXECUTION", Budget{10, 900}}).Action)
+	if fmt.Sprint(at(got, "planning_record", "revision"), got["scope"], at(got, "package", "revision")) != "1s2" {
+		t.Error(got)
 	}
 }

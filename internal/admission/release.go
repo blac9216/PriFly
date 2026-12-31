@@ -106,13 +106,15 @@ func (g *gate) action(ctx context.Context, v *store.View, ask Ask) (object, erro
 	if ask.Budget.Attempts < 1 || ask.Budget.Minutes < 1 {
 		return nil, invalid("a release needs a budget of at least one attempt and one Worker minute")
 	}
-	record, err := current(ctx, v, text(graph["id"]))
-	if err != nil {
+	var plan struct{ Scope string } // as the package has it: a later plan may have brought a newer revision
+	revision, _ := graph["revision"].(json.Number).Int64()
+	b, err := v.Revision(ctx, store.Ref{Kind: "planning_record", ID: text(graph["id"]), Revision: revision})
+	if err = errors.Join(err, json.Unmarshal(b, &plan)); err != nil {
 		return nil, err
 	}
 	return object{"kind": "owner_action", "schema_version": 1, "revision": 1, "action": "PHASE_RELEASE", "project": g.rec["project"], "initiative": g.b.Initiative,
 		"package": object{"kind": "review_package", "id": g.rec["id"], "revision": g.rec["revision"]}, "source": g.rec["source"], "bundle": g.rec["bundle"], "planning_record": graph,
-		"phase": ask.Phase, "scope": record["scope"], "budget": budget(ask.Budget)}, nil
+		"phase": ask.Phase, "scope": plan.Scope, "budget": budget(ask.Budget)}, nil
 }
 
 func budget(b Budget) object {
