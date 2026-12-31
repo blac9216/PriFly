@@ -198,17 +198,18 @@ func denied(t *testing.T, a publication.Answer, err error, want string) {
 func TestAProjectIsSavedAsShown(t *testing.T) {
 	r, reg := registry(t)
 	long := strings.Repeat("Keep it small. ", 40)
-	f := file(object{"policy": long + "\nAsk \u202efirst."})
+	f := file(object{"policy": long + "\nAsk \u202efirst.", "repositories": []any{repo("acme/shop", "release/1")}, "routes": []any{bundletest.ID("rte", 1), bundletest.ID("rte", 2)}})
 	s := show(t, reg, f)
 	if want := `Name:          "Shop"
 Boundary:      "the shop"
                "and its door"
 Owner:         ` + command(1).Actor + `
 Repository:    acme/shop at GitHub, with no right there
-Target branch: main
+Target branch: release/1
 Documentation: "docs"
                "."
 Routes:        ` + bundletest.ID("rte", 1) + `
+               ` + bundletest.ID("rte", 2) + `
 Policy:        "` + long + `"
                "Ask \u202efirst."
 The file:      SHA-256 ` + sum(f) + `
@@ -223,34 +224,38 @@ This registers a new project. It releases nothing and starts nothing.
 		a, err := reg.Register(ctx, command(10+n), c.file, c.digest, c.typed)
 		denied(t, a, err, "STALE_REVISION: this isn't confirmed as it is shown now")
 	}
-	stopped := func() { // the program stops while the command waits, with no answer
+	stopped := func(before bool) { // the program stops while the command waits, with no answer
 		t.Helper()
-		hasty, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+		hasty, stop := context.WithTimeout(ctx, time.Minute)
 		defer stop()
-		if a, err := reg.Register(hasty, command(1), f, s.Digest, "Shop"); err != nil || a.Disposition != publication.Unresolved || len(r.repositories(t)) != 2 {
-			t.Fatal(a, err)
+		at, err := stops{stop: stop, before: before}, error(nil)
+		if reg.Lane, err = publication.New(ctx, r.db, at, r.seen, Types(), 7, t.TempDir(), at); err != nil {
+			t.Fatal(err)
+		}
+		if a, err := reg.Register(hasty, command(1), f, s.Digest, "Shop"); err != nil || a.Disposition != publication.Unresolved || !errors.Is(hasty.Err(), context.Canceled) || len(r.repositories(t)) != 2 {
+			t.Fatal(a, err, hasty.Err())
 		}
 		r = restarted(t, r, reg)
 	}
-	var err error
-	reg.Lane, err = publication.New(ctx, r.db, disk{}, r.seen, Types(), 7, t.TempDir(), full{})
-	if stopped(); err != nil || len(r.repositories(t)) != 2 {
-		t.Fatal("it stopped before the save, and there is a project", err)
+	if stopped(true); len(r.repositories(t)) != 2 {
+		t.Fatal("it stopped before the save, and there is a project")
 	}
-	r.down.Store(true)
-	if stopped(); len(r.repositories(t)) != 3 {
+	if stopped(false); len(r.repositories(t)) != 3 {
 		t.Fatal("it stopped after the save, and there is no project")
 	}
 	a, err := reg.Register(ctx, command(1), f, "", "")
 	if err != nil || !slices.Equal(kinds(Answer{Answer: a}), []string{"project 1", "repository 1", "policy 1"}) {
 		t.Fatal(a, err)
 	}
+	if is := r.published(t, command(1).ID)["command_type"]; is != RegisterType {
+		t.Error("the command is saved as", is)
+	}
 	prj, repo, pol := a.Changed[0].ID, a.Changed[1].ID, a.Changed[2].ID
 	for id, want := range map[string]object{
-		prj: {"kind": "project", "name": "Shop", "system_boundary": "the shop\nand its door", "owner": named("actor", command(1).Actor), "allowed_routes": []any{named("route", bundletest.ID("rte", 1))},
+		prj: {"kind": "project", "name": "Shop", "system_boundary": "the shop\nand its door", "owner": named("actor", command(1).Actor), "allowed_routes": []any{named("route", bundletest.ID("rte", 1)), named("route", bundletest.ID("rte", 2))},
 			"baseline_policy": exact(store.Ref{Kind: "policy", ID: pol, Revision: 1}), "documentation_locations": []any{object{"repository": named("repository", repo), "path": "docs"}, object{"repository": named("repository", repo), "path": "."}},
 			"validation_environments": []any{}, "standards_profiles": []any{}},
-		repo: {"kind": "repository", "project": named("project", prj), "provider": "github", "owner_name": "acme", "repository_name": "shop", "default_target_branch": "main", "capabilities": []any{}},
+		repo: {"kind": "repository", "project": named("project", prj), "provider": "github", "owner_name": "acme", "repository_name": "shop", "default_target_branch": "release/1", "capabilities": []any{}},
 		pol:  {"kind": "policy", "project": named("project", prj), "statement": long + "\nAsk \u202efirst."},
 	} {
 		want["id"], want["revision"], want["schema_version"] = id, 1, 1
@@ -316,6 +321,11 @@ func TestAProjectThatCantBeSaved(t *testing.T) {
 	if !strings.Contains(s.Text, "\nDocumentation: none\nRoutes:        none, so no worker can start\n") {
 		t.Error(s.Text)
 	}
+	late, stop := context.WithCancel(ctx)
+	stop()
+	if s, err := reg.Show(late, command(1).Actor, f); err == nil {
+		t.Error("nobody knows which repositories are taken, and this is shown:", s)
+	}
 	if all := r.repositories(t); len(all) != 2 {
 		t.Error("a file that was only shown or refused saved something:", all)
 	}
@@ -350,11 +360,24 @@ func restarted(t *testing.T, r *rig, reg *Registrar) *rig {
 	return r
 }
 
-// full has no room for a publication, so nothing is saved.
-type full struct{ disk }
+// stops ends a command's wait at a known point: before the save, which finds no room for its publication, or after it.
+type stops struct {
+	disk
+	stop   func()
+	before bool
+}
 
-func (full) Take(context.Context, *store.View, store.Size, *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+func (s stops) Take(ctx context.Context, v *store.View, size store.Size, had *r2transport.Ticket) (*r2transport.Ticket, <-chan struct{}, error) {
+	if !s.before {
+		return s.disk.Take(ctx, v, size, had)
+	}
+	s.stop()
 	return nil, make(chan struct{}), nil
+}
+
+func (s stops) Publish(context.Context, publication.Group, *r2transport.Ticket) error {
+	s.stop()
+	return errors.New("no reply")
 }
 
 func sum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
