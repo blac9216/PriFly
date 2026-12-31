@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/github"
@@ -29,8 +31,8 @@ func Types() map[string]publication.Type {
 }
 
 var (
-	errComplete = errors.New("nobody admits a complete result yet") // until #86 does
-	errJudged   = errors.New("this is judged already")
+	ErrInputs = errors.New("the attempt wasn't given what its evidence has to name")
+	errJudged = errors.New("this is judged already")
 )
 
 // Git takes a commit out of a Worker's tree, and looks at both. A gittransport.Copy does it.
@@ -51,7 +53,8 @@ type Judge struct {
 	Git       Git
 	// Given says what the attempt was given.
 	Given func(ctx context.Context, v *store.View, attempt string) (Given, error)
-	// Size says why the Work Item's size statement (#555) forbids a candidate, or "", or gives ErrNotYet.
+	// Size says why the Work Item's size statement (#555) forbids a candidate, or "", or gives ErrNotYet. Until #845 brings
+	// it, it is nil: then a candidate is admitted without a word about its size.
 	Size func(ctx context.Context, v *store.View, attempt string) (string, error)
 }
 
@@ -65,14 +68,19 @@ type Given struct {
 // said is all that was saved of an attempt and its Work Item.
 type said struct {
 	attempt, item map[string]any
+	raw           []byte // the message, as it was handed in
 	message       attempts.Message
 	promise       results.Promise
 	given         Given
 	size          string
 }
 
-// Judge judges an attempt's result, and saves the answer. Whoever asks again gets the same answer. The attempt has to be over,
-// and its folders given back: nobody can change them any more. An error says nothing about the result, and nothing is saved.
+// Waiting is every attempt whose result is to be judged.
+func (j *Judge) Waiting(ctx context.Context) ([]string, error) { return Waiting(ctx, j.Published) }
+
+// Judge judges an attempt's result, and saves the answer. A complete one gets its Verification Evidence and goes to review in
+// the same save. Whoever asks again gets the same answer. The attempt has to be over, and its folders given back: nobody can
+// change them any more. An error says nothing about the result, and nothing is saved.
 func (j *Judge) Judge(ctx context.Context, attempt string) (Candidate, error) {
 	if c, known, err := Of(ctx, j.Published, attempt); err != nil || known {
 		return c, err
@@ -88,14 +96,33 @@ func (j *Judge) Judge(ctx context.Context, attempt string) (Candidate, error) {
 			return Candidate{}, err
 		}
 	}
-	if len(missing) == 0 {
-		return Candidate{}, errComplete
+	if len(missing) > 0 {
+		return j.save(ctx, s, verdict(Incomplete, s, map[string]any{"missing": list(missing)}))
 	}
-	return j.save(ctx, s, func(*store.View) (w store.Write, _ error) {
-		Save(&w, map[string]any{"kind": "candidate", "schema_version": 1, "id": NewID("cnd"), "revision": json.Number("0"), "verdict": Incomplete, "missing": list(missing),
-			"work_item": map[string]any{"kind": "work_item", "id": ID(s.item), "revision": s.item["revision"]}, "attempt": map[string]any{"kind": "worker_attempt", "id": attempt}})
-		return w, nil
-	})
+	evidence, err := sub.evidence(s, body)
+	if err != nil {
+		return Candidate{}, err
+	}
+	k, item := sub.Candidate, maps.Clone(s.item)
+	item["state"] = "IN_REVIEW"
+	return j.save(ctx, s, evidence, verdict(Admitted, s, map[string]any{"commit": k.Commit, "tree": k.Tree, "base": k.Base,
+		"evidence": map[string]any{"kind": "verification_evidence", "id": ID(evidence), "revision": 1}}), item)
+}
+
+// GiveUp saves that nobody could check an attempt's result, and why. It is for whoever has asked often enough.
+func (j *Judge) GiveUp(ctx context.Context, attempt string, why error) (Candidate, error) {
+	var s said
+	if err := j.Published.Read(func(v *store.View) (err error) { s, err = whose(ctx, v, attempt); return err }); err != nil {
+		return Candidate{}, err
+	}
+	return j.save(ctx, s, verdict(Unchecked, s, map[string]any{"missing": []any{why.Error()}}))
+}
+
+// verdict is a new Candidate record, with the members of more.
+func verdict(is string, s said, more map[string]any) map[string]any {
+	maps.Copy(more, map[string]any{"kind": "candidate", "schema_version": 1, "id": NewID("cnd"), "revision": json.Number("0"), "verdict": is,
+		"work_item": map[string]any{"kind": "work_item", "id": ID(s.item), "revision": s.item["revision"]}, "attempt": map[string]any{"kind": "worker_attempt", "id": ID(s.attempt)}})
+	return more
 }
 
 // list is what a record takes instead of a list of texts.
@@ -107,7 +134,8 @@ func list(all []string) []any {
 	return out
 }
 
-func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said, err error) {
+// whose reads an attempt whose result can be judged, and its Work Item.
+func whose(ctx context.Context, v *store.View, attempt string) (s said, err error) {
 	if s.attempt, err = Record(ctx, v, attempt); err != nil {
 		return s, err
 	}
@@ -119,6 +147,13 @@ func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said
 	} else if s.item["state"] != "IMPLEMENTING" {
 		return s, fmt.Errorf("%s is %v: %w", ID(s.item), s.item["state"], ErrNotYet)
 	}
+	return s, nil
+}
+
+func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said, err error) {
+	if s, err = whose(ctx, v, attempt); err != nil {
+		return s, err
+	}
 	var b struct {
 		Job       string
 		Subject   attempts.Subject
@@ -129,6 +164,7 @@ func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said
 	if err = errors.Join(err, json.Unmarshal(raw, &b)); err == nil {
 		raw, err = v.Body(ctx, b.Result.Digest)
 	}
+	s.raw = raw
 	if err = errors.Join(err, json.Unmarshal(raw, &s.message)); err != nil {
 		return s, fmt.Errorf("the result of %s: %w", attempt, err)
 	}
@@ -140,7 +176,9 @@ func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said
 		return s, fmt.Errorf("%s was given the contents schema %s, and this Factory has %s", attempt, s.given.Contents, have)
 	}
 	s.promise = results.Promise{Job: b.Job, Subject: b.Subject, Output: b.Manifests.Output, Contents: s.given.Contents}
-	s.size, err = j.Size(ctx, v, attempt)
+	if j.Size != nil {
+		s.size, err = j.Size(ctx, v, attempt)
+	}
 	return s, err
 }
 
@@ -187,6 +225,9 @@ func (j *Judge) look(ctx context.Context, s said, sub Submission, body results.B
 	if !slices.Equal(slices.Sorted(slices.Values(is.Paths)), slices.Sorted(slices.Values(sub.Candidate.Paths))) {
 		wrong = append(wrong, "the files that the commit changes are "+short(is.Paths))
 	}
+	if slices.ContainsFunc(is.Paths, func(p string) bool { return strings.Count(p, "/") > 99 }) { // package workspaces gives on no more
+		wrong = append(wrong, "the commit has a file below more than 99 folders")
+	}
 	if len(is.Left) > 0 {
 		wrong = append(wrong, "the workspace holds what isn't in the commit: "+short(is.Left))
 	}
@@ -196,21 +237,24 @@ func (j *Judge) look(ctx context.Context, s said, sub Submission, body results.B
 // short is a list whose length a Worker decides.
 func short(all []string) string { return fmt.Sprintf("%.1000s", fmt.Sprintf("%q", all)) }
 
-// save saves what decide returns, unless there is a verdict by now, or the Work Item has changed since it was read.
-func (j *Judge) save(ctx context.Context, s said, decide publication.Decide) (Candidate, error) {
+// save saves records, unless there is a verdict by now, or the Work Item has changed since it was read.
+func (j *Judge) save(ctx context.Context, s said, records ...map[string]any) (Candidate, error) {
 	attempt := ID(s.attempt)
 	a, err := j.Lane.Submit(ctx, store.Command{ID: NewID("cmd"), Type: JudgeType, TypeVersion: 1, Actor: j.Actor, Correlation: attempt, RequestDigest: hash([]byte(attempt))},
-		func(v *store.View) (store.Write, error) {
+		func(v *store.View) (w store.Write, err error) {
 			_, known, err := v.Candidate(ctx, attempt)
 			item, err2 := Record(ctx, v, ID(s.item))
 			if err := errors.Join(err, err2); err != nil {
-				return store.Write{}, err
+				return w, err
 			} else if known {
-				return store.Write{}, errJudged
+				return w, errJudged
 			} else if item["revision"] != s.item["revision"] {
-				return store.Write{}, fmt.Errorf("%s has changed: %w", ID(item), ErrNotYet)
+				return w, fmt.Errorf("%s has changed: %w", ID(item), ErrNotYet)
 			}
-			return decide(v)
+			for _, rec := range records {
+				Save(&w, maps.Clone(rec)) // it may be asked twice
+			}
+			return w, nil
 		})
 	if err != nil && !errors.Is(err, errJudged) { // by somebody else, at the same time
 		return Candidate{}, err

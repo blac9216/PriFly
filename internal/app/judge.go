@@ -1,0 +1,78 @@
+//go:build linux
+
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/blac9216/PriFly/internal/candidate"
+)
+
+// Candidates judges what Implementers hand in, once their attempts are over.
+type Candidates struct {
+	By interface { // a candidate.Judge
+		Waiting(context.Context) ([]string, error)
+		Judge(ctx context.Context, attempt string) (candidate.Candidate, error)
+		GiveUp(ctx context.Context, attempt string, why error) (candidate.Candidate, error)
+	}
+	Every time.Duration
+	Log   func(string)
+	tried map[string]failures
+}
+
+type failures struct {
+	n    int
+	next time.Time // it isn't asked for before
+}
+
+// waits is how long a result waits after its first and its second failure. The third is the last.
+var waits = [...]time.Duration{10 * time.Minute, time.Hour}
+
+// Run judges at once and then at intervals, until ctx ends. What was handed in before a restart is found again.
+func (c *Candidates) Run(ctx context.Context) {
+	c.tried = map[string]failures{}
+	tick := time.NewTicker(c.Every)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if err := c.look(ctx); err != nil && ctx.Err() == nil {
+			c.Log(err.Error())
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
+}
+
+// look judges each result that waits. One that can't be checked three times is given up, and that is saved: the owner
+// learns of it from there (#648). It judges one after the other: a folder that makes Git wait until its limit holds up the
+// others for five minutes at each of its three tries.
+func (c *Candidates) look(ctx context.Context) error {
+	waiting, err := c.By.Waiting(ctx)
+	for _, attempt := range waiting {
+		f := c.tried[attempt]
+		if time.Now().Before(f.next) {
+			continue
+		}
+		_, e := c.By.Judge(ctx, attempt)
+		if e == nil {
+			delete(c.tried, attempt)
+			continue
+		}
+		err = errors.Join(err, fmt.Errorf("the result of %s: %w", attempt, e))
+		switch {
+		case ctx.Err() != nil || errors.Is(e, candidate.ErrNotYet):
+		case f.n < len(waits):
+			c.tried[attempt] = failures{f.n + 1, time.Now().Add(waits[f.n])}
+		default:
+			if _, e = c.By.GiveUp(ctx, attempt, e); e == nil {
+				delete(c.tried, attempt)
+			}
+			err = errors.Join(err, e)
+		}
+	}
+	return err
+}
