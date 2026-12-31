@@ -26,7 +26,7 @@ func door(t *testing.T, releaser *admission.Releaser, user uint32) (socket strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	go (&owner.Server{User: user, Actor: bundletest.ID("act", 5), Releases: releaser, Published: releaser.Published, Wait: time.Minute}).Serve(l)
+	go (&owner.Server{User: user, Actor: bundletest.ID("act", 5), Releases: releaser, Desk: releaser.Desk, Published: releaser.Published, Wait: time.Minute}).Serve(l)
 	return socket
 }
 
@@ -75,7 +75,7 @@ func TestTheOwnersDoor(t *testing.T) {
 		{"other words", request("release.confirm", 73, 10, words("yes")), `"refused":"this confirms something else than request `},
 		{"shown again", show(a.Action), `"digest":"` + a.Digest + `","phrase":"` + a.Phrase + `"}`},
 		{"another action", show(bundletest.ID("oac", 9)), `"next":"ask for the release again`},
-		{"none yet", list, `{}`},
+		{"none yet", list, `{"releases":[]}`},
 		{"confirmed", request("release.confirm", 74, 10, words(a.Phrase)), `"disposition":"RELEASED","release":"phr_`},
 		{"confirmed again", request("release.confirm", 75, 10, words(a.Phrase)), "released already"},
 		{"another use of a command ID", request("release.ask", 70, 11, ""), `this command ID was used for something else","next":"use a new one"`},

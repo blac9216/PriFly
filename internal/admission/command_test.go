@@ -1,6 +1,8 @@
 package admission_test
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -10,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/admission"
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 // build builds prifly.
@@ -83,8 +87,89 @@ func TestThePriflyCommandReleases(t *testing.T) {
 	if out, code := release(yes, "--replace", first, socket, pkg, "EXECUTION", "20", "1800"); code != 0 || !strings.Contains(out, "Replaces:        "+first) {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	if out, _ := release(nil, "list", socket, bundletest.ID("ini", 1)); !strings.Contains(out, ` open "EXECUTION" package="`+pkg+"\" attempts=20 worker_minutes=1800\n") || !strings.Contains(out, `"`+first+"\" replaced \"EXECUTION\"") {
+	if out, _ := release(nil, "list", socket, bundletest.ID("ini", 1)); !strings.Contains(out, ` open "EXECUTION" package="`+pkg+"\" attempts=20 worker_minutes=1800\n\""+first+"\" replaced \"EXECUTION\"") { // the last one first
 		t.Error(out)
+	}
+}
+
+// TestThePriflyCommandSaysWhatTheOwnerMeans runs the attention commands in the same way.
+func TestThePriflyCommandSaysWhatTheOwnerMeans(t *testing.T) {
+	releaser, pkg := admission.Ready(t)
+	socket, other := door(t, releaser, uint32(os.Getuid())), door(t, releaser, uint32(os.Getuid())+1)
+	prifly := build(t)
+	if err := releaser.Settle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(want string, code int, input string, args ...string) {
+		t.Helper()
+		if out, got := run(prifly, input, nil, append([]string{"attention"}, args...)...); got != code || !strings.Contains(out, want) {
+			t.Fatalf("%s: exit %d: %s\nwant %s", args, got, out, want)
+		}
+	}
+	open := func(condition string) (i attention.Item) {
+		t.Helper()
+		if err := releaser.Published.Read(func(v *store.View) (err error) {
+			i, err = attention.Open(v.Attention(t.Context(), condition))
+			return err
+		}); err != nil && !errors.Is(err, attention.ErrNoItem) {
+			t.Fatal(err)
+		}
+		return i
+	}
+	const note = `{"condition":"it is slow","scope":[{"kind":"project","id":"%s"}],"urgency":"INFORMATIONAL","next_action":"Look at it.","answer":"NEEDED","parts":{"what_happened":{"facts":"slow","evidence":[]}}}`
+	confirms := "to confirm: " + pkg
+	i := open(confirms)
+	id, action, owner := i.ID, i.OwnerAction.Action.ID, attention.Ref{Kind: "actor", ID: bundletest.ID("act", 5)}
+	ask("may ask nothing here", 1, "", "not-clear", other, id, "1", "what?")
+	ask("may ask nothing here", 1, `{"condition":"c"}`, "observe", other)
+	ask("a text is blank", 1, "", "not-clear", socket, id, "1", " ")
+	ask("there is no such open item\"\nWhat helps: \"look at the question as it is now", 1, "", "not-clear", socket, bundletest.ID("atn", 9), "1", "what?")
+	ask("result: recorded", 0, "", "not-clear", socket, id, "1", "which package?")
+	if u := open(confirms).Unclear; u == nil || u.Reply != "which package?" || u.By != owner {
+		t.Errorf("%+v", u)
+	}
+	ask("the item has changed since", 1, `{"needed":{"text":"N"}}`, "reword", socket, id, "1")
+	ask("a part must name its author", 1, `{"needed":{"text":"N","author":{"producer":"planner"}}}`, "reword", socket, id, "2")
+	ask("a part must name its author", 1, `{"needed":{"text":"N","author":{"sender":{"kind":"actor","id":"`+bundletest.ID("act", 9)+`"}}}}`, "reword", socket, id, "2")
+	ask("a reference names nothing", 1, "", "not-clear", socket, id, "9", "what?")
+	ask("at '/urgency'", 1, fmt.Sprintf(strings.Replace(note, "INFORMATIONAL", "SOON", 1), bundletest.ID("prj", 1)), "observe", socket)
+	ask("a rewording changes them: the options don't agree", 1, `{"options":{"offered":[{"option":"a","consequence":"c"},{"option":"a","consequence":"c"}],"recommendation":{"option":"a","reason":"r"}}}`, "reword", socket, id, "2")
+	ask("result: recorded", 0, `{"needed":{"text":"N"}}`, "reword", socket, id, "2")
+	if i := open(confirms); i.Unclear != nil || i.Parts["needed"].Text != "N" || i.Parts["needed"].Author.Sender != owner || i.Parts["background"].Text != "b" {
+		t.Errorf("%+v", i)
+	}
+	ask("the open item of this condition is another's", 1, "", "end", socket, id, "3", "over")
+	ask("result: recorded", 0, fmt.Sprintf(note, bundletest.ID("prj", 1)), "observe", socket)
+	ask("a reference names nothing", 1, fmt.Sprintf(note, bundletest.ID("prj", 9)), "observe", socket)
+	seen := open("observed: it is slow")
+	if seen.Urgency != "INFORMATIONAL" || seen.NextAction != "Look at it." || seen.Answer != "NEEDED" || seen.Parts["what_happened"].Author.Sender != owner {
+		t.Errorf("%+v", seen)
+	}
+	ask("result: recorded", 0, "", "end", socket, seen.ID, "1", "it is fast again")
+	if err := releaser.Published.Read(func(v *store.View) error {
+		b, _, err := v.Record(t.Context(), seen.ID)
+		if !strings.Contains(string(b), `"reason":"it is fast again"`) || !strings.Contains(string(b), `"state":"CLOSED"`) {
+			t.Errorf("%s", b)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// What an open question asks can be confirmed as it is, and only that.
+	if out, code := run(prifly, "", yes, "release", "confirm", socket, bundletest.ID("oac", 9)); code != 1 || !strings.Contains(out, "open question doesn't ask for") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if out, code := run(prifly, "", func(string) string { return "yes" }, "release", "confirm", socket, action); code != 1 || !strings.Contains(out, "not confirmed") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if out, code := run(prifly, "", yes, "release", "confirm", socket, action); code != 0 || !strings.Contains(out, "result: released") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if out, code := run(prifly, "", yes, "release", "confirm", socket, action); code != 1 || !strings.Contains(out, "open question doesn't ask for") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if i := open(confirms); i.ID != "" {
+		t.Errorf("%+v", i)
 	}
 }
 

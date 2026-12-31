@@ -2,6 +2,7 @@ package admission
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -79,7 +80,7 @@ func TestAReadyPackageIsAskedAboutOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := r.shown(t, i)
-	if i.OwnerAction.Option != "go" || !strings.Contains(a.Text, "Budget:          19 attempts and 1530 Worker minutes\nIts basis:       PriFly's own proposal, and nobody's decision yet: what its 2 Execution Envelopes allow, and 3 attempts and 90 Worker minutes for each of its 1 tests of integrated work. A test") || !strings.Contains(a.Text, "Confirm before:  2027-01-05T12:00:00Z\n") {
+	if i.OwnerAction.Option != "go" || !strings.Contains(a.Text, "Budget:          19 attempts and 1530 Worker minutes\nIts basis:       PriFly's own proposal, and nobody's decision yet: the package's own work, because it states no Initiative cap. The package's own work comes to 19 attempts and 1530 Worker minutes: what its 2 Execution Envelopes allow, and 3 attempts and 90 Worker minutes for each of its 1 tests of integrated work. A test") || !strings.Contains(a.Text, "Confirm before:  2027-01-05T12:00:00Z\n") {
 		t.Error(i.OwnerAction, a.Text)
 	}
 	// After a week the action is prepared anew, in the same item.
@@ -418,4 +419,56 @@ func TestARepeatedCommandChangesNothing(t *testing.T) {
 		t.Fatal("no stop", err)
 	}
 	send(3, 3)
+}
+
+func TestAPlanMayStateTheCapOfItsInitiative(t *testing.T) {
+	r, pkg := ready(t)
+	limit := func(name string, n int, unit string) object {
+		return object{"name": name, "value": json.Number(fmt.Sprint(n)), "unit": unit}
+	}
+	all, minutes := limit("Initiative cap", 24, "attempts"), limit("Initiative cap", 1600, "Worker minutes")
+	proposed := func(want, small string, stated ...any) {
+		t.Helper()
+		g, err := r.gate(ctx, pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range g.b.Files {
+			if typeOf(f) == "Baseline/v1 DELIVERY" {
+				f.Content["thresholds"] = stated
+			}
+		}
+		if err := r.Releaser.Published.Read(func(v *store.View) error {
+			ask, of, err := g.wanted(ctx, v)
+			if got := fmt.Sprint(ask.Budget, ", ", of); !strings.HasPrefix(got, want) || !strings.HasSuffix(got, small) || small == "" && strings.Contains(got, "fit") {
+				t.Errorf("%s, want %s", got, want+small)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const work = ". The package's own work comes to 19 attempts and 1530 Worker minutes: what its 2 Execution Envelopes allow"
+	const capped, small = "the cap that the package states for its whole Initiative" + work, " That doesn't fit into the cap of "
+	proposed("24 attempts and 1600 Worker minutes, "+capped, "", limit("restore", 900, "seconds"), all, minutes)
+	proposed("18 attempts and 1600 Worker minutes, "+capped, small+"18 attempts and 1600 Worker minutes", limit("Initiative cap", 18, "attempts"), minutes)
+	proposed("24 attempts and 1529 Worker minutes, "+capped, small+"24 attempts and 1529 Worker minutes", all, limit("Initiative cap", 1529, "Worker minutes"))
+	proposed("19 attempts and 1530 Worker minutes, "+capped, "", limit("Initiative cap", 19, "attempts"), limit("Initiative cap", 1530, "Worker minutes"))
+	const own = "19 attempts and 1530 Worker minutes, the package's own work, because "
+	proposed(own+"its Initiative cap has no Worker minutes"+work, "", all, limit("Initiative cap", 1600, "minutes"))
+	proposed(own+"its Initiative cap has no attempts"+work, "", limit("initiative cap", 24, "attempts"), minutes)
+	proposed(own+"it states no Initiative cap"+work, "")
+	r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{10, 900}, ""}))
+	g, err := r.gate(ctx, r.also(t, 2, "rpk3", execution).Package)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg = text(g.rec["id"])
+	proposed("10 attempts and 900 Worker minutes, the last budget that the owner gave this phase"+work, "", all, minutes)
+	g, err = r.gate(ctx, r.also(t, 3, "rpk4", "ARCHITECTURE").Package)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg = text(g.rec["id"])
+	proposed("8 attempts and 720 Worker minutes, the limits of one Work Item, because the package states none for this phase", "", all, minutes)
 }
