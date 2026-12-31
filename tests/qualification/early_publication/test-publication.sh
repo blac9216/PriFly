@@ -220,11 +220,13 @@ fi
 if group audits; then
   beat='.cadenceMs = 1000 | .thresholds.maxMs = 1000 | .audit.duePublications = 1'  # an audit after every publication
   export CLOCK=real
-  short before "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|calls|^group 1 2 ;sync2|done|^a1$'
-  short after "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|calls|^publish 1 2 ;publish2|done|^a1$'
+  # On the virtual clock, which group 1 moves on by 1.1 s, 2 is a group alone, and 3 arrives only after the audit failed, however slow the machine is.
+  alone="$beat | .durationMs = 4000 | .casMinSpacingMs = 0"
+  CLOCK="" short before "$alone" "jump@1:1 mismatch@1:a1" FAKE_JUMP=1100 FAKE_GATE='a1|calls|^group 1 2 ;sync2|done|^a1$'
+  CLOCK="" short after "$alone" "jump@1:1 mismatch@1:a1" FAKE_JUMP=1100 FAKE_GATE='a1|calls|^publish 1 2 ;publish2|done|^a1$'
   short across "$beat | .durationMs = 7000 | .grant.ms = 5000" "" FAKE_GATE='a1|done|^renewed$'
   short renewing "$beat | .durationMs = 7000 | .grant.ms = 5000" "mismatch@1:a1" FAKE_GATE='a1|calls|^group 1 [0-9]+ 0 ;0|done|^a1$'
-  SHIM="$work/slowjq" short read-last "$beat | .durationMs = 4000" "mismatch@1:a1" FAKE_GATE='a1|done|^verify2$'
+  CLOCK="" SHIM="$work/slowjq" short read-last "$alone" "jump@1:1 mismatch@1:a1" FAKE_JUMP=1100 FAKE_GATE='a1|done|^verify2$'
   short ending "$beat | .durationMs = 1000 | .grant.ms = 6000 | .thresholds.maxMs = 4000" "slow@1:1" FAKE_SLOW=2.5
   small='.ticket.requests = 50 | .control.requests'  # a renewal takes 51 requests with its plan call, and so does a group
   short roomless "$beat | .durationMs = 1000 | $small = 2170" ""

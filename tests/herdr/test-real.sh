@@ -100,6 +100,8 @@ for n in {0..9}; do # attempt 3 and the later ones, with their Work Items' folde
   "${SUDO[@]}" install -d -o 10003 "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"
   "${SUDO[@]}" install -d -o $((ATTEMPT_FIRST + n)) "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"/{tree,cache}
 done
+! docker build --progress plain --target build -f deploy/runtime/herdr.Dockerfile . >"$T/out" 2>&1 || fail "the herdr image was built without its commit"
+grep -q "COMMIT: parameter" "$T/out" || fail "it wasn't refused for its commit: $(cat "$T/out")"
 "${STACK[@]}" up -d --build 2>"$T/out" || { cat "$T/out"; exit 1; }
 said 1 "ready: HerdR $HERDR_VERSION"
 [[ "$(inside stat -c '%u %a' /var/lib/prifly-herdr /run/prifly-herdr | xargs)" == "10001 700 10001 750" ]] || fail "a folder has another owner or mode"
@@ -139,13 +141,18 @@ done
 echo "ok   the launcher's settings name the real sockets and users"
 # The controller launches attempts, and says what became of each one.
 CGO_ENABLED=0 go build -o "$T/" ./tests/launcher/standin
-CGO_ENABLED=0 go test -c -tags engine -o "$T/arms.test" ./internal/attempts/arms
 IMAGE="$(tar -C "$T" -c standin | docker import -)"
+for test in app:TestStackBuilds attempts/arms:TestStackAttempts; do # the second breaks the services
+CGO_ENABLED=0 go test -c "${BUILT[@]}" -tags engine -o "$T/stack.test" "./internal/${test%:*}"
 docker run --rm --network none --user 10003:10001 --group-add "$ENGINE_GROUP" -v "prifly-test-$$_herdr:/run/prifly-herdr" -v "$ENGINE:/engine.sock" \
-  -v "$PRIFLY_HOME/launcher:/run/launcher:ro" -v "$PRIFLY_HOME/given:/given" -v "$PWD/internal:$PWD/internal:ro" -w "$PWD/internal/attempts/arms" \
-  -v "$T/arms.test:/arms.test:ro" --tmpfs /tmp:mode=1777 -e STACK="prifly-test-$$" -e IMAGE="$IMAGE" -e PRIFLY_HOME="$PRIFLY_HOME" --entrypoint /arms.test \
-  "prifly-test-$$-herdr" -test.v -test.timeout 5m -test.run '^TestStackAttempts$' | tee "$T/log"
-grep -q "^--- PASS: TestStackAttempts " "$T/log" || fail "attempts on the real services"
+  -v "$PRIFLY_HOME/launcher:/run/launcher:ro" -v "$PRIFLY_HOME/given:/given" -v "$PWD/internal:$PWD/internal:ro" -w "$PWD/internal/${test%:*}" \
+  -v "$T/stack.test:/stack.test:ro" --tmpfs /tmp:mode=1777 -e STACK="prifly-test-$$" -e IMAGE="$IMAGE" -e PRIFLY_HOME="$PRIFLY_HOME" --entrypoint /stack.test \
+  "prifly-test-$$-herdr" -test.v -test.timeout 5m -test.run "^${test#*:}\$" | tee "$T/log"
+grep -q "^--- PASS: ${test#*:} " "$T/log" || fail "$test on the real services"
+# The next one begins with no attempt of this one.
+docker ps -aq --filter "ancestor=$IMAGE" | xargs -r docker rm -f >"$T/out"
+"${SUDO[@]}" find "$PRIFLY_HOME/given" -mindepth 1 -delete
+done
 said 2 "ready: HerdR $HERDR_VERSION" # that test restarted it once
 
 n=2
