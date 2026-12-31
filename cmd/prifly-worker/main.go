@@ -5,6 +5,9 @@
 //	prifly-worker [flags] send result|progress|context_request|blocker|contract_error BODY.json
 //	prifly-worker [flags] status COMMAND_ID
 //	prifly-worker -candidate COMMIT | -writes code DIR HOME
+//	prifly-worker -candidate COMMIT | -writes start claude-code|codex-cli MODEL EFFORT DIR
+//
+// "start" is what an attempt's container runs: it becomes the harness, signed in, with its first instructions and the lookup tools.
 //
 // "code" is a harness's MCP server on stdin and stdout. It needs no credentials and sends PriFly nothing: it lets a Worker look
 // up the Go code in DIR, a Reviewer its candidate alone, and an Implementer with the tools that write. HOME is a new private
@@ -52,13 +55,13 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func run(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("prifly-worker", flag.ContinueOnError)
 	f.SetOutput(stderr)
-	socket := f.String("socket", "/run/prifly/given/socket", "the attempt's socket")
-	file := f.String("credentials", "/run/prifly/given/credentials", "the attempt's credentials")
+	socket := f.String("socket", given+"/socket", "the attempt's socket")
+	file := f.String("credentials", given+"/credentials", "the attempt's credentials")
 	kept := f.String("kept", filepath.Join(os.Getenv("HOME"), ".prifly-worker"), "the folder for messages sent")
 	number := f.Int64("number", 0, "progress only: higher than the last one")
 	status := f.String("status", "", "result only: completed or incomplete")
-	candidate := f.String("candidate", "", "code only: the one commit that may be looked at")
-	writes := f.Bool("writes", false, "code only: with the tools that write")
+	candidate := f.String("candidate", "", "code and start: the one commit that may be looked at")
+	writes := f.Bool("writes", false, "code and start: with the tools that write")
 	wait := f.Duration("wait", 45*time.Second, "how long to wait for the answer. After that the outcome is unknown")
 	if f.Parse(args) != nil {
 		return usage
@@ -66,6 +69,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fail := func(code int, err error) int {
 		fmt.Fprintf(stderr, "prifly-worker: %s\n", ascii([]byte(err.Error())))
 		return code
+	}
+	if f.Arg(0) == "start" {
+		if f.NArg() != 5 || *writes == (*candidate != "") {
+			return fail(usage, errors.New("use start HARNESS MODEL EFFORT DIR, with either -candidate or -writes"))
+		}
+		return fail(failed, start(f.Arg(1), f.Arg(2), f.Arg(3), f.Arg(4), given, *candidate))
 	}
 	if f.Arg(0) == "code" {
 		if f.NArg() != 3 || *writes == (*candidate != "") { // nobody gets the tools that write because something was left out
