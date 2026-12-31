@@ -1,4 +1,5 @@
-// Package github makes the text of a pull request, and refuses one that would do more than be read.
+// Package github is what PriFly does at GitHub. It signs in as an App that is installed for one repository (C7), and makes
+// the text of a pull request, and refuses one that would do more than be read.
 package github
 
 import (

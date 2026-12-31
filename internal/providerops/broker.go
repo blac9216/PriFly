@@ -3,6 +3,7 @@ package providerops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -34,17 +35,21 @@ type Profile interface {
 	Allowed(context.Context, *store.View, Obligation) error
 	// Send sends the change once. It never repeats a request that may have arrived.
 	Send(context.Context, Obligation) Outcome
+	// Look says what became of a change that may have been sent. That the effect is not found, or can't be read, proves
+	// nothing by itself: the request may still arrive. Look changes nothing, with one exception: if the provider is proved
+	// to carry out at most one of several equal requests, whenever they arrive, it may send the same one again.
+	Look(context.Context, Obligation) Outcome
 }
 
 // Broker sends what its Book has. One process has one.
 type Broker struct {
 	*Book
 	Profiles map[ProfileID]Profile
-	sending  sync.Map // the obligations that this process is sending
+	sending  sync.Map // the obligations that this process is sending, or asks about
 }
 
 // Send arms a prepared obligation and sends it, once. Without an error it was sent, and what is known of its outcome is
-// saved. With one it may have been sent if it is armed. An obligation that was armed before is never sent.
+// saved. With one it may have been sent if it is armed. An obligation that was armed before is never sent: see Reconcile.
 func (b *Broker) Send(ctx context.Context, id string) error {
 	if _, busy := b.sending.LoadOrStore(id, true); busy {
 		return ErrSending
@@ -68,6 +73,28 @@ func (b *Broker) Send(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute) // what is known is saved, even if the caller has gone
 	defer cancel()
 	return b.settle(ctx, id, got)
+}
+
+// Reconcile asks what became of every obligation that may have been sent, also by an earlier generation, and sends
+// nothing. The caller repeats it at intervals. What is not proved keeps its conflict scope.
+func (b *Broker) Reconcile(ctx context.Context) (err error) {
+	all, err := b.Open(ctx)
+	for _, o := range all {
+		if o.Step == Prepared {
+			continue
+		} else if _, busy := b.sending.LoadOrStore(o.ID, true); busy {
+			continue
+		}
+		p, got := b.Profiles[o.Profile], Outcome{Why: ErrProfile.Error()}
+		if p != nil {
+			got = p.Look(ctx, o)
+		}
+		if failed := b.settle(ctx, o.ID, got); failed != nil {
+			err = errors.Join(err, fmt.Errorf("%s: %w", o.ID, failed))
+		}
+		b.sending.Delete(o.ID)
+	}
+	return err
 }
 
 // settled says that there is nothing to save.
