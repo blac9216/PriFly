@@ -295,8 +295,8 @@ also_expect 'the reordering names the row it was paired against' "documents 'bas
 
 # One changed flag.
 reset_fixture
-sed -i 's@run: go test -count=1 -race -gcflags=modernc.org/...=-d=checkptr=0 -v ./...@run: go test -count=1 -race -gcflags=modernc.org/...=-d=checkptr=0 ./...@' "$wf_go"
-check_case 'a changed flag in a run line fails' 1 "documents 'go test -count=1 -race -gcflags=modernc.org/...=-d=checkptr=0 -v ./...'"
+sed -i 's@run: go test -count=1 -timeout 15m -race -gcflags=modernc.org/...=-d=checkptr=0 -gcflags=modernc.org/sqlite/lib=-race=false -v ./...@run: go test -count=1 -timeout 15m -race -gcflags=modernc.org/...=-d=checkptr=0 -gcflags=modernc.org/sqlite/lib=-race=false ./...@' "$wf_go"
+check_case 'a changed flag in a run line fails' 1 "documents 'go test -count=1 -timeout 15m -race -gcflags=modernc.org/...=-d=checkptr=0 -gcflags=modernc.org/sqlite/lib=-race=false -v ./...'"
 
 # A docs-checks step deleted: red for the table and for the manifest list and its count.
 reset_fixture
@@ -1153,13 +1153,13 @@ check_case 'a complex key on a paired step is refused, not skipped' 3 "job go-su
 # go test ./... -run XNONE, a test run that matches nothing, beside a documented row that
 # still reads go test ./....
 reset_fixture
-sed -i 's@^        run: go test -count=1 -race -gcflags=modernc.org/...=-d=checkptr=0 -v ./...$@&\n          -run XNONE@' "$wf_go"
+sed -i 's@^        run: go test -count=1 -timeout 15m -race -gcflags=modernc.org/...=-d=checkptr=0 -gcflags=modernc.org/sqlite/lib=-race=false -v ./...$@&\n          -run XNONE@' "$wf_go"
 check_case 'a plain run: continued on a deeper line is refused' 3 "job go-suite step 'go test (race, uncached)' holds a line this reader does not read, so it cannot say what a YAML loader makes of it: '          -run XNONE'"
 
 # Two shapes the reader used to meet with a KeyError traceback, exit 1, because the run:
 # branch never makes a sub-map for a sub-key line to land in. Each names the step now.
 reset_fixture
-sed -i 's@^        run: go test -count=1 -race -gcflags=modernc.org/...=-d=checkptr=0 -v ./...$@&\n          -run: XNONE@' "$wf_go"
+sed -i 's@^        run: go test -count=1 -timeout 15m -race -gcflags=modernc.org/...=-d=checkptr=0 -gcflags=modernc.org/sqlite/lib=-race=false -v ./...$@&\n          -run: XNONE@' "$wf_go"
 check_case 'a run: continuation spelled like a key is refused by name' 3 "job go-suite step 'go test (race, uncached)' holds a line this reader does not read, so it cannot say what a YAML loader makes of it: '          -run: XNONE'"
 reset_fixture
 printf '%s\n' '      - name: Undocumented new step' '        run:' '          a: b' >>"$wf_docs"
