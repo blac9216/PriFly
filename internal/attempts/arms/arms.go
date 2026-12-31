@@ -33,6 +33,7 @@ type Keeper interface {
 	Cancel(ctx context.Context, c store.Command, attempt, reason string) (publication.Answer, error)
 	Close(ctx context.Context, c store.Command, attempt, step string) (publication.Answer, error)
 	End(ctx context.Context, c store.Command, attempt, removed string) (publication.Answer, error)
+	Release(ctx context.Context, c store.Command, attempt string) (publication.Answer, error)
 	Unclaimed(ctx context.Context) ([]string, error)
 	Forget(attempt string)
 }
@@ -50,6 +51,7 @@ type Panes interface {
 	Start(ctx context.Context, attempt, id string) (herdr.Pane, error)
 	Look(ctx context.Context, p herdr.Program) (now herdr.Watched, text herdr.Untrusted, cut bool, err error)
 	List(ctx context.Context) ([]herdr.Pane, error)
+	Close(ctx context.Context, p herdr.Program) error
 }
 
 // ErrStopped refuses every launch. Stopped says why.

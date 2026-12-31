@@ -142,10 +142,10 @@ echo "ok   the launcher's settings name the real sockets and users"
 # The controller launches attempts, and says what became of each one.
 CGO_ENABLED=0 go build -o "$T/" ./tests/launcher/standin ./cmd/prifly-worker
 IMAGE="$(tar -C "$T" -c standin prifly-worker | docker import -)"
-for test in app:TestStackBuilds app:TestStackWorker attempts/arms:TestStackAttempts; do # the last breaks the services
+for test in app:TestStackBuilds app:TestStackWorker attempts/arms:TestStackAttempts attempts/arms:TestStackRetire; do # the last two break the services
 CGO_ENABLED=0 go test -c "${BUILT[@]}" -tags engine -o "$T/stack.test" "./internal/${test%:*}"
 docker run --rm --network none --user 10003:10001 --group-add "$ENGINE_GROUP" -v "prifly-test-$$_herdr:/run/prifly-herdr" -v "$ENGINE:/engine.sock" \
-  -v "$PRIFLY_HOME/launcher:/run/launcher:ro" -v "$PRIFLY_HOME/given:/given" -v "$PWD/internal:$PWD/internal:ro" -w "$PWD/internal/${test%:*}" \
+  -v "$PRIFLY_HOME/launcher:/run/launcher:ro" -v "$PRIFLY_HOME/given:/given" -v "$PRIFLY_HOME/work:/work:ro" -v "$PWD/internal:$PWD/internal:ro" -w "$PWD/internal/${test%:*}" \
   -v "$T/stack.test:/stack.test:ro" --tmpfs /tmp:mode=1777 -e STACK="prifly-test-$$" -e IMAGE="$IMAGE" -e PRIFLY_HOME="$PRIFLY_HOME" --entrypoint /stack.test \
   "prifly-test-$$-herdr" -test.v -test.timeout 5m -test.run "^${test#*:}\$" | tee "$T/log"
 grep -q "^--- PASS: ${test#*:} " "$T/log" || fail "$test on the real services"

@@ -59,7 +59,7 @@ func (r *rig) ended(t *testing.T, name string, n int, want, result string) {
 func TestTheEndAfterEveryStep(t *testing.T) {
 	r, n := begin(t), 3
 	for _, c := range []struct{ step, refuse, lose, want string }{
-		{"CREATE_ARMED", "", "", "RETIRED"}, {"", "create", "", "CREATE_ARMED"}, {"", "", "create", "RETIRED"}, {"CREATE_OBSERVED", "", "", "RETIRED"}, {"START_ARMED", "", "", "RETIRED"},
+		{"CREATE_ARMED", "", "", "RELEASED"}, {"", "create", "", "CREATE_ARMED"}, {"", "", "create", "RETIRED"}, {"CREATE_OBSERVED", "", "", "RETIRED"}, {"START_ARMED", "", "", "RETIRED"},
 		{"", "permit", "", "RETIRED"}, {"", "pane", "", "RETIRED"}, {"", "", "pane", ""}, {"", "", "", ""},
 	} {
 		for _, cancelled := range []bool{false, true} {
@@ -114,7 +114,7 @@ func TestWhatIsNotProvedKeepsEverything(t *testing.T) {
 	r.cancel(t, 3)
 	defer r.keeper.Received(attempttest.ID("att", 3))() // a message of a cancelled one holds nothing up
 	given := r.Given
-	for _, how := range [][2]string{{"list", ""}, {"remove", ""}, {"", "remove"}, {"", ""}} { // refused, its reply lost, and at last a secret that stays
+	for _, how := range [][2]string{{"list", ""}, {"remove", ""}, {"", "remove"}, {"panes", ""}, {"close", ""}, {"", ""}} { // refused, its reply lost, and at last a secret that stays
 		r.world.Refuse, r.world.Lose, r.Given = how[0], how[1], map[bool]string{true: "/dev/null", false: given}[how[0]+how[1] == ""]
 		if err := r.Retire(ctx); err == nil || errors.Is(err, lost) == (how[0]+how[1] == "") {
 			t.Error(how, err)
@@ -204,24 +204,202 @@ func TestNothingIsTakenOfWhatCannotBeRead(t *testing.T) {
 	r.want(t, "it runs once that is read", 3, "LAUNCH_UNKNOWN ADMITTED")
 }
 
-// A create whose outcome is unknown frees the Work Item. Its container is removed when it appears, once its ID is saved.
-func TestAContainerThatComesLate(t *testing.T) {
+func TestWhatIsLeftAlone(t *testing.T) {
+	// A launch that goes on stops at its next step once it is cancelled, and only then it is ended.
 	r := begin(t)
-	r.world.Lose = "create"
-	_ = r.Launch(ctx, r.plan(t, 3))
-	late := r.world.Containers
-	r.world.Lose, r.world.Containers = "", nil
-	r.retire(t)
-	r.ended(t, "it isn't there", 3, "CREATE_ARMED", "INTERRUPTED")
-	r.launch(t, 24)
-	r.world.Containers = append(r.world.Containers, late...)
-	r.retire(t)
-	if r.want(t, "its ID isn't saved", 3, "CREATE_ARMED TERMINATED"); len(r.world.Containers) != 2 {
-		t.Error(r.world.Containers)
+	r.world.At = func(now string) {
+		if now == "made" {
+			r.world.At = nil
+			r.retire(t)
+			r.cancel(t, 3)
+			r.retire(t)
+			r.want(t, "its launch goes on", 3, "CREATE_ARMED DRAINING")
+		}
+	}
+	if err := r.Launch(ctx, r.plan(t, 3)); !errors.Is(err, saved.ErrClosed) || len(r.world.Containers) != 1 {
+		t.Error(err, r.world.Containers)
 	}
 	r.look(t)
 	r.retire(t)
-	r.ended(t, "it came", 3, "RETIRED", "INTERRUPTED")
+	r.ended(t, "its launch stopped", 3, "RETIRED", "CANCELLED")
+
+	// One that was unknown and runs goes on. One that lost its pane doesn't, once its message is judged.
+	r.world.Refuse = "list"
+	r.launch(t, 4)
+	r.now = r.now.Add(time.Hour)
+	_ = r.Look(ctx)
+	r.want(t, "the engine did not answer", 4, unknown)
+	r.world.Refuse = ""
+	r.retire(t)
+	r.look(t)
+	r.retire(t)
+	r.want(t, "it ran all the time", 4, running)
+	answered := r.keeper.Received(attempttest.ID("att", 4))
+	r.world.Is = herdr.StateLost
+	r.look(t)
+	r.look(t)
+	r.retire(t)
+	r.want(t, "a message waits", 4, "PANE_LOST RUNNING")
+	answered()
+	r.retire(t)
+	r.ended(t, "its pane is lost", 4, "RETIRED", "INTERRUPTED")
+
+	// One that runs with other settings than were allowed is never saved as running, so it is ended.
+	r.launch(t, 5)
+	r.now = r.now.Add(time.Hour)
+	r.world.Containers[0].HostConfig["Memory"] = 1
+	r.look(t)
+	r.want(t, "other settings", 5, unknown)
+	r.retire(t)
+	r.ended(t, "other settings", 5, "RETIRED", "INTERRUPTED")
+
+	// One that exited has failed. One that nobody claimed is ended without any of this, and can't be claimed.
+	r.look(t)
+	r.launch(t, 6)
+	r.look(t)
+	r.world.Containers[0].State, r.world.Containers[0].Finished = launcher.Ended, seen.Add(time.Second)
+	r.look(t)
+	r.cancel(t, 7)
+	r.retire(t)
+	r.retire(t)
+	r.ended(t, "it exited", 6, "RETIRED", "FAILED")
+	r.ended(t, "never claimed", 7, "", "CANCELLED")
+	if err := r.Launch(ctx, r.plan(t, 7)); !errors.Is(err, saved.ErrClaimed) {
+		t.Error(err)
+	}
+}
+
+// A create whose outcome is unknown frees the Work Item. Its container is removed when it appears, once its ID is saved.
+// Only then its user is free.
+func TestAContainerThatComesLate(t *testing.T) {
+	for n, last := range map[int]string{3: "RETIRED", 25: "RELEASED"} {
+		r := begin(t)
+		r.world.Lose = "create"
+		_ = r.Launch(ctx, r.plan(t, n))
+		late := r.world.Containers
+		r.world.Lose, r.world.Containers = "", nil
+		r.retire(t)
+		r.retire(t)
+		r.ended(t, "it isn't there", n, "CREATE_ARMED", "INTERRUPTED")
+		r.launch(t, 24)
+		r.world.Containers = append(r.world.Containers, late...)
+		r.retire(t)
+		if r.want(t, "its ID isn't saved", n, "CREATE_ARMED TERMINATED"); len(r.world.Containers) != 2 {
+			t.Error(r.world.Containers)
+		}
+		r.look(t)
+		r.retire(t)
+		r.ended(t, "it came", n, last, "INTERRUPTED")
+	}
+}
+
+// There is one Linux user. It is given again once nothing of its attempt is left, and never while a folder of a Work
+// Item or a view is its own.
+func TestItsUserIsGivenAgain(t *testing.T) {
+	r := begin(t)
+	launch := func(n int, view bool) error {
+		r.world.Refuse, r.Users.Last = "", r.Users.First
+		r.look(t)
+		p := r.plan(t, n)
+		p.View = view
+		return r.Launch(ctx, p)
+	}
+	taken := func(what string, n int) {
+		t.Helper()
+		r.restart(r.Given)
+		if err := launch(n, false); !errors.Is(err, saved.ErrNoUser) {
+			t.Errorf("%s: its user: %v", what, err)
+		}
+	}
+	if err := launch(25, false); err != nil {
+		t.Fatal(err)
+	}
+	r.cancel(t, 25)
+	for _, how := range []string{"remove", "close"} {
+		r.world.Refuse = how
+		_ = r.Retire(ctx)
+		taken(how, 26)
+	}
+	r.Keeper = keeping{r.keeper}
+	if err := r.Retire(ctx); !errors.Is(err, lost) {
+		t.Error("it isn't released, and that isn't said:", err)
+	}
+	r.ended(t, "not released", 25, "RETIRED", "CANCELLED")
+	r.Keeper = r.keeper
+	taken("not released", 26)
+	r.retire(t)
+	r.ended(t, "released", 25, "RELEASED", "CANCELLED")
+	for _, view := range []bool{true, false} {
+		if err := launch(5, view); err != nil {
+			t.Error(err)
+		}
+		r.cancel(t, 5)
+		r.retire(t)
+		taken("a folder is its own", 6)
+		r.retire(t)
+		r.ended(t, "it keeps a folder", 5, "RETIRED", "CANCELLED")
+		r = begin(t)
+	}
+}
+
+// keeping releases nobody.
+type keeping struct{ *saved.Keeper }
+
+func (keeping) Release(context.Context, store.Command, string) (publication.Answer, error) {
+	return publication.Answer{}, lost
+}
+
+// Every pane of the attempt is closed, whatever runs in it, and no other one. A pane that can't be read holds the end up
+// only while the attempt's own one isn't known.
+func TestOnlyItsPanesAreClosed(t *testing.T) {
+	r := begin(t)
+	r.launch(t, 3)
+	r.look(t)
+	own := r.world.Panes[0]
+	shell, second, server, terminal, number := own, own, own, own, own
+	shell.Attempt, shell.ID, shell.Argv = "", "", []string{"sh"} // its program ended, and a shell took its place
+	second.PaneID, second.TerminalID = "w1:p9", "t9"
+	server.Attempt, server.Server.PID = attempttest.ID("att", 4), 61
+	terminal.Attempt, terminal.TerminalID, number.Attempt, number.PaneID = "", "t8", "", "w1:p5"
+	hidden := herdr.Pane{Program: herdr.Program{PaneID: "w1:p7"}, Watched: herdr.Watched{Observation: herdr.Observation{State: herdr.StateUnknown}}}
+	r.world.Panes = []herdr.Pane{shell, server, second, terminal, number, hidden}
+	r.cancel(t, 3)
+	r.retire(t)
+	r.ended(t, "its own is known", 3, "RETIRED", "CANCELLED")
+	if want := []herdr.Pane{server, terminal, number, hidden}; fmt.Sprint(r.world.Panes) != fmt.Sprint(want) {
+		t.Errorf("%+v\nwant %+v", r.world.Panes, want)
+	}
+	r.world.Lose = "pane"
+	_ = r.Launch(ctx, r.plan(t, 4))
+	r.world.Lose, r.world.Panes = "", []herdr.Pane{hidden}
+	r.cancel(t, 4)
+	if err := r.Retire(ctx); err == nil || !strings.Contains(err.Error(), "may be its own") {
+		t.Error(err)
+	}
+	r.want(t, "a pane can't be read", 4, "START_ARMED DRAINING")
+	r.world.Panes = nil
+	r.retire(t)
+	r.ended(t, "no pane is left", 4, "RETIRED", "CANCELLED")
+}
+
+// A look between the stop of a container and the proof that it is gone doesn't make an end of its own out of it.
+func TestALookBeforeTheProof(t *testing.T) {
+	for n, result := range map[int]string{3: "INTERRUPTED", 4: "CANCELLED"} {
+		r := begin(t)
+		r.launch(t, n)
+		r.look(t)
+		if r.world.Is = herdr.StateLost; result == "CANCELLED" {
+			r.cancel(t, n)
+		}
+		r.look(t)
+		r.look(t)
+		r.world.Refuse = "remove"
+		_ = r.Retire(ctx)
+		r.world.Containers[0].State, r.world.Containers[0].Finished, r.world.Refuse = launcher.Ended, seen.Add(time.Second), ""
+		r.look(t)
+		r.retire(t)
+		r.ended(t, result, n, "RETIRED", result)
+	}
 }
 
 // A look that read the containers before one was removed still finds the attempt that it was allowed for.

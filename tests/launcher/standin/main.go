@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -52,6 +53,17 @@ func main() {
 			fmt.Printf("%s%v\n", out, err)
 		}
 		time.Sleep(time.Hour)
+	case "write": // it ignores the request to stop, and leaves a child of its own session that writes
+		signal.Ignore(syscall.SIGTERM)
+		child := exec.Command(os.Args[0], "child")
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		fmt.Println(child.Start())
+		time.Sleep(time.Hour)
+	case "child":
+		for i := range 1 << 20 {
+			os.WriteFile("/work/tree/child", fmt.Append(nil, i), 0o644)
+			time.Sleep(20 * time.Millisecond)
+		}
 	case "kill":
 		pid, _ := strconv.Atoi(os.Args[2])
 		syscall.Kill(pid, syscall.SIGKILL)
