@@ -63,7 +63,10 @@ var settingsSchema = func() *jsonschema.Schema {
 var noBranch = regexp.MustCompile(`\.\.|//|/\.|\.lock(/|$)|[./]$|^HEAD$`)
 
 // refusal is why something that is asked for can't be done. Callers find it with Refused.
-type refusal struct{ reason, detail, next string }
+type refusal struct {
+	reason, detail, next string
+	tell, fact           string // the template that tells the owner, and its fact. Without one, a record of its own tells it
+}
 
 func (r *refusal) Error() string { return r.detail }
 
@@ -92,7 +95,7 @@ func unfit(faults ...string) error {
 		}
 		all += one
 	}
-	return &refusal{"INVALID_CONTENT", all, "correct the settings file, and give it again"}
+	return &refusal{reason: "INVALID_CONTENT", detail: all, next: "correct the settings file, and give it again"}
 }
 
 // read reads a file, and says what is wrong with it alone. A secret in it is refused before anything can repeat it.

@@ -28,8 +28,9 @@ type gate struct {
 // gate reads the package's exact files back from the database, and checks them as an import does, with
 // whom the owner trusts now.
 func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
+	const bring = "Import a corrected package."
 	g = &gate{}
-	files, saved := map[string][]byte{}, map[string][]byte{}
+	files, all := map[string][]byte{}, []bundle.File{}
 	err = r.Published.Read(func(v *store.View) (err error) {
 		if g.rec, err = current(ctx, v, id); err != nil || g.rec["kind"] != "review_package" {
 			g.rec = nil
@@ -40,21 +41,26 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 				return
 			}
 			if files[name], err = v.Body(ctx, digest); errors.Is(err, sql.ErrNoRows) {
-				g.refusal, err = &refusal{"INVALID_CONTENT", fmt.Sprintf("the package can't be put together whole: Factory no longer holds %s, SHA-256 %s", bundle.Quote(name), digest), "import a new package with this file, or restore Factory's database"}, nil
+				g.refusal, err = problem("the package can't be put together whole", fmt.Sprintf("Factory no longer holds %s, SHA-256 %s", bundle.Quote(name), digest), "Import a new package with this file, or restore Factory's database.", "package_refused"), nil
 			}
 		}
 		if body("bundle.json", text(at(g.rec, "manifest", "digest"))); err != nil || g.refusal != nil {
 			return err
 		}
 		var manifest struct {
-			Artifacts []struct{ Path, SHA256 string }
+			Artifacts []struct {
+				ID, Schema, Path, SHA256 string
+				Revision                 int64
+			}
 		}
 		if err := json.Unmarshal(files["bundle.json"], &manifest); err != nil {
 			return err
 		}
 		for _, a := range manifest.Artifacts {
 			body(a.Path, a.SHA256)
-			saved[a.SHA256] = files[a.Path]
+			f := bundle.File{ID: a.ID, Revision: a.Revision, Type: a.Schema}
+			_ = json.Unmarshal(files[a.Path], &f.Content) // it could be read when it was imported
+			all = append(all, f)
 		}
 		return err
 	})
@@ -74,15 +80,14 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 	}
 	b, found, _ := bundle.Read(dir, r.Trusted)
 	if g.b = b; len(found) > 0 {
-		g.failed = invalid("the package no longer passes its checks: %s", said(found))
-		for _, one := range g.rec["files"].([]any) { // Read gives no files then, but the package's record names them
-			n, _ := at(one, "source", "revision").(json.Number).Int64()
-			f := bundle.File{ID: text(at(one, "source", "id")), Revision: n, Type: text(at(one, "schema"))}
-			_ = json.Unmarshal(saved[text(at(one, "artifact", "digest"))], &f.Content) // it could be read when it was imported
-			g.b.Files = append(g.b.Files, f)
-		}
+		g.b.Files = all // Read gives none then
+	}
+	if own := brought(g.b); len(own) > 0 && own[0].ID != at(g.rec, "source", "id") {
+		g.refusal = invalid("the package is only the history of %s", own[0].ID)
+	} else if len(found) > 0 {
+		g.failed = problem("the package no longer passes its checks", said(found), bring, "package_refused")
 	} else if g.question() == nil {
-		g.failed = invalid("the package's question offers nothing that a confirmation chooses")
+		g.failed = problem("the package can't be confirmed", "its question offers nothing that a confirmation chooses", bring, "package_refused")
 	}
 	return g, nil
 }
@@ -127,12 +132,12 @@ func (g *gate) check(ctx context.Context, v *store.View, running bool) (graph ob
 		return nil, g.failed
 	}
 	if g.rec["producer"] == nil {
-		return nil, &refusal{"INVALID_CONTENT", "who made the package isn't known: " + text(g.rec["unknown_producer"]), "import an evaluation of exactly this package, or a new package if its evaluations name different producers"}
+		return nil, problem("who made the package isn't known", text(g.rec["unknown_producer"]), "Import an evaluation of exactly this package, or a new package if its evaluations name different producers.", "unknown_producer")
 	}
 	if open, err := v.Blocking(ctx, subjects); err != nil {
 		return nil, err
 	} else if open != "" {
-		return nil, &refusal{"INVALID_CONTENT", "a Finding that blocks the package isn't resolved: " + open, "resolve it, or import a corrected plan"}
+		return nil, problem("a Finding that blocks the package isn't resolved", open, "Resolve it, or import a corrected plan.", "")
 	}
 	return graph, nil
 }
@@ -155,12 +160,17 @@ func Unpack(dir string, files map[string][]byte) error {
 	return nil
 }
 
+// problem is a refusal that nothing but a message of its own tells the owner.
+func problem(what, fact, next, tell string) error {
+	return &refusal{"INVALID_CONTENT", what + ": " + fact, next, tell, fact}
+}
+
 func stale(format string, args ...any) error {
-	return &refusal{"STALE_REVISION", fmt.Sprintf(format, args...), "ask for the release again, and read what it shows then"}
+	return &refusal{reason: "STALE_REVISION", detail: fmt.Sprintf(format, args...), next: "ask for the release again, and read what it shows then"}
 }
 
 func invalid(format string, args ...any) error {
-	return &refusal{"INVALID_CONTENT", fmt.Sprintf(format, args...), "correct the plan or what is asked for"}
+	return &refusal{reason: "INVALID_CONTENT", detail: fmt.Sprintf(format, args...), next: "correct the plan or what is asked for"}
 }
 
 // current is a record as it is saved, or nil.

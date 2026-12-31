@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/attention"
@@ -19,8 +20,16 @@ const standing = 7 * 24 * time.Hour
 // early is the budget that Factory proposes for a phase whose package states none: the limits of one Work Item.
 var early = Budget{8, 720}
 
-// question is the condition of a package's question.
+// test is what the tests of one Validation Target may use (P9).
+var test = Budget{3, 90}
+
+// question is the condition of a package's question, and trouble that of a message about it from one of the templates.
 func question(pkg string) string { return "to confirm: " + pkg }
+func trouble(tell, pkg string) string {
+	return strings.ReplaceAll(tell, "_", " ") + ": " + pkg
+}
+
+var troubles = []string{"unknown_producer", "package_refused"}
 
 // Settle brings the question about every package up to date with what is published: one that is ready to confirm is
 // asked about once, and nothing else is. priflyd calls it when it starts, after an import, and from time to time. It may
@@ -44,7 +53,8 @@ func (r *Releaser) settle(ctx context.Context, pkg string) error {
 	if err != nil {
 		return err
 	}
-	var asked, stands bool // an item is open, and what it asks still holds
+	var asked, stands bool      // an item is open, and what it asks still holds
+	told := map[string]string{} // the open messages, and what they say
 	var why *refusal
 	err = r.Published.Read(func(v *store.View) error {
 		i, err := attention.Open(v.Attention(ctx, question(pkg)))
@@ -52,6 +62,13 @@ func (r *Releaser) settle(ctx context.Context, pkg string) error {
 			return err
 		}
 		asked = err == nil
+		for _, tell := range troubles {
+			if i, err := attention.Open(v.Attention(ctx, trouble(tell, pkg))); err == nil {
+				told[tell] = i.Parts["what_happened"].Facts
+			} else if !errors.Is(err, attention.ErrNoItem) {
+				return err
+			}
+		}
 		if asked && i.OwnerAction != nil {
 			old, err := current(ctx, v, i.OwnerAction.Action.ID)
 			if err != nil {
@@ -62,7 +79,7 @@ func (r *Releaser) settle(ctx context.Context, pkg string) error {
 				return err
 			}
 		}
-		_, err = g.wanted(ctx, v)
+		_, _, err = g.wanted(ctx, v)
 		if errors.As(err, &why) {
 			return nil
 		}
@@ -71,19 +88,36 @@ func (r *Releaser) settle(ctx context.Context, pkg string) error {
 	if err != nil {
 		return err
 	}
+	for tell, said := range told { // one that no longer says why it can't be confirmed is over
+		if why != nil && why.tell == tell && strings.Contains(said, why.fact) {
+			continue
+		}
+		if err := r.end(ctx, trouble(tell, pkg), "This no longer keeps the package from being confirmed."); err != nil {
+			return err
+		}
+		delete(told, tell)
+	}
 	if stands {
 		return nil
 	} else if why == nil {
 		c := r.own()
 		c.Type, c.TypeVersion, c.RequestDigest = AskType, 1, text(at(g.rec, "source", "digest")) // its ID is new, so this is never compared
-		a, err := r.freeze(ctx, c, g, standing, func(v *store.View) (Ask, error) { return g.wanted(ctx, v) })
+		a, err := r.freeze(ctx, c, g, standing, func(v *store.View) (Ask, string, error) { return g.wanted(ctx, v) })
 		return done(a.Answer, err)
 	}
 	if asked {
-		return r.end(ctx, question(pkg), "Nothing is asked any more: "+why.detail)
+		if err := r.end(ctx, question(pkg), "Nothing is asked any more: "+why.detail); err != nil {
+			return err
+		}
 	}
-	return nil
+	if why.tell == "" || told[why.tell] != "" {
+		return nil
+	}
+	of := []attention.Ref{g.ref()}
+	return done(r.Desk.Raise(ctx, r.own(), why.tell, map[string]string{"package": pkg, "missing": why.fact}, of, attention.Problem{Condition: trouble(why.tell, pkg), Scope: of,
+		Urgency: "ACTION_REQUIRED", NextAction: why.next, Answer: "NONE"}))
 }
+
 func (r *Releaser) end(ctx context.Context, condition, reason string) error {
 	return done(r.Desk.Close(ctx, r.own(), condition, reason))
 }
@@ -107,23 +141,34 @@ func (g *gate) ref() attention.Ref {
 	return attention.Ref{Kind: "review_package", ID: text(g.rec["id"]), Revision: n}
 }
 
-// wanted is the release that the package itself asks for, if it can be asked for and never was released. Its budget is
-// the last one that the owner gave this phase. Else it is early.
-func (g *gate) wanted(ctx context.Context, v *store.View) (Ask, error) {
-	ask := Ask{Package: text(g.rec["id"]), Phase: text(g.rec["proposed_release"]), Budget: early}
+// wanted is the release that the package itself asks for, if it can be asked for and never was released, and what its
+// budget is made of: Factory proposes the last one that the owner gave this phase. Else it is what P9 allows the
+// package's Work Items and its tests of integrated work, or early.
+func (g *gate) wanted(ctx context.Context, v *store.View) (Ask, string, error) {
+	of, ask := "the limits of one Work Item, because the package states none for this phase", Ask{Package: text(g.rec["id"]), Phase: text(g.rec["proposed_release"]), Budget: early}
 	all, err := Releases(ctx, v, g.b.Initiative)
 	if err != nil {
-		return ask, err
+		return ask, of, err
 	}
 	i := slices.IndexFunc(all, func(r Release) bool { return r.Phase == ask.Phase })
 	if i >= 0 {
-		ask.Budget = all[i].Budget
+		of, ask.Budget = "the last budget that the owner gave this phase", all[i].Budget
+	} else if ask.Phase == execution {
+		ask.Budget = Budget{}
+		n := map[string]int{}
+		for _, f := range g.b.Files {
+			one := map[string]Budget{"ExecutionEnvelope/v1": budgetOf(f.Content["bounds"]), "ValidationTarget/v1": test}[f.Type]
+			ask.Budget = Budget{ask.Budget.Attempts + one.Attempts, ask.Budget.Minutes + one.Minutes}
+			n[f.Type]++
+		}
+		of = fmt.Sprintf("what its %d Execution Envelopes allow, and %s for each of its %d tests of integrated work. A test that has to be repeated after a correction needs more",
+			n["ExecutionEnvelope/v1"], test, n["ValidationTarget/v1"])
 	}
 	if slices.ContainsFunc(all, func(r Release) bool { return r.Package == ask.Package }) {
-		return ask, invalid("the package was released")
+		return ask, of, invalid("the package was released")
 	}
 	_, err = g.action(ctx, v, ask)
-	return ask, err
+	return ask, of, err
 }
 
 // asks is a package's question, as its maker wrote it.
