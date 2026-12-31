@@ -1,5 +1,5 @@
 // Command prifly is the PriFly owner/operator CLI. This initial cut supports
-// "version", "bundle inspect", "bundle import" and the lists of what is published; any other input, including no arguments, fails clearly
+// "version", "bundle inspect", "bundle import", the lists of what is published and "release"; any other input, including no arguments, fails clearly
 // with a non-zero exit and usage text rather than a silent no-op.
 package main
 
@@ -26,6 +26,10 @@ Commands:
                                         List what is published, the newest first, 50 at a time.
                                         A family is work, attempt, attention or validation.
   <family> show [--json] <socket> <id>  Show one of them, and what has to do with it.
+  release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes>
+                                        Show the owner exactly what they would release, and release it
+                                        once they have typed the words it asks for.
+  release list <socket> <initiative>    List an Initiative's releases, the last confirmed first.
 `
 
 func main() {
@@ -51,6 +55,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) >= 2 && args[0] == "bundle" && args[1] == "import" {
 		return runImport(args[2:], stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "release" {
+		return runRelease(args[1:], os.Stdin, stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "bundle" {
 		return runBundle(args[1:], stdout, stderr)
