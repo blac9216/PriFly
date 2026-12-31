@@ -48,6 +48,10 @@ func TestCommandArgvRendersASCII(t *testing.T) {
 		args: []string{"bundle", "inspect", "a", nonASCIIArg},
 		want: `prifly: want bundle inspect [--json] <bundle-dir> (got ["inspect" "a" ` + nonASCIIArgEscaped + "])\n\n" + usage,
 	}, {
+		name: "import with the wrong arguments", // import.go, the usage guard
+		args: []string{"bundle", "import", nonASCIIArg},
+		want: `prifly: want bundle import [--command <id>] <socket> <bundle-dir> (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
+	}, {
 		name: "unknown command", // main.go, the dispatch fallthrough
 		args: []string{nonASCIIArg},
 		want: "prifly: unknown command " + nonASCIIArgEscaped + "\n\n" + usage,
@@ -244,7 +248,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"quoteArgs", 2}, {"bundle.Quote", 2}} {
+	}{{"quoteArgs", 3}, {"bundle.Quote", 11}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d: give the new site a case in "+
 				"TestCommandArgvRendersASCII driving a printable non-ASCII character through it, rendering any "+
@@ -316,7 +320,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Fprintf", 6}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 3}} {
+	}{{"fmt.Fprintf", 13}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 3}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d (at %v): give the new site a case in "+
@@ -717,7 +721,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	for _, c := range []struct {
 		why  string
 		want int
-	}{{"as an fmt call's first argument", 12}, {"at an io.Writer parameter of this package", 4}} {
+	}{{"as an fmt call's first argument", 19}, {"at an io.Writer parameter of this package", 6}} {
 		if admitted[c.why] != c.want {
 			t.Errorf("stream expressions admitted %s in cmd/prifly = %d, want %d: a new write of "+
 				"operator-visible text needs a case in TestCommandArgvRendersASCII driving a printable "+
