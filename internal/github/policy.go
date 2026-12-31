@@ -76,7 +76,7 @@ func (r *Repo) ReadPolicy(ctx context.Context, branch string) (p Policy, holds s
 	if at.Protection.Enabled == nil || *at.Protection.Enabled {
 		return p, "", fmt.Errorf("%w: %s has a branch protection of the old kind, and its rules can't be read", ErrPolicy, branch)
 	}
-	rules, err := pages[Rule](ctx, r, "/rules/branches/"+url.PathEscape(branch)+"?")
+	rules, err := pages[Rule](ctx, r, "/rules/branches/"+url.PathEscape(branch)+"?", "")
 	if err != nil {
 		return p, "", err
 	}
