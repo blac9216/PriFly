@@ -14,6 +14,7 @@ import (
 	"github.com/blac9216/PriFly/internal/candidate"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/review"
 	"github.com/blac9216/PriFly/internal/store"
 	"github.com/blac9216/PriFly/prompts"
 )
@@ -62,8 +63,6 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 	look := func(v *store.View, w *store.Write) (step Step, withdraw []string, err error) {
 		if step, withdraw, err = s.Next(ctx, v, item); err != nil {
 			return step, nil, err
-		} else if step.Job == Review {
-			return step, nil, fmt.Errorf("a Reviewer for %s: %w", item, candidate.ErrNotYet) // the next part starts one
 		}
 		if inputs, on, err = given(ctx, v, step); err == nil {
 			err = s.Mendable(ctx, v, item)
@@ -102,7 +101,7 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 		if err != nil {
 			return w, err
 		}
-		if is["state"] != "IMPLEMENTING" { // the acceptance, if there was one, ends here
+		if step.Job != Review && is["state"] != "IMPLEMENTING" { // the acceptance, if there was one, ends here
 			is["state"] = "IMPLEMENTING"
 			delete(is, "returned")
 			candidate.Save(&w, is)
@@ -157,13 +156,21 @@ func given(ctx context.Context, v *store.View, step Step) (inputs []any, on stri
 		missing = "verification plan"
 	case !has["design_baseline"] && !has["delivery_baseline"]:
 		missing = "baseline"
-	case step.Pattern == "" && !has["phase_release"] && !has["planning_record"]:
+	case (step.Job == Review || step.Pattern == "") && !has["phase_release"] && !has["planning_record"]:
 		missing = "release"
 	}
 	if missing != "" {
 		return nil, "", fmt.Errorf("%s: %s was never given a %s: %w", step.Item, cmp.Or(step.Pattern, "its first attempt"), missing, candidate.ErrNotYet)
 	}
-	for _, r := range slices.Concat(plan, []store.Ref{step.Of.Ref, step.Review}, step.Findings) {
+	more := slices.Concat(plan, []store.Ref{step.Of.Ref, step.Review}, step.Findings)
+	if step.Job == Review {
+		_, _, lists, err := review.Checklists()
+		if err != nil {
+			return nil, "", err
+		}
+		more = append(more, lists...)
+	}
+	for _, r := range more {
 		if r.ID != "" {
 			inputs = append(inputs, map[string]any{"kind": r.Kind, "id": r.ID, "revision": r.Revision})
 		}
@@ -177,8 +184,9 @@ func record(ctx context.Context, v *store.View, id string, step Step, with Equip
 	if err != nil {
 		return nil, err
 	}
+	role := map[bool]string{false: "IMPLEMENTER", true: "REVIEWER"}[step.Job == Review]
 	rec := map[string]any{"kind": "worker_attempt", "base": on, "schema_version": 1, "id": id, "revision": json.Number("0"), "job": map[string]any{"kind": "worker_job", "id": candidate.NewID("job")},
-		"work_item": map[string]any{"kind": "work_item", "id": step.Item}, "role": "IMPLEMENTER", "role_contract": job.Role.Name, "job_contract": job.Module.Name, "inputs": inputs, "input_artifacts": []any{}, "outputs": []any{},
+		"work_item": map[string]any{"kind": "work_item", "id": step.Item}, "role": role, "role_contract": job.Role.Name, "job_contract": job.Module.Name, "inputs": inputs, "input_artifacts": []any{}, "outputs": []any{},
 		"route": map[string]any{"kind": "route", "id": with.Route.ID}, "manifest": with.Manifest, "grants": each(with.Grants, func(g string) any { return g }), "scope": with.Scope, "state": "ADMITTED", "usage": map[string]any{}, "evidence": []any{}}
 	if step.After != "" {
 		before, err := candidate.Record(ctx, v, step.After)

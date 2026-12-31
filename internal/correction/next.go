@@ -140,7 +140,7 @@ func (c *Chooser) Next(ctx context.Context, v *store.View, item string) (step St
 		if last.Role != "IMPLEMENTER" { // a Rebaser brings accepted work up to date: #96 starts that attempt, and repeats it
 			return no("%s was a %s's, and that isn't repeated here", last.ID, last.Role)
 		}
-		if step.Lacks, err = c.lacked(ctx, v, last); err != nil {
+		if step.Lacks, err = c.lacked(ctx, v, item, last); err != nil {
 			return Step{}, nil, err
 		}
 		if admitted { // it was a correction that gave nothing
@@ -158,7 +158,7 @@ func (c *Chooser) Next(ctx context.Context, v *store.View, item string) (step St
 		}
 		var said review.Verdict
 		if last.Result != "COMPLETED" {
-			step.Lacks, err = c.lacked(ctx, v, last)
+			step.Lacks, err = c.lacked(ctx, v, item, last)
 		} else if said, err = judged(ctx, v, last); err == nil {
 			step.Lacks = said.Missing
 		}
@@ -192,12 +192,12 @@ func judged(ctx context.Context, v *store.View, a attempt) (said review.Verdict,
 }
 
 // lacked says why an attempt that is over gave nothing, or ErrNotYet if nothing may follow it.
-func (c *Chooser) lacked(ctx context.Context, v *store.View, a attempt) ([]string, error) {
+func (c *Chooser) lacked(ctx context.Context, v *store.View, item string, a attempt) ([]string, error) {
 	switch a.Result {
 	case "FAILED", "INTERRUPTED":
 		return []string{a.ID + " ended with no result: it is " + a.Result}, nil
 	case "CANCELLED":
-		return []string{a.ID + " was cancelled"}, c.Owner(ctx, v, a.ID)
+		return []string{a.ID + " was cancelled"}, c.asked(ctx, v, item, a.ID, "was cancelled")
 	}
 	raw, found, err := v.Candidate(ctx, a.ID)
 	if err == nil && !found {
@@ -208,9 +208,21 @@ func (c *Chooser) lacked(ctx context.Context, v *store.View, a attempt) ([]strin
 		err = json.Unmarshal(raw, &is)
 	}
 	if err == nil && is.Verdict == candidate.Unchecked {
-		err = c.Owner(ctx, v, a.ID)
+		err = c.asked(ctx, v, item, a.ID, "gave a result that nobody could judge")
 	}
 	return is.Missing, err
+}
+
+// asked refuses unless the owner asked for another attempt after this one. It says of which Work Item it is, and what became of it.
+func (c *Chooser) asked(ctx context.Context, v *store.View, item, attempt, was string) error {
+	err := fmt.Errorf("only the owner can have it go on: %w", candidate.ErrNotYet)
+	if c.Owner != nil { // else nobody can ask yet
+		err = c.Owner(ctx, v, attempt)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %s %s: %w", item, attempt, was, err)
+	}
+	return nil
 }
 
 // all reads every record whose ID a query of the store gives for a Work Item.

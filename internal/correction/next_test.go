@@ -155,7 +155,7 @@ func TestAnAttemptThatGaveNothing(t *testing.T) {
 
 	r = begin(t)
 	r.judged(1, candidate.Unchecked)
-	if _, _, err := r.next(wi); !errors.Is(err, candidate.ErrNotYet) || r.asked != att1 {
+	if _, _, err := r.next(wi); !errors.Is(err, candidate.ErrNotYet) || r.asked != att1 || !strings.HasPrefix(err.Error(), wi+": "+att1+" gave a result that nobody could judge: ") {
 		t.Error(err, r.asked)
 	}
 	r.owner = nil
@@ -168,9 +168,13 @@ func TestAnAttemptThatGaveNothing(t *testing.T) {
 	}
 	r.put(r.with(att1, object{"terminal_result": "CANCELLED"}))
 	r.asked = ""
-	if _, _, err := r.next(wi); !errors.Is(err, candidate.ErrNotYet) || r.asked != att1 {
+	if _, _, err := r.next(wi); !errors.Is(err, candidate.ErrNotYet) || r.asked != att1 || !strings.HasPrefix(err.Error(), wi+": "+att1+" was cancelled: ") {
 		t.Error(err, r.asked)
 	}
+	owner := r.Chooser.Owner
+	r.Chooser.Owner = nil
+	r.waits(att1 + " was cancelled: only the owner can have it go on") // and nobody can ask yet
+	r.Chooser.Owner = owner
 	r.owner = nil
 	again.Lacks = []string{att1 + " was cancelled"}
 	r.gives(again)
@@ -400,6 +404,31 @@ func TestAcceptedWorkGoesBack(t *testing.T) {
 		r.merge(4+n, step, tid("crt", 1))
 		r.waits(fmt.Sprintf("its merge %s is %s", tid("pob", 4+n), step))
 	}
+}
+
+// Merges and blockers count in every state, and not only for accepted work.
+func TestAMergeOrABlockerInReview(t *testing.T) {
+	r := accepted(t)
+	r.item("IN_REVIEW")
+	r.merge(1, "PREPARED", tid("crt", 1))
+	want := Step{Job: Review, Last: att3, Pattern: att1, Of: cnd1}
+	r.gives(want, tid("pob", 1))
+	r.attempt(5, "FAILED", nil) // so no Reviewer was the last to work on it
+	want.Last = tid("att", 5)
+	r.gives(want, tid("pob", 1))
+	r.put(r.first("work_item_blocker", 0, tid("blk", 1), object{"cause": nil, "work_item": at("work_item", "wi", 1)}))
+	r.waits(tid("blk", 1) + " blocks it")
+	r.put(r.with(tid("blk", 1), object{"state": "CLEARED"}))
+	r.merge(2, "SEND_ARMED", tid("crt", 1))
+	r.waits("its merge " + tid("pob", 2) + " is SEND_ARMED")
+
+	r = accepted(t)
+	r.found(1, nil)
+	r.reviewed(5, 1, "not judged")
+	r.item("ACCEPTED")
+	r.waits("the review of " + tid("att", 5) + " is not judged")
+	r.found(4, object{"proposal": "PLANNING_CHANGE"})
+	r.waits(tid("fnd", 4) + " asks for another plan, which no correction can give")
 }
 
 func TestARebaserIsNotRepeated(t *testing.T) {

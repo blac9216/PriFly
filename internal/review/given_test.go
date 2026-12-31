@@ -85,8 +85,21 @@ func TestWhatAReviewIsGiven(t *testing.T) {
 	}
 	// Judge asks for all of it.
 	reader.Contents = func(context.Context, *store.View, string) (string, error) { return r.given.Contents, nil }
+	shown, looks := reader.Shown, 0
+	reader.Shown = func(ctx context.Context, v *store.View, item, commit string) (int64, string, error) {
+		if looks++; looks == 1 {
+			return 0, "", fmt.Errorf("no pull request on record: %w", candidate.ErrNotYet)
+		}
+		return shown(ctx, v, item, commit)
+	}
 	r.Judge.Given = reader.Given
+	if _, err := r.Judge.Judge(ctx, attempt); !errors.Is(err, candidate.ErrNotYet) { // which app.Results asks again
+		t.Error("it is judged at once:", err)
+	}
 	v, err := r.Judge.Judge(ctx, attempt)
+	if looks != 2 {
+		t.Error("it is judged after", looks, "looks")
+	}
 	if err != nil || !slices.Contains(v.Missing, fmt.Sprintf("nothing is said of condition %q", conditions[1])) || !slices.Contains(v.Missing, `the Reviewer has to run "the suite" itself`) {
 		t.Errorf("%+v %v", v, err)
 	}
