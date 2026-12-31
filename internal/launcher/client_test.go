@@ -98,11 +98,16 @@ func TestInspect(t *testing.T) {
 }
 
 func TestBadReplies(t *testing.T) {
-	raw := func(start, more string) http.HandlerFunc { // more has no end
+	raw := func(start, more string) http.HandlerFunc { // more has no end. After 64 MiB, far over the limit, it only stays open
 		return func(w http.ResponseWriter, _ *http.Request) {
 			conn, _, _ := http.NewResponseController(w).Hijack()
 			defer conn.Close()
-			for _, err := io.WriteString(conn, start); err == nil && more != ""; _, err = io.WriteString(conn, more) {
+			_, err := io.WriteString(conn, start)
+			for n := 0; err == nil && more != "" && n < 64<<20; n += len(more) {
+				_, err = io.WriteString(conn, more)
+			}
+			if err == nil && more != "" {
+				io.Copy(io.Discard, conn)
 			}
 		}
 	}
@@ -137,6 +142,9 @@ func TestBadReplies(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 			e := fake(t, f.answer)
+			if f.name != "late" {
+				e.limit = 20 * time.Second // these end by themselves
+			}
 			got, err := e.Inspect(context.Background(), id)
 			failed, ok := err.(*Error)
 			if !ok || failed.Outcome != f.want || failed.Status != f.status || failed.Call != "inspect" || failed.ID != id || got.ID != "" {

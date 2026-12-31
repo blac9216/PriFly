@@ -127,7 +127,7 @@ if group refusals; then
 fi
 if group real; then
   scaled real '.runs = 1 | .warmupMs = 300 | .durationMs = 900 | .cadenceMs = 300 | .burst = {atMs: 300, count: 17} | .stepTimeoutS = 1'
-  t0=$(($(date +%s%N) / 1000000)); SHIM="$work/polled" CLOCK=real RUNNER="$work/real.tree/scripts/qualification/early" runner real '{"bytes":0,"requests":0}' "slow@1:1 hang@1:21"; t1=$(($(date +%s%N) / 1000000))
+  t0=$(($(date +%s%N) / 1000000)); SHIM="$work/polled" CLOCK=real RUNNER="$work/real.tree/scripts/qualification/early" runner real '{"bytes":0,"requests":0}' "slow@1:1 hang@1:21" FAKE_GATE='p2|calls|^group 1 1 '; t1=$(($(date +%s%N) / 1000000))
   line "real clock run reaches the evaluator" real 2 "fixture: procedure is not the fixed P4/P12a/P12b/P13 procedure"
   whole real
   holds "real clock: epoch-ms step clocks inside the run, in lane order" real "map(select(.ev == \"group\")) | length >= 3 and all(.[]; .ticket > 0 and ($lane | map(select(. > 0)) | . == sort and all(.[]; . >= \$t0 and . <= \$t1)))" --argjson t0 "$t0" --argjson t1 "$t1"
