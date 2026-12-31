@@ -93,6 +93,8 @@ type Probe struct {
 
 // Given is what a review has to answer, all of it and only that. Evidence is what it may accept.
 type Given struct {
+	// Contents is the SHA-256 of its result's contents schema, in hex, as its manifest names it.
+	Contents                string
 	Subject                 Subject
 	Quality                 []Criterion
 	Obligations, Conditions []string
