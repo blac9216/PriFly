@@ -78,6 +78,8 @@
 #   that fixture through the record schemas and runs the probe's fixture tests, so it takes
 #   about 20 minutes in all, half of them in q13-accept. It needs neither the namespace setting nor age. In q13-probe, test-check-stored.sh
 #   first runs check-stored.sh against the same stand-in, with the same download, in under a minute.
+#   Then tests/litestream/test-real.sh runs the product's own tests that need Litestream, which go-suite skips, in about six minutes.
+#   They are there because that job is the shortest of the long ones.
 # - timeout-minutes is 45 on the five long jobs: each takes about 8 to 16 minutes, and runs of nearly
 #   the same tree have differed by a third. The bound is a backstop against a hang, not a budget.
 # - The Q12 launcher proof (#221) runs in docker: test-launcher.sh runs the real launcher
@@ -97,19 +99,23 @@
 #   this runner's Docker, and then the stack from its Compose file (#597). The launcher's image holds only
 #   a program built from this repository; the herdr image is built as in the proof before.
 # - The migration immutability check (ADR-0020 §5 and §12) runs after go build. It fetches
-#   main's tip from origin (depth 1, no tags, no credentials: the repository is public and
-#   checkout keeps none) and fails if a migration main already has is edited, removed or
-#   renamed in the commit under test. On a push to main it compares main with itself. The
+#   main's tip and the commits' history from origin (no files, no tags, no credentials: the
+#   repository is public and checkout keeps none) and fails if a migration main already has is
+#   edited, removed or renamed in the commit under test. One that landed after the branch left
+#   main isn't here yet, and doesn't fail. On main it compares main with itself. The
 #   other §12 checks that land with the first migration (#414) run in go test:
 #   internal/store's tests refuse a malformed or duplicate migration ID and a ledger that is
 #   not an ordered prefix, and pin the fingerprint of a database created fresh.
 name: go-checks
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call: # by main-checks.yml, after a push to main
 permissions:
   contents: read
+# A newer push to a pull request ends the run that it replaced. A run without a pull request has a group of its own.
+concurrency:
+  group: go-checks-${{ github.event.pull_request.number || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
 jobs:
   go:
     if: ${{ always() }}
@@ -146,6 +152,8 @@ jobs:
         run: go mod verify
       - name: Stored-files check local proof (S3 stand-in, pinned Litestream)
         run: bash scripts/live/test-check-stored.sh
+      - name: Publication tests with the real program (S3 stand-in, pinned Litestream)
+        run: bash tests/litestream/test-real.sh ./internal/publication
       - name: Q13 probe local proof (S3 stand-in, pinned Litestream, virtual clock)
         run: ONLY="refusals group fixture image damage" bash tests/qualification/early_publication/test-probe.sh
   q13-accept:
@@ -284,6 +292,8 @@ jobs:
         run: bash scripts/ci/check-migrations-immutable.sh
       - name: Migration immutability checker regression tests
         run: bash scripts/ci/test-check-migrations-immutable.sh
+      - name: Main comparison regression tests
+        run: bash scripts/ci/test-main-tested.sh
       - name: Allow unprivileged user namespaces (hosted runner AppArmor)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Early harness namespace probe (unshare -rm; denied fails, no skip)

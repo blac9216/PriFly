@@ -81,6 +81,35 @@ else
   echo "FAIL: run from a subdirectory (observed exit $observed)" >&2; cat "$scratch/output" >&2; failed=$((failed + 1))
 fi
 
+# behind: main gets a third migration after the head's branch left it.
+C=20260101000000000003_three.sql
+behind() {
+  new_repo; g commit --quiet --allow-empty -m head
+  g checkout --quiet main && printf 'CREATE TABLE c (x INTEGER);\n' >"$repo/$D/$C" && g add -A && g commit --quiet -m third && g checkout --quiet head
+}
+behind; check_case "a branch that is only behind main" 0 "not here yet: $D/$C landed on main after HEAD left it"
+behind; printf ' ' >>"$repo/$D/$A"; check_case "an edit on a branch behind main" 1 "MIGRATION_CHANGED: $D/$A differs from main"
+behind; rm "$repo/$D/$B"; check_case "a removal on a branch behind main" 1 "MIGRATION_REMOVED: $D/$B is on main but not in HEAD"
+behind; mv "$repo/$D/$A" "$repo/$D/20260101000000000001_renamed.sql"
+check_case "a rename on a branch behind main" 1 "MIGRATION_REMOVED: $D/$A is on main but not in HEAD"
+behind; printf 'other\n' >"$repo/$D/$C"; check_case "a new file named like one that landed meanwhile" 1 "MIGRATION_CHANGED: $D/$C differs from main"
+new_repo; g checkout --quiet --orphan alone; check_case "no common commit" 3 "main and HEAD have no common commit"
+
+# As on GitHub: the head is checked out with a depth of 1, and main comes from origin.
+# With an edit, a commit that origin doesn't have holds it.
+for edit in "" x; do
+  behind; g add -A && g commit --quiet --allow-empty -m head
+  g config uploadpack.allowFilter true && g config uploadpack.allowAnySHA1InWant true
+  git clone --quiet --depth=1 -b head "file://$repo" "$repo.shallow"; repo="$repo.shallow"
+  [[ -z "$edit" ]] || { printf x >>"$repo/$D/$A"; g add -A; g commit --quiet -m edit; }
+  observed=0; (cd "$repo" && GIT_ALLOW_PROTOCOL=file bash "$CHECK") >"$scratch/output" 2>&1 || observed=$?
+  if [[ "$observed" == "${#edit}" ]] && grep -qF "3 landed migrations, ${#edit} changed or removed, 1 not here yet" "$scratch/output"; then
+    echo "ok: a shallow checkout behind main${edit:+, with an edit}"; passed=$((passed + 1))
+  else
+    echo "FAIL: a shallow checkout behind main (observed exit $observed)" >&2; cat "$scratch/output" >&2; failed=$((failed + 1))
+  fi
+done
+
 repo="$scratch/empty"; git init --quiet -b main "$repo"; printf 'x\n' >"$repo/README"
 g add -A && g commit --quiet -m main && g checkout --quiet -b head
 mkdir -p "$repo/$D" && printf 'CREATE TABLE a (x INTEGER);\n' >"$repo/$D/$A"

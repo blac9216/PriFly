@@ -1,0 +1,36 @@
+# Runs the whole of go-checks after a push to main, unless scripts/ci/main-tested.sh is certain that the files are byte
+# for byte those of the merged pull request's head, and that go-checks passed on exactly that head (#522). If that job
+# fails or gives no answer, go-checks runs. check-ci-agreement.sh holds the text of this file.
+name: main-checks
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.compare.outputs.tested }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Compare main with the head that was merged
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/main-tested.sh "${{ github.repository }}" "${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+  go-checks:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-checks.yml
