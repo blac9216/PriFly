@@ -58,6 +58,13 @@ func (k *keeper) Restore(ctx context.Context, client string, at uint64, path str
 	return errors.Join(os.WriteFile(path+".tmp", fmt.Append(nil, at), 0o600), os.Rename(path+".tmp", path))
 }
 
+// does changes what the next audits meet.
+func (k *keeper) does(change func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	change()
+}
+
 // seen is when each audit began, and of what.
 func (k *keeper) seen() ([]time.Duration, []uint64) {
 	k.mu.Lock()
@@ -139,16 +146,14 @@ func audited(t *testing.T, test func(t *testing.T, ctx context.Context, p *funds
 				at := p.lane.published()
 				return uint64(at), digest(fmt.Sprint(at)), nil
 			}}
-		a.Stored = func() (last *store.Audit, err error) {
-			return last, p.snap.Read(func(v *store.View) (err error) { last, err = v.LastAudit(ctx); return err })
-		}
+		a.Stored = func() (*store.Audit, error) { return p.last(t), nil }
 		p.Meter.Use(CompactionClient, p.live.Load().Account)
 		p.Clients = append(p.Clients, CompactionClient)
 		l, err := New(ctx, p.db, p.port, p.snap, p.lane.types, 7, p.dir, a)
 		if err != nil {
 			t.Fatal(err)
 		}
-		l.Audited, p.lane = a.Result, l
+		l.Audited, p.lane, p.Allow = a.Result, l, a.Allow
 		if err := a.Begin(&store.Audit{Position: 1, At: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
@@ -161,12 +166,32 @@ func audited(t *testing.T, test func(t *testing.T, ctx context.Context, p *funds
 	})
 }
 
+// last is the last audit that readers see.
+func (p *funds) last(t *testing.T) (a *store.Audit) {
+	t.Helper()
+	if err := p.snap.Read(func(v *store.View) (err error) { a, err = v.LastAudit(bg); return err }); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// stored is what has changed if anything was published.
+func (p *funds) stored(t *testing.T) (all string) {
+	t.Helper()
+	if err := p.snap.Read(func(v *store.View) error {
+		stored, open, err := v.Storage(bg)
+		all = fmt.Sprintf("sequence %d, %d bytes, %d open", v.Sequence(), stored, open)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
 // The clock while idle, while saving slowly and while saving fast.
 func TestAuditsAreDue(t *testing.T) {
 	audited(t, func(t *testing.T, _ context.Context, p *funds, a *Auditor, k *keeper) {
-		k.mu.Lock()
-		k.takes = time.Minute
-		k.mu.Unlock()
+		k.does(func() { k.takes = time.Minute })
 		time.Sleep(2*time.Hour + 10*time.Minute) // audits at 60 and 121 minutes, each at the position of its own renewal
 		p.change(t, 1)
 		time.Sleep(3 * time.Minute)
@@ -192,8 +217,8 @@ func TestAuditsAreDue(t *testing.T) {
 			t.Fatalf("an audit after %d publications: %v", got, began)
 		}
 		time.Sleep(2 * time.Minute)
-		if a.uncovered() > 1 {
-			t.Errorf("open %d", a.uncovered())
+		if err := a.Hold(); err != nil || a.uncovered() > 1 {
+			t.Errorf("%v, open %d", err, a.uncovered())
 		}
 		// An audit that ends while a group is published waits for the next group, and covers nothing later than itself.
 		p.change(t, n)
@@ -227,23 +252,21 @@ func TestAuditsAreDue(t *testing.T) {
 func TestAFailedAuditIsTriedAgain(t *testing.T) {
 	audited(t, func(t *testing.T, _ context.Context, p *funds, a *Auditor, k *keeper) {
 		half := []time.Duration{120, 121, 123, 127, 135, 145, 155, 275, 276} // half minutes; the seventh passes
-		k.mu.Lock()
-		k.fails = func() error {
-			if n, _ := k.seen(); len(n) == 7 {
-				return nil
+		k.does(func() {
+			k.fails = func() error {
+				if n, _ := k.seen(); len(n) == 7 {
+					return nil
+				}
+				return errors.New("away")
 			}
-			return errors.New("away")
-		}
-		k.mu.Unlock()
+		})
 		time.Sleep(138*time.Minute + time.Second)
 		began, _ := k.seen()
 		if !slices.EqualFunc(began, half, func(a, b time.Duration) bool { return a == b*time.Minute/2 }) || a.Result() != nil {
 			t.Errorf("%v, %+v", began, a.Result())
 		}
 		// The pause holds as well while more is open than is allowed.
-		k.mu.Lock()
-		k.takes = time.Second
-		k.mu.Unlock()
+		k.does(func() { k.takes = time.Second })
 		n, tried := 1, len(began)
 		for ; a.uncovered() < 2*auditCount; n++ {
 			p.change(t, n)
@@ -273,6 +296,143 @@ func TestAnAuditorPassesTheLimitOn(t *testing.T) {
 		}
 		if err := p.snap.Read(func(v *store.View) error { return (&Auditor{Tickets: &purse{}}).Admit(ctx, v) }); err != nil {
 			t.Error(err) // these know no limit
+		}
+	})
+}
+
+// V10b: 20 minutes without storage, on a grant that is over by then. Renewal, audit and saving go on without help.
+func TestALateAuditHoldsSaving(t *testing.T) {
+	for _, idle := range []bool{false, true} {
+		audited(t, func(t *testing.T, ctx context.Context, p *funds, a *Auditor, k *keeper) {
+			away := errors.New("away")
+			k.does(func() { k.fails = func() error { return away } })
+			from, n, limit := time.Now(), 1, 75*time.Minute
+			if !idle {
+				p.change(t, 1)
+				time.Sleep(time.Minute)
+				p.change(t, 2)
+				n, limit = 3, 15*time.Minute
+			}
+			time.Sleep(time.Until(from.Add(limit - time.Second)))
+			if err := a.Hold(); err != nil {
+				t.Fatal("too early:", err)
+			}
+			time.Sleep(time.Second)
+			if err := a.Hold(); !errors.Is(err, ErrOverdue) || !errors.Is(err, away) {
+				t.Fatal("not held:", err)
+			}
+			before, groups := p.stored(t), len(p.port.all())
+			p.ask(p.live.Load()) // somebody else's need brings no renewal now
+			answered := make(chan Answer)
+			go func() {
+				ans, err := p.lane.Submit(ctx, command(n, "project.change", "a"), change(n, int64(n)))
+				if err != nil {
+					t.Error(err)
+				}
+				answered <- ans
+			}()
+			time.Sleep(20 * time.Second)
+			if got := p.stored(t); got != before || len(p.port.all()) != groups {
+				t.Fatalf("saved during the hold: %s, not %s", got, before)
+			}
+			time.Sleep(12 * time.Minute) // the grant ends, and an audit needs the next one
+			began, _ := k.seen()
+			for i, at := range began[1:] {
+				if at-began[i] > 5*time.Minute+time.Second {
+					t.Errorf("audits at %v", began)
+				}
+			}
+			k.does(func() { k.fails = nil })
+			if ans := <-answered; ans.Disposition != Released {
+				t.Fatalf("%+v", ans)
+			}
+			if err := a.Hold(); err != nil {
+				t.Error(err)
+			}
+			if s := p.last(t); s == nil || !s.Held.Equal(from.Add(limit)) || s.At.Before(s.Held) || s.Image != digest(fmt.Sprint(s.Position)) {
+				t.Errorf("%+v", s)
+			}
+			for _, g := range p.port.all()[groups:] {
+				if len(g.Commands) != 1 {
+					t.Error("a renewal shares its publication")
+				}
+			}
+			time.Sleep(6 * time.Minute)
+			p.change(t, n+1)
+			if s := p.last(t); s == nil || !s.Held.IsZero() {
+				t.Errorf("the hold again: %+v", s)
+			}
+		})
+	}
+}
+
+// A command that asks to join an open group during a hold waits. The group is published without it, on the ticket that it has.
+func TestNoGroupGrowsDuringAHold(t *testing.T) {
+	audited(t, func(t *testing.T, ctx context.Context, p *funds, a *Auditor, k *keeper) {
+		k.does(func() { k.fails = func() error { return errors.New("away") } })
+		time.Sleep(lateIdle - 2*time.Second)
+		answers := make([]chan Answer, 2)
+		for n := range answers {
+			answers[n] = make(chan Answer, 1)
+			go func() {
+				ans, err := p.lane.Submit(ctx, command(n+1, "test.shared", "a"), func(*store.View) (store.Write, error) {
+					time.Sleep(time.Second + time.Duration(n)*2*time.Second) // so the hold begins while the group is open for the second
+					return project(n+1, int64(n+1)), nil
+				})
+				if err != nil {
+					t.Error(err)
+				}
+				answers[n] <- ans
+			}()
+			time.Sleep(time.Millisecond)
+		}
+		groups := len(p.port.all())
+		if ans := <-answers[0]; ans.Disposition != Released || a.Hold() == nil {
+			t.Fatalf("the group wasn't open when the hold began: %+v, %v", ans, a.Hold())
+		}
+		time.Sleep(10 * time.Second)
+		if got := p.port.all()[groups:]; len(got) != 1 || len(got[0].Commands) != 1 {
+			t.Fatalf("published: %+v", got)
+		}
+		k.does(func() { k.fails = nil })
+		if ans := <-answers[1]; ans.Disposition != Released || a.Hold() != nil {
+			t.Errorf("%+v, %v", ans, a.Hold())
+		}
+	})
+}
+
+// unheard is a database whose first answer about a command can't be read, so that its caller doesn't hear of its publication.
+type unheard struct {
+	Local
+	heard *bool
+}
+
+func (u unheard) Result(ctx context.Context, command string) (store.Stored, bool, error) {
+	if !*u.heard {
+		*u.heard = true
+		return store.Stored{}, true, nil
+	}
+	return u.Local.Result(ctx, command)
+}
+
+// A renewal is saved, and a hold begins before that is known. There is one grant in all.
+func TestAHoldKeepsTheRenewalsNames(t *testing.T) {
+	audited(t, func(t *testing.T, _ context.Context, p *funds, a *Auditor, k *keeper) {
+		k.does(func() { k.fails = func() error { return errors.New("away") } })
+		time.Sleep(lateIdle - time.Second)
+		live, groups := p.live.Load(), len(p.port.all())
+		p.lane.db = unheard{p.lane.db, new(bool)}
+		p.ask(live)
+		time.Sleep(time.Minute) // it would be tried again after 30 seconds
+		if a.Hold() == nil || len(p.held()) != 1 || len(p.port.all()) != groups+1 || p.live.Load() != live {
+			t.Fatalf("%v, holds %v, %d groups", a.Hold(), p.held(), len(p.port.all())-groups)
+		}
+		k.does(func() { k.fails = nil })
+		for a.Hold() != nil {
+			time.Sleep(time.Minute)
+		}
+		if p.renews(t); len(p.port.all()) != groups+1 {
+			t.Errorf("%d grants", len(p.port.all())-groups)
 		}
 	})
 }
@@ -333,21 +493,31 @@ func TestARestartKeepsTheClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now()
 		for what, c := range map[string]struct {
-			last *store.Audit
-			due  time.Duration
+			last  *store.Audit
+			due   time.Duration
+			until time.Duration // no hold
 		}{
-			"all covered":            {&store.Audit{Position: 5, At: now.Add(-30 * time.Minute)}, 30 * time.Minute},
-			"a later one uncovered":  {&store.Audit{Position: 4, At: now.Add(-10 * time.Minute)}, -5 * time.Minute},
-			"late already":           {&store.Audit{Position: 4, At: now.Add(-16 * time.Minute)}, -11 * time.Minute},
-			"never audited":          {nil, 5 * time.Minute},
-			"a clock that went back": {&store.Audit{Position: 5, At: now.Add(time.Hour)}, time.Hour},
+			"all covered":            {&store.Audit{Position: 5, At: now.Add(-30 * time.Minute)}, 30 * time.Minute, 45 * time.Minute},
+			"a later one uncovered":  {&store.Audit{Position: 4, At: now.Add(-10 * time.Minute)}, -5 * time.Minute, 5 * time.Minute},
+			"late already":           {&store.Audit{Position: 4, At: now.Add(-16 * time.Minute)}, -11 * time.Minute, -time.Minute},
+			"never audited":          {nil, 5 * time.Minute, 15 * time.Minute},
+			"a clock that went back": {&store.Audit{Position: 5, At: now.Add(time.Hour)}, time.Hour, 75 * time.Minute},
 		} {
 			a := &Auditor{Dir: t.TempDir(), Published: func() (uint64, string, error) { return 5, "", nil }}
 			if err := a.Begin(c.last); err != nil {
 				t.Fatal(err)
 			}
-			if due := a.due().Sub(now); due != c.due {
-				t.Errorf("%s: due in %s", what, due)
+			if due, late := a.due().Sub(now), a.late().Sub(now); due != c.due || late != c.until || (a.Hold() != nil) != (late <= 0) {
+				t.Errorf("%s: due in %s, held in %s, %v", what, due, late, a.Hold())
+			}
+			if c.until <= 0 {
+				_, news, _ := a.Take(bg, nil, store.Size{}, nil)
+				a.passes(5)
+				select {
+				case <-news:
+				default:
+					t.Errorf("%s: an audit passed, and who waits for it isn't told", what)
+				}
 			}
 		}
 		away := errors.New("away")

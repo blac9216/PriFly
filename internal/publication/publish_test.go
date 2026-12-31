@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,12 @@ func (r *remote) Publish(ctx context.Context, g Group, k *r2transport.Ticket) er
 		return nil
 	}
 	return answer(g)
+}
+
+func (r *remote) all() []Group {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.groups)
 }
 
 func (r *remote) set(answer func(Group) error) {

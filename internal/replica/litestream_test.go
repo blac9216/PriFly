@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -38,6 +39,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	case what == "hang":
 		time.Sleep(time.Hour)
+	case strings.HasPrefix(what, "!"):
+		fmt.Fprint(os.Stderr, what[1:])
+		os.Exit(1)
 	case os.Args[1] == "restore":
 		fmt.Print(what)
 		return
@@ -473,5 +477,61 @@ func TestAPlanIsOfTheExactPosition(t *testing.T) {
 	does("end")
 	if err := l.Restore(t.Context(), "reader", 31, s.Dir+"/copy.db"); err == nil {
 		t.Error("a restore that failed")
+	}
+}
+
+func TestOnlyALackOfFilesIsAMismatch(t *testing.T) {
+	s, does := setup(t)
+	l := &Litestream{Setup: s, at: "http://door"}
+	does(`{"max_txid":"000000000000001f","files":[{"level":9,"name":"0000000000000001-000000000000001a.ltx"},{"level":0,"name":"000000000000001b-000000000000001f.ltx"}]}`)
+	if f, err := l.Files(t.Context(), "plan", 31); err != nil || !slices.Equal(f, []Part{{9, "0000000000000001-000000000000001a.ltx"}, {0, "000000000000001b-000000000000001f.ltx"}}) {
+		t.Error(f, err)
+	}
+	for says, want := range map[string]bool{"!cannot calc restore plan: transaction not available": true, "!connection refused": false} {
+		does(says)
+		if f, err := l.Files(t.Context(), "plan", 31); f != nil || err == nil || errors.Is(err, ErrMismatch) != want || !strings.Contains(err.Error(), says[1:]) {
+			t.Error(says, f, err)
+		}
+	}
+}
+
+func TestAPlansFilesAreReadInFull(t *testing.T) {
+	_, s := history(t)
+	var files []Part
+	for key := range s.files {
+		var f Part
+		if _, err := fmt.Sscanf(filepath.Base(filepath.Dir(key)), "%04x", &f.Level); err != nil {
+			t.Fatal(key, err)
+		}
+		f.Name = filepath.Base(key)
+		files = append(files, f)
+	}
+	slices.SortFunc(files, func(a, b Part) int { return strings.Compare(a.Name, b.Name) })
+	var prefix, key string
+	for key = range s.files {
+		prefix = filepath.Dir(filepath.Dir(key)) + "/"
+	}
+	key = fmt.Sprintf("%s%04x/%s", prefix, files[1].Level, files[1].Name)
+	sound := s.files[key]
+	check := func() error { s.read = nil; return Check(t.Context(), s, prefix, files) }
+	if err := check(); err != nil || len(s.read) != len(files) {
+		t.Fatal(err, s.read)
+	}
+	changed := slices.Clone(sound)
+	changed[39]++ // its time: all of it can be read, and only the checksum is wrong
+	if f, err := decode(changed); f == nil || len(f.pages) == 0 || err == nil {
+		t.Fatal(f, err)
+	}
+	for what, b := range map[string][]byte{"missing": nil, "changed": changed, "cut short": sound[:len(sound)/2], "another": s.files[fmt.Sprintf("%s%04x/%s", prefix, files[2].Level, files[2].Name)]} {
+		if s.files[key] = b; b == nil {
+			delete(s.files, key)
+		}
+		if err := check(); !errors.Is(err, ErrMismatch) || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	s.files[key], s.answer = sound, func(string) int { return 403 }
+	if err := check(); err == nil || errors.Is(err, ErrMismatch) {
+		t.Error("a refused read:", err)
 	}
 }

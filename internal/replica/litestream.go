@@ -268,23 +268,32 @@ func (l *Litestream) Sync(ctx context.Context) (uint64, error) {
 // client, and each page of the lists is one more request, which client's account shows.
 // Only ctx limits how long it takes.
 func (l *Litestream) Plan(ctx context.Context, client string, at uint64) (files int, err error) {
-	var out bytes.Buffer
+	parts, err := l.Files(ctx, client, at)
+	return len(parts), err
+}
+
+// Files is a Plan's files. It is ErrMismatch if the storage lacks files for the position.
+func (l *Litestream) Files(ctx context.Context, client string, at uint64) ([]Part, error) {
+	var out, why bytes.Buffer
 	c := l.command(ctx, client, "restore", "-dry-run", "-json", "-txid", fmt.Sprintf("%016x", at), "-o", filepath.Join(l.Dir, "plan.db"), l.Database)
-	c.Stdout = &out
+	c.Stdout, c.Stderr = &out, &why
 	if err := l.approved(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if err := c.Run(); err != nil {
-		return 0, fmt.Errorf("Litestream's restore plan: %w", err)
+		if strings.Contains(why.String(), lacks) {
+			err = ErrMismatch
+		}
+		return nil, fmt.Errorf("Litestream's restore plan: %w: %.500s", err, why.String())
 	}
 	var plan struct {
 		Max   string `json:"max_txid"`
-		Files []any  `json:"files"`
+		Files []Part `json:"files"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &plan); err != nil || len(plan.Files) == 0 || plan.Max != fmt.Sprintf("%016x", at) {
-		return 0, fmt.Errorf("Litestream's restore plan: %d files to position %q, not %016x (%v)", len(plan.Files), plan.Max, at, err)
+		return nil, fmt.Errorf("Litestream's restore plan: %d files to position %q, not %016x (%v)", len(plan.Files), plan.Max, at, err)
 	}
-	return len(plan.Files), nil
+	return plan.Files, nil
 }
 
 // Restore has Litestream restore position at to a new file, which nothing has checked yet. It reads as client.
