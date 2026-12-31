@@ -13,6 +13,7 @@ import (
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/attempts/saved"
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -133,7 +134,7 @@ func TestHowManyAnAttemptHas(t *testing.T) {
 	r := begin(t)
 	first := r.create(t, 3, "a", nil)
 	r.create(t, 3, "a", ErrName)
-	for n := range most - 1 {
+	for n := range 7 { // it may have 8
 		r.create(t, 3, fmt.Sprint("b", n), nil)
 	}
 	r.create(t, 3, "c", ErrMost)
@@ -153,6 +154,20 @@ func TestAStepThatIsNotPublished(t *testing.T) {
 		t.Error("it counts as saved")
 	}
 	if all, err := r.Live(ctx); err != nil || len(all) != 1 || all[0] != c {
+		t.Error(all, err)
+	}
+}
+
+// At the storage limit nothing more is made or started, and what is there can be cleaned up.
+func TestAtTheStorageLimit(t *testing.T) {
+	r := begin(t)
+	made, gone := r.create(t, 3, "a", nil), r.create(t, 3, "b", nil)
+	r.db.Port.Full.Store(true)
+	r.create(t, 3, "c", publication.ErrStorageFull)
+	r.step(t, &made, "CREATE_OBSERVED", nil)
+	r.step(t, &made, "START_ARMED", publication.ErrStorageFull)
+	r.step(t, &gone, "RETIRED", nil)
+	if all, err := r.Live(ctx); err != nil || len(all) != 1 || all[0] != made || made.Step != "CREATE_OBSERVED" {
 		t.Error(all, err)
 	}
 }

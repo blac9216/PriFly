@@ -26,9 +26,9 @@ const (
 	SeenType = "worker_docker.seen"
 )
 
-// Types is what the lane must know of them.
+// Types is what the lane must know of them. What was seen, or is gone, is saved at the storage limit too: else nothing could be cleaned up there.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{ArmType: {}, SeenType: {}}
+	return map[string]publication.Type{ArmType: {}, SeenType: {Control: true}}
 }
 
 // Uses is what an attempt's launch keeps if it may use the Workers' engine.
