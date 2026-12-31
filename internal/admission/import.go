@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
@@ -21,7 +22,7 @@ const ImportType = "plan.import"
 // Types are the command types of this package.
 func Types() map[string]publication.Type {
 	needs := []string{ImportType, AskType, ConfirmType}
-	return map[string]publication.Type{ImportType: {Needs: []string{ImportType}}, AskType: {Needs: needs}, ConfirmType: {Needs: needs}}
+	return map[string]publication.Type{ImportType: {Needs: []string{ImportType}}, AskType: {Needs: needs}, ConfirmType: {Needs: append(needs, attention.RaiseType, attention.CloseType)}}
 }
 
 // Importer saves plans.

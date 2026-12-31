@@ -72,7 +72,7 @@ func (d *Desk) raise(ctx context.Context, c store.Command, p Problem, request []
 			return Item{}, "", err
 		}
 		event := "attention_item.updated"
-		i, err := read(v.Attention(ctx, p.Condition))
+		i, err := Open(v.Attention(ctx, p.Condition))
 		switch {
 		case errors.Is(err, ErrNoItem):
 			i, event = Item{Kind: "attention_item", SchemaVersion: 1, ID: newID("atn"), Source: source, Author: by,
@@ -92,14 +92,14 @@ func (d *Desk) raise(ctx context.Context, c store.Command, p Problem, request []
 // condition comes back, that is a new item.
 func (d *Desk) Close(ctx context.Context, c store.Command, condition, reason string) (publication.Answer, error) {
 	return d.submit(ctx, c, CloseType, []any{condition, reason}, func(v *store.View) (Item, string, error) {
-		i, err := read(v.Attention(ctx, condition))
+		i, err := Open(v.Attention(ctx, condition))
 		i.State, i.Closed = "CLOSED", &Closed{d.Now().UTC(), reason}
 		return i, "attention_item.closed", err
 	})
 }
 
-// read reads an open item that the store gave.
-func read(b []byte, found bool, err error) (i Item, _ error) {
+// Open reads an open item that the store gave.
+func Open(b []byte, found bool, err error) (i Item, _ error) {
 	if err == nil && found {
 		err = json.Unmarshal(b, &i)
 	}

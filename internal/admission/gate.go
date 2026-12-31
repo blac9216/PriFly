@@ -29,7 +29,7 @@ type gate struct {
 // whom the owner trusts now.
 func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 	g = &gate{}
-	files := map[string][]byte{}
+	files, saved := map[string][]byte{}, map[string][]byte{}
 	err = r.Published.Read(func(v *store.View) (err error) {
 		if g.rec, err = current(ctx, v, id); err != nil || g.rec["kind"] != "review_package" {
 			g.rec = nil
@@ -54,6 +54,7 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 		}
 		for _, a := range manifest.Artifacts {
 			body(a.Path, a.SHA256)
+			saved[a.SHA256] = files[a.Path]
 		}
 		return err
 	})
@@ -76,8 +77,12 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 		g.failed = invalid("the package no longer passes its checks: %s", said(found))
 		for _, one := range g.rec["files"].([]any) { // Read gives no files then, but the package's record names them
 			n, _ := at(one, "source", "revision").(json.Number).Int64()
-			g.b.Files = append(g.b.Files, bundle.File{ID: text(at(one, "source", "id")), Revision: n})
+			f := bundle.File{ID: text(at(one, "source", "id")), Revision: n, Type: text(at(one, "schema"))}
+			_ = json.Unmarshal(saved[text(at(one, "artifact", "digest"))], &f.Content) // it could be read when it was imported
+			g.b.Files = append(g.b.Files, f)
 		}
+	} else if g.question() == nil {
+		g.failed = invalid("the package's question offers nothing that a confirmation chooses")
 	}
 	return g, nil
 }

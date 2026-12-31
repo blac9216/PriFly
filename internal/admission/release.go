@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
@@ -63,6 +65,9 @@ type Releaser struct {
 	Folder    string // for a package's files while they are checked
 	Now       func() time.Time
 	Spent     func(ctx context.Context, v *store.View, initiative string) (Budget, error) // under all its releases
+	Desk      *attention.Desk
+	Actor     string     // Factory's own, which raises and closes the questions
+	mu        sync.Mutex // one package's question changes at a time
 }
 
 // Release is one that the owner confirmed, as it is saved.
@@ -106,16 +111,28 @@ func saved(kind string, rec object) store.Write {
 	return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: newID("evt"), Type: kind, TypeVersion: 1, Subject: store.Ref{Kind: text(rec["kind"]), ID: text(rec["id"]), Revision: 1}}}}
 }
 
-// Ask checks the package again, and saves the exact action that the owner may confirm.
+// Ask checks the package again, and saves the exact action that the owner may confirm. The package's open question then
+// names that action, and no other.
 func (r *Releaser) Ask(ctx context.Context, c store.Command, ask Ask) (out Asked, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	raw, _ := json.Marshal(ask)
 	c.Type, c.TypeVersion, c.RequestDigest = AskType, 1, fmt.Sprintf("%x", sha256.Sum256(raw))
 	gate, err := r.gate(ctx, ask.Package)
 	if err != nil {
 		return out, err
 	}
+	return r.freeze(ctx, c, gate, askedFor, func(*store.View) (Ask, error) { return ask, nil })
+}
+
+// freeze saves the action that ask gives, for the owner to confirm within a time, and raises the question with it.
+func (r *Releaser) freeze(ctx context.Context, c store.Command, gate *gate, within time.Duration, ask func(*store.View) (Ask, error)) (out Asked, err error) {
 	out.Answer, err = r.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
-		rec, err := gate.action(ctx, v, ask)
+		what, err := ask(v)
+		if err != nil {
+			return refused(c, err)
+		}
+		rec, err := gate.action(ctx, v, what)
 		if err != nil {
 			return refused(c, err)
 		}
@@ -123,7 +140,7 @@ func (r *Releaser) Ask(ctx context.Context, c store.Command, ask Ask) (out Asked
 		if err != nil {
 			return store.Write{}, err
 		}
-		rec["id"], rec["spent"], rec["expires_at"] = newID("oac"), budget(spent), r.Now().Add(askedFor).UTC().Format(time.RFC3339)
+		rec["id"], rec["spent"], rec["expires_at"] = newID("oac"), budget(spent), r.Now().Add(within).UTC().Format(time.RFC3339)
 		if err := gate.show(ctx, v, rec); err != nil {
 			return store.Write{}, err
 		}
@@ -132,10 +149,27 @@ func (r *Releaser) Ask(ctx context.Context, c store.Command, ask Ask) (out Asked
 	if err != nil || out.Disposition != publication.Released {
 		return out, err
 	}
-	return out, r.Published.Read(func(v *store.View) error {
-		out.Action = out.Changed[0].ID
-		rec, err := current(ctx, v, out.Action)
-		out.Text, out.Digest, out.Phrase = text(rec["shown"]), text(rec["shown_digest"]), text(rec["phrase"])
+	if err := r.read(ctx, out.Changed[0].ID, &out); err != nil {
+		return out, err
+	}
+	return out, r.raise(ctx, gate, &attention.Action{Action: attention.Ref{Kind: "owner_action", ID: out.Action}, Digest: out.Digest})
+}
+
+// asksFor fails if the package's open question doesn't ask for exactly this action.
+func asksFor(ctx context.Context, v *store.View, pkg, action string) error {
+	i, err := attention.Open(v.Attention(ctx, question(pkg)))
+	if err != nil && !errors.Is(err, attention.ErrNoItem) {
+		return err
+	} else if i.OwnerAction == nil || i.OwnerAction.Action.ID != action {
+		return stale("the package's open question doesn't ask for %s", bundle.Quote(action))
+	}
+	return nil
+}
+
+func (r *Releaser) read(ctx context.Context, action string, out *Asked) error {
+	return r.Published.Read(func(v *store.View) error {
+		rec, err := current(ctx, v, action)
+		out.Action, out.Text, out.Digest, out.Phrase = action, text(rec["shown"]), text(rec["shown_digest"]), text(rec["phrase"])
 		return err
 	})
 }
@@ -143,6 +177,8 @@ func (r *Releaser) Ask(ctx context.Context, c store.Command, ask Ask) (out Asked
 // Confirm saves the release that action is of. digest is of what the owner was shown, and typed is what they typed.
 // Everything is worked out again: if it isn't what was shown any more, nothing is released.
 func (r *Releaser) Confirm(ctx context.Context, c store.Command, action, digest, typed string) (out Confirmed, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	raw, _ := json.Marshal([]string{action, digest, typed})
 	c.Type, c.TypeVersion, c.RequestDigest = ConfirmType, 1, fmt.Sprintf("%x", sha256.Sum256(raw))
 	var pkg string
@@ -165,10 +201,12 @@ func (r *Releaser) Confirm(ctx context.Context, c store.Command, action, digest,
 		}
 		return saved("release.confirmed", rec), nil
 	})
-	if err == nil && out.Disposition == publication.Released {
-		out.Release = out.Changed[0].ID
+	if err != nil || out.Disposition != publication.Released {
+		return out, err
 	}
-	return out, err
+	out.Release = out.Changed[0].ID
+	_ = r.settle(ctx, pkg) // it closes the question. If that fails, the next Settle does it
+	return out, nil
 }
 
 // confirmed is the release that the owner confirms.
@@ -182,8 +220,27 @@ func (g *gate) confirmed(ctx context.Context, v *store.View, c store.Command, ac
 	if digest != old["shown_digest"] || typed != old["phrase"] {
 		return nil, invalid("this confirms something else than request %s", action)
 	}
+	rec, err := g.again(ctx, v, old, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := asksFor(ctx, v, text(g.rec["id"]), action); err != nil {
+		return nil, err
+	}
+	out := object{"kind": "phase_release", "schema_version": 1, "id": newID("phr"), "revision": 1, "limitations": []any{}, "baselines": []any{},
+		"owner_action": exact(store.Ref{Kind: "owner_action", ID: action, Revision: 1}), "confirmation": object{"by": c.Actor, "at": now.UTC().Format(time.RFC3339), "locator": c.ID}}
+	for _, name := range []string{"project", "initiative", "package", "planning_record", "phase", "scope", "budget", "replaces"} {
+		if rec[name] != nil {
+			out[name] = rec[name]
+		}
+	}
+	return out, nil
+}
+
+// again works out a saved action again. It fails if the time to confirm it is over, or if it isn't what was shown any more.
+func (g *gate) again(ctx context.Context, v *store.View, old object, now time.Time) (object, error) {
 	if ends, err := time.Parse(time.RFC3339, text(old["expires_at"])); err != nil || !now.Before(ends) {
-		return nil, stale("request %s ended at %s", action, old["expires_at"])
+		return nil, stale("request %s ended at %s", old["id"], old["expires_at"])
 	}
 	ask := Ask{Package: text(at(old, "package", "id")), Phase: text(old["phase"]), Budget: budgetOf(old["budget"]), Replaces: text(at(old, "replaces", "id"))}
 	rec, err := g.action(ctx, v, ask)
@@ -196,16 +253,9 @@ func (g *gate) confirmed(ctx context.Context, v *store.View, c store.Command, ac
 	if err := g.show(ctx, v, rec); err != nil {
 		return nil, err
 	} else if rec["shown"] != old["shown"] {
-		return nil, stale("request %s shows what is no longer so", action)
+		return nil, stale("request %s shows what is no longer so", old["id"])
 	}
-	out := object{"kind": "phase_release", "schema_version": 1, "id": newID("phr"), "revision": 1, "limitations": []any{}, "baselines": []any{},
-		"owner_action": exact(store.Ref{Kind: "owner_action", ID: action, Revision: 1}), "confirmation": object{"by": c.Actor, "at": now.UTC().Format(time.RFC3339), "locator": c.ID}}
-	for _, name := range []string{"project", "initiative", "package", "planning_record", "phase", "scope", "budget", "replaces"} {
-		if rec[name] != nil {
-			out[name] = rec[name]
-		}
-	}
-	return out, nil
+	return rec, nil
 }
 
 // action is the record of what ask would release, as things are in v, or a refusal.

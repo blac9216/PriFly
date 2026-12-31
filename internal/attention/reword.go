@@ -69,7 +69,7 @@ func target(ctx context.Context, v *store.View, c store.Command) (Item, error) {
 	if c.Target == nil || c.Target.Kind != "attention_item" {
 		return Item{}, ErrNoItem
 	}
-	return read(v.Record(ctx, c.Target.ID))
+	return Open(v.Record(ctx, c.Target.ID))
 }
 
 // keep puts now in place of the item's parts, as by raises it again. What the owner or Pilot wrote stays, unless they
