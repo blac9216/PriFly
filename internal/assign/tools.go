@@ -17,32 +17,41 @@ type tool struct {
 	writes                                                                            bool
 }
 
-const cut = " An answer may be cut short without a word, so read at most 200 lines at a time."
+// part is how many bytes a Worker reads at a time. Codex CLI 0.177.4 drops the middle of an answer of more than about 40,000
+// characters, and Claude Code 2.1.346 only a short preview of a command's output of more than 30,000.
+const part = 20_000
+
+var cut = fmt.Sprintf(" An answer of more than %[1]d bytes may lose a part without a word, however few lines it has. So send output that could be longer to a file under /tmp. "+
+	"See a file's size first, with wc -c FILE in the shell, and read a longer one in parts: head -c %[1]d FILE, then tail -c +%[2]d FILE | head -c %[1]d, and so on to its end.", part, part+1)
 
 var tools = []tool{
 	{name: "given", category: "ContextRead", claude: "Read", codex: "exec_command", need: "required", purpose: "Reads the files that references name with a path.", effects: "None.",
-		invocation: "Give it the path. With exec_command: sed -n 1,200p PATH.", output: "The file's text. It is laid out for reading, so a digest that you take of the file is another than the one of its reference." + cut, errors: "A file that is missing is a contract error: send that report."},
-	{name: "send", category: "ContextRead", claude: "Bash", codex: "exec_command", need: "required", purpose: "Sends a message to PriFly.", effects: "Saves a result. The other kinds are kept only while the attempt runs.",
-		invocation: "Write the body to a file, and run prifly-worker send KIND BODY.json, where KIND is result, progress, context_request, blocker or contract_error. The options go before send: for a result -status completed or -status incomplete, for progress -number N, higher each time.",
+		invocation: "Give it the path. With exec_command: cat PATH, or its parts.", output: "The file's text. It is laid out for reading, so a digest that you take of the file is another than the one of its reference." + cut, errors: "A file that is missing is a contract error: send that report."},
+	{name: "send", category: "ContextRead", claude: "Bash", codex: "exec_command", need: "required", purpose: "Sends a message to PriFly.", effects: "Saves a result and a blocker. The other kinds are kept only while the attempt runs, and a restart of PriFly forgets them.",
+		invocation: "Write the body to a file, and run prifly-worker send KIND BODY.json, where KIND is result, context_request, blocker or contract_error. For a result, -status completed or -status incomplete goes before send.",
 		output:     "One line of JSON, the receipt. Exit code 0 is released, and 3 is rejected with the reason.",
-		errors:     "After exit code 1, 4 or 5 run the very same command again: it sends the same message, and nothing twice. After 64 or 65 nothing was sent: put the command or the body right. After 3 the reason decides. Correct what was malformed or too_large, give a higher number after old_progress, and send no more of a kind that is too_many. not_running: nothing now. After refused, not_allowed, expired, already_ended or command_conflict, stop."},
+		errors:     "After exit code 1, 4 or 5 run the very same command again: it sends the same message, and nothing twice. After 64 or 65 nothing was sent: put right what the error names. After 3 the reason decides. Correct what was malformed or too_large, and send no more of a kind that is too_many. not_running: nothing now. After refused, not_allowed, expired, already_ended or command_conflict, stop."},
 	{name: "status", category: "ContextRead", claude: "Bash", codex: "exec_command", need: "optional", purpose: "Asks what became of a message.", effects: "None.",
-		invocation: "prifly-worker status COMMAND_ID, with the command_id of the receipt.", output: "The same receipt as send.", errors: "As for send."},
+		invocation: "prifly-worker status COMMAND_ID, with the command_id of the receipt. A message that isn't saved has none there.", output: "The same receipt as send.", errors: "As for send."},
 	{name: "shell", category: "ProjectRead", claude: "Bash", codex: "exec_command", need: "required", purpose: "Reads the repository and its history, with git, grep and sed.", effects: "None, if you only read.",
 		invocation: "Run it in /work/tree.", output: "What the program prints." + cut, errors: "An exit code other than 0. Read what was printed."},
 	{name: "code", category: "ProjectRead", claude: "mcp__code__find_symbol, and the others that begin with mcp__code__", codex: "mcp__code__find_symbol, and the others that begin with mcp__code__", need: "optional",
 		purpose: "Looks up Go code: symbols, their uses and what the compiler says.", effects: "None for the tools that only look up.", invocation: "Each tool shows its own arguments.",
-		output: "The answer, and the commit and tools that it rests on.", errors: "An answer that could be out of date is an error. Read the code itself then."},
+		output: "The answer, and the commit and tools that it rests on. A long one may lose a part without a word, so ask for little at a time.", errors: "An answer that could be out of date is an error. Read the code itself then."},
 	{name: "edit", category: "RepositoryWrite", claude: "Edit, Write", codex: "apply_patch", need: "required", purpose: "Changes files.", effects: "Changes the workspace.",
 		invocation: "Only on files in /work/tree and under /tmp. Commit with git.", output: "What was changed.", errors: "Nothing is changed if it fails. Read the file again first.", writes: true},
 	{name: "check", category: "CheckRun", claude: "Bash", codex: "exec_command", need: "required", purpose: "Builds, and runs tests and other checks.", effects: "Writes caches in /work/cache and files under /tmp.",
 		invocation: "Run it in /work/tree, and note the command, when it started and ended, and its exit code.", output: "What the program prints." + cut, errors: "A check that can't run is one that didn't run. Never call it passed."},
 }
 
-func (f *filling) tools(harness string, writes bool) {
+func (f *filling) tools(harness, job string) {
 	for _, t := range tools {
-		if t.writes && !writes {
+		if t.writes && job == review {
 			continue
+		} else if t.name == "send" && job == newWork { // no other job has io.progress
+			t.effects += " Progress is saved if it is a size statement."
+			t.invocation += " KIND may also be progress, with -number N before send, higher each time."
+			t.errors += " After old_progress, give a higher number."
 		}
 		exposed := t.claude
 		if harness == "codex-cli" {
@@ -63,7 +72,7 @@ var shown = map[string][]string{newWork: {"implementer"}, correct: {"implementer
 // reports fills in how the Worker reports. packets.Build adds the schemas.
 func (f *filling) reports(job string) {
 	receipts := map[string]string{"result": "released: it is saved, and this attempt is over. That says nothing of whether it is right.", "context_request": "released: PriFly has it. No answer comes in this attempt.",
-		"blocker": "released: PriFly has it. End with a result all the same.", "contract_error": "released: PriFly has it. Do nothing in the repository then."}
+		"blocker": "released: it is saved. End with a result all the same.", "contract_error": "released: PriFly has it. Do nothing in the repository then."}
 	if job == newWork {
 		receipts["progress"] = "released: your size statement is saved, and you may change files. Anything else says that it isn't."
 	}

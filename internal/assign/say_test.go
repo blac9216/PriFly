@@ -125,7 +125,7 @@ func TestTheToolsThatEachHas(t *testing.T) {
 		{review, "claude-code", "Read", "", []string{"reviewer"}},
 	} {
 		f := &filling{given: map[string]packets.Input{}}
-		f.tools(c.harness, c.job != review)
+		f.tools(c.harness, c.job)
 		says := func(field, want string) {
 			t.Helper()
 			in := f.given[field]
@@ -142,7 +142,16 @@ func TestTheToolsThatEachHas(t *testing.T) {
 		says("tools.send.invocation", "prifly-worker send KIND BODY.json")
 		says("tools.send.errors", "exit code 1, 4 or 5 run the very same")
 		says("tools.given.output", "a digest that you take of the file is another")
-		says("tools.check.output", "200 lines")
+		for _, tool := range []string{"given", "shell", "check"} { // both harnesses show 30,000 bytes, whatever the length of the lines
+			says("tools."+tool+".output", "more than 20000 bytes")
+			says("tools."+tool+".output", "head -c 20000 FILE, then tail -c +20001 FILE | head -c 20000,")
+		}
+		says("tools.send.effects", "Saves a result and a blocker.")
+		for field, told := range map[string]string{"effects": "Progress is saved if it is a size statement", "invocation": "progress, with -number N", "errors": "old_progress"} {
+			if strings.Contains(f.given["tools.send."+field].Text, told) != (c.job == newWork) {
+				t.Errorf("%s is told of progress: %s", c.job, f.given["tools.send."+field].Text)
+			}
+		}
 		f.reports(c.job)
 		for _, name := range c.shown {
 			if _, err := worker.Files.ReadFile("examples/" + name + ".1.json"); err != nil { // its job isn't built yet
