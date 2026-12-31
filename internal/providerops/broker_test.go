@@ -234,6 +234,7 @@ func TestTheClientSendsOnce(t *testing.T) {
 			panic(http.ErrAbortHandler)
 		} else if r.URL.Path == "/slow" {
 			<-r.Context().Done()
+			panic(http.ErrAbortHandler) // an answer could still reach a client that is only just giving up
 		}
 	}))
 	s.EnableHTTP2 = true // as GitHub does

@@ -569,3 +569,31 @@ func TestATreeUnderAnotherSpelling(t *testing.T) {
 		}
 	}
 }
+
+func TestOneCheckAtATime(t *testing.T) {
+	own, base, w := begin(t)
+	w.write("../scan", "#!/bin/sh\ncat >/dev/null; echo x >>"+w.tree+"/../scans; until [ -e "+w.tree+"/../go ]; do sleep 0.01; done; echo []\n")
+	own.Scanner = w.tree + "/../scan"
+	k := Candidate{w.commit("a", "x\n"), base, "", paths}
+	scans := func() int { b, _ := os.ReadFile(w.tree + "/../scans"); return len(b) / 2 }
+	ended := make(chan error, 2)
+	check := func() { _, err := own.Take(ctx, w.tree, k); ended <- err }
+	go check()
+	for scans() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if _, err := (&Copy{own.Dir, own.Scanner}).Take(short, w.tree, k); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRefused) {
+		t.Error("a caller who gives up:", err)
+	}
+	if left, _ := filepath.Glob(w.tree + "/../.taken-*"); len(left) != 1 || scans() != 1 {
+		t.Error("it began before the first had ended:", left, scans())
+	}
+	go check()
+	w.write("../go", "")
+	w.must(errors.Join(<-ended, <-ended))
+	if scans() != 2 {
+		t.Error("the second was not checked")
+	}
+}
