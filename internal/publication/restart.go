@@ -16,6 +16,9 @@ import (
 // then, and what goes on is an explicit recovery from the published position.
 var ErrRecover = errors.New("only a recovery from the published position goes on, and starting PriFly again doesn't help")
 
+// ErrUnsure says that a start ended before it knew whether its claim is stored. If it is, a later start ends with ErrRecover.
+var ErrUnsure = errors.New("this start may have been the last one that could go on: if the next one can't, only a recovery helps")
+
 // plansRoom is for planning the restore up to 100 times. The rest beside the two tickets is for the record and the claim.
 var plansRoom = r2transport.Room{Requests: 100 * 64}
 
@@ -32,7 +35,8 @@ type Restart struct {
 }
 
 // Claim sets both tickets aside, takes the standby grant, and makes the tickets as large as they have to be. An outage only
-// delays it. After the claim no other start can go on until the grant is renewed, so every error from then on is ErrRecover.
+// delays it. After the claim no other start can go on until the grant is renewed, so every error from then on is ErrRecover,
+// and ErrUnsure while nobody knows whether it is stored.
 // Each start needs an adapter with a name of its own: two with one name would send the same claim, and each could read the
 // other's as its own.
 func (r *Restart) Claim(ctx context.Context) (*Frontier, error) {
@@ -60,6 +64,7 @@ func (r *Restart) Claim(ctx context.Context) (*Frontier, error) {
 		return nil, fmt.Errorf("%w: %w", ErrRecover, err)
 	}
 	var f *Frontier
+	unsure := false
 	if err := r.Start(ctx, func() (err error) {
 		if f == nil {
 			if f, err = r.Open(ctx, stands.Account); err != nil {
@@ -71,12 +76,15 @@ func (r *Restart) Claim(ctx context.Context) (*Frontier, error) {
 			return fmt.Errorf("%w: the last standby grant is of sequence %d, and %d is published", ErrRecover, stands.at, at)
 		}
 		err = f.Claim(ctx, stands.ID, r.Adapter.Name, stands.Account)
+		unsure = f.claim != nil && f.claim.Sent && !errors.Is(err, storage.ErrLost)
 		if errors.Is(err, storage.ErrLost) || errors.Is(err, storage.ErrOvertaken) {
 			f = nil // whoever was first has published, or claimed
 		}
 		return err
 	}, ErrRecover, ErrStopped, ErrClaimed, r2transport.ErrNoRoom, replica.ErrMismatch); errors.Is(err, ErrClaimed) {
 		return nil, fmt.Errorf("%w: %w", ErrRecover, err)
+	} else if err != nil && unsure {
+		return nil, fmt.Errorf("%w: %w", ErrUnsure, err)
 	} else if err != nil {
 		return nil, err
 	}
@@ -86,6 +94,9 @@ func (r *Restart) Claim(ctx context.Context) (*Frontier, error) {
 		err = r.shrink(ctx, f.Now().Sequence, one, two, plans)
 	}
 	plans.Release()
+	if at, image, _ := f.Proven(); errors.Is(err, replica.ErrMismatch) && r.Prover.Restored != nil {
+		r.Prover.Restored(at, image, err) // for good
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrRecover, err)
 	}
@@ -94,7 +105,7 @@ func (r *Restart) Claim(ctx context.Context) (*Frontier, error) {
 
 // shrink makes both tickets as large as they have to be: for the published position seq and what is pending, and for a renewal.
 func (r *Restart) shrink(ctx context.Context, seq int64, one, two, plans *r2transport.Account) error {
-	if err := r.Start(ctx, func() error { return r.measure(ctx, plans) }, r2transport.ErrNoRoom); err != nil {
+	if err := r.Start(ctx, func() error { return r.measure(ctx, plans) }, r2transport.ErrNoRoom, replica.ErrMismatch); err != nil {
 		return err
 	}
 	return r.DB.Now(ctx, func(v *store.View) error {
