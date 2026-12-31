@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,6 +125,14 @@ func (c *Client) stopOld(ctx context.Context, digest string, limit time.Duration
 	// HerdR takes over a socket that a killed server left.
 	free := func(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) }
 	conn, old, err := c.connect(ctx)
+	if errors.Is(err, errMode) { // HerdR was killed before it made its socket private, if nobody listens. Nobody else can reach it there.
+		conn, asked := new(net.Dialer).DialContext(ctx, "unix", c.socket)
+		if asked == nil {
+			conn.Close()
+		} else if free(asked) {
+			return nil
+		}
+	}
 	if free(err) {
 		return nil
 	} else if err != nil {

@@ -8,12 +8,13 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source scripts/qualification/early/launcher/env.sh
-T="$(mktemp -d)" SERVER= PROGRAM= CONTAINER=
-export ENGINE="${ENGINE:-/var/run/docker.sock}" PRIFLY_HOME="$T/home" LAUNCHER_BUILD="$T/build" ATTEMPT_FIRST=64100 ATTEMPT_LAST=64109 ENGINE_GROUP DOCKER_ROOT
+T="$(mktemp -d)" SERVER= PROGRAM= CONTAINER= IMAGE= PRIFLY_HOME=
+export ENGINE="${ENGINE:-/var/run/docker.sock}" PRIFLY_HOME LAUNCHER_BUILD="$T/build" ATTEMPT_FIRST=64100 ATTEMPT_LAST=64109 ENGINE_GROUP DOCKER_ROOT
 ENGINE_GROUP="$(stat -c %g "$ENGINE")" DOCKER_ROOT="$(docker info -f '{{.DockerRootDir}}')"
 SUDO=(); (($(id -u) == 0)) || SUDO=(sudo -n)
+PRIFLY_HOME="$("${SUDO[@]}" mktemp -d /srv/prifly-test-XXXXXX)" # not below /tmp: the launcher would refuse every attempt
 STACK=(docker compose -p "prifly-test-$$" -f deploy/runtime/compose.yaml)
-trap '[[ -z "$CONTAINER" ]] || docker rm "$CONTAINER" >/dev/null; [[ -z "$PROGRAM" ]] || kill "$PROGRAM" 2>/dev/null || true; [[ -z "$SERVER" ]] || { kill "$SERVER"; wait "$SERVER"; } || true; "${STACK[@]}" down --volumes --rmi local >"$T/out" 2>&1 || cat "$T/out"; "${SUDO[@]}" rm -rf "$T"' EXIT
+trap '[[ -z "$CONTAINER" ]] || docker rm "$CONTAINER" >/dev/null; [[ -z "$PROGRAM" ]] || kill "$PROGRAM" 2>/dev/null || true; [[ -z "$SERVER" ]] || { kill "$SERVER"; wait "$SERVER"; } || true; "${STACK[@]}" down --volumes --rmi local >"$T/out" 2>&1 || cat "$T/out"; [[ -z "$IMAGE" ]] || docker rmi "$IMAGE" >/dev/null; "${SUDO[@]}" rm -rf "$T" "$PRIFLY_HOME"' EXIT
 if [[ -n "${HERDR:-}" ]]; then cp "$HERDR" "$T/herdr"; else
   curl -fsSL --proto '=https' --proto-redir '=https' -o "$T/herdr" \
     "https://github.com/herdrdev/herdr/releases/download/v$HERDR_VERSION/herdr-linux-x86_64"
@@ -36,7 +37,7 @@ PRIFLY_TEST_HERDR_SOCKET="$T/s" go test -count=1 -v -tags herdr -run '^TestAPane
 # The test builds the command itself, as root: with a cache of its own, and without asking git about another user's clone.
 "${SUDO[@]}" env PATH="$PATH" HOME="$T" GOCACHE="$T/cache" GOMODCACHE="$(go env GOMODCACHE)" GOFLAGS=-buildvcs=false \
   go test -count=1 -v -run '^TestAnotherUserNeedsTheMount$' ./internal/attempts/saved | tee -a "$T/log"
-for test in APaneEndsNoAttempt AnotherUserNeedsTheMount RealStart RealWatch RealRestart RealService RealOtherUser Launch LaunchRefuses LaunchFindsAServer Died Run; do
+for test in APaneEndsNoAttempt AnotherUserNeedsTheMount RealStart RealWatch RealRestart RealService RealOtherUser Launch LaunchRefuses LaunchFindsAServer LaunchAfterAnEarlyKill Died Run; do
   grep -q "^--- PASS: Test$test " "$T/log"
 done
 
@@ -61,7 +62,8 @@ killed() {
 }
 settled() { # one server runs, the one that was reported
   begin
-  for _ in $(seq 200); do ! grep -q "ready: HerdR" "$T/log" || break; sleep 0.05; done
+  for _ in $(seq 200); do ! grep -q "ready: HerdR" "$T/log" || break
+    kill -0 "$PROGRAM" 2>/dev/null || fail "prifly-herdr ended before it was ready: $(cat "$T/log")"; sleep 0.05; done
   [[ "$(pgrep -fx "$T/herdr server" | grep -vx "$SERVER")" == "$(sed -n 's/.*, process //p' "$T/log")" ]] ||
     fail "not exactly the reported server runs: $(cat "$T/log")"
 }
@@ -85,10 +87,18 @@ grep -q "can't connect any more" "$T/log" || fail "it ended for another reason: 
 [[ "$(pgrep -fx "$T/herdr server")" == "$SERVER" ]] || fail "its server still runs"
 echo "ok   prifly-herdr ended with its server when it could accept nobody"
 
+chmod 755 "$T"
+# As deploy/runtime/compose.yaml says.
 CGO_ENABLED=0 go build -o "$LAUNCHER_BUILD/" ./cmd/prifly-launcher
-tar -C "$LAUNCHER_BUILD" -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher # without its capability: no attempt starts here
-chmod 755 "$T"; mkdir -p "$PRIFLY_HOME"/{launcher,permits}; chmod 700 "$PRIFLY_HOME/permits"
-"${SUDO[@]}" chown 10002 "$PRIFLY_HOME"/{launcher,permits}
+install -d -m 700 "$T/serve"; install -t "$T/serve" "$LAUNCHER_BUILD/prifly-launcher"
+"${SUDO[@]}" setcap cap_dac_read_search+ep "$T/serve/prifly-launcher"
+tar -C "$T/serve" --xattrs --xattrs-include=security.capability -cf "$LAUNCHER_BUILD/serve.tar" prifly-launcher
+"${SUDO[@]}" mkdir "$PRIFLY_HOME"/{launcher,permits,given,work}; "${SUDO[@]}" chmod 700 "$PRIFLY_HOME"/{permits,given}
+"${SUDO[@]}" chown 10003 "$PRIFLY_HOME" "$PRIFLY_HOME"/{given,work}; "${SUDO[@]}" chown 10002 "$PRIFLY_HOME"/{launcher,permits}
+for n in {0..9}; do # attempt 3 and the later ones, with their Work Items' folders
+  "${SUDO[@]}" install -d -o 10003 "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"
+  "${SUDO[@]}" install -d -o $((ATTEMPT_FIRST + n)) "$PRIFLY_HOME/work/$(printf 'wi_%032x' $((n + 3)))"/{tree,cache}
+done
 "${STACK[@]}" up -d --build 2>"$T/out" || { cat "$T/out"; exit 1; }
 said 1 "ready: HerdR $HERDR_VERSION"
 [[ "$(inside stat -c '%u %a' /var/lib/prifly-herdr /run/prifly-herdr | xargs)" == "10001 700 10001 750" ]] || fail "a folder has another owner or mode"
@@ -108,6 +118,7 @@ inside herdr pane send-keys "$typed" ctrl+c ctrl+s >"$T/out"
 "${STACK[@]}" start launcher 2>"$T/out"
 as 10003 StackBack
 for user in 64009 10001 10002; do as "$user" StackRefuses; done
+docker rm "$CONTAINER" >"$T/out"; CONTAINER= # no saved step allows it, so it would stop every launch below
 mounts() { docker inspect -f "{{range .Mounts}}$2{{println}}{{end}}" "$("${STACK[@]}" ps -q "$1")" | sort | xargs; }
 # -xtype looks at each file itself. -type overlooks a socket that is mounted on a file.
 sockets="$(inside sh -c 'find / -path /proc -prune -o -xtype s -print 2>/dev/null || true' | grep -v '^/var/lib/prifly-herdr/' | sort | xargs)"
@@ -125,8 +136,18 @@ for place in $(mounts launcher '{{.Destination}}={{.Source}}') "folders=$PRIFLY_
   [[ "$told" == *" -$place "* ]] || fail "the launcher was not told $place, but$told"
 done
 echo "ok   the launcher's settings name the real sockets and users"
+# The controller launches attempts, and says what became of each one.
+CGO_ENABLED=0 go build -o "$T/" ./tests/launcher/standin
+CGO_ENABLED=0 go test -c -tags engine -o "$T/arms.test" ./internal/attempts/arms
+IMAGE="$(tar -C "$T" -c standin | docker import -)"
+docker run --rm --network none --user 10003:10001 --group-add "$ENGINE_GROUP" -v "prifly-test-$$_herdr:/run/prifly-herdr" -v "$ENGINE:/engine.sock" \
+  -v "$PRIFLY_HOME/launcher:/run/launcher:ro" -v "$PRIFLY_HOME/given:/given" -v "$PWD/internal:$PWD/internal:ro" -w "$PWD/internal/attempts/arms" \
+  -v "$T/arms.test:/arms.test:ro" --tmpfs /tmp:mode=1777 -e STACK="prifly-test-$$" -e IMAGE="$IMAGE" -e PRIFLY_HOME="$PRIFLY_HOME" --entrypoint /arms.test \
+  "prifly-test-$$-herdr" -test.v -test.timeout 5m -test.run '^TestStackAttempts$' | tee "$T/log"
+grep -q "^--- PASS: TestStackAttempts " "$T/log" || fail "attempts on the real services"
+said 2 "ready: HerdR $HERDR_VERSION" # that test restarted it once
 
-n=1
+n=2
 for name in "prifly-herdr -herdr" "herdr server"; do # kill each in turn, while a pane runs
   inside herdr workspace create >/dev/null
   inside herdr pane list | grep -q '"pane_id"' || fail "no pane to begin with"
