@@ -3,7 +3,7 @@ package worker
 
 import "embed"
 
-// Files holds every schema in this folder, by file name.
+// Files holds every schema in this folder, by file name, and the examples, under examples/.
 //
-//go:embed *.json
+//go:embed *.json examples/*.json
 var Files embed.FS

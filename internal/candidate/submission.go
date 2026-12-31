@@ -84,6 +84,15 @@ func Complete(r *results.Registry, p results.Promise, m attempts.Message, requir
 	return s, read.Body, s.missing(required, read.Evidence)
 }
 
+// Lacks says what keeps a result that was read from being complete, but for what only Git can show.
+func Lacks(r results.Result, required []string) []string {
+	var s Submission
+	if err := json.Unmarshal(r.Contents, &s); err != nil {
+		return []string{err.Error()}
+	}
+	return s.missing(required, r.Evidence)
+}
+
 // empty is a text that says nothing.
 var empty = regexp.MustCompile(`(?i)^[^\pL\pN]*(to[ -]?do|tbd|tbc|fixme|n[^\pL\pN]*a|not applicable|none|nothing|unknown|placeholder|(see|as) (above|below))?[^\pL\pN]*$`)
 

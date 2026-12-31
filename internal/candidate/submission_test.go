@@ -63,6 +63,10 @@ func TestTheExampleIsComplete(t *testing.T) {
 	if len(missing) != 0 || s.Candidate.Commit != strings.Repeat("a", 40) || len(body.Limitations) != 1 {
 		t.Errorf("%+v %+v %q", s, body, missing)
 	}
+	read := results.Result{Body: body}
+	if whole, not := Lacks(read, []string{"O1", "O2"}), Lacks(read, []string{"O1", "O2", "O3"}); len(whole) != 0 || len(not) != 1 {
+		t.Errorf("%q %q", whole, not)
+	}
 	contents, _ := json.Marshal(sent["contents"])
 	d := json.NewDecoder(bytes.NewReader(contents))
 	d.DisallowUnknownFields() // so that nothing which the form admits is lost
