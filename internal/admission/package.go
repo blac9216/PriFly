@@ -50,8 +50,8 @@ func (p *plan) pack(f bundle.File, files []bundle.File, left []any) {
 		}
 		held = append(held, file)
 	}
-	rec := object{"source": source(f.ID, f.Revision, f.Digest), "bundle": source(p.b.ID, p.b.Revision, p.b.Digest), "proposed_release": f.Content["proposed_release"],
-		"files": held, "unsaved": each(without, itself), "evaluations": []any{}}
+	rec := object{"source": source(f.ID, f.Revision, f.Digest), "bundle": source(p.b.ID, p.b.Revision, p.b.Digest), "manifest": p.body(p.b.Raw, "application/json"),
+		"proposed_release": f.Content["proposed_release"], "files": held, "unsaved": each(without, itself), "evaluations": []any{}}
 	p.judge(rec, len(files) > 1)
 	p.save("review_package", p.refs[f.ID].ID, rec)
 }

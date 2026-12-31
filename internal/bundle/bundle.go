@@ -432,6 +432,8 @@ type File struct {
 // Bundle is what Read found. Only a bundle without a diagnostic may be relied on.
 type Bundle struct {
 	ID, Digest, Project string
+	Initiative          string
+	Raw                 []byte // of bundle.json
 	Revision            int64
 	Files               []File
 }
@@ -484,7 +486,7 @@ func Read(dir string, trusted Profile) (b Bundle, diags, notices []Diagnostic) {
 	c.parents(parents, w)
 	noted = c.sizes(w)
 	complete = w.left >= 0 && w.values <= MaxValues
-	b.Project = declared.project
+	b.Project, b.Initiative, b.Raw = declared.project, declared.initiative, raw
 	if len(c) == 0 {
 		b.Files = w.files
 	}

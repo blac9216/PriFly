@@ -7,11 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net"
 	"os"
-	"path"
 	"regexp"
 	"slices"
 	"syscall"
@@ -53,7 +51,7 @@ const (
 
 var commandID = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
 
-// badPath are the errors of unpack that a file's path causes, and not the disk.
+// badPath are the errors of admission.Unpack that a file's path causes, and not the disk.
 var badPath = []error{syscall.EINVAL, syscall.ENOTDIR, syscall.EISDIR, syscall.EEXIST, syscall.ENAMETOOLONG}
 
 // Server answers requests.
@@ -124,18 +122,5 @@ func unpack(dir string, files map[string][]byte) error {
 	if len(files) > maxFiles {
 		return launcher.Final(fmt.Sprintf("a bundle has at most %d files", maxFiles))
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	for name, b := range files {
-		if !fs.ValidPath(name) {
-			return fmt.Errorf("%q is no path in a bundle: %w", name, syscall.EINVAL)
-		}
-		if err := errors.Join(root.MkdirAll(path.Dir(name), 0o700), root.WriteFile(name, b, 0o600)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return admission.Unpack(dir, files)
 }
