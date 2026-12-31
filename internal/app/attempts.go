@@ -105,10 +105,10 @@ func (a *Attempts) Launch(ctx context.Context, p arms.Plan) error {
 	return a.Arms.Launch(ctx, p)
 }
 
-// Run looks after the attempts until ctx ends. An error changes nothing: the next look comes.
+// Run looks after the attempts until ctx ends: first the sockets, because a look may wait for the lane. After an error the next round comes.
 func (a *Attempts) Run(ctx context.Context) {
 	for ctx.Err() == nil {
-		err := errors.Join(a.Arms.Look(ctx), a.serve(ctx))
+		err := errors.Join(a.serve(ctx), a.Arms.Look(ctx))
 		say := a.Missing(ctx)
 		if err != nil {
 			say = append(say, err.Error())

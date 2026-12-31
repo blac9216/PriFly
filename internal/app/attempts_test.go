@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -275,6 +277,44 @@ func TestAResultIsAnsweredInTime(t *testing.T) {
 	}
 }
 
+// After a restart a running attempt has its socket, though another's can't be opened and the look waits to save its end.
+func TestARestartWhileTheLaneIsHeld(t *testing.T) {
+	defer func(was time.Duration) { readFor = was }(readFor)
+	readFor = 200 * time.Millisecond
+	r := begin(t)
+	stop := r.run(t)
+	defer func() { stop() }()
+	block := func(n int) { os.MkdirAll(filepath.Join(r.given, att(n), "socket", "x"), 0o700) }
+	block(3)
+	if err := r.Launch(ctx, r.plan(t, 3)); err == nil || r.claimed(t, 3) {
+		t.Error("launched without a socket:", err)
+	}
+	if err := errors.Join(r.Launch(ctx, r.plan(t, 1)), r.Launch(ctx, r.plan(t, 2))); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the second is seen", func() bool { return r.send(t, 2, 2, 1, attempts.Progress) == "released" })
+	stop()
+	r.Containers[0].State, r.Containers[0].Finished = launcher.Ended, attempttest.Start.Add(2*time.Second)
+	block(1)
+	held := make(chan struct{})
+	hold, goOn := func() { <-held }, sync.OnceFunc(func() { close(held) })
+	defer goOn()
+	r.db.Port.Before.Store(&hold)
+	r.start(t, 7)
+	stop = r.run(t)
+	until(t, "the other one is answered", func() bool { return r.send(t, 2, 2, 10, attempts.Progress) == "released" })
+	goOn()
+	until(t, "why the first has none is logged", func() bool { return r.logged(att(1) + "/socket: directory not empty") })
+	c, err := net.Dial("unix", filepath.Join(r.given, att(2), "socket"))
+	if err == nil {
+		c.SetReadDeadline(time.Now().Add(time.Minute))
+		_, err = c.Read(make([]byte, 1))
+	}
+	if err != io.EOF {
+		t.Error("one that sends nothing is not cut off:", err)
+	}
+}
+
 // end is what a cleanup does at its end.
 func (r *rig) end(t *testing.T, n int) {
 	t.Helper()
@@ -348,21 +388,18 @@ func TestNothingIsClaimedWhileAnythingIsMissing(t *testing.T) {
 	until(t, "a strange container is named", func() bool { return r.logged("no saved step allows these containers: stray") })
 }
 
-// Stopping waits for a launch that goes on, but not for ever.
+// Stopping waits for a launch that goes on, here one that still asks what is missing, but not for ever.
 func TestStoppingWaitsForALaunch(t *testing.T) {
-	r := begin(t)
-	r.Every = time.Hour // only the launch itself can open the socket
-	at, goOn, launched := make(chan struct{}), make(chan struct{}), make(chan error)
+	r := begin(t)    // it doesn't run: only the launch itself can open the socket
+	r.Arms.Look(ctx) // without it nothing starts
+	socket := func() bool { _, err := os.Stat(filepath.Join(r.given, att(1), "socket")); return err == nil }
 	r.At = func(call string) {
-		if call == "create" {
-			if _, err := os.Stat(filepath.Join(r.given, att(1), "socket")); err != nil {
-				t.Errorf("the container comes before the socket: %v", err)
-			}
-			close(at)
-			<-goOn
+		if call == "create" && !socket() {
+			t.Error("the container comes before the socket")
 		}
 	}
-	stop := r.run(t)
+	at, goOn, launched := make(chan struct{}), make(chan struct{}), make(chan error)
+	r.launcher.asked = func() { close(at); <-goOn }
 	go func() { launched <- r.Launch(ctx, r.plan(t, 1)) }()
 	<-at
 	brief, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
@@ -371,10 +408,11 @@ func TestStoppingWaitsForALaunch(t *testing.T) {
 		t.Error(err)
 	}
 	close(goOn)
-	if err := <-launched; err != nil {
+	err := <-launched
+	until(t, "its socket is closed", func() bool { return !socket() })
+	if err := errors.Join(err, r.Stop(ctx)); err != nil {
 		t.Error(err)
 	}
-	stop()
 }
 
 // Stopping waits for a message that came.
