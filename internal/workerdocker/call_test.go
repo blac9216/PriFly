@@ -5,6 +5,7 @@ package workerdocker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -76,6 +77,23 @@ func TestWhatAnAnswerMeans(t *testing.T) {
 	}
 	if status, text = 304, ""; (Engine{socket}).call(ctx, "POST", "/containers/x/start", nil, []byte("b"), nil) != nil || said != "POSTb" {
 		t.Error("one that is started already: ", said)
+	}
+}
+
+// A call arrives as it was meant, and an answer that is cut off is none, also if nobody reads it.
+func TestWhatIsSent(t *testing.T) {
+	l, err := net.Listen("unix", filepath.Join(t.TempDir(), "e"))
+	must(t, err)
+	defer l.Close()
+	asked := make(chan string, 1)
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		asked <- fmt.Sprint(r.Method, r.Header["Content-Type"], r.Header["Accept-Encoding"], r.Close, string(b))
+		w.Header().Set("Content-Length", "9")
+	}))
+	err = Engine{l.Addr().String()}.call(ctx, "POST", "/x", nil, []byte("{}"), nil)
+	if got := <-asked; got != "POST[application/json] [] true{}" || err == nil {
+		t.Error(got, err)
 	}
 }
 

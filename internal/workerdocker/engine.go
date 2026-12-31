@@ -46,7 +46,7 @@ func (a answered) Error() string {
 	return fmt.Sprintf("the Workers' engine answered %d: %.300q", a.status, a.body)
 }
 
-// gone says that the engine knows no such thing.
+// gone says that the engine knows no such thing, after a call about one thing by its name. It also answers 404 for what a call needs, and for a path that it doesn't know.
 func gone(err error) bool {
 	var a answered
 	return errors.As(err, &a) && a.status == http.StatusNotFound
