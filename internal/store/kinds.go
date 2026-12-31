@@ -65,6 +65,7 @@ var recordKinds = map[string]recordKind{
 		{"message_digest", "message/digest"}, {"message_size", "message/size"}}},
 	"attempt_launch":      {steps: launchSteps, columns: []field{{"worker_attempt_id", "attempt/id"}, {"step", "step"}, {"user", "user"}, {"container", "container"}}},
 	"provider_obligation": {steps: obligationSteps, columns: []field{{"conflict", "conflict"}, {"step", "step"}}},
+	"capacity":            {columns: []field{{"account", "account"}, {"state", "state"}}},
 	"storage_grant":       {adds: "retired", columns: []field{{"bytes", "bytes"}, {"retired_by", "retired/by"}, {"retired_bytes", "retired/bytes"}}},
 	"validation_run": {steps: runSteps, columns: []field{inProject, {"step", "step"}},
 		links: []link{{"validation_run_target", "validation_run_id", "targets", []field{{"target_id", "id"}, {"target_revision", "revision"}}}}},

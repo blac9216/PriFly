@@ -21,7 +21,7 @@ var kinds = map[string]string{
 	"evd": "verification_evidence", "cmd": "command_result", "evt": "ledger_event", "atb": "attempt_binding", "lch": "attempt_launch",
 	"atn": "attention_item", "rpt": "attempt_report", "stg": "storage_grant", "rrm": "recovery_root", "plr": "planning_record", "pol": "policy",
 	"pkg": "review_package", "phr": "phase_release", "dsb": "design_baseline", "cst": "constraint", "vpl": "verification_plan", "ien": "implementation_envelope", "xen": "execution_envelope",
-	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "crt": "acceptance_certificate", "irv": "incomplete_review", "oac": "owner_action",
+	"pob": "provider_obligation", "vrn": "validation_run", "wct": "worker_container", "cnd": "candidate", "cap": "capacity", "crt": "acceptance_certificate", "irv": "incomplete_review", "oac": "owner_action",
 }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -89,7 +89,7 @@ INSERT INTO attempt_launch VALUES ('%[22]s', 1, '%[10]s', 'CLAIMED', 1, NULL);
 }
 
 // late are the kinds that came after the attempt-end migration, whose test saves baseData before it.
-var late = []string{"cst", "ien", "xen", "vpl", "oac", "pob", "vrn", "wct", "cnd", "crt", "irv", "rrm"}
+var late = []string{"cst", "ien", "xen", "vpl", "oac", "pob", "vrn", "wct", "cnd", "crt", "irv", "rrm", "cap"}
 
 // lateData is a record of each late kind, beside baseData.
 func lateData() string {
@@ -102,6 +102,7 @@ func lateData() string {
 	s += revision(id("cnd", 1), 1, 1) + fmt.Sprintf("INSERT INTO candidate VALUES ('%s', 1, '%s', '%s', 'INCOMPLETE', NULL, NULL);\n", id("cnd", 1), id("wi", 1), id("att", 1))
 	s += revision(id("crt", 1), 1, 1) + fmt.Sprintf("INSERT INTO acceptance_certificate VALUES ('%s', 1, '%s', '%s', '%s');\n", id("crt", 1), id("wi", 1), id("cnd", 1), id("rvr", 1))
 	s += revision(id("irv", 1), 1, 1) + fmt.Sprintf("INSERT INTO incomplete_review VALUES ('%s', 1, '%s', '%s');\n", id("irv", 1), id("wi", 1), id("att", 1))
+	s += revision(id("cap", 1), 1, 1) + "INSERT INTO capacity VALUES ('" + id("cap", 1) + "', 1, 'a', 'AVAILABLE');\n"
 	s += "INSERT INTO validation_run_target VALUES ('" + id("vrn", 1) + "', '" + id("vt", 1) + "', 1);\n"
 	return s + revision(id("wct", 1), 1, 1) + "INSERT INTO worker_container VALUES ('" + id("wct", 1) + "', 1, '" + id("att", 1) + "', 'CREATE_ARMED', NULL);\n" +
 		revision(id("rrm", 1), 1, 1) + "INSERT INTO recovery_root VALUES ('" + id("rrm", 1) + "', 1, 'l', 1, 1, '" + digest(nil) + "');\n"
@@ -322,6 +323,9 @@ func TestLayoutRefuses(t *testing.T) {
 		"evidence that is missing":       "UPDATE candidate SET verdict = 'ADMITTED', evidence_id = '" + id("evd", 9) + "'",
 		"candidate's work item missing":  "UPDATE candidate SET work_item_id = '" + id("wi", 9) + "'",
 		"candidate's attempt missing":    "UPDATE candidate SET worker_attempt_id = '" + id("att", 9) + "'",
+		"capacity of a guessed state":    "UPDATE capacity SET state = 'LOW'",
+		"capacity revision missing":      "UPDATE capacity SET revision = 2",
+		"two capacities of an account":   revision(id("cap", 2), 1, 1) + "INSERT INTO capacity VALUES ('" + id("cap", 2) + "', 1, 'a', 'AVAILABLE')",
 		"candidate revision missing":     "UPDATE candidate SET revision = 2",
 		"second revision of a candidate": "INSERT INTO record_revision SELECT record_id, 2, kind, content, 1 FROM record_revision WHERE kind = 'candidate'",
 		"attempt judged twice":           revision(id("cnd", 2), 1, 1) + "INSERT INTO candidate SELECT '" + id("cnd", 2) + "', 1, work_item_id, worker_attempt_id, verdict, NULL, NULL FROM candidate",
@@ -466,6 +470,7 @@ func TestLayoutRefuses(t *testing.T) {
 		"attempt_report":        "'%[1]s', 1, 'BLOCKER', '%[8]s', NULL, '%[10]s', 7",
 		"validation_run":        "'%[1]s', 1, '%[3]s', 'QUEUED'",
 		"provider_obligation":   "'%[1]s', 1, 'b', 'PREPARED'",
+		"capacity":              "'%[1]s', 1, 'b', 'AVAILABLE'",
 		"storage_grant":         "'%[1]s', 1, 1, NULL, NULL",
 		"worker_container":      "'%[1]s', 1, '%[8]s', 'CREATE_ARMED', NULL",
 		"recovery_root":         "'%[1]s', 1, 'l', 1, 1, '%[9]s'",
@@ -608,8 +613,8 @@ func TestLayoutRefusesNull(t *testing.T) {
 		keys = append(keys, k)
 	}
 	pk.Close()
-	if len(keys) != 58 {
-		t.Errorf("%d primary key columns, want 58", len(keys))
+	if len(keys) != 59 {
+		t.Errorf("%d primary key columns, want 59", len(keys))
 	}
 	for _, k := range keys {
 		if err := commit(db, fmt.Sprintf("UPDATE %s SET %s = NULL", k[0], k[1])); err == nil {
