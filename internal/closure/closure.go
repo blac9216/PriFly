@@ -1,8 +1,9 @@
 // Package closure says what still keeps an Initiative from being closed (PF-REL-01, PF-REL-05, PF-REL-06). It reads saved
 // records alone, closes nothing, and never says that something is fulfilled: that takes an independent review and the owner.
 //
-// Nothing may use it yet, because it can say too much: Validation Targets, Findings and questions are not looked at. And work that was
-// cancelled or divided, and a requirement that a newer plan dropped, look unfinished.
+// Nothing may use it yet, because it can say too much: Validation Targets, Findings and questions are not looked at, and work that had
+// begun and that a later release leaves out isn't in it at all. And work that was cancelled or divided, and a requirement that a newer
+// plan dropped, look unfinished.
 package closure
 
 import (

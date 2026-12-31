@@ -99,6 +99,13 @@ func TestEachItemIsMergedForItself(t *testing.T) {
 	w.state(t, "INTEGRATED", 2, 3, 4)
 	w.state(t, "MERGE_PENDING", 5)
 	w.report(t, closure.Open, 0, slices.Concat([]string{work[0], work[4]}, merged[1:4])...)
+	w.state(t, "INTEGRATED", 5)
+	for _, state := range []string{"PROPOSED", "READY", "IMPLEMENTING", "IN_REVIEW", "ACCEPTED", "MERGE_PENDING", "CANCELLED"} {
+		w.state(t, state, 1)
+		w.report(t, closure.Open, 0, slices.Concat(work[:1], merged[1:])...)
+	}
+	w.state(t, "INTEGRATED", 1)
+	w.report(t, closure.Review, 0, merged...)
 }
 
 // What only a package proposes that nobody released is no promise.
