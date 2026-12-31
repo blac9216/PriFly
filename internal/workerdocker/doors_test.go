@@ -3,6 +3,7 @@
 package workerdocker
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,6 +48,10 @@ func TestLoad(t *testing.T) {
 		return func() (io.ReadCloser, error) { opened++; return io.NopCloser(strings.NewReader(what)), nil }
 	}
 	if err := s.Load(ctx, img, give("another")); err == nil || !strings.Contains(err.Error(), "didn't hold") {
+		t.Error(err)
+	}
+	broken := errors.New("it can't be opened")
+	if err := s.Load(ctx, img, func() (io.ReadCloser, error) { return nil, broken }); err != broken {
 		t.Error(err)
 	}
 	must(t, s.Load(ctx, img, give(img)))

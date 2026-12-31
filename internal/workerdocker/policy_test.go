@@ -26,7 +26,7 @@ func TestWhatIsMadeIsLimited(t *testing.T) {
 		"HostConfig":       object{"NetworkMode": "n", "Binds": []string{"/work/tree:/src:ro", "v:/data"}, "Memory": 1 << 20, "MemorySwap": 1 << 20, "PidsLimit": pids, "Init": true, "ReadonlyRootfs": true, "AutoRemove": true, "RestartPolicy": object{"Name": "no"}, "SecurityOpt": []string{"no-new-privileges:true"}, "CapDrop": []string{"KILL"}, "MemorySwappiness": -1}})
 	b, err := d.create("web", body)
 	must(t, err)
-	want := fmt.Sprintf(`{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["x"],"Entrypoint":["y"],"Env":["A=b"],"Healthcheck":{"Interval":7,"Retries":2,"Test":["CMD","z"]},"HostConfig":{"AutoRemove":true,"CapDrop":["ALL"],"CgroupnsMode":"private","Init":true,"IpcMode":"private","LogConfig":{"Config":{"max-file":"2","max-size":"5m"},"Type":"json-file"},"Memory":1048576,"MemorySwap":1048576,"Mounts":[{"BindOptions":{"Propagation":"rprivate"},"ReadOnly":true,"Source":"/home/work/i1/tree","Target":"/src","Type":"bind"},{"ReadOnly":false,"Source":"%[1]s.v","Target":"/data","Type":"volume","VolumeOptions":{"DriverConfig":{"Name":"local","Options":{"device":"tmpfs","o":"size=268435456,mode=0700,uid=20001,gid=20001","type":"tmpfs"}},"Labels":{"prifly.attempt":%[1]q}}}],"NanoCpus":2000000000,"NetworkMode":"%[1]s.n","PidsLimit":256,"ReadonlyRootfs":true,"RestartPolicy":{"Name":"no"},"SecurityOpt":["no-new-privileges"],"ShmSize":67108864},"Hostname":"h","Image":%[2]q,"Labels":{"a":"b","prifly.attempt":%[1]q},"NetworkingConfig":{"EndpointsConfig":{"%[1]s.m":{"Aliases":null},"%[1]s.n":{"Aliases":["w"]}}},"OpenStdin":true,"StdinOnce":true,"StopSignal":"INT","StopTimeout":10,"Tty":true,"User":"20001:20001","WorkingDir":"/w"}`, d.Attempt, img)
+	want := fmt.Sprintf(`{"AttachStderr":true,"AttachStdin":true,"AttachStdout":true,"Cmd":["x"],"Entrypoint":["y"],"Env":["A=b"],"Healthcheck":{"Interval":7,"Retries":2,"Test":["CMD","z"]},"HostConfig":{"AutoRemove":true,"CapDrop":["ALL"],"CgroupnsMode":"private","Init":true,"IpcMode":"private","LogConfig":{"Config":{"max-file":"2","max-size":"5m"},"Type":"json-file"},"Memory":1048576,"MemorySwap":1048576,"Mounts":[{"BindOptions":{"Propagation":"rprivate"},"ReadOnly":true,"Source":"/home/work/i1/tree","Target":"/src","Type":"bind"},{"ReadOnly":false,"Source":"%[1]s.v","Target":"/data","Type":"volume","VolumeOptions":{"DriverConfig":{"Name":"local","Options":{"device":"tmpfs","o":"size=268435456,mode=0700,uid=20001,gid=20001","type":"tmpfs"}},"Labels":{"prifly.attempt":%[1]q},"NoCopy":true}}],"NanoCpus":2000000000,"NetworkMode":"%[1]s.n","PidsLimit":256,"ReadonlyRootfs":true,"RestartPolicy":{"Name":"no"},"SecurityOpt":["no-new-privileges"],"ShmSize":67108864},"Hostname":"h","Image":%[2]q,"Labels":{"a":"b","prifly.attempt":%[1]q},"NetworkingConfig":{"EndpointsConfig":{"%[1]s.m":{"Aliases":null},"%[1]s.n":{"Aliases":["w"]}}},"OpenStdin":true,"StdinOnce":true,"StopSignal":"INT","StopTimeout":10,"Tty":true,"User":"20001:20001","WorkingDir":"/w"}`, d.Attempt, img)
 	if string(b) != want {
 		t.Errorf("asked for\n%s\nwant\n%s", b, want)
 	}
@@ -117,7 +117,8 @@ func TestWhatIsRefused(t *testing.T) {
 		}
 	}
 	for body, all := range map[string][]string{"x": {"the request: "}, `{"Image": "alpine", "Secret": 1, "HostConfig": {"Privileged": true, "LogConfig": {"x": 1}}}`: {"Image: ", "Secret: ", "HostConfig.Privileged: ", "HostConfig.LogConfig.x: ", "the name: "},
-		`{"HostConfig": {"Privileged": true}, "HostConfig": {}}`: {"HostConfig: it is there twice"}, `{"Env": [], "HostConfig": {"Mounts": [{}, {"a": 1, "a": 1}]}}`: {"HostConfig.Mounts.a: it is there twice"}} {
+		`{"HostConfig": {"Privileged": true}, "HostConfig": {}}`: {"HostConfig: it is there twice"}, `{"Env": [], "HostConfig": {"Mounts": [{}, {"a": 1, "a": 1}]}}`: {"HostConfig.Mounts.a: it is there twice"},
+		`{"HostConfig": {"Binds": ["/etc:/a", "v:/b"], "Mounts": [{"Type": "tmpfs", "Target": "/c", "Secret": 1}, {"Type": "tmpfs", "Target": "/d"}]}}`: {"HostConfig.Binds: ", "HostConfig.Mounts.Secret: "}} { // each one counts
 		got, err := d.create("../x", []byte(body))
 		for _, setting := range all {
 			if err == nil || !strings.Contains(err.Error(), setting) {
@@ -135,6 +136,13 @@ func TestWhatIsRefused(t *testing.T) {
 			setting, volume := strings.CutPrefix(setting, "volume ")
 			if _, got, err := d.place(volume, b); err == nil || !strings.Contains(err.Error(), "Docker: "+setting+": ") {
 				t.Errorf("%s: %s %v, want %s refused", b, got, err, setting)
+			}
+		}
+	}
+	for body, want := range map[string]string{"x": "the request: ", `{"Name": "n", "Name": "n"}`: "Name: it is there twice"} {
+		for _, volume := range []bool{true, false} {
+			if _, got, err := d.place(volume, []byte(body)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %s %v, want %s", body, got, err, want)
 			}
 		}
 	}

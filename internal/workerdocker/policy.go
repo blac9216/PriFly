@@ -197,7 +197,7 @@ func (d *Door) mounts(host *ask) []object {
 		case kind == "tmpfs" && source == "":
 			m["TmpfsOptions"] = object{"SizeBytes": tmpfs}
 		case kind == "volume" && short.MatchString(source):
-			m["Source"], m["VolumeOptions"] = d.prefix()+source, object{"Labels": object{label: d.Attempt}, "DriverConfig": object{"Name": "local", "Options": d.space()}}
+			m["Source"], m["VolumeOptions"] = d.prefix()+source, object{"NoCopy": true, "Labels": object{label: d.Attempt}, "DriverConfig": object{"Name": "local", "Options": d.space()}}
 		case kind == "bind" && at != "":
 			m["Source"], m["BindOptions"] = at, object{"Propagation": "rprivate"}
 		default:
@@ -233,7 +233,8 @@ func (d *Door) mounts(host *ask) []object {
 }
 
 // space is what a volume is: memory with a limit, that the attempt's user may write to. An ordinary volume belongs to
-// root. What is in it is gone once no running container has it.
+// root. What is in it is gone once no running container has it. The engine copies nothing of an image into it (NoCopy). With
+// copying, the volume would get the owner that the place has in the image, and could lock out every container that has it.
 func (d *Door) space() object {
 	return object{"type": "tmpfs", "device": "tmpfs", "o": fmt.Sprintf("size=%d,mode=0700,uid=%d,gid=%[2]d", tmpfs, d.User)}
 }
