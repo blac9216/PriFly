@@ -2,9 +2,11 @@ package saved
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -96,6 +98,36 @@ type Held struct {
 
 // Over says that the attempt is ended for good.
 func (h Held) Over() bool { return h.State == "TERMINATED" }
+
+// Seen is all that is published of one attempt.
+type Seen struct {
+	Held
+	Role      string
+	Cancelled string // why, if it was cancelled
+	Result    string // how it ended, once it has
+}
+
+// Seen is what is published of an attempt, and whether there is one. Its launch is empty if nobody claimed it.
+func (k *Keeper) Seen(ctx context.Context, attempt string) (s Seen, found bool, err error) {
+	err = k.Published.Read(func(v *store.View) error {
+		raw, there, err := v.Record(ctx, attempt)
+		if err != nil || !there || !strings.HasPrefix(attempt, "att_") { // an ID also says the kind
+			return err
+		}
+		var a struct {
+			Role         string
+			Result       string `json:"terminal_result"`
+			Cancellation struct{ Reason string }
+		}
+		l, _, err := launched(ctx, v, attempt)
+		is, err2 := look(ctx, v, attempt)
+		if err = errors.Join(err, err2, json.Unmarshal(raw, &a)); err == nil {
+			s, found = Seen{Held{l, is.WorkItem.ID, is.State}, a.Role, a.Cancellation.Reason, a.Result}, true
+		}
+		return err
+	})
+	return s, found, err
+}
 
 // Launches is every published launch whose attempt holds its Linux user.
 func (k *Keeper) Launches(ctx context.Context) (all []Held, err error) {
