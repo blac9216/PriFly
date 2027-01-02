@@ -18,6 +18,9 @@ func TestSettings(t *testing.T) {
 	for name, value := range map[string]string{"dir": `"/d"`, "owner_socket": `"/o"`, "work_socket": `"/w"`, "owner_user": "7", "owner_actor": `"b"`, "storage": `"https://s"`} {
 		cases[strings.Replace(good, `"`+name+`": `+value+", ", "", 1)] = name + " is missing"
 		cases[strings.Replace(good, value, "null", 1)] = name + " is missing"
+		if strings.HasPrefix(value, `"/`) {
+			cases[strings.Replace(good, value, `"./x"`, 1)] = name + " has to begin with /"
+		}
 	}
 	cases[strings.Replace(good, `"b"`, `""`, 1)] = "owner_actor is missing"
 	cases[strings.Replace(good, "https", "http", 1)] = "begin with https://"

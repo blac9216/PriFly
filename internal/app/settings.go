@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -45,6 +46,11 @@ func Read(file string) (s Settings, err error) {
 	for _, name := range needed {
 		if v := string(is[name]); v == "" || v == `""` || v == "null" {
 			return s, fmt.Errorf("the settings: %s is missing", name)
+		}
+	}
+	for name, path := range map[string]string{"dir": s.Dir, "owner_socket": s.Owner, "work_socket": s.Work} {
+		if !filepath.IsAbs(path) { // else it would depend on where the program is started
+			return s, fmt.Errorf("the settings: %s has to begin with /", name)
 		}
 	}
 	if !strings.HasPrefix(s.Storage, "https://") {

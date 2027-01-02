@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +27,7 @@ func (w *selfSignaler) Write(p []byte) (int, error) {
 }
 
 func TestMainImplHandlesSignalsAndExitCodes(t *testing.T) {
+	done := func(context.Context) error { return nil }
 	failing := func(context.Context) error { return errors.New("hook failed") }
 	for _, tc := range []struct {
 		sig  syscall.Signal
@@ -32,13 +35,28 @@ func TestMainImplHandlesSignalsAndExitCodes(t *testing.T) {
 		code int
 		want string
 	}{
-		{syscall.SIGTERM, shutdown, 0, "priflyd stopped cleanly\n"},
-		{syscall.SIGINT, shutdown, 0, "priflyd stopped cleanly\n"},
+		{syscall.SIGTERM, done, 0, "priflyd stopped cleanly\n"},
+		{syscall.SIGINT, done, 0, "priflyd stopped cleanly\n"},
 		{syscall.SIGTERM, failing, 1, "priflyd shutdown error: hook failed\n"},
 	} {
 		w := &selfSignaler{sig: tc.sig}
 		if code := mainImpl(w, tc.hook); code != tc.code || !strings.HasSuffix(w.String(), tc.want) {
 			t.Errorf("%v: exit %d, stderr %q; want %d, suffix %q", tc.sig, code, w.String(), tc.code, tc.want)
+		}
+	}
+}
+
+func TestTheArgumentIsTheSettingsFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(file, []byte(`{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "a", "storage": "https://s"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := program([]string{file}, io.Discard); err != nil || p.Dir != "/d" {
+		t.Error(err)
+	}
+	for _, args := range [][]string{nil, {file, file}, {file + "x"}} {
+		if _, err := program(args, io.Discard); err == nil {
+			t.Errorf("it starts with %q", args)
 		}
 	}
 }
