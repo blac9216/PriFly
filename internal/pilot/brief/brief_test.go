@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func brief(t *testing.T, from Asker, waits Waits) (string, func(string) field) {
 	}
 }
 
-type reference struct{ ID, Text, Authority, Source string }
+type reference struct{ Kind, ID, Text, Authority, Source string }
 
 type field struct {
 	Text, Empty string
@@ -112,6 +113,13 @@ func TestANewPilotIsToldWhatIsPublished(t *testing.T) {
 	}
 	if stands := is("inputs.orientation").all(); !strings.Contains(stands, attempttest.ID("wi", 2)) || !strings.Contains(stands, attempttest.ID("att", 1)) || !strings.Contains(stands, "validation list=none") {
 		t.Error(stands)
+	}
+	kinds := ""
+	for _, r := range is("inputs.orientation").is {
+		kinds += r.Kind + "\n"
+	}
+	if kinds != "work_item in the states PROPOSED, READY, IMPLEMENTING, IN_REVIEW, ACCEPTED, MERGE_PENDING\nworker_attempt in the states ADMITTED, RUNNING, DRAINING\nvalidation_target in the states PENDING_VALIDATION, VALIDATION_FAILED\n" {
+		t.Errorf("not all that is unfinished: %s", kinds)
 	}
 	if may := is("authority.permissions").Text; !strings.Contains(may, "can't release or approve") || !strings.HasSuffix(may, "This session works for the Initiative ini_1. You have 40 requests left.") || !strings.Contains(said, "prifly work list /run/work") {
 		t.Error(may)
@@ -187,22 +195,47 @@ func TestANewPilotIsToldWhatIsPublished(t *testing.T) {
 
 func TestWhatIsTooLongIsNamed(t *testing.T) {
 	r := open(t)
-	short := r.raise(t, "short", "BLOCKING") // it names an Owner Action, too
 	long := r.raise(t, strings.Repeat("long ", limit/5), "BLOCKING")
-	_, is := brief(t, acting{r.reader}, nil)
+	_, is := brief(t, r.reader, nil)
+	if why := is("inputs.attention.question").Empty; !strings.HasPrefix(why, "every open question is too long") {
+		t.Error(why)
+	}
+	r.now = r.now.Add(time.Hour)
+	// The others come while the brief is made: it is made again, with all of them. One of the second and third fits, and not both.
+	var short, second, third string
+	_, is = brief(t, acting{r.reader, sync.OnceFunc(func() {
+		short, second, third = r.raise(t, "short", "ACTION_REQUIRED"), r.raise(t, strings.Repeat("two ", limit/12), "REVIEW_WHEN_CONVENIENT"), r.raise(t, strings.Repeat("three ", limit/18), "INFORMATIONAL")
+	}), 1}, nil)
+	for _, part := range []string{"waiting_work", "age"} { // also of what is too long
+		if lines := strings.Split(is("inputs.attention."+part).Text, "\n"); len(lines) != 4 || !strings.HasPrefix(lines[0], long+": ") || !strings.HasPrefix(lines[3], third+": ") {
+			t.Errorf("%s: %q", part, lines)
+		}
+	}
 	if action := is("inputs.attention.owner_actions").all(); !strings.HasPrefix(action, short+" owner_action=") || !strings.Contains(action, `"option":"yes"`) || strings.Contains(action, long) {
 		t.Error(action)
 	}
-	if named := is("inputs.attention").all(); !strings.Contains(named, long+" BLOCKING, too long for here: prifly attention show /run/work "+long) || len(is("inputs.attention.question").is) != 1 || is("inputs.attention.question").is[0].ID != short {
+	if named := is("inputs.attention").all(); !strings.Contains(named, long+" BLOCKING, too long for here, with its Owner Action if it has one: prifly attention show /run/work "+long) || !strings.Contains(named, third+" INFORMATIONAL, too long") || len(is("inputs.attention.question").is) != 2 || is("inputs.attention.question").is[1].ID != second {
 		t.Errorf("%s", named)
+	}
+	_, is = brief(t, acting{r.reader, func() {}, 99}, nil)
+	for _, part := range []string{"waiting_work", "age"} {
+		if lines := strings.Split(is("inputs.attention."+part).Text, "\n"); !strings.HasPrefix(lines[len(lines)-1], fmt.Sprint(4*99+1-len(lines), " more don't fit here: ")) {
+			t.Errorf("%s: %d lines, and %s", part, len(lines), lines[len(lines)-1])
+		}
 	}
 }
 
-// acting has an Owner Action in every question.
-type acting struct{ Asker }
+// acting has an Owner Action in every question, lists each so many times, and does then after each answer.
+type acting struct {
+	Asker
+	then  func()
+	times int
+}
 
 func (a acting) Ask(ctx context.Context, q query.Ask) (query.Answer, error) {
 	out, err := a.Asker.Ask(ctx, q)
+	a.then()
+	out.Rows = slices.Repeat(out.Rows, a.times)
 	out.Record = bytes.Replace(out.Record, []byte("{"), []byte(`{"owner_action":{"option":"yes"},`), 1)
 	return out, err
 }

@@ -85,9 +85,11 @@ func (s *state) questions(ctx context.Context, given map[string]packets.Input, o
 		if err != nil {
 			return err
 		}
+		waits = append(waits, row.ID+": "+of.Waits.say(a))
+		ages = append(ages, row.ID+": open since "+row.Raised.UTC().Format(time.RFC3339))
 		line := row.ID + " " + row.Urgency
 		if size+quoted(a.Record) > limit {
-			all = append(all, line+", too long for here: "+show+row.ID)
+			all = append(all, line+", too long for here, with its Owner Action if it has one: "+show+row.ID)
 			continue
 		}
 		size += quoted(a.Record)
@@ -103,8 +105,6 @@ func (s *state) questions(ctx context.Context, given map[string]packets.Input, o
 			b, _ := json.Marshal(i.Action)
 			actions = append(actions, s.attach("owner_action", row.ID+" owner_action", row.Revision, b))
 		}
-		waits = append(waits, row.ID+": "+of.Waits.say(a))
-		ages = append(ages, row.ID+": open since "+row.Raised.UTC().Format(time.RFC3339))
 	}
 	fill := func(name, empty string, in packets.Input) {
 		if in.Text == "" && in.References == nil {
@@ -113,20 +113,17 @@ func (s *state) questions(ctx context.Context, given map[string]packets.Input, o
 		given["inputs.attention"+name] = in
 	}
 	none := "no question is open"
-	fill("", none, packets.Input{})
+	for _, name := range []string{"", ".waiting_work", ".age"} {
+		fill(name, none, packets.Input{})
+	}
 	if len(open) > 0 {
 		fill("", "", refs(s.attach("open questions, the most urgent first", "attention list", s.sequence, fit(all, "prifly attention list --state OPEN "+of.Socket))))
+		fill(".waiting_work", "", text(string(fit(waits, show+"ID"))))
+		fill(".age", "", text(string(fit(ages, show+"ID"))))
 		none = "every open question is too long for here: inputs.attention names them"
 	}
 	fill(".question", none, packets.Input{References: asked})
 	fill(".owner_actions", "no question that is shown here has one", packets.Input{References: actions})
-	for name, lines := range map[string][]string{".waiting_work": waits, ".age": ages} {
-		in := packets.Input{}
-		if len(lines) > 0 {
-			in = text(string(fit(lines, show+"ID")))
-		}
-		fill(name, none, in)
-	}
 	return nil
 }
 
