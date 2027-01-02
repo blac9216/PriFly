@@ -130,11 +130,11 @@ func TestGivenUp(t *testing.T) {
 	var first Verdict
 	r.Judge.Lane = lane(func(c store.Command, d publication.Decide) (publication.Answer, error) {
 		r.Judge.Lane = r.DB.Lane
-		first, _ = r.GiveUp(ctx, attempt, errors.New("no memory")) // somebody else is faster
+		first, _ = r.GiveUp(ctx, attempt, errors.New("no memory\ufffd")) // somebody else is faster
 		return r.DB.Lane.Submit(ctx, c, d)
 	})
 	v, err := r.GiveUp(ctx, attempt, errors.New("too late"))
-	if err != nil || v.Kind != "incomplete_review" || !slices.Equal(v.Missing, []string{"nobody could judge it: no memory"}) || !reflect.DeepEqual(v, first) || r.with(wi, nil)["state"] != "IN_REVIEW" {
+	if err != nil || v.Kind != "incomplete_review" || !slices.Equal(v.Missing, []string{"nobody could judge it: no memory\ufffd"}) || !reflect.DeepEqual(v, first) || r.with(wi, nil)["state"] != "IN_REVIEW" {
 		t.Errorf("%+v %v", v, err)
 	}
 	if again, err := r.Judge.Judge(ctx, attempt); err != nil || !reflect.DeepEqual(again, v) {

@@ -3,6 +3,7 @@
 package candidate
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -93,10 +94,21 @@ func (j *Judge) Judge(ctx context.Context, attempt string) (Candidate, error) {
 	if len(missing) == 0 {
 		var err error
 		if missing, err = j.look(ctx, s, sub, body); err != nil {
-			return Candidate{}, err
+			told, unread := gittransport.Told(ctx, j.Git.Text, err.Error())
+			if unread == nil && told != err.Error() {
+				unread = errors.New(told)
+			}
+			return Candidate{}, cmp.Or(unread, err)
 		}
 	}
 	if len(missing) > 0 {
+		for i, why := range missing {
+			told, err := gittransport.Told(ctx, j.Git.Text, why)
+			if err != nil {
+				return Candidate{}, err
+			}
+			missing[i] = told
+		}
 		return j.save(ctx, s, verdict(Incomplete, s, map[string]any{"missing": list(missing)}))
 	}
 	evidence, err := sub.evidence(s, body)

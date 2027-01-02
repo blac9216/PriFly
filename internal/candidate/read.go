@@ -10,7 +10,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/blac9216/PriFly/internal/attempts"
+	"github.com/blac9216/PriFly/internal/github"
 	"github.com/blac9216/PriFly/internal/query"
+	"github.com/blac9216/PriFly/internal/results"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -42,6 +45,30 @@ func Of(ctx context.Context, published *query.Snapshot, attempt string) (c Candi
 		return json.Unmarshal(raw, &c)
 	})
 	return c, known, err
+}
+
+// Draft is the text of an admitted candidate's pull request, as it was judged.
+func (c Candidate) Draft(ctx context.Context, v *store.View) (d github.Draft, err error) {
+	var e struct{ Artifact struct{ Digest string } }
+	raw, _, err := v.Record(ctx, c.Evidence.ID)
+	if err = errors.Join(err, json.Unmarshal(raw, &e)); err != nil {
+		return d, err
+	}
+	if raw, err = v.Body(ctx, e.Artifact.Digest); err != nil {
+		return d, err
+	}
+	var m attempts.Message
+	var body results.Body
+	var sub Submission
+	for _, into := range []struct {
+		from *json.RawMessage
+		to   any
+	}{{(*json.RawMessage)(&raw), &m}, {&m.Body, &body}, {&body.Contents, &sub}} {
+		if err := json.Unmarshal(*into.from, into.to); err != nil {
+			return d, err
+		}
+	}
+	return sub.draft(body.Limitations), nil
 }
 
 // Waiting is every attempt whose result is to be judged.

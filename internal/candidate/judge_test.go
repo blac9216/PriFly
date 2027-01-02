@@ -4,6 +4,7 @@ package candidate
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 
 // hub stands in for Git: what it says, and what it was asked.
 type hub struct {
+	sync.Mutex // for did
 	gittransport.Look
 	text, take, look error
 	did              []string
@@ -31,8 +33,15 @@ type hub struct {
 }
 
 func (h *hub) Text(_ context.Context, text string) error {
+	h.Lock()
 	h.did = append(h.did, text)
-	return h.text
+	h.Unlock()
+	if strings.Contains(text, "KEY") {
+		return gittransport.ErrRefused
+	} else if strings.HasPrefix(text, "Example: refuse") || !errors.Is(h.text, gittransport.ErrRefused) {
+		return h.text
+	}
+	return nil
 }
 func (h *hub) Take(_ context.Context, tree string, k gittransport.Candidate) (int64, error) {
 	h.did = append(h.did, fmt.Sprint("take ", tree, k))
@@ -92,7 +101,7 @@ func (r *court) handed(n int, body object) string {
 }
 
 func TestAnIncompleteOneIsSaved(t *testing.T) {
-	refused := fmt.Errorf("%w: one", gittransport.ErrRefused)
+	refused, hidden := fmt.Errorf("%w: one", gittransport.ErrRefused), "the reason itself looks like a secret, such as a file's name"
 	with := func(path string, value any) func(*court) { return func(r *court) { set(r.body, path, value) } }
 	for name, one := range map[string]struct {
 		how  func(*court)
@@ -114,10 +123,12 @@ func TestAnIncompleteOneIsSaved(t *testing.T) {
 			set(r.body, "contents/candidate/tree", commit("9"))
 			set(r.body, "contents/candidate/paths", []any{"src/a.go", "docs/a.md", "x"})
 		}, []string{"the commit's tree is " + commit("b"), `the files that the commit changes are ["docs/a.md" "src/a.go"]`}},
-		"a file too deep":         {func(r *court) { r.hub.Paths = []string{strings.Repeat("d/", 100) + "x"} }, []string{`the files that the commit changes are ["` + strings.Repeat("d/", 100) + `x"]`, "the commit has a file below more than 99 folders"}},
-		"a renamed file":          {func(r *court) { r.hub.Paths = append(r.hub.Paths, "src/b.go") }, []string{`the files that the commit changes are ["docs/a.md" "src/a.go" "src/b.go"]`}},
-		"very much in the folder": {func(r *court) { r.hub.Left = slices.Repeat([]string{"é"}, 1000) }, []string{"the workspace holds what isn't in the commit: [" + strings.Repeat("\"é\" ", 249) + "\"é\""}},
-		"more in the folder":      {func(r *court) { r.hub.Left = []string{"src/b c.go", "x"} }, []string{`the workspace holds what isn't in the commit: ["src/b c.go" "x"]`}},
+		"a key for a name":                {func(r *court) { r.hub.take = fmt.Errorf("%w: KEY", gittransport.ErrRefused) }, []string{hidden}},
+		"a key for a name beside another": {func(r *court) { r.hub.Left, r.hub.Tree = []string{"KEY"}, commit("9") }, []string{"the commit's tree is " + commit("9"), hidden}},
+		"a file too deep":                 {func(r *court) { r.hub.Paths = []string{strings.Repeat("d/", 100) + "x"} }, []string{`the files that the commit changes are ["` + strings.Repeat("d/", 100) + `x"]`, "the commit has a file below more than 99 folders"}},
+		"a renamed file":                  {func(r *court) { r.hub.Paths = append(r.hub.Paths, "src/b.go") }, []string{`the files that the commit changes are ["docs/a.md" "src/a.go" "src/b.go"]`}},
+		"very much in the folder":         {func(r *court) { r.hub.Left = slices.Repeat([]string{"é"}, 1000) }, []string{"the workspace holds what isn't in the commit: [" + strings.Repeat("\"é\" ", 249) + "\"é\""}},
+		"more in the folder":              {func(r *court) { r.hub.Left = []string{"src/b c.go", "x"} }, []string{`the workspace holds what isn't in the commit: ["src/b c.go" "x"]`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := sits(t)
@@ -161,9 +172,11 @@ func TestWhatSaysNothingOfTheResult(t *testing.T) {
 		"the item changes while Git is asked": {func(r *court, _ string) {
 			r.size, r.hub.meanwhile = "", func() { r.change(tid("wi", 1), "goal", "another") }
 		}, ErrNotYet},
-		"the scanner fails": {func(r *court, _ string) { r.size, r.hub.text = "", broken }, broken},
-		"Git fails":         {func(r *court, _ string) { r.size, r.hub.take = "", broken }, broken},
-		"the look fails":    {func(r *court, _ string) { r.size, r.hub.look = "", broken }, broken},
+		"the scanner fails":                   {func(r *court, _ string) { r.size, r.hub.text = "", broken }, broken},
+		"nobody can look through the reasons": {func(r *court, _ string) { r.hub.text = broken }, broken},
+		"Git fails, and says a key":           {func(r *court, _ string) { r.size, r.hub.take = "", errors.New("KEY") }, other},
+		"Git fails":                           {func(r *court, _ string) { r.size, r.hub.take = "", broken }, broken},
+		"the look fails":                      {func(r *court, _ string) { r.size, r.hub.look = "", broken }, broken},
 		"it isn't published": {func(r *court, _ string) {
 			r.Judge.Lane = lane(func(store.Command, publication.Decide) (a publication.Answer, _ error) { return a, nil })
 		}, ErrNotYet},
@@ -179,7 +192,7 @@ func TestWhatSaysNothingOfTheResult(t *testing.T) {
 			r.size = "none"
 			attempt := r.handed(1, r.body)
 			one.how(r, attempt)
-			if v, err := r.Judge.Judge(ctx, attempt); err == nil || errors.Is(err, one.want) == (one.want == other) || errors.Is(err, ErrNotYet) != (one.want == ErrNotYet) || v.ID != "" {
+			if v, err := r.Judge.Judge(ctx, attempt); err == nil || errors.Is(err, one.want) == (one.want == other) || errors.Is(err, ErrNotYet) != (one.want == ErrNotYet) || v.ID != "" || strings.Contains(err.Error(), "KEY") {
 				t.Errorf("%+v %v", v, err)
 			}
 			if _, known, err := Of(ctx, r.DB.Published, attempt); known || err != nil {
@@ -227,7 +240,7 @@ func TestWhatGitIsAsked(t *testing.T) {
 	_, err := r.Judge.Judge(ctx, r.handed(3, r.body))
 	r.ok(err)
 	k := gittransport.Candidate{Commit: commit("a"), Base: commit("c"), Before: commit("d"), Paths: []string{"src/"}}
-	if did := r.hub.did; len(did) != 3 || did[1] != fmt.Sprint("take /work", k) || did[2] != fmt.Sprint("look /work", k) {
+	if did := r.hub.did; len(did) != 4 || did[1] != fmt.Sprint("take /work", k) || did[2] != fmt.Sprint("look /work", k) {
 		t.Errorf("%q", did)
 	}
 	for _, part := range []string{"Example: refuse an empty name\n", "Example: the name is checked first.", "- Example: a limit of this change.", tid("wi", 3) + "` (work_item, revision 2), at " + commit("a")} {
@@ -283,12 +296,29 @@ func TestACompleteOneGoesToReview(t *testing.T) {
 	if got, _ := json.Marshal(e); string(got) != string(want) {
 		t.Errorf("%s\n%s", got, want)
 	}
+	far := maps.Clone(e) // its artifact isn't here
+	far["id"], far["revision"], far["artifact"] = tid("evd", 77), json.Number("0"), attempttest.Fixture(t, "verification_evidence", 0, "", nil)["artifact"]
+	r.put(far)
 	r.ok(r.DB.Published.Read(func(view *store.View) error {
 		message, err := view.Body(ctx, raw["digest"].(string))
 		if !strings.Contains(string(message), `"Another thing."`) || raw["location"] != "sqlite:artifact_blob/"+hash(message) || raw["size"] != json.Number(fmt.Sprint(len(message))) {
 			t.Errorf("%v %s", raw, message)
 		}
-		return err
+		draft, err2 := v.Draft(ctx, view)
+		title, text, err3 := draft.Render(v.Item, v.Commit)
+		if !slices.Contains(r.hub.did, title+"\n"+text) {
+			t.Errorf("another text than the judged one: %s %s", title, text)
+		}
+		gone := v
+		gone.Evidence.ID = far["id"].(string)
+		if _, err := gone.Draft(ctx, view); !errors.Is(err, sql.ErrNoRows) {
+			t.Error("a text that isn't there:", err)
+		}
+		gone.Evidence.ID = tid("evd", 78)
+		if _, err := gone.Draft(ctx, view); err == nil {
+			t.Error("evidence that isn't saved has a text")
+		}
+		return errors.Join(err, err2, err3)
 	}))
 	r.lost = errors.New("this must not be asked again")
 	if again, err := r.Judge.Judge(ctx, attempt); err != nil || !reflect.DeepEqual(again, v) {
@@ -321,8 +351,8 @@ func TestGivenUp(t *testing.T) {
 	if all, err := r.Judge.Waiting(ctx); err != nil || !slices.Equal(all, []string{attempt}) {
 		t.Error(all, err)
 	}
-	v, err := r.GiveUp(ctx, attempt, errors.New("no memory"))
-	if err != nil || v.Verdict != Unchecked || !slices.Equal(v.Missing, []string{"no memory"}) || r.now(tid("wi", 3))["state"] != "IMPLEMENTING" {
+	v, err := r.GiveUp(ctx, attempt, errors.New("no memory\ufffd"))
+	if err != nil || v.Verdict != Unchecked || !slices.Equal(v.Missing, []string{"no memory\ufffd"}) || r.now(tid("wi", 3))["state"] != "IMPLEMENTING" {
 		t.Errorf("%+v %v", v, err)
 	}
 	if again, err := r.Judge.Judge(ctx, attempt); err != nil || !reflect.DeepEqual(again, v) {
@@ -330,3 +360,31 @@ func TestGivenUp(t *testing.T) {
 	}
 	r.waiting()
 }
+
+// The lane may ask twice what a save changes, and both answers are the same.
+func TestTwoBaselinesAndTwoAnswers(t *testing.T) {
+	r := sits(t)
+	r.put(attempttest.Fixture(t, "design_baseline", 0, tid("dsb", 1), object{"revision": json.Number("0")}))
+	r.inputs = append(r.inputs, exact("design_baseline", "dsb", 1))
+	attempt := r.handed(3, r.body)
+	r.Judge.Lane = lane(func(c store.Command, d publication.Decide) (publication.Answer, error) {
+		return r.DB.Lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+			first, err := d(v)
+			r.ok(err)
+			was, _ := json.Marshal(first.Records)
+			second, err := d(v)
+			after, _ := json.Marshal(first.Records)
+			if again, _ := json.Marshal(second.Records); len(was) < 100 || string(again) != string(was) || string(after) != string(was) {
+				t.Errorf("%s\n%s\n%s", was, again, after)
+			}
+			return second, err
+		})
+	})
+	v, err := r.Judge.Judge(ctx, attempt)
+	r.ok(err)
+	if of := r.now(v.Evidence.ID)["subject"].(object)["baselines"]; !reflect.DeepEqual(of, []any{revised(exact("delivery_baseline", "dbl", 1)), revised(exact("design_baseline", "dsb", 1))}) {
+		t.Error(of)
+	}
+}
+
+func revised(ref object) object { ref["revision"] = json.Number("1"); return ref }

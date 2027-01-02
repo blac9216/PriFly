@@ -112,6 +112,26 @@ func TestWhatIsPrepared(t *testing.T) {
 	}
 }
 
+// A Worker chooses the names of its files, and the reason that is saved can hold one before anything was looked for in it.
+func TestAReasonThatIsASecret(t *testing.T) {
+	k := onDesk(t)
+	at := k.commit("docs/"+secret, "x\n")
+	hidden := "the reason itself looks like a secret, such as a file's name"
+	for _, c := range []struct{ tree, scanner, why string }{{"", k.c.Scanner, NotTaken + "refused: " + hidden}, {"", "/none", NotTaken + "refused: nobody could look for secrets in the reason, so it isn't told: "}, {"/" + secret, k.c.Scanner, NotChecked + hidden}} {
+		k.tree += c.tree // the third isn't there
+		k.c.Scanner = c.scanner
+		_, err := k.prepare(item, at, "", "src/")
+		var all []providerops.Obligation
+		k.must(k.b.Published.Read(func(v *store.View) (err error) {
+			all, err = providerops.History(ctx, v, Scope(k.c.Remote, item))
+			return err
+		}))
+		if want := providerops.NeverArmed + c.why; err == nil || strings.Contains(err.Error(), secret) || errors.Is(err, ErrRefused) != (c.tree == "") || len(all) == 0 || !strings.HasPrefix(all[0].Evidence, want) || strings.Contains(all[0].Evidence, secret) || strings.Contains(all[0].Evidence, "/none") != (c.scanner == "/none") {
+			t.Errorf("%v\n%+v\nwant %s", err, all, want)
+		}
+	}
+}
+
 func TestABranchIsPublished(t *testing.T) {
 	k := onDesk(t)
 	id, one := k.work("")

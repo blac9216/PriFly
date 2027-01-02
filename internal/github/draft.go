@@ -57,5 +57,8 @@ func (d Draft) Render(source store.Ref, commit string) (title, body string, err 
 	if err := plain(title + "\n" + out.String()); err != nil {
 		return "", "", err
 	}
+	if len(title) > 200 {
+		return "", "", fmt.Errorf("%w: a title has at most 200 bytes", ErrText)
+	}
 	return title, out.String(), nil
 }
