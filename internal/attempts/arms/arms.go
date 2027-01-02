@@ -84,6 +84,7 @@ type Arms struct {
 	going   map[string]time.Time // the attempts that are launched now, and until when one that was may be not seen
 	looked  bool                 // it is known what was there once
 	strange []string             // the containers that no saved step allows
+	waits   map[string]string    // why the cleanup of an attempt wasn't proved at the last try
 }
 
 // Plan is one attempt to launch.

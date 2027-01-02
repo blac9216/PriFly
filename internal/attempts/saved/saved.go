@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -234,8 +235,10 @@ func (a looked) open() bool {
 }
 
 func look(ctx context.Context, v *store.View, attempt string) (a looked, err error) {
-	raw, _, err := v.Record(ctx, attempt)
-	if err = whole(raw, err, &a); err == nil && a.ID != attempt { // an ID also says the kind
+	raw, there, err := v.Record(ctx, attempt)
+	if err == nil && (!there || !strings.HasPrefix(attempt, "att_")) {
+		err = ErrNoAttempt
+	} else if err = whole(raw, err, &a); err == nil && a.ID != attempt { // an ID also says the kind
 		err = errors.New("it is another's")
 	}
 	if err != nil { // also if there is none
