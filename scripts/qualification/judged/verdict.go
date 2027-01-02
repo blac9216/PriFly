@@ -1,4 +1,5 @@
-// Package judged holds what the judges of the live tests have alike: a verdict with its reasons.
+// Package judged holds what the judges of the live tests have alike: a verdict with its reasons, and how a file of evidence is
+// read. A judge asks nobody, and works out each verdict from what was observed, never from one that the evidence brings along.
 package judged
 
 import (
