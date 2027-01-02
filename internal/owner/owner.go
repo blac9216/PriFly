@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net"
 	"regexp"
-	"slices"
 	"time"
 
 	"github.com/blac9216/PriFly/internal/admission"
@@ -16,20 +15,19 @@ import (
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // Request asks for one operation. cmd/prifly/release.go writes it.
 type Request struct {
-	Operation  string         `json:"operation"`         // "release.ask", ".confirm", ".show" or ".list", "pilot", or one of question.go's
-	Command    string         `json:"command,omitempty"` // of what saves something
-	Ask        *admission.Ask `json:"ask,omitempty"`
-	Action     string         `json:"action,omitempty"` // what is confirmed
-	Digest     string         `json:"digest,omitempty"` // of what was shown
-	Typed      string         `json:"typed,omitempty"`
-	Initiative string         `json:"initiative,omitempty"` // whose releases are listed, or whose Pilot it is
-	Fresh      bool           `json:"fresh,omitempty"`      // a new Pilot, also if one is there
-	Question   *Words         `json:"question,omitempty"`
+	Operation  string           `json:"operation"`         // "release.ask", ".confirm", ".show" or ".list", "pilot", or one of question.go's
+	Command    string           `json:"command,omitempty"` // of what saves something
+	Ask        *admission.Ask   `json:"ask,omitempty"`
+	Action     string           `json:"action,omitempty"` // what is confirmed
+	Digest     string           `json:"digest,omitempty"` // of what was shown
+	Typed      string           `json:"typed,omitempty"`
+	Initiative string           `json:"initiative,omitempty"` // whose releases are listed, or whose Pilot it is
+	Fresh      bool             `json:"fresh,omitempty"`      // a new Pilot, also if one is there
+	Question   *attention.Words `json:"question,omitempty"`
 }
 
 // Open is the Disposition of "pilot" once Pilot is there. From then on, the connection is a launcher.Launcher's Talk.
@@ -84,9 +82,9 @@ func (s *Server) Serve(l net.Listener) error {
 			reply = Reply{Refused: "this command ID was used for something else", Next: "use a new one"}
 		} else if why, next, is := admission.Refused(err); is {
 			reply = Reply{Refused: why, Next: next}
-		} else if errors.As(err, new(launcher.Final)) {
+		} else if errors.As(err, new(launcher.Final)) || errors.Is(err, attention.ErrOperation) {
 			reply = Reply{Refused: err.Error(), Next: "ask for something else"}
-		} else if errors.As(err, new(*jsonschema.ValidationError)) || slices.ContainsFunc(refusals, func(one error) bool { return errors.Is(err, one) }) {
+		} else if attention.Refused(err) {
 			reply = Reply{Refused: err.Error(), Next: "look at the question as it is now"}
 		} else if err != nil {
 			reply = Reply{Error: err.Error()}
