@@ -132,14 +132,28 @@ var turn = make(chan struct{}, 1)
 
 // Take brings a commit from a Worker's tree into the copy, with all that it needs, if it passes every check, and
 // returns how many bytes a pack of what is new takes. It waits while another commit is checked. The tree must have been given back, so that nothing can write to it.
+// If tree is "", the copy has taken or joined the commit before, and it is only checked again.
 func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, err error) {
 	if !commitID.MatchString(k.Commit) || !commitID.MatchString(k.Base) || k.Before != "" && !commitID.MatchString(k.Before) {
 		return 0, fmt.Errorf("not full commit IDs: %q", []string{k.Commit, k.Base, k.Before})
+	}
+	if tree == "" {
+		return c.take(ctx, "", &k, func(to string) error {
+			if _, err := ask(ctx, c.Dir, "show-ref", "--verify", "refs/taken/"+k.Commit); err != nil {
+				return fmt.Errorf("the copy hasn't taken %s: %w", k.Commit, err)
+			}
+			return empty(ctx, to) // the check reads the commit from the copy
+		})
 	}
 	tree, err = filepath.Abs(tree) // the links to its files lead there from anywhere
 	if err != nil {
 		return 0, err
 	}
+	return c.take(ctx, tree, &k, func(to string) error { return objects(ctx, tree+"/.git", to) })
+}
+
+// take is Take for a commit that bring puts into a new repository of PriFly's own at to. tree is "" if no Worker made it.
+func (c *Copy) take(ctx context.Context, tree string, k *Candidate, bring func(to string) error) (pack int64, err error) {
 	select {
 	case turn <- struct{}{}:
 		defer func() { <-turn }()
@@ -157,13 +171,13 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, 
 	}
 	within, stop := bounded(ctx, dir, 2*limit)
 	defer stop()
-	if err := objects(ctx, tree+"/.git", dir+"/theirs"); err != nil {
+	if err := bring(dir + "/theirs"); err != nil {
 		return 0, err
 	}
 	err = git(within, dir, nil, io.Discard, "fetch", "--quiet", "--no-tags", "--update-shallow", "--no-write-fetch-head", "--", dir+"/theirs", k.Commit+":refs/taken/new")
 	if large := context.Cause(within); err != nil && errors.Is(large, ErrRefused) {
 		return 0, large
-	} else if err != nil && theirs.MatchString(err.Error()) && !memory.MatchString(err.Error()) {
+	} else if err != nil && tree != "" && theirs.MatchString(err.Error()) && !memory.MatchString(err.Error()) {
 		if ours := c.readable(ctx, tree); ours != nil {
 			return 0, errors.Join(ours, err)
 		}
@@ -172,7 +186,7 @@ func (c *Copy) Take(ctx context.Context, tree string, k Candidate) (pack int64, 
 		return 0, err
 	}
 	for _, check := range []func(context.Context, string, Candidate) error{c.history, size, scope, c.secrets} {
-		if err := check(ctx, dir, k); err != nil {
+		if err := check(ctx, dir, *k); err != nil {
 			return 0, err
 		}
 	}
