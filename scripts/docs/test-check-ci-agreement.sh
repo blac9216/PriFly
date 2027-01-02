@@ -247,7 +247,7 @@ edits = [
     ('        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n',
      '        "Restore Go module cache (keyed by go.sum)",  # setup, CI-only, no local command\n        "%s",\n' % name),
     ('then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n',
-     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 22,\n' % name),
+     'then extract)": 3,\n        "Restore Go module cache (keyed by go.sum)": 4,\n        "%s": 17,\n' % name),
     ('    SUITE_JOB: {\n        "Check out the PR head commit (not the synthetic merge ref)": {\n',
      '    SUITE_JOB: {\n        "%s": {"uses": "%s", "with": {"path": "~/go/pkg/mod"}, "env": ["PROBE"]},\n'
      '        "Check out the PR head commit (not the synthetic merge ref)": {\n' % (name, uses)),
@@ -443,16 +443,16 @@ path = pathlib.Path(sys.argv[1])
 lines = path.read_text().split("\n")
 row = next(line for line in lines if line.startswith("| Main comparison regression tests |"))
 lines.remove(row)
-lines.insert(next(i for i, line in enumerate(lines) if line.startswith("| Runner namespace setting |")), row)
+lines.insert(next(i for i, line in enumerate(lines) if line.startswith("| Evaluator vet |")), row)
 path.write_text("\n".join(lines))
 INNER
 check_case 'a row moved across the table boundary fails' 1 'the qualification local proofs table starts at position 11'
 also_expect 'the moved row names the step the boundary fell on' "runs 'Main comparison regression tests'"
-also_expect 'the moved row names the step the boundary list declares' "but the checker's table boundary list names 'Allow unprivileged user namespaces (hosted runner AppArmor)'"
+also_expect 'the moved row names the step the boundary list declares' "but the checker's table boundary list names 'go vet early evaluator (build-ignored result.go)'"
 
 reset_fixture
-sed -i 's@^      - name: Allow unprivileged user namespaces (hosted runner AppArmor)$@      - name: Renamed boundary step@' "$wf_go"
-check_case 'renaming the step a boundary names fails' 1 "table boundary list names 'Allow unprivileged user namespaces (hosted runner AppArmor)'"
+sed -i 's@^      - name: go vet early evaluator (build-ignored result.go)$@      - name: Renamed boundary step@' "$wf_go"
+check_case 'renaming the step a boundary names fails' 1 "table boundary list names 'go vet early evaluator (build-ignored result.go)'"
 
 # --- #348: the attributes that decide whether a paired step runs and blocks -----------
 reset_fixture
@@ -949,7 +949,7 @@ check_case 'a brace inside a flow scalar does not close the mapping' 3 'has a ti
 # The same shape in the other job and the other file, because the reader is the same one.
 reset_fixture
 printf '%s\n' '        timeout-minutes: "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)'"
+check_case 'a continued value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Early evaluator local proof (crafted traces)'"
 
 # The cost of refusing rather than reading the value through, pinned rather than left to
 # prose: a continued value with no step written after it hides nothing, and this checker
@@ -1026,7 +1026,7 @@ check_case 'a tagged integer folded to 10 by a trailing backslash is refused' 3 
 
 reset_fixture
 printf '%s\n' '        timeout-minutes: !!str "1' '  0"' '      - name: Undocumented new step' '        run: true' >>"$wf_go"
-check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Live-probe scripts local proof (budget, ledgers, reaper, bundle, rehearsal)'"
+check_case 'a tagged value in the go job is refused' 3 ".github/workflows/go-checks.yml job go-suite step 'Early evaluator local proof (crafted traces)'"
 
 # Two shapes the flow-depth bookkeeping is the only thing that catches. Without the depth
 # on a closer, a nested flow collection is called closed at its inner ]; without the depth
@@ -1339,14 +1339,14 @@ reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Install pinned Go toolchain (verify SHA-256, then extract)'
 sorted_case 'moving the toolchain install changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 21"
+check_case 'moving the toolchain install to the end of job go fails' 1 "declared exempt position entry 'Install pinned Go toolchain (verify SHA-256, then extract)' of .github/workflows/go-checks.yml job go-suite declares position 3, but the step runs at position 16"
 also_expect 'the move says what an exempt step loses by moving' 'changes which documented steps it runs before'
 
 reset_fixture
 cp "$wf_go" "$fixture_dir/go-before.yml"
 move_step_to_end "$wf_go" 'Check out the PR head commit (not the synthetic merge ref)'
 sorted_case 'moving the go checkout changes no line of the file' "$fixture_dir/go-before.yml" "$wf_go"
-check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 21"
+check_case 'moving the go checkout to the end of its job fails' 1 "declared exempt position entry 'Check out the PR head commit (not the synthetic merge ref)' of .github/workflows/go-checks.yml job go-suite declares position 1, but the step runs at position 16"
 
 reset_fixture
 cp "$wf_docs" "$fixture_dir/docs-before.yml"
@@ -1477,7 +1477,7 @@ reset_fixture
 sed -i "/^$probe\$/,+1d" "$wf_go"
 check_case 'the Q13 probe proof dropped from the workflow fails' 1 "row 'Q13 probe proof' in the Q13 probe job table (position 5) has no step in .github/workflows/go-checks.yml job q13-probe"
 printf '%s\n' "$probe" '        run: ONLY="refusals group fixture image damage" bash tests/qualification/early_publication/test-probe.sh' >>"$wf_go"
-check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 19) has no row"
+check_case 'the Q13 probe proof moved to go-suite fails' 1 "job go-suite step '${probe#*: }' (position 14) has no row"
 also_expect 'the move names the row it left behind' "row 'Q13 probe proof' in the Q13 probe job table"
 
 # #743, #753: these proofs run in jobs of their own. Losing one, its row or the job is red.
@@ -1487,7 +1487,7 @@ while IFS='|' read -r job last row step script; do
   sed -i "/^$line/,+1d" "$wf_go"
   check_case "the $row dropped from the workflow fails" 1 "row '${last%:*}' in the ${last#*:} has no step in .github/workflows/go-checks.yml job $job"
   printf '%s\n' "$line" "        run: $script" >>"$wf_go"
-  check_case "the $row moved to go-suite fails" 1 "job go-suite step '$step' (position 19) has no row"
+  check_case "the $row moved to go-suite fails" 1 "job go-suite step '$step' (position 14) has no row"
   reset_fixture
   sed -i "/^| $row |/d" "$testing"
   check_case "the row of the $row deleted fails" 1 "job $job step '$step"
@@ -1496,11 +1496,13 @@ publication|Publication runner proof:publication job table (position 5)|Publicat
 publication|Publication runner proof:publication job table (position 5)|Publication evaluator proof|Early publication evaluator proof|bash tests/qualification/early_publication/test-fixture.sh
 publication|Publication runner proof:publication job table (position 5)|Publication runner proof|Early publication runner local proof|bash tests/qualification/early_publication/test-publication.sh
 q13-accept|Q13 probe proof, group accept:Q13 accept job table (position 3)|Q13 probe proof, group accept|Q13 probe local proof, group accept|ONLY=accept bash tests/qualification/early_publication/test-probe.sh
-docker|Container client proof:Docker job table (position 8)|Q12 launcher proof|Q12 launcher local proof|bash tests/qualification/early_harness/test-launcher.sh
-docker|Container client proof:Docker job table (position 8)|HerdR client proof|HerdR client proof|bash tests/herdr/test-real.sh
-docker|Container client proof:Docker job table (position 8)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
-docker|Container client proof:Docker job table (position 8)|Worker engine proof|Worker engine proof|bash tests/workerdocker/test-real.sh
-docker|Container client proof:Docker job table (position 8)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
+docker|Container client proof:Docker job table (position 12)|Harness proof|Early harness local proof|bash tests/qualification/early_harness/test-harness.sh
+docker|Container client proof:Docker job table (position 12)|Live-probe scripts proof|Live-probe scripts local proof|bash scripts/live/test-live.sh
+docker|Container client proof:Docker job table (position 12)|Q12 launcher proof|Q12 launcher local proof|bash tests/qualification/early_harness/test-launcher.sh
+docker|Container client proof:Docker job table (position 12)|HerdR client proof|HerdR client proof|bash tests/herdr/test-real.sh
+docker|Container client proof:Docker job table (position 12)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
+docker|Container client proof:Docker job table (position 12)|Worker engine proof|Worker engine proof|bash tests/workerdocker/test-real.sh
+docker|Container client proof:Docker job table (position 12)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
 priflyd|Program proof:program job table (position 4)|Program proof|Program proof|PRIFLY_GITLEAKS="$RUNNER_TEMP/gitleaks/gitleaks" bash tests/litestream/test-real.sh ./internal/app
 PROOFS
 for job in q13-accept publication docker priflyd; do

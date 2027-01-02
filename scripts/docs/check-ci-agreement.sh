@@ -749,7 +749,7 @@ TABLE_FIRST_STEP = {
     },
     SUITE_JOB: {
         "Go suite": "File-mode enforcement probe (a run that bypasses modes fails here)",
-        "qualification local proofs": "Allow unprivileged user namespaces (hosted runner AppArmor)",
+        "qualification local proofs": "go vet early evaluator (build-ignored result.go)",
     },
     PUBLICATION_JOB: {
         "publication job": "File-mode enforcement probe (a run that bypasses modes fails here)",
