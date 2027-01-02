@@ -23,6 +23,7 @@ func (r *rig) does(n int, what, about string) error {
 		"cancel":    func() (publication.Answer, error) { return r.Cancel(ctx, c, attempt, "why") },
 		"close":     func() (publication.Answer, error) { return r.Close(ctx, c, attempt, about) },
 		"end":       func() (publication.Answer, error) { return r.End(ctx, c, attempt, about) },
+		"leave":     func() (publication.Answer, error) { return r.EndLeaving(ctx, c, attempt, about, left) },
 		"release":   func() (publication.Answer, error) { return r.Release(ctx, c, attempt) },
 		"interrupt": func() (publication.Answer, error) { return r.Interrupt(ctx, c, attempt) },
 	}[what]()
@@ -31,6 +32,9 @@ func (r *rig) does(n int, what, about string) error {
 	}
 	return err
 }
+
+// left is what "leave" saves.
+var left *Left
 
 var running = append(started[:3:3], "SEEN_RUNNING")
 
@@ -109,17 +113,23 @@ func TestHowAnAttemptEnds(t *testing.T) {
 		result(31, attempts.Rejected)
 		does("end", map[string]string{"": container}[removed], store.ErrStep)
 		claims(ErrHeld)
-		does("end", removed, nil)
+		left = &Left{Unread: "x", Uncommitted: new(bool)}
+		if err := r.does(3, "leave", removed); err == nil {
+			t.Error("nobody can say, and it is clean")
+		}
+		left = &Left{Commit: strings.Repeat("d", 40), Uncommitted: new(bool)}
+		does("leave", removed, nil)
 		claims(ErrNoUser)
 		if last == "CREATE_ARMED" { // that create may still finish
 			does("release", "", store.ErrStep)
 			does("end", "", store.ErrStep)
 			r.goes(t, 3, "CREATE_OBSERVED")
 			does("end", "", store.ErrStep)
-			does("end", container, nil)
+			left = &Left{Unread: "another folder"} // the next attempt may have it by now
+			does("leave", container, nil)
 			removed = container
 		}
-		if got := r.at(t, 3); got != "RETIRED TERMINATED" || !strings.Contains(r.raw(t, 3), `"terminal_result":"`+c.result+`"`) {
+		if got := r.at(t, 3); got != "RETIRED TERMINATED" || !strings.Contains(r.raw(t, 3), `"terminal_result":"`+c.result+`"`) || !strings.Contains(r.raw(t, 3), `"left":{"commit":"`+strings.Repeat("d", 40)+`","uncommitted":false}`) {
 			t.Errorf("%s: %s, %s", name, got, r.raw(t, 3))
 		}
 		does("end", removed, store.ErrStep)
@@ -204,7 +214,7 @@ func TestWhatHoldsAnEnd(t *testing.T) {
 	r.goes(t, 5, running...)
 	check("it is gone", r.step(5, "ENDED", Said{Exit: &Exit{Gone: true}}), nil)
 	check("the end of what is gone", r.does(5, "end", said(5, "START_ARMED").Container), nil)
-	if never, gone := r.raw(t, 4), r.raw(t, 5); !strings.Contains(never, `"reason":"why"`) || !strings.Contains(never, `"CANCELLED"`) || !strings.Contains(gone, `"INTERRUPTED"`) || r.does(99, "cancel", "") == nil {
+	if never, gone := r.raw(t, 4), r.raw(t, 5); !strings.Contains(never, `"reason":"why"`) || !strings.Contains(never, `"CANCELLED"`) || !strings.Contains(gone, `"INTERRUPTED"`) || strings.Contains(never+gone, `"left"`) || r.does(99, "cancel", "") == nil {
 		t.Error("two ends, or the cancel of no attempt:", never, gone)
 	}
 	// The same command again, and with something else.

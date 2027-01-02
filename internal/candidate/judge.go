@@ -28,7 +28,7 @@ const JudgeType = "candidate.judge"
 // Types is what the lane must know of it: the attempt's end is published long before, so only another judgement of the same
 // Work Item could be in its way.
 func Types() map[string]publication.Type {
-	return map[string]publication.Type{JudgeType: {Needs: []string{JudgeType}}}
+	return map[string]publication.Type{JudgeType: {Needs: []string{JudgeType}}, CodeType: {}}
 }
 
 var (
@@ -54,9 +54,6 @@ type Judge struct {
 	Git       Git
 	// Given says what the attempt was given.
 	Given func(ctx context.Context, v *store.View, attempt string) (Given, error)
-	// Size says why the Work Item's size statement (#555) forbids a candidate, or "", or gives ErrNotYet. Until #845 brings
-	// it, it is nil: then a candidate is admitted without a word about its size.
-	Size func(ctx context.Context, v *store.View, attempt string) (string, error)
 }
 
 // Given is what an attempt was given to begin with.
@@ -64,6 +61,7 @@ type Given struct {
 	Tree     string                 // the folder that it worked in
 	Commit   gittransport.Candidate // where its commit begins, goes on from and may change files
 	Contents string                 // the SHA-256 of its result's contents schema, in hex, as its manifest names it
+	Stated   bool                   // it was told that its Work Item has a size statement: packets.Given has no reason why that is empty
 }
 
 // said is all that was saved of an attempt and its Work Item.
@@ -87,7 +85,14 @@ func (j *Judge) Judge(ctx context.Context, attempt string) (Candidate, error) {
 		return c, err
 	}
 	var s said
-	if err := j.Published.Read(func(v *store.View) (err error) { s, err = j.read(ctx, v, attempt); return err }); err != nil {
+	err := j.Published.Read(func(v *store.View) error { _, err := whose(ctx, v, attempt); return err })
+	if err == nil {
+		err = j.Coded(ctx, attempt)
+	}
+	if err == nil {
+		err = j.Published.Read(func(v *store.View) (err error) { s, err = j.read(ctx, v, attempt); return err })
+	}
+	if err != nil {
 		return Candidate{}, err
 	}
 	sub, body, missing := j.complete(s)
@@ -170,8 +175,8 @@ func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said
 		return s, err
 	}
 	s.raw, s.message, s.promise, err = Handed(ctx, v, attempt, j.Results, s.given.Contents)
-	if err == nil && j.Size != nil {
-		s.size, err = j.Size(ctx, v, attempt)
+	if err == nil {
+		s.size, err = early(ctx, v, ID(s.item))
 	}
 	return s, err
 }

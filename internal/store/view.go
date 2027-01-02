@@ -347,6 +347,35 @@ func (v *View) Reports(ctx context.Context, attempt, kind string) (n int, err er
 	return n, v.db.QueryRowContext(ctx, "SELECT count(*) FROM attempt_report WHERE worker_attempt_id = ? AND report_type = ?", attempt, kind).Scan(&n)
 }
 
+// Began returns the sequence that first saved a Worker Attempt, and whether a candidate of its Work Item was admitted.
+func (v *View) Began(ctx context.Context, attempt string) (at int64, admitted bool, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT r.application_sequence, EXISTS (SELECT 1 FROM candidate c WHERE c.work_item_id = a.work_item_id AND c.verdict = 'ADMITTED')
+		FROM worker_attempt a JOIN record_revision r ON r.record_id = a.id AND r.revision = 1 WHERE a.id = ?`, attempt).Scan(&at, &admitted)
+	return at, admitted, err
+}
+
+// Early returns the IDs of the Worker Attempts for a Work Item whose first code came before a size statement, the first one first.
+func (v *View) Early(ctx context.Context, item string) (attempts [][]byte, err error) {
+	return v.records(ctx, `SELECT a.id FROM worker_attempt a JOIN record_revision f ON f.record_id = a.id AND f.revision = 1
+		JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision JOIN record_content c ON c.digest = r.content
+		WHERE a.work_item_id = ? AND json_extract(CAST(c.bytes AS TEXT), '$.first_code') = 'BEFORE_STATEMENT' ORDER BY f.application_sequence, a.id`, item)
+}
+
+// TooLarge says whether a size statement of a Worker Attempt ever opened a blocker, also one that is cleared.
+func (v *View) TooLarge(ctx context.Context, attempt string) (is bool, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM attempt_report p JOIN work_item_blocker b ON b.work_item_id = p.work_item_id
+		JOIN record_revision r ON r.record_id = b.id AND r.revision = 1 JOIN record_content c ON c.digest = r.content
+		WHERE p.worker_attempt_id = ? AND json_extract(CAST(c.bytes AS TEXT), '$.cause.id') = p.id)`, attempt).Scan(&is)
+	return is, err
+}
+
+// LastRelease is the sequence of the last execution release that the owner confirmed here, for whatever Work Items, or 0.
+func (v *View) LastRelease(ctx context.Context) (at int64, err error) {
+	err = v.db.QueryRowContext(ctx, `SELECT coalesce(max(r.application_sequence), 0) FROM phase_release p JOIN record_revision r ON r.record_id = p.id
+		JOIN record_content c ON c.digest = r.content WHERE p.owner_action_id IS NOT NULL AND json_extract(CAST(c.bytes AS TEXT), '$.phase') = 'EXECUTION'`).Scan(&at)
+	return at, err
+}
+
 // Blockers returns the bytes of a Work Item's active blockers, by their ID.
 func (v *View) Blockers(ctx context.Context, item string) (out [][]byte, err error) {
 	return v.records(ctx, `SELECT c.bytes FROM work_item_blocker a JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision

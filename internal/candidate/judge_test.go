@@ -32,10 +32,9 @@ type hub struct {
 	meanwhile        func()
 }
 
+func (h *hub) add(did string) { h.Lock(); h.did = append(h.did, did); h.Unlock() }
 func (h *hub) Text(_ context.Context, text string) error {
-	h.Lock()
-	h.did = append(h.did, text)
-	h.Unlock()
+	h.add(text)
 	if strings.Contains(text, "KEY") {
 		return gittransport.ErrRefused
 	} else if strings.HasPrefix(text, "Example: refuse") || !errors.Is(h.text, gittransport.ErrRefused) {
@@ -44,7 +43,7 @@ func (h *hub) Text(_ context.Context, text string) error {
 	return nil
 }
 func (h *hub) Take(_ context.Context, tree string, k gittransport.Candidate) (int64, error) {
-	h.did = append(h.did, fmt.Sprint("take ", tree, k))
+	h.add(fmt.Sprint("take ", tree, k))
 	return 1, h.take
 }
 
@@ -52,7 +51,7 @@ func (h *hub) Take(_ context.Context, tree string, k gittransport.Candidate) (in
 type git struct{ *hub }
 
 func (g git) Look(_ context.Context, tree string, k gittransport.Candidate) (gittransport.Look, error) {
-	g.did = append(g.did, fmt.Sprint("look ", tree, k))
+	g.add(fmt.Sprint("look ", tree, k))
 	if g.meanwhile != nil {
 		g.meanwhile()
 	}
@@ -65,12 +64,11 @@ var _ Git = (*gittransport.Copy)(nil)
 type court struct {
 	*rig
 	*Judge
-	hub        *hub
-	body       object // the example, for a test to change
-	given      Given
-	size       string
-	lost, wait error
-	inputs     []any
+	hub    *hub
+	body   object // the example, for a test to change
+	given  Given
+	lost   error
+	inputs []any
 }
 
 func exact(kind, prefix string, n int) object {
@@ -85,10 +83,9 @@ func sits(t *testing.T) *court {
 	reg, job := &results.Registry{}, r.Who(t, 1).Job
 	r.ok(Register(reg, job))
 	schema, _ := reg.Contents(job)
-	r.given = Given{Tree: "/work", Commit: gittransport.Candidate{Base: commit("c"), Before: commit("d"), Paths: []string{"src/"}}, Contents: hash(schema)}
+	r.given = Given{Tree: "/work", Commit: gittransport.Candidate{Base: commit("c"), Before: commit("d"), Paths: []string{"src/"}}, Contents: hash(schema), Stated: true}
 	r.Judge = &Judge{Lane: r.DB.Lane, Published: r.DB.Published, Actor: tid("act", 1), Results: reg, Git: git{r.hub},
-		Given: func(context.Context, *store.View, string) (Given, error) { return r.given, r.lost },
-		Size:  func(context.Context, *store.View, string) (string, error) { return r.size, r.wait }}
+		Given: func(context.Context, *store.View, string) (Given, error) { return r.given, r.lost }}
 	r.put(attempttest.Fixture(t, "verification_plan", 0, tid("vpl", 1), object{"revision": json.Number("0")}))
 	return r
 }
@@ -113,8 +110,8 @@ func TestAnIncompleteOneIsSaved(t *testing.T) {
 			m["checks"] = append(m["checks"].([]any), m["checks"].([]any)[0], m["checks"].([]any)[0])
 		}, []string{`check "e1" is there twice`}},
 		"no contents": {with("contents/checks", nil), []string{"the result can't be read: " + results.WrongContents.Error()}},
-		"another base, and too large": {func(r *court) { r.size = "it is too large"; set(r.body, "contents/candidate/base", commit("9")) },
-			[]string{"it is too large", "the work began on " + commit("c")}},
+		"another base": {func(r *court) { set(r.body, "contents/candidate/base", commit("9")) },
+			[]string{"the work began on " + commit("c")}},
 		"a text that closes an issue": {with("contents/draft/change", "This fixes #12."), []string{github.ErrText.Error() + `: it would close an issue: " fixes #1"`}},
 		"a secret in the text":        {func(r *court) { r.hub.text = refused }, []string{"refused: one"}},
 		"a commit that is refused":    {func(r *court) { r.hub.take = refused }, []string{"refused: one"}},
@@ -161,22 +158,21 @@ func TestWhatSaysNothingOfTheResult(t *testing.T) {
 		how  func(r *court, attempt string)
 		want error
 	}{
-		"the size waits":        {func(r *court, _ string) { r.wait = ErrNotYet }, ErrNotYet},
 		"what was given fails":  {func(r *court, _ string) { r.lost = broken }, broken},
 		"another schema":        {func(r *court, _ string) { r.given.Contents = hash(nil) }, other},
 		"the item is elsewhere": {func(r *court, _ string) { r.change(tid("wi", 1), "state", "CANCELLED") }, ErrNotYet},
 		"it is no Implementer":  {func(r *court, attempt string) { r.reviews(attempt) }, ErrNotYet},
 		"it failed":             {func(r *court, attempt string) { r.change(attempt, "terminal_result", "FAILED") }, ErrNotYet},
-		"it had no plan":        {func(r *court, attempt string) { r.size = ""; r.change(attempt, "inputs", r.inputs[2:]) }, ErrInputs},
-		"it had no baseline":    {func(r *court, attempt string) { r.size = ""; r.change(attempt, "inputs", r.inputs[:2]) }, ErrInputs},
+		"it had no plan":        {func(r *court, attempt string) { r.change(attempt, "inputs", r.inputs[2:]) }, ErrInputs},
+		"it had no baseline":    {func(r *court, attempt string) { r.change(attempt, "inputs", r.inputs[:2]) }, ErrInputs},
 		"the item changes while Git is asked": {func(r *court, _ string) {
-			r.size, r.hub.meanwhile = "", func() { r.change(tid("wi", 1), "goal", "another") }
+			r.hub.meanwhile = func() { r.change(tid("wi", 1), "goal", "another") }
 		}, ErrNotYet},
-		"the scanner fails":                   {func(r *court, _ string) { r.size, r.hub.text = "", broken }, broken},
+		"the scanner fails":                   {func(r *court, _ string) { r.hub.text = broken }, broken},
 		"nobody can look through the reasons": {func(r *court, _ string) { r.hub.text = broken }, broken},
-		"Git fails, and says a key":           {func(r *court, _ string) { r.size, r.hub.take = "", errors.New("KEY") }, other},
-		"Git fails":                           {func(r *court, _ string) { r.size, r.hub.take = "", broken }, broken},
-		"the look fails":                      {func(r *court, _ string) { r.size, r.hub.look = "", broken }, broken},
+		"Git fails, and says a key":           {func(r *court, _ string) { r.hub.take = errors.New("KEY") }, other},
+		"Git fails":                           {func(r *court, _ string) { r.hub.take = broken }, broken},
+		"the look fails":                      {func(r *court, _ string) { r.hub.look = broken }, broken},
 		"it isn't published": {func(r *court, _ string) {
 			r.Judge.Lane = lane(func(store.Command, publication.Decide) (a publication.Answer, _ error) { return a, nil })
 		}, ErrNotYet},
@@ -189,8 +185,8 @@ func TestWhatSaysNothingOfTheResult(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := sits(t)
-			r.size = "none"
 			attempt := r.handed(1, r.body)
+			r.ok(r.Coded(ctx, attempt))
 			one.how(r, attempt)
 			if v, err := r.Judge.Judge(ctx, attempt); err == nil || errors.Is(err, one.want) == (one.want == other) || errors.Is(err, ErrNotYet) != (one.want == ErrNotYet) || v.ID != "" || strings.Contains(err.Error(), "KEY") {
 				t.Errorf("%+v %v", v, err)
@@ -211,8 +207,8 @@ func (l lane) Submit(_ context.Context, c store.Command, d publication.Decide) (
 
 func TestManyAskAtOnce(t *testing.T) {
 	r := sits(t)
-	r.size = "none"
 	attempt := r.handed(1, r.body)
+	r.ok(r.Coded(ctx, attempt))
 	var read, done sync.WaitGroup
 	read.Add(8)
 	r.Judge.Lane = lane(func(c store.Command, d publication.Decide) (publication.Answer, error) {
@@ -261,7 +257,6 @@ func TestACompleteOneGoesToReview(t *testing.T) {
 	set(r.body, "contents/checks/1/exit_code", 3) // of a check that no outcome names
 	limit, different := "Example: a limit of this change.", "Different from the Work Item: Example: one file more, because the name is checked there."
 	r.body["limitations"] = []any{limit, different}
-	r.Judge.Size = nil // as long as nobody judges it
 	attempt := r.handed(3, r.body)
 	v, err := r.Judge.Judge(ctx, attempt)
 	item := store.Ref{Kind: "work_item", ID: tid("wi", 3), Revision: 2}
@@ -388,3 +383,177 @@ func TestTwoBaselinesAndTwoAnswers(t *testing.T) {
 }
 
 func revised(ref object) object { ref["revision"] = json.Number("1"); return ref }
+
+// save saves records with the body that they name.
+func (r *rig) save(body []byte, all ...object) {
+	r.Helper()
+	_, err := r.Lane.Submit(ctx, r.command(), func(*store.View) (w store.Write, _ error) {
+		for _, rec := range all {
+			rec["revision"] = json.Number("0")
+			Save(&w, rec)
+		}
+		if body != nil {
+			w.Bodies = [][]byte{body}
+		}
+		return w, nil
+	})
+	r.ok(err)
+}
+
+// releases has the owner release a package that proposes Work Item 3.
+func (r *rig) releases(n int, phase string) {
+	body, _ := json.Marshal(object{"inputs": []any{object{"id": tid("wi", 3)}}})
+	pkg := attempttest.Fixture(r.T, "review_package", 0, tid("pkg", n), object{"evaluations": []any{}})
+	file := pkg["files"].([]any)[0].(object)
+	file["source"], file["record"].(object)["id"] = pkg["source"], tid("wi", 3)
+	digest := file["artifact"].(object)
+	digest["digest"], digest["size"], digest["location"], pkg["manifest"] = hash(body), len(body), "sqlite:artifact_blob/"+hash(body), digest
+	of := exact("review_package", "pkg", n)
+	r.save(body, pkg, attempttest.Fixture(r.T, "owner_action", 0, tid("oac", n), object{"package": of, "replaces": nil}),
+		attempttest.Fixture(r.T, "phase_release", 1, tid("phr", n), object{"package": of, "planning_record": exact("planning_record", "plr", 1), "phase": phase, "replaces": nil, "owner_action": exact("owner_action", "oac", n)}))
+}
+
+// states has an attempt state a size for Work Item 3. One that is too large opens a blocker.
+func (r *rig) states(n, attempt int, tooLarge bool) {
+	body := []byte("a message")
+	r.save(body, attempttest.Fixture(r.T, "attempt_report", 0, tid("rpt", n), object{"worker_attempt": attempttest.At("worker_attempt", "att", attempt),
+		"work_item": attempttest.At("work_item", "wi", 3), "message": object{"digest": hash(body), "size": len(body)}}))
+	if tooLarge {
+		r.save(nil, attempttest.Fixture(r.T, "work_item_blocker", 0, tid("blk", n), object{"work_item": attempttest.At("work_item", "wi", 3), "cause": exact("attempt_report", "rpt", n)}))
+		r.change(tid("blk", n), "state", "CLEARED")
+	}
+}
+
+// begins saves another attempt for Work Item 3.
+func (r *rig) begins(n int) {
+	a := r.now(tid("att", 24))
+	a["id"], a["revision"] = tid("att", n), json.Number("0")
+	r.put(a)
+}
+
+func TestASizeBeforeTheCode(t *testing.T) {
+	const after, before = "AFTER_STATEMENT", "BEFORE_STATEMENT"
+	incomplete := func(r *court) {
+		r.states(1, 3, false)
+		set(r.body, "contents/outcomes/0/status", "NOT_MET")
+		_, err := r.Judge.Judge(ctx, r.handed(3, r.body))
+		r.ok(err)
+		r.body = example(r.T)
+	}
+	admitted := func(r *court) {
+		r.states(1, 3, false)
+		if c, err := r.Judge.Judge(ctx, r.handed(3, r.body)); err != nil || c.Verdict != Admitted {
+			r.Error(c, err)
+		}
+	}
+	for name, one := range map[string]struct {
+		attempt int
+		how     func(*court)
+		want    string
+	}{
+		"nobody stated one":                  {3, func(*court) {}, before},
+		"it stated one":                      {3, func(r *court) { r.states(1, 3, false) }, after},
+		"another attempt did":                {24, func(r *court) { r.states(1, 3, false) }, after},
+		"a plan is released after it":        {3, func(r *court) { r.states(1, 3, false); r.releases(2, "EXECUTION") }, after},
+		"it states one after that":           {3, func(r *court) { r.releases(2, "EXECUTION"); r.states(1, 3, false) }, after},
+		"a plan is released before it began": {30, func(r *court) { r.states(1, 3, false); r.releases(2, "EXECUTION"); r.begins(30) }, before},
+		"it states one for that plan":        {30, func(r *court) { r.releases(2, "EXECUTION"); r.begins(30); r.states(1, 30, false) }, after},
+		"only a planning release before it":  {30, func(r *court) { r.states(1, 3, false); r.releases(2, "DELIVERY_PLANNING"); r.begins(30) }, after},
+		"the same after an incomplete one":   {30, func(r *court) { incomplete(r); r.releases(2, "EXECUTION"); r.begins(30) }, before},
+		"after an admitted one":              {30, func(r *court) { admitted(r); r.releases(2, "EXECUTION"); r.begins(30) }, after},
+		"another item has an admitted one": {30, func(r *court) {
+			r.states(1, 3, false)
+			r.given.Stated = true
+			_, err := r.Judge.Judge(ctx, r.handed(4, r.body))
+			r.ok(err)
+			r.given.Stated = false
+			r.releases(2, "EXECUTION")
+			r.begins(30)
+		}, before},
+		"it was told of one":                     {30, func(r *court) { r.releases(2, "EXECUTION"); r.begins(30); r.given.Stated = true }, after},
+		"it was too large":                       {3, func(r *court) { r.states(1, 3, true) }, before},
+		"it was too large, and then a small one": {3, func(r *court) { r.states(1, 3, true); r.states(2, 3, false) }, before},
+		"another attempt's was too large":        {24, func(r *court) { r.states(1, 3, true); r.states(2, 24, false) }, after},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := sits(t)
+			r.given.Stated = false
+			one.how(r)
+			attempt := r.handed(one.attempt, r.body)
+			c, err := r.Judge.Judge(ctx, attempt)
+			refused := len(c.Missing) == 1 && strings.Contains(c.Missing[0], attempt) && strings.Contains(c.Missing[0], "only a plan that replaces it")
+			if err != nil || r.now(attempt)["first_code"] != one.want || refused != (one.want == before) || (c.Verdict == Admitted) == refused {
+				t.Errorf("%v, %+v %v", r.now(attempt)["first_code"], c, err)
+			}
+		})
+	}
+}
+
+// One attempt's early code forbids every later candidate, and the refusal names that attempt.
+func TestTheFirstAnswerCounts(t *testing.T) {
+	r := sits(t)
+	r.given.Stated = false
+	r.begins(30)
+	r.ok(r.Coded(ctx, tid("att", 30))) // a checkpoint of an attempt that never handed in anything
+	r.states(1, 30, false)
+	r.ok(r.Coded(ctx, tid("att", 30)))
+	if c, err := r.Judge.Judge(ctx, r.handed(3, r.body)); err != nil || len(c.Missing) != 1 || !strings.Contains(c.Missing[0], tid("att", 30)) || r.now(tid("att", 3))["first_code"] != "AFTER_STATEMENT" {
+		t.Errorf("%+v %v", c, err)
+	}
+	r.given.Stated = true
+	if c, err := r.Judge.Judge(ctx, r.handed(4, r.body)); err != nil || c.Verdict != Admitted {
+		t.Errorf("another item's: %+v %v", c, err)
+	}
+	r.given.Stated = false
+	var read, done sync.WaitGroup
+	read.Add(2)
+	r.Judge.Lane = lane(func(c store.Command, d publication.Decide) (publication.Answer, error) {
+		read.Done()
+		read.Wait() // both have seen that nobody answered yet
+		return r.DB.Lane.Submit(ctx, c, d)
+	})
+	for range 2 {
+		done.Go(func() {
+			if err := r.Coded(ctx, tid("att", 24)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if done.Wait(); r.now(tid("att", 24))["revision"] != json.Number("2") || Types()[CodeType].Needs != nil {
+		t.Error("two answers:", r.now(tid("att", 24)))
+	}
+	r.Judge.Lane = lane(func(store.Command, publication.Decide) (a publication.Answer, _ error) { return a, nil })
+	if err := r.Coded(ctx, tid("att", 5)); !errors.Is(err, ErrNotYet) {
+		t.Error("it isn't published:", err)
+	}
+	r.Judge.Lane, r.lost = r.DB.Lane, errors.New("the disk fails")
+	if err := r.Coded(ctx, tid("att", 5)); !errors.Is(err, r.lost) || r.now(tid("att", 5))["first_code"] != nil {
+		t.Error("nobody knows what it was told:", err)
+	}
+	r.lost = nil
+	r.reviews(tid("att", 6))
+	if _, err := r.Judge.Judge(ctx, tid("att", 6)); err == nil || r.now(tid("att", 6))["first_code"] != nil {
+		t.Error("a Reviewer writes no code:", err)
+	}
+}
+
+func TestTheLastRelease(t *testing.T) {
+	r := sits(t)
+	last := func(want bool) {
+		t.Helper()
+		r.ok(r.DB.Published.Read(func(v *store.View) error {
+			at, err := v.LastRelease(ctx)
+			if want && at != v.Sequence() || !want && at == v.Sequence() {
+				t.Errorf("%d at %d", at, v.Sequence())
+			}
+			return err
+		}))
+	}
+	last(false)
+	r.releases(2, "DELIVERY_PLANNING")
+	last(false)
+	r.releases(3, "EXECUTION")
+	last(true)
+	r.releases(4, "EXECUTION")
+	last(true)
+}

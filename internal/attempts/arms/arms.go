@@ -34,6 +34,7 @@ type Keeper interface {
 	Cancel(ctx context.Context, c store.Command, attempt, reason string) (publication.Answer, error)
 	Close(ctx context.Context, c store.Command, attempt, step string) (publication.Answer, error)
 	End(ctx context.Context, c store.Command, attempt, removed string) (publication.Answer, error)
+	EndLeaving(ctx context.Context, c store.Command, attempt, removed string, left *saved.Left) (publication.Answer, error)
 	Release(ctx context.Context, c store.Command, attempt string) (publication.Answer, error)
 	Unclaimed(ctx context.Context) ([]string, error)
 	Forget(attempt string)
@@ -82,6 +83,8 @@ type Arms struct {
 	Folders  Folders
 	Settle   time.Duration // how long a start that got every reply may take to be seen
 	Now      func() time.Time
+	// Left says what a Work Item's folder holds that was given back. Without it, an attempt's end says that nobody looked.
+	Left func(ctx context.Context, item string) saved.Left
 
 	looking sync.Mutex // held during a look, and while an attempt is ended
 	mu      sync.Mutex
