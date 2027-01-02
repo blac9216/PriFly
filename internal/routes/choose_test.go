@@ -46,6 +46,9 @@ func begin(t *testing.T) *rig {
 	r.Chooser.Now = func() time.Time { return start.In(time.FixedZone("", 3600)) }
 	r.Lasts = func(string, time.Time) error { return nil }
 	r.change(tid("prj", 1), "allowed_routes", []any{r.ref("claude"), r.ref("codex")})
+	for n := range 2 {
+		r.change(tid("att", n+1), "state", "TERMINATED")
+	}
 	return r
 }
 

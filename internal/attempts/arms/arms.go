@@ -96,10 +96,11 @@ type Plan struct {
 	Kind    string // what kind of record its subject is
 	Expires time.Time
 	Allowed []attempts.Kind
-	Spec    launcher.Spec // without the container's name, labels, user and mounts
-	View    bool          // it gets clean folders of its own, and not those of its Work Item
-	Repo    string        // PriFly's own copy of the repository
-	Commit  string        // what new folders hold. A Work Item's are made once, and stay as its last attempt left them
+	Spec    launcher.Spec     // without the container's name, labels, user and mounts
+	View    bool              // it gets clean folders of its own, and not those of its Work Item
+	Repo    string            // PriFly's own copy of the repository
+	Commit  string            // what new folders hold. A Work Item's are made once, and stay as its last attempt left them
+	Give    map[string][]byte // what it gets to read beside its credentials, by the file's name
 }
 
 // Launch takes an attempt from its claim to the start of its pane. Its error names the step where it stopped.
@@ -124,6 +125,12 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 			return released(a.Keeper.Claim(ctx, a.command(p.Attempt), p.Kind, b, a.Users))
 		}},
 		{"the secret's file", func() error { return channel.WriteCredentials(a.Given, p.Attempt, secret, p.Identity) }},
+		{"what it reads", func() (err error) {
+			for name, b := range p.Give {
+				err = errors.Join(err, channel.Give(a.Given, p.Attempt, name, b))
+			}
+			return err
+		}},
 		{"CREATE_ARMED", func() (err error) {
 			if spec, item, view, settings, err = a.asked(ctx, p); err != nil {
 				return err

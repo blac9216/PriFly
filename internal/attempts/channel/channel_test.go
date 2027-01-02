@@ -93,17 +93,25 @@ func TestOnlyThisUserGetsInside(t *testing.T) {
 	defer syscall.Umask(syscall.Umask(0o077))
 	base, file, _ := place(t)
 	socket := answer(t, base, "", &Request{})
-	for path, want := range map[string]os.FileMode{file: 0o444, socket: 0o666, filepath.Dir(socket): 0o755} {
+	signIn := filepath.Join(base, "att_1", "sign-in")
+	if err := Give(base, "att_1", "sign-in", []byte("one")); err != nil || Give(base, "att_1", "sign-in", []byte("two")) == nil {
+		t.Error("it isn't given, or given twice", err)
+	}
+	if b, err := os.ReadFile(signIn); string(b) != "one" {
+		t.Errorf("%q %v", b, err)
+	}
+	for path, want := range map[string]os.FileMode{file: 0o444, signIn: 0o444, socket: 0o666, filepath.Dir(socket): 0o755} {
 		if i, err := os.Stat(path); err != nil || i.Mode().Perm() != want {
 			t.Errorf("%s: %v %v, want %v", path, i.Mode().Perm(), err, want)
 		}
 	}
-	mixed := WriteCredentials(base, "att_2", attempts.Secret{}, who)
+	s, _ := attempts.Bind(who, time.Now())
+	mixed := WriteCredentials(base, "att_2", s, who)
 	for name, mode := range map[string]os.FileMode{"att_2": 0o701, "att_3": 0o710, "": 0o700, ".": 0o700, "..": 0o700, "/": 0o700, "../x": 0o700, "att_1/x": 0o700} {
 		changed, his := os.Chmod(base, mode), who
 		his.Attempt = name
 		_, socket := Listen(base, name)
-		secret := WriteCredentials(base, name, attempts.Secret{}, his)
+		secret := WriteCredentials(base, name, s, his)
 		in, _ := os.ReadDir(base)
 		above, _ := os.Stat(filepath.Dir(base))
 		if i, err := os.Stat(base); errors.Join(changed, err) != nil || mixed == nil || secret == nil || socket == nil || len(in) != 1 || i.Mode().Perm() != mode || above.Mode().Perm() != 0o700 {
@@ -119,6 +127,29 @@ func TestForgetRemovesOneAttempt(t *testing.T) {
 		if _, gone := os.Stat(file); (gone != nil) != (name == "att_1") || (err == nil) != strings.HasPrefix(name, "att_") && name != "att_1/x" {
 			t.Errorf("%q: %v, and the file: %v", name, err, gone)
 		}
+	}
+}
+
+func TestWhatIsGivenHasAPlainName(t *testing.T) {
+	base, file, _ := place(t)
+	before, _ := os.ReadFile(file)
+	for _, name := range []string{"", ".", "..", "/", "../x", "../att_2/x", "a/b", "credentials", "socket"} {
+		if err := Give(base, "att_2", name, []byte("x")); err == nil {
+			t.Errorf("%q is given", name)
+		}
+	}
+	for _, attempt := range []string{"", "..", "../x", "att_1/x"} {
+		if err := Give(base, attempt, "sign-in", nil); err == nil {
+			t.Errorf("a file for the attempt %q", attempt)
+		}
+	}
+	after, _ := os.ReadFile(file)
+	in, _ := os.ReadDir(filepath.Dir(file))
+	if all, _ := os.ReadDir(base); len(all) != 1 || len(in) != 1 || !bytes.Equal(before, after) {
+		t.Error("something else was written:", all, in)
+	}
+	if err := os.Chmod(base, 0o701); err != nil || Give(base, "att_1", "sign-in", nil) == nil {
+		t.Error("a file in a folder that others can enter", err)
 	}
 }
 
