@@ -30,7 +30,10 @@ type push struct {
 var workItem = regexp.MustCompile(`^wi_[0-9a-f]{32}$`)
 
 // Scope is the conflict scope of a Work Item's branch.
-func Scope(remote, item string) string { return remote + " prifly/" + item }
+func Scope(remote, item string) string { return remote + " " + Branch(item) }
+
+// Branch is the name of a Work Item's branch.
+func Branch(item string) string { return "prifly/" + item }
 
 // Why a commit was withdrawn before it was armed, if it didn't pass the checks.
 const (
@@ -45,7 +48,7 @@ func (h *Hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Comman
 		return "", fmt.Errorf("%q is no Work Item", item)
 	}
 	pack, bad := h.Take(ctx, tree, k)
-	branch := "prifly/" + item
+	branch := Branch(item)
 	payload, err := json.Marshal(push{branch, k.Commit, k.Before, pack})
 	if err != nil {
 		return "", err

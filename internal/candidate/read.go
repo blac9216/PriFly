@@ -33,6 +33,7 @@ type Candidate struct {
 	Commit, Tree, Base string
 	Evidence           store.Ref
 	Missing            []string
+	Updates            store.Ref // the candidate before it, if PriFly joined the target branch to that itself
 }
 
 // Of returns what was published of an attempt's result, and whether it is judged.

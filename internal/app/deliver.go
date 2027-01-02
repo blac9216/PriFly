@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/github"
 	"github.com/blac9216/PriFly/internal/gittransport"
 	"github.com/blac9216/PriFly/internal/providerops"
 	"github.com/blac9216/PriFly/internal/store"
@@ -22,8 +23,10 @@ import (
 type Accepted struct {
 	Item   string    // the Work Item
 	Source store.Ref // the record that says so
-	Tree   string    // where the commit is
+	Tree   string    // where the commit is, or "" if PriFly made it in its own copy
 	gittransport.Candidate
+	Target      string // the branch that it is for
+	Title, Text string // of its pull request
 }
 
 // Why something isn't at the provider.
@@ -40,7 +43,9 @@ type Deliveries struct {
 	Broker *providerops.Broker
 	Hub    interface {
 		Publish(context.Context, *providerops.Book, store.Command, string, string, store.Ref, string, gittransport.Candidate) (string, error)
+		Refresh(ctx context.Context, branch string) (string, error)
 	}
+	Repo     *github.Repo
 	Remote   string // the repository's https address
 	Identity string // as whom it is sent
 	// Later says whether a is a later result than b. Of two results, one is always the later one.
@@ -70,7 +75,14 @@ func (d *Deliveries) Run(ctx context.Context) {
 func (d *Deliveries) Branch(ctx context.Context, a Accepted) (providerops.Obligation, error) {
 	d.one.Lock()
 	defer d.one.Unlock()
+	return d.branch(ctx, a)
+}
+
+func (d *Deliveries) branch(ctx context.Context, a Accepted) (providerops.Obligation, error) {
 	return d.once(ctx, gittransport.Scope(d.Remote, a.Item), a.Source, func(cmd store.Command, last *providerops.Obligation) (string, error) {
+		if _, err := d.Hub.Refresh(ctx, a.Target); err != nil { // the copy needs the commit that it is built on
+			return "", fmt.Errorf("%s can't be read: %w", a.Target, err)
+		}
 		if last != nil {
 			var was struct{ Commit string }
 			if err := json.Unmarshal([]byte(last.Payload), &was); err != nil {
