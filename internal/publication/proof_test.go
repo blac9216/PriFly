@@ -108,7 +108,7 @@ type copier struct {
 	stock  func(b []byte) ([]byte, error) // in place of what a restore gives
 }
 
-func (c *copier) Sync(context.Context) (uint64, error) {
+func (c *copier) Sync(ctx context.Context) (uint64, error) {
 	if c.syncs++; c.fails != nil {
 		return 0, c.fails
 	}
@@ -117,8 +117,11 @@ func (c *copier) Sync(context.Context) (uint64, error) {
 			return 0, err
 		}
 	}
-	if _, err := c.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		return 0, err
+	// While somebody else has the database open, it may move less, or nothing (-1), and says so without an error.
+	for busy, logged, moved := 0, -1, 0; logged < 0 || moved != logged; {
+		if err := c.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logged, &moved); err != nil {
+			return 0, err
+		}
 	}
 	next, err := os.ReadFile(filepath.Join(c.dir, "factory.db"))
 	for more := true; more && err == nil; more, c.extra = c.extra, false {

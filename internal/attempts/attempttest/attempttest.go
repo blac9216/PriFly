@@ -98,12 +98,21 @@ func Open(t *testing.T, dir, from string, types map[string]publication.Type) *DB
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	d := &DB{Store: db, Port: &Port{}, Dir: dir}
+	t.Cleanup(func() {
+		// What is committed is still published behind the test's back, into dir, which Go is about to remove.
+		for end := time.Now().Add(5 * time.Second); d.Lane != nil && time.Now().Before(end); time.Sleep(time.Millisecond) {
+			if _, failed, holds := d.Lane.Pending(); !holds || failed != nil {
+				break
+			}
+		}
+		db.Close()
+	})
 	v, err := store.OpenView(ctx, filepath.Join(dir, from))
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &DB{Store: db, Port: &Port{}, Published: query.New(v), Dir: dir}
+	d.Published = query.New(v)
 	types["test.import"] = publication.Type{}
 	if d.Lane, err = publication.New(ctx, db, d.Port, d.Published, types, 7, dir, d.Port); err != nil {
 		t.Fatal(err)

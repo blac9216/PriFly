@@ -733,7 +733,13 @@ func TestAuditsWithLitestream(t *testing.T) {
 	approved, _ := replica.Settings()
 	r, l := withLitestream(t, approved+"snapshot:\n  interval: 3s\nlevels:\n  - interval: 1s\n")
 	r.Meter.Use(CompactionClient, r.grant)
-	var files []replica.Part // a snapshot, a compacted file and a new one
+	stored := func() map[string][]byte {
+		r.s3.Lock()
+		defer r.s3.Unlock()
+		return maps.Clone(r.s3.Objects)
+	}
+	var sound map[string][]byte
+	var files []replica.Part // of sound: a snapshot, a compacted file and a new one
 	for i := 0; len(files) == 0 || files[0].Level != 9 || !slices.ContainsFunc(files, func(p replica.Part) bool { return p.Level == 1 }); i++ {
 		if i == 40 {
 			t.Fatal("no snapshot and compacted file:", files)
@@ -743,15 +749,17 @@ func TestAuditsWithLitestream(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		before := stored()
 		r.Meter.Use(AuditClient, r.grant)
 		files, err = l.Files(t.Context(), AuditClient, r.Image.At)
 		if r.Meter.Use(AuditClient, nil); err != nil {
 			t.Fatal(err)
 		}
+		if sound = stored(); !maps.EqualFunc(before, sound, bytes.Equal) { // Litestream stored a newer file meanwhile, and files may lack it
+			files = nil
+		}
 	}
-	r.s3.Lock()
-	at, image, sound := r.Image.At, r.Image.SHA256, maps.Clone(r.s3.Objects)
-	r.s3.Unlock()
+	at, image := r.Image.At, r.Image.SHA256
 	key := func(level int) string {
 		p := files[slices.IndexFunc(files, func(p replica.Part) bool { return p.Level == level })]
 		return fmt.Sprintf("db/1/%04x/%s", p.Level, p.Name)

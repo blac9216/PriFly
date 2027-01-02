@@ -127,12 +127,13 @@ if group refusals; then
 fi
 if group real; then
   scaled real '.runs = 1 | .warmupMs = 300 | .durationMs = 900 | .cadenceMs = 300 | .burst = {atMs: 300, count: 17} | .stepTimeoutS = 1'
-  t0=$(($(date +%s%N) / 1000000)); SHIM="$work/polled" CLOCK=real RUNNER="$work/real.tree/scripts/qualification/early" runner real '{"bytes":0,"requests":0}' "slow@1:1 hang@1:21" FAKE_GATE='p2|calls|^group 1 1 '; t1=$(($(date +%s%N) / 1000000))
+  t0=$(($(date +%s%N) / 1000000)); SHIM="$work/polled" CLOCK=real RUNNER="$work/real.tree/scripts/qualification/early" runner real '{"bytes":0,"requests":0}' "slow@1:1 hang@1:21" FAKE_GATE='p2|calls|^group 1 1 ;p3|calls|^group 1 1 '; t1=$(($(date +%s%N) / 1000000))
   line "real clock run reaches the evaluator" real 2 "fixture: procedure is not the fixed P4/P12a/P12b/P13 procedure"
   whole real
   holds "real clock: epoch-ms step clocks inside the run, in lane order" real "map(select(.ev == \"group\")) | length >= 3 and all(.[]; .ticket > 0 and ($lane | map(select(. > 0)) | . == sort and all(.[]; . >= \$t0 and . <= \$t1)))" --argjson t0 "$t0" --argjson t1 "$t1"
-  holds "real clock: a lone ready command does not wait for others, though more arrive while the lane is busy with it" real "$defs"' (lane[0]) as $g | cmds as $c
-    | $g.members == [1] and $g.ticket - $c[0].uploadEnd < 300 and ([$c[] | select(.submit > $g.ticket and .submit < $g.ack)] | length > 0) and (lane[1].members | length > 1)'
+  holds "real clock: a lone ready command does not wait for others, though more get ready while the lane is busy with it" real "$defs"' (lane[0]) as $g | cmds as $c
+    | $g.members == [1] and ([$c[] | select(.uploadEnd > $g.ticket and .uploadEnd < $g.ack)] | length > 1) and (lane[1].members | length > 1)'
+  holds "real clock: nor longer than a step may take" real "$defs"' lane[0].ticket - cmds[0].uploadEnd < 1000'  # "overlap" has the exact bound, on a clock that a slow machine doesn't move
   holds "real clock: coordination updates paced 1100 ms" real "$defs"' [lane[] | select(.casStart > 0).casStart] | length >= 2 and ([range(1; length) as $i | .[$i] - .[$i - 1]] | min >= 1100)'
   holds "the step bound ends a TERM-ignoring step" real "$defs"' lane[-1] | .reason == "sync-exit137" and .syncEnd - .syncStart < 2900'
   holds "no step bound polls a finished probe: a measured step is under the 100 ms poll floor" real \
@@ -147,6 +148,7 @@ if group overlap; then
   paced='p2|calls|^group 1 1 |^released$;p3|done|^p2$|^released$;1|done|^p3$|^released$;a1|calls|^group 1 2 |^released$'
   short overlap "$tight" "$busy" FAKE_GATE="$paced"
   holds "two uploads run beside a lane step" overlap "$defs"' cmds as $c | lane[0] as $g | $g.members == [1] and all($c[1, 2]; .uploadStart < $g.commitEnd and .uploadEnd > $g.commitStart)'
+  holds "a lone ready command does not wait for others" overlap "$defs"' lane[0].members == [1] and lane[0].ticket - cmds[0].uploadEnd < 300'
   holds "a renewal publishes alone before the group of a command that finds its grant about to end" overlap "$defs"' lane | map(.ev) == ["group", "group", "grant", "group"] and .[-1].members == [4]'
   holds "and an audit runs beside them, across charges" overlap "$defs"' audits[0] as $a | any(lane[]; .ticket > $a.t and .ticket < $a.end)'
   export KILL_AT="" runs=0

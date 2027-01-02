@@ -292,10 +292,13 @@ func TestTheRealStepsGoOnWithLitestream(t *testing.T) {
 
 // A file needs its size of the reserve in each round, and Litestream's message doesn't say when that is not left.
 func TestLargeFilesHaveFewerRounds(t *testing.T) {
+	approved, _ := replica.Settings()
 	for mibs, rounds := range map[int]int{21: 2, 70: 0} {
-		p, _ := withLitestream(t, "")
+		p, _ := withLitestream(t, approved+"    checkpoint-interval: 24h\n") // each makes a small file, which a round sends before the large one
 		l, _ := processes(t, p)()
+		p.s3.Lock() // Litestream asks it already
 		p.s3.Answer = func(r *http.Request) int { return map[bool]int{true: 503}[r.Method == "PUT"] }
+		p.s3.Unlock()
 		body := make([]byte, mibs*mib/2)
 		rand.Read(body)
 		ctx, stop := context.WithCancel(t.Context())
