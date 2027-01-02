@@ -49,7 +49,7 @@ func TestMainImplHandlesSignalsAndExitCodes(t *testing.T) {
 
 func TestTheArgumentIsTheSettingsFile(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(file, []byte(`{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "a", "storage": "https://s", "bucket": "b", "region": "r", "key_file": "/k", "short": "/s", "actor": "a", "litestream": "/l"}`), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "a", "storage": "https://s", "bucket": "b", "region": "r", "key_file": "/k", "short": "/s", "actor": "act_0000000000000000000000000000000c", "litestream": "/l"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := program([]string{file}, io.Discard); err != nil || p.Dir != "/d" || p.Every != 10*time.Minute {

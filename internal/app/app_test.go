@@ -115,19 +115,19 @@ func ask[T any](t *testing.T, socket string, request any) (out T) {
 	return out
 }
 
-// becomes waits until the owner sees this state, and returns all of what they see.
-func (m *machine) becomes(state string) (text string) {
+// becomes waits until the owner sees this state, with all parts, and returns all of what they see.
+func (m *machine) becomes(state string, parts ...string) (text string) {
 	m.Helper()
 	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		r := ask[owner.Reply](m.T, m.Owner, owner.Request{Operation: "status"})
-		if text = r.Text; strings.HasPrefix(text, "state: "+state+"\n") {
+		if text = r.Text; strings.HasPrefix(text, "state: "+state+"\n") && !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(text, part) }) {
 			if state != owner.Active && (!strings.Contains(text, "\nwhy: ") || !strings.Contains(text, "\nwhat helps: ")) {
 				m.Error(text)
 			}
 			return text
 		}
 	}
-	m.Fatalf("it doesn't become %s, but is %s", state, text)
+	m.Fatalf("it doesn't become %s %q, but is %s", state, parts, text)
 	return ""
 }
 
@@ -733,13 +733,6 @@ func TestASocketInUseStays(t *testing.T) {
 	}
 }
 
-// active starts a new process, and waits until it is active.
-func (m *machine) active() (*Program, string) {
-	m.Helper()
-	p := m.start()
-	return p, m.becomes(owner.Active)
-}
-
 // It becomes active by itself once the record says so, and again after each start. What the last run saved and didn't publish comes first.
 func TestItIsActive(t *testing.T) {
 	m := on(t)
@@ -751,12 +744,9 @@ func TestItIsActive(t *testing.T) {
 	p := m.start()
 	m.becomes(owner.Initializing)
 	lifecycle(`"INITIALIZING"`, `"ACTIVE"`)
-	text := m.becomes(owner.Active)
 	last := ""
 	for n := range 3 {
-		if want := fmt.Sprintf("generation 1, published up to %d\n", 2+2*n); !strings.Contains(text, want) || !strings.Contains(text, "no attempt starts: ") {
-			t.Errorf("no %q in %s", want, text)
-		}
+		m.becomes(owner.Active, fmt.Sprintf("generation 1, published up to %d\n", 2+2*n), "no attempt starts: ")
 		must(t, p.Stop(t.Context()))
 		if copier, _ := filepath.Glob(filepath.Join(m.Short, "ls*")); len(copier) != 0 || p.name == last {
 			t.Error("after the stop:", copier, p.name)
@@ -771,8 +761,9 @@ func TestItIsActive(t *testing.T) {
 		left.Events = []store.Event{change(10+n, "project", "prj")}
 		_, err = db.Write(t.Context(), left)
 		must(t, errors.Join(err, db.Close()))
-		p, text = m.active()
+		p = m.start()
 	}
+	m.becomes(owner.Active, "published up to 8\n")
 	for _, op := range []string{"factory.create", "takeover.begin"} {
 		if r := ask[owner.Reply](t, m.Owner, owner.Request{Operation: op}); !strings.Contains(r.Error+r.Refused, "can't do that yet") {
 			t.Errorf("%s: %+v", op, r)
@@ -780,11 +771,43 @@ func TestItIsActive(t *testing.T) {
 	}
 }
 
-// An outage that lasts for hours uses up the tries that the standby grant pays for. No repair brings them back.
-func TestTheTriesOfAStartAreUsedUp(t *testing.T) {
-	for state, why := range map[string]error{owner.Hold: r2transport.ErrNoRoom, owner.Broken: os.ErrPermission} {
-		if s := stopped(owner.Status{}, "it stops", fmt.Errorf("%w: %w", publication.ErrStops, why)); s.State != state {
+// How a start ends. Until it has renewed its grant, all tries that are used up are one of the last two, by what the next start still can.
+func TestHowAStartEnds(t *testing.T) {
+	for _, why := range []error{publication.ErrStopped, publication.ErrNoRestore, publication.ErrDamaged, publication.ErrBehind, replica.ErrMismatch, publication.ErrRecover, publication.ErrUnsure} {
+		want := map[bool]string{true: owner.Broken, false: owner.Hold}[why == publication.ErrUnsure]
+		if s := stopped(owner.Status{}, "it ends", fmt.Errorf("%w: %w", why, r2transport.ErrNoRoom)); s.State != want || !strings.Contains(s.Why, why.Error()) {
 			t.Errorf("%v: %+v", why, s)
 		}
 	}
+}
+
+// The owner sees why a start waits, and no trouble that is over.
+func TestWhatAStartWaitsFor(t *testing.T) {
+	m := on(t)
+	m.factory()
+	refuse := func(status int, part string) {
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && strings.Contains(r.URL.Path, part) {
+				w.WriteHeader(status)
+			} else {
+				m.s3.ServeHTTP(w, r)
+			}
+		})
+		m.cut.Store(&h)
+	}
+	refuse(403, "")
+	p := m.start()
+	m.becomes(owner.Starting, "Starting it again may leave only a takeover", "\nheld: at ", "status 403")
+	m.cut.Store(nil)
+	if text := m.becomes(owner.Active); strings.Contains(text, "held: ") {
+		t.Error("it went through: ", text)
+	}
+	p.active.trouble(errors.New("a file stays"), time.Time{})
+	m.becomes(owner.Active, "\nheld: at ", "a file stays")
+	must(t, p.Stop(t.Context()))
+	refuse(503, "/db/")
+	p = m.start()
+	m.becomes(owner.Starting, "\nnot published yet: ", "StatusCode: 503", "Tried again at ")
+	refuse(403, "/db/") // the next try stops the group, and so the start
+	m.becomes(owner.Hold, publication.ErrRecover.Error())
 }

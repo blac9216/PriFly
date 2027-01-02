@@ -47,12 +47,15 @@ type active struct {
 
 	mu     sync.Mutex
 	shown  *publication.Coordination // until the frontier is open
+	state  string                    // Starting, then Active
 	unlike error                     // why a renewal or something beside the lane doesn't go on
+	until  time.Time                 // when that is tried again. Zero: it isn't
 }
 
 const (
 	takeover     = "Only a recovery from the published state helps, which is a takeover. It is yours alone to ask for."
 	repair       = "Repair that, and start PriFly again."
+	patience     = "Wait: PriFly tries again by itself. If something is held or not published yet, repair that while PriFly runs. Starting it again may leave only a takeover."
 	otherVersion = "The local state may be sound, so don't take over for this. Start the PriFly that last ran here, or upgrade as its release says."
 )
 
@@ -64,7 +67,6 @@ func stopped(s owner.Status, what string, err error) owner.Status {
 	for _, e := range []error{errNotOurs, publication.ErrRecover, publication.ErrStopped, publication.ErrNoRestore, publication.ErrDamaged, publication.ErrBehind, replica.ErrMismatch} {
 		lost = lost || errors.Is(err, e)
 	}
-	lost = lost || errors.Is(err, publication.ErrStops) && errors.Is(err, r2transport.ErrNoRoom) // the last tries were on the standby grant, and no other is left
 	if lost {
 		s.State, s.Next = owner.Hold, takeover
 	} else if errors.Is(err, store.ErrVersion) {
@@ -80,7 +82,7 @@ func (p *Program) be(ctx context.Context, shown *publication.Coordination, key r
 	s := owner.Status{Factory: shown.Factory, Generation: shown.Generation, Sequence: shown.Sequence}
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
-	a := &active{p: p, shown: shown, key: key, via: &http.Transport{}, meter: &r2transport.Meter{}}
+	a := &active{p: p, shown: shown, state: owner.Starting, key: key, via: &http.Transport{}, meter: &r2transport.Meter{}}
 	defer func() {
 		if err := a.close(); err != nil {
 			p.Log(err.Error())
@@ -91,18 +93,21 @@ func (p *Program) be(ctx context.Context, shown *publication.Coordination, key r
 		return stopped(s, "the local state can't be opened as the published one", err)
 	}
 	p.mu.Lock()
-	p.why = owner.Status{State: owner.Starting, Factory: s.Factory, Generation: s.Generation, Sequence: s.Sequence, Why: "it takes up what the last run left.", Next: "Nothing. If the storage is away, PriFly waits for it."}
+	p.active = a // for the status
 	p.mu.Unlock()
 	var beside sync.WaitGroup
 	defer beside.Wait()
 	defer end(nil)
 	if err := a.take(ctx, end, restart, &beside); err != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			err = errors.Join(err, cause)
-		}
 		return stopped(s, "what the last run left can't be taken up", err)
 	}
-	a.serve(ctx, &beside)
+	beside.Go(func() { a.grants.Run(ctx, a.lane) })
+	beside.Go(func() { a.grants.Replan(ctx, a.planner.Due) })
+	beside.Go(func() { a.auditor.Run(ctx) })
+	a.mu.Lock()
+	a.state = owner.Active
+	a.mu.Unlock()
+	p.Log("active: generation " + fmt.Sprint(s.Generation))
 	<-ctx.Done()
 	return owner.Status{State: owner.NotOurs, Factory: s.Factory, Generation: s.Generation, Sequence: s.Sequence, Why: fmt.Sprint(context.Cause(ctx)), Next: "PriFly reads the record again now."}
 }
@@ -142,7 +147,7 @@ func (a *active) open(ctx context.Context) (_ *publication.Restart, err error) {
 		return a.copier.Plan(ctx, client, at)
 	}}
 	a.grants = &publication.Grants{Adapter: &r2transport.Adapter{Name: p.name, Generation: generation}, Meter: a.meter, Actor: p.Actor, Bound: a.planner.Bound, Measure: a.planner.Measure,
-		Clients: []string{publication.LitestreamClient, publication.CompactionClient}, OnHold: func(err error, _ time.Time) { a.trouble(err) }}
+		Clients: []string{publication.LitestreamClient, publication.CompactionClient}, OnHold: a.trouble}
 	a.auditor = &publication.Auditor{Tickets: a.grants, Transport: a.reader, Meter: a.meter, Lineage: lineage, Dir: filepath.Join(dir, "audits"), Published: a.published, Reads: a.planner.Audit, Stored: a.stored}
 	if err := errors.Join(os.MkdirAll(a.auditor.Dir, 0o700), a.auditor.Begin(last)); err != nil {
 		return nil, err
@@ -161,7 +166,7 @@ func (a *active) open(ctx context.Context) (_ *publication.Restart, err error) {
 		a.meter.Use(publication.CoordinationClient, part)
 		return a.auditor.Guard(a.reader.For(publication.CoordinationClient))
 	}
-	return &publication.Restart{Grants: a.grants, DB: a.db, Prover: prover, Dir: dir, Left: a.trouble, Reread: a.auditor.Reread, Open: func(ctx context.Context, part *r2transport.Account) (*publication.Frontier, error) {
+	return &publication.Restart{Grants: a.grants, DB: a.db, Prover: prover, Dir: dir, Left: func(err error) { a.trouble(err, time.Time{}) }, Reread: a.auditor.Reread, Open: func(ctx context.Context, part *r2transport.Account) (*publication.Frontier, error) {
 		f, err := publication.OpenFrontier(ctx, Record, generation, prover, on, part)
 		if err == nil {
 			a.mu.Lock()
@@ -215,9 +220,9 @@ func (a *active) stored() (last *store.Audit, err error) {
 }
 
 // trouble keeps the last thing that didn't go through beside the lane, for the status.
-func (a *active) trouble(err error) {
+func (a *active) trouble(err error, again time.Time) {
 	a.mu.Lock()
-	a.unlike = err
+	a.unlike, a.until = fmt.Errorf("at %s: %w", time.Now().UTC().Format(time.RFC3339), err), again
 	a.mu.Unlock()
 	a.p.Log(err.Error())
 }
@@ -229,39 +234,22 @@ func (a *active) take(ctx context.Context, end context.CancelCauseFunc, r *publi
 		return err
 	}
 	a.snapshot = query.New(v)
-	if a.lane, err = publication.New(ctx, a.db, f, a.snapshot, map[string]publication.Type{publication.RenewType: {}}, a.shown.Generation, r.Dir, a.auditor); err != nil {
+	lane, err := publication.New(ctx, a.db, f, a.snapshot, map[string]publication.Type{publication.RenewType: {}}, a.shown.Generation, r.Dir, a.auditor)
+	if err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.lane = lane
+	a.mu.Unlock()
 	a.lane.Replaced, a.lane.Audited = f.Replaced, a.auditor.Result
 	a.lane.Helpless = []error{publication.ErrDamaged, publication.ErrStopped, publication.ErrBehind}
-	finishing := true
-	a.lane.OnStop = func(why error) {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		if finishing || errors.Is(why, publication.ErrStopped) {
+	a.lane.OnStop = func(why error) { // Finish sees by itself what stops before the renewal
+		if errors.Is(why, publication.ErrStopped) {
 			end(why)
 		}
 	}
 	beside.Go(func() { a.lane.Keep(ctx) })
-	if err := r.Finish(ctx, a.lane); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	finishing = false
-	a.mu.Unlock()
-	return nil
-}
-
-// serve starts what the lane needs by itself.
-func (a *active) serve(ctx context.Context, beside *sync.WaitGroup) {
-	p := a.p
-	beside.Go(func() { a.grants.Run(ctx, a.lane) })
-	beside.Go(func() { a.grants.Replan(ctx, a.planner.Due) })
-	beside.Go(func() { a.auditor.Run(ctx) })
-	p.mu.Lock()
-	p.active = a
-	p.mu.Unlock()
-	p.Log("active: generation " + fmt.Sprint(a.shown.Generation))
+	return r.Finish(ctx, a.lane)
 }
 
 // close ends what open began, the way to the storage last.
@@ -282,14 +270,25 @@ func (a *active) close() (err error) {
 // status is what the owner sees of all this. Nothing in it is taken for granted by anything else.
 func (a *active) status() owner.Status {
 	a.mu.Lock()
-	s, unlike := owner.Status{State: owner.Active, Factory: a.shown.Factory, Generation: a.shown.Generation}, a.unlike
+	s, unlike, f, lane := owner.Status{State: a.state, Factory: a.shown.Factory, Generation: a.shown.Generation, Sequence: a.shown.Sequence}, a.unlike, a.frontier, a.lane
+	if s.State == owner.Starting {
+		s.Why, s.Next = "it takes up what the last run left.", patience
+	}
+	if lane != nil && !a.until.IsZero() && a.until.Before(time.Now()) { // it went through, or is tried right now
+		unlike = nil
+	}
 	a.mu.Unlock()
-	now := a.frontier.Now()
-	s.Sequence = now.Sequence
-	if _, failed, pending := a.lane.Pending(); pending && failed != nil {
-		s.Pending, s.Again = strings.ReplaceAll(failed.Error(), "\n", "; "), a.lane.Next()
-		if errors.Is(failed, publication.ErrStops) {
-			s.Next = "Repair that, and start PriFly again. If the standby grant is used up by then, only a takeover helps."
+	if f != nil {
+		s.Sequence = f.Now().Sequence
+	}
+	if lane != nil {
+		if _, failed, pending := lane.Pending(); pending && failed != nil {
+			s.Pending, s.Again = strings.ReplaceAll(failed.Error(), "\n", "; "), lane.Next()
+			if errors.Is(failed, publication.ErrStops) {
+				s.Next = "Repair that, and start PriFly again. If the standby grant is used up by then, only a takeover helps."
+			} else if s.Again.IsZero() {
+				s.Again = time.Now() // it is being tried
+			}
 		}
 	}
 	if unlike != nil {

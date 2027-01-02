@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -33,6 +34,8 @@ type Settings struct {
 
 // needed are the names that have no default: without the owner's user, root would be the owner.
 var needed = []string{"dir", "owner_socket", "work_socket", "owner_user", "owner_actor", "storage", "bucket", "region", "key_file", "short", "actor", "litestream"}
+
+var actor = regexp.MustCompile(`^act_[0-9a-f]{32}$`)
 
 // Read reads the settings. A name that it doesn't know is an error, so that a mistyped one isn't left out in silence,
 // and so is a missing one.
@@ -61,7 +64,11 @@ func Read(file string) (s Settings, err error) {
 			return s, fmt.Errorf("the settings: %s has to begin with /", name)
 		}
 	}
-	if at, err := url.Parse(s.Storage); err != nil || !strings.HasPrefix(s.Storage, "https://") || at.Hostname() == "" {
+	if at, err := url.Parse(s.Storage); len(s.Short) > 87 { // the path of Litestream's socket has up to 20 more, and Linux allows 107
+		return s, fmt.Errorf("the settings: short has %d bytes, and may have 87", len(s.Short))
+	} else if !actor.MatchString(s.Actor) { // a start would find out only once its grant is used up
+		return s, errors.New("the settings: actor has to be act_ and 32 digits of 0 to 9 and a to f")
+	} else if err != nil || !strings.HasPrefix(s.Storage, "https://") || at.Hostname() == "" {
 		return s, errors.New("the settings: storage has to begin with https://, and name a host")
 	}
 	return s, nil

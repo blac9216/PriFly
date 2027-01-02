@@ -111,10 +111,10 @@ Executable JSON Schemas and tests must exist when a real producer/consumer for t
 | Name | Meaning |
 |---|---|
 | `dir` | The folder of the local state. Only one `priflyd` uses it at a time, and a second one ends at once. |
-| `short` | A folder with a short path, for the socket of Litestream, the program that copies the database to the storage. |
+| `short` | A folder whose path has at most 87 bytes, for the socket of Litestream, the program that copies the database to the storage. |
 | `owner_socket`, `work_socket` | The paths of the owner's door and of the local door. Anyone on the machine may connect, and each request's user is checked. |
 | `owner_user`, `owner_actor` | The number of the owner's Linux user, and the actor that they are. |
-| `actor` | The actor that PriFly itself is. |
+| `actor` | The actor that PriFly itself is: `act_` and 32 digits of `0` to `9` and `a` to `f`. |
 | `actors` | Who may use the local door: a user's number, and the actor that they are. |
 | `factory` | The Factory whose machine this is. Leave it out if that isn't known yet. |
 | `storage`, `bucket`, `region` | The storage's address, which has to begin with `https://` and name a host, and where in it the Factory is. |
