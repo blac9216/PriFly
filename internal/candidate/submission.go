@@ -96,6 +96,9 @@ func Lacks(r results.Result, required []string) []string {
 // empty is a text that says nothing.
 var empty = regexp.MustCompile(`(?i)^[^\pL\pN]*(to[ -]?do|tbd|tbc|fixme|n[^\pL\pN]*a|not applicable|none|nothing|unknown|placeholder|(see|as) (above|below))?[^\pL\pN]*$`)
 
+// SaysNothing reports whether a text says nothing.
+func SaysNothing(text string) bool { return empty.MatchString(text) }
+
 func (s Submission) missing(required []string, evidence []results.Evidence) []string {
 	var out []string
 	say := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
