@@ -130,7 +130,7 @@ The same command with the same bundle gives the first answer.
 
 An empty list is an answer, with exit code 0. A record that doesn't exist, or is of another kind, gives 1, and so does a list that has to start again. No answer, also because this user may ask nothing, gives 3.
 
-Pilot can also speak of a question here, and do nothing else with it: `attention.observe`, `attention.end` for an observation, `attention.reword` and `attention.not_clear`, as [Attention items](#attention-items) describes them. The sender is the actor of the user that asks, whatever the request says. Nothing that only the owner may do is an operation of this door.
+Pilot can also speak of a question here, and do nothing else with it: `attention.observe`, `attention.reword`, `attention.not_clear`, and `attention.end`, which sends `attention.close` for an observation. [Attention items](#attention-items) describes them. The words of one command may take 64 KiB as JSON, so that `prifly` can always show the question and the list. Longer ones are refused, and nothing of them is saved. The sender is the actor of the user that asks, whatever the request says. Nothing that only the owner may do is an operation of this door.
 
 ## A project's settings file
 

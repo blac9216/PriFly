@@ -13,6 +13,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/attention"
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -108,6 +109,7 @@ func TestPilotMayOnlySpeakOfQuestions(t *testing.T) {
 		{"attention.reword", question(3, `,"parts":{"needed":{"text":"x"`+other+`}}`), attention.ErrAuthor.Error()},
 		{"attention.observe", fmt.Sprintf(seen, other), attention.ErrAuthor.Error()},
 		{"attention.reword", question(3, `,"parts":{"unheard":{"text":"x"}}`), "unheard"},
+		{"attention.reword", question(3, fmt.Sprintf(`,"parts":{"needed":{"text":"%s<"}}`, strings.Repeat("<", 10_950))), "at most 65536 are saved"},
 	} {
 		if a := say(c.operation, c.more); !strings.Contains(a.Refused, c.why) || a.Disposition != "" {
 			t.Errorf("%s%s: %+v", c.operation, c.more, a)
@@ -120,8 +122,30 @@ func TestPilotMayOnlySpeakOfQuestions(t *testing.T) {
 			}
 		}
 	}
-	if _, _, after := read(""); after != before {
-		t.Error("a refusal saved something")
+	for _, operation := range spoken {
+		for _, a := range []Reply{say(operation, ""), ask(t, socket, Request{Operation: operation, Command: "x" + id, Question: &attention.Words{Item: item}})} {
+			if len(a.Findings) != 1 || a.Disposition != "" {
+				t.Errorf("%s without words, or a command ID: %+v", operation, a)
+			}
+		}
+	}
+	again := ask(t, socket, fmt.Sprintf(`{"operation":"attention.not_clear","command":%q%s}`, attempttest.ID("cmd", 102), question(1, `,"reply":"where?"`)))
+	if _, _, after := read(""); after != before || !strings.Contains(again.Refused, publication.ErrConflict.Error()) {
+		t.Errorf("a refusal saved something, or the first command's ID was taken for other words: %+v", again)
+	}
+
+	// The longest words, of a sign that an answer writes with six bytes, leave a question and a page of 50 readable.
+	long := strings.Repeat("<", 10_800)
+	for n, part := range []string{"needed", "background", "why_it_matters"} {
+		say("attention.reword", question(3+n, fmt.Sprintf(`,"parts":{%q:{"text":%q}}`, part, long)))
+	}
+	for n := range 50 {
+		say("attention.observe", strings.Replace(fmt.Sprintf(seen, ""), "slow", fmt.Sprint(n, long), 1))
+	}
+	read(item)
+	all, _, _ = read("")
+	if b, _ := json.Marshal(all); len(all) != 50 || len(b) < 49*6*len(long) || len(saved) < 3*6*len(long) || len(b)+len(saved) > 4<<20 {
+		t.Errorf("%d rows of %d bytes, and a question of %d", len(all), len(b), len(saved))
 	}
 }
 

@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -54,6 +55,9 @@ type Reply struct {
 const (
 	maxFiles   = 10_000
 	maxRequest = 12 << 20 // bytes: what an import saves at most, as the request writes it
+	// maxWords is in bytes of one command's words, as an answer writes them. The prifly command reads 16 MiB, which has to hold
+	// a question, in which each part may come from another command, and 51 rows with the words of up to three commands each.
+	maxWords = 64 << 10
 )
 
 var commandID = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
@@ -106,6 +110,9 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 		return out, err
 	}
 	if s.Desk != nil && r.Question != nil && commandID.MatchString(r.Command) && slices.Contains(spoken, r.Operation) {
+		if words, _ := json.Marshal(r.Question); len(words) > maxWords { // of these types, none fails
+			return Reply{Refused: fmt.Sprintf("these words take %d bytes, and at most %d are saved: send fewer", len(words), maxWords)}, nil
+		}
 		a, err := s.Desk.Say(ctx, store.Command{ID: r.Command, Actor: s.Actors[user], Correlation: r.Command}, r.Operation, *r.Question)
 		if attention.Refused(err) {
 			return Reply{Refused: err.Error()}, nil
