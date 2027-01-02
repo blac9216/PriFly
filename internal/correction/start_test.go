@@ -42,9 +42,15 @@ func (s *starting) Submit(ctx context.Context, c store.Command, d publication.De
 	})
 }
 
+// planned is what a step's attempt would be given.
+func (r *rig) planned(step Step) (plan []store.Ref, on string, err error) {
+	_ = r.Published.Read(func(v *store.View) error { plan, on, err = Plan(ctx, v, step); return nil })
+	return plan, on, err
+}
+
 func starts(r *rig, baseline object) *starting {
 	s := &starting{rig: r, plan: list{exact("verification_plan", tid("vpl", 1), 1), baseline, exact("phase_release", tid("phr", 1), 1), exact("planning_record", tid("plr", 1), 1)}}
-	r.put(r.with(att1, object{"inputs": append(slices.Clone(s.plan), exact("requirement", tid("req", 1), 1))}))
+	r.put(r.with(att1, object{"base": begun, "inputs": append(slices.Clone(s.plan), exact("requirement", tid("req", 1), 1))}))
 	note := func(what string, all ...string) { s.did = append(s.did, what+" "+strings.Join(all, " ")) }
 	s.Starter = &Starter{Chooser: *r.Chooser, Lane: s, Published: r.Published, Actor: tid("act", 1),
 		Withdraw: func(_ context.Context, id, _ string) error { note("withdraw", id); return nil },
@@ -57,11 +63,6 @@ func starts(r *rig, baseline object) *starting {
 		Afford: func(_ context.Context, _ *store.View, _ *store.Write, id string, _ Step) error {
 			s.ids = append(s.ids, id)
 			return s.afford
-		},
-		Carry: func(_ context.Context, _ *store.View, w *store.Write, id, from string) error {
-			note("carry", from)
-			w.Names = append(w.Names, store.Name{Name: "a test of " + id, Revision: 1, ID: id})
-			return nil
 		}}
 	return s
 }
@@ -125,15 +126,9 @@ func TestTheSameWorkOnceMore(t *testing.T) {
 	s := starts(r, exact("design_baseline", tid("dsb", 1), 1))
 	s.judged(1, candidate.Incomplete)
 	id := s.begins(Again, att1, att1)
-	if want := []string{"mendable " + wi, "equip " + Again, "mendable " + wi, "carry " + att1}; !slices.Equal(s.did, want) {
+	if want := []string{"mendable " + wi, "equip " + Again, "mendable " + wi}; !slices.Equal(s.did, want) {
 		t.Errorf("%q", s.did)
 	}
-	_ = s.Published.Read(func(v *store.View) error {
-		if n, _, err := v.Named(ctx, "a test of "+id, 1); n.ID != id || err != nil {
-			t.Error("what it began on isn't saved with it", n, err)
-		}
-		return nil
-	})
 	if again, err := s.Start(ctx, wi); !errors.Is(err, candidate.ErrNotYet) || !strings.Contains(err.Error(), id+" is ADMITTED") || again != "" {
 		t.Error("another one beside it", again, err)
 	}
@@ -147,9 +142,6 @@ func TestACorrectionStarts(t *testing.T) {
 	s.put(s.with(tid("fnd", 2), object{"claim": "said better"}))
 	given[3]["revision"] = 2
 	s.begins(Correct, id, id, given...) // the same correction once more
-	if s.did[len(s.did)-1] != "carry "+att1 {
-		t.Errorf("%q", s.did)
-	}
 }
 
 var baseline = exact("delivery_baseline", tid("dbl", 1), 1)
@@ -206,10 +198,7 @@ func TestWhatKeepsAStartBack(t *testing.T) {
 	s.afford, s.lane, s.silent = nil, nil, true
 	s.refuses(candidate.ErrNotYet, look, equip)
 	s.silent = false
-	carry, works := s.Carry, s.Equip
-	s.Carry = func(context.Context, *store.View, *store.Write, string, string) error { return none }
-	s.refuses(none, look, equip, look)
-	s.Carry = carry
+	works := s.Equip
 	s.Equip = func(context.Context, string, Step) (Equipment, error) { return Equipment{}, broken }
 	s.refuses(broken, look)
 	s.Equip = func(ctx context.Context, id string, step Step) (Equipment, error) {

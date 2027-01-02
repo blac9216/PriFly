@@ -3,11 +3,13 @@
 package correction
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/blac9216/PriFly/internal/candidate"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -41,8 +43,6 @@ type Starter struct {
 	Mendable func(ctx context.Context, v *store.View, item string) error
 	// Afford adds to w what the attempt takes from the envelopes of its Work Item and of all above it (#83).
 	Afford func(ctx context.Context, v *store.View, w *store.Write, attempt string, s Step) error
-	// Carry adds to w that the attempt's work began on the same commit as that of the attempt from (#724).
-	Carry func(ctx context.Context, v *store.View, w *store.Write, attempt, from string) error
 }
 
 // Equipment is what an attempt's record says of how it runs.
@@ -58,13 +58,14 @@ type Equipment struct {
 func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 	id := candidate.NewID("att")
 	var inputs []any
+	var on string
 	look := func(v *store.View, w *store.Write) (step Step, withdraw []string, err error) {
 		if step, withdraw, err = s.Next(ctx, v, item); err != nil {
 			return step, nil, err
 		} else if step.Job == Review {
 			return step, nil, fmt.Errorf("a Reviewer for %s: %w", item, candidate.ErrNotYet) // the next part starts one
 		}
-		if inputs, err = given(ctx, v, step); err == nil {
+		if inputs, on, err = given(ctx, v, step); err == nil {
 			err = s.Mendable(ctx, v, item)
 		}
 		if err == nil {
@@ -92,7 +93,7 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 		} else if len(left) > 0 || !reflect.DeepEqual(now, step) {
 			return w, fmt.Errorf("%s changed meanwhile: %w", item, candidate.ErrNotYet)
 		}
-		rec, err := record(ctx, v, id, step, with, inputs)
+		rec, err := record(ctx, v, id, step, with, inputs, on)
 		if err != nil {
 			return w, err
 		}
@@ -106,7 +107,7 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 			delete(is, "returned")
 			candidate.Save(&w, is)
 		}
-		return w, s.Carry(ctx, v, &w, id, step.Pattern)
+		return w, nil
 	})
 	if err == nil && a.Disposition != publication.Released {
 		err = fmt.Errorf("the start of %s is not published: %w", id, candidate.ErrNotYet)
@@ -117,40 +118,66 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 	return id, nil
 }
 
-// given is what the new attempt is given: the plan, the baselines and the release as the attempt that it is like, and then
-// what it goes on from. Without a plan or a baseline there is nothing to work by, and no start can bring one.
-func given(ctx context.Context, v *store.View, step Step) ([]any, error) {
-	pattern, err := candidate.Record(ctx, v, step.Pattern)
+// Planned is the exact plan records that an attempt was given.
+func Planned(ctx context.Context, v *store.View, attempt string) ([]store.Ref, error) {
+	raw, _, err := v.Record(ctx, attempt)
+	var rec struct{ Inputs []store.Ref }
+	if err == nil {
+		err = json.Unmarshal(raw, &rec) // also if nobody saved it
+	}
+	return slices.DeleteFunc(rec.Inputs, func(r store.Ref) bool {
+		return !slices.Contains([]string{"verification_plan", "design_baseline", "delivery_baseline", "phase_release", "planning_record"}, r.Kind)
+	}), err
+}
+
+// Plan is what a step's attempt is given: the exact plan records, which a later attempt has from the one that it follows, and the
+// commit that its work begins on.
+func Plan(ctx context.Context, v *store.View, s Step) (plan []store.Ref, on string, err error) {
+	if on, err = base(ctx, v, s); err != nil || s.Pattern == "" {
+		return s.Plan, on, err
+	}
+	plan, err = Planned(ctx, v, s.Pattern)
+	return plan, on, err
+}
+
+// given is what the new attempt is given: the plan records, and then what it goes on from, and the commit that its work begins on.
+// Without a plan or a baseline there is nothing to work by, and no start can bring one.
+func given(ctx context.Context, v *store.View, step Step) (inputs []any, on string, err error) {
+	plan, on, err := Plan(ctx, v, step)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	inputs, has := []any{}, map[any]bool{}
-	for _, ref := range pattern["inputs"].([]any) { // its schema requires them
-		switch kind := ref.(map[string]any)["kind"]; kind {
-		case "verification_plan", "design_baseline", "delivery_baseline", "phase_release", "planning_record":
-			inputs, has[kind] = append(inputs, ref), true
-		}
+	has := map[string]bool{}
+	for _, r := range plan {
+		has[r.Kind] = true
 	}
-	if !has["verification_plan"] {
-		return nil, fmt.Errorf("%s: %s was never given a verification plan: %w", step.Item, step.Pattern, candidate.ErrNotYet)
-	} else if !has["design_baseline"] && !has["delivery_baseline"] {
-		return nil, fmt.Errorf("%s: %s was never given a baseline: %w", step.Item, step.Pattern, candidate.ErrNotYet)
+	missing := ""
+	switch {
+	case !has["verification_plan"]:
+		missing = "verification plan"
+	case !has["design_baseline"] && !has["delivery_baseline"]:
+		missing = "baseline"
+	case step.Pattern == "" && !has["phase_release"] && !has["planning_record"]:
+		missing = "release"
 	}
-	for _, r := range append([]store.Ref{step.Of.Ref, step.Review}, step.Findings...) {
+	if missing != "" {
+		return nil, "", fmt.Errorf("%s: %s was never given a %s: %w", step.Item, cmp.Or(step.Pattern, "its first attempt"), missing, candidate.ErrNotYet)
+	}
+	for _, r := range slices.Concat(plan, []store.Ref{step.Of.Ref, step.Review}, step.Findings) {
 		if r.ID != "" {
 			inputs = append(inputs, map[string]any{"kind": r.Kind, "id": r.ID, "revision": r.Revision})
 		}
 	}
-	return inputs, nil
+	return inputs, on, nil
 }
 
 // record is the new attempt.
-func record(ctx context.Context, v *store.View, id string, step Step, with Equipment, inputs []any) (map[string]any, error) {
+func record(ctx context.Context, v *store.View, id string, step Step, with Equipment, inputs []any, on string) (map[string]any, error) {
 	job, err := prompts.ForJob(step.Job)
 	if err != nil {
 		return nil, err
 	}
-	rec := map[string]any{"kind": "worker_attempt", "schema_version": 1, "id": id, "revision": json.Number("0"), "job": map[string]any{"kind": "worker_job", "id": candidate.NewID("job")},
+	rec := map[string]any{"kind": "worker_attempt", "base": on, "schema_version": 1, "id": id, "revision": json.Number("0"), "job": map[string]any{"kind": "worker_job", "id": candidate.NewID("job")},
 		"work_item": map[string]any{"kind": "work_item", "id": step.Item}, "role": "IMPLEMENTER", "role_contract": job.Role.Name, "job_contract": job.Module.Name, "inputs": inputs, "input_artifacts": []any{}, "outputs": []any{},
 		"route": map[string]any{"kind": "route", "id": with.Route.ID}, "manifest": with.Manifest, "grants": each(with.Grants, func(g string) any { return g }), "scope": with.Scope, "state": "ADMITTED", "usage": map[string]any{}, "evidence": []any{}}
 	if step.After != "" {
