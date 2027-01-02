@@ -45,6 +45,12 @@ var templates = map[string]fixed{
 	"owner_gate": {version: 1, source: "OWNER_GATE", parts: map[string]string{
 		"needed":        "Your direction on this decision: {{.decision}}\nThis is not an approval. If a package has to be confirmed, one confirmation follows when it is ready.",
 		"what_happened": "PriFly has reached, or will reach, a decision that is yours alone: {{.decision}}"}},
+	"provider_outcome": {version: 1, source: "FACTORY_CHECK", parts: map[string]string{
+		"what_happened":  "PriFly sent a change to {{.target}}: {{.change}}. It may have been carried out, but {{.why}}",
+		"why_it_matters": "PriFly sends nothing more for {{.place}} until this is known, because it could do the same thing twice."}},
+	"provider_stopped": {version: 1, source: "FACTORY_CHECK", parts: map[string]string{
+		"what_happened":  "PriFly has stopped trying to bring a result of {{.item}} to {{.place}}. Why it failed:{{.why}}",
+		"why_it_matters": "This Work Item waits until this result can be sent after all, or a later one replaces it."}},
 }
 
 // write fills in the template with facts. Its parts name it as their author.

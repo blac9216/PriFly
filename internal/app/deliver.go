@@ -4,8 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/gittransport"
 	"github.com/blac9216/PriFly/internal/providerops"
 	"github.com/blac9216/PriFly/internal/store"
@@ -41,13 +40,15 @@ type Deliveries struct {
 	Hub    interface {
 		Publish(context.Context, *providerops.Book, store.Command, string, string, store.Ref, string, gittransport.Candidate) (string, error)
 	}
-	Remote   string // the repository's https address
-	Identity string // as whom it is sent
+	Desk     *attention.Desk // where the owner is told what stays unknown, and what stopped
+	Remote   string          // the repository's https address
+	Identity string          // as whom it is sent
 	// Later says whether a is a later result than b. Of two results, one is always the later one.
 	Later func(ctx context.Context, v *store.View, a, b store.Ref) (bool, error)
 	Every time.Duration // how often it looks at what has no known outcome
 	Log   func(string)  // what goes wrong then
 	one   sync.Mutex    // one candidate at a time is delivered
+	told  sync.Map      // what this run has told the owner of each condition
 }
 
 // Run asks what became of all that may have been sent, at once and then at intervals, until ctx ends.
@@ -55,7 +56,7 @@ func (d *Deliveries) Run(ctx context.Context) {
 	tick := time.NewTicker(d.Every)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		if err := d.Broker.Reconcile(ctx); err != nil && ctx.Err() == nil {
+		if err := d.look(ctx); err != nil && ctx.Err() == nil {
 			d.Log(err.Error())
 		}
 		select {
@@ -70,7 +71,7 @@ func (d *Deliveries) Run(ctx context.Context) {
 func (d *Deliveries) Branch(ctx context.Context, a Accepted) (providerops.Obligation, error) {
 	d.one.Lock()
 	defer d.one.Unlock()
-	return d.once(ctx, gittransport.Scope(d.Remote, a.Item), a.Source, func(cmd store.Command, last *providerops.Obligation) (string, error) {
+	return d.once(ctx, a.Item, gittransport.Scope(d.Remote, a.Item), a.Source, func(cmd store.Command, last *providerops.Obligation) (string, error) {
 		if last != nil {
 			var was struct{ Commit string }
 			if err := json.Unmarshal([]byte(last.Payload), &was); err != nil {
@@ -106,8 +107,9 @@ func used(o providerops.Obligation) int {
 }
 
 // once gives the obligation that succeeded for source in a conflict scope. If there is none, it prepares and sends one.
-// All that it knows of earlier ones, it reads from what is saved. prepare gets the one that succeeded last there.
-func (d *Deliveries) once(ctx context.Context, scope string, source store.Ref, prepare func(store.Command, *providerops.Obligation) (string, error)) (out providerops.Obligation, err error) {
+// It tells the owner if it stops for a Work Item there, and that ends when it goes on. All that it knows of earlier ones, it
+// reads from what is saved. prepare gets the one that succeeded last there.
+func (d *Deliveries) once(ctx context.Context, item, scope string, source store.Ref, prepare func(store.Command, *providerops.Obligation) (string, error)) (out providerops.Obligation, err error) {
 	var had []providerops.Obligation
 	old := false
 	if err := d.Broker.Published.Read(func(v *store.View) (err error) {
@@ -123,13 +125,13 @@ func (d *Deliveries) once(ctx context.Context, scope string, source store.Ref, p
 	} else if old {
 		return out, ErrOld
 	}
-	id, n, failed := "", 0, []string{}
+	id, n, failed := "", 0, []providerops.Obligation{}
 	for _, o := range had {
 		switch {
 		case o.Step == providerops.Succeeded:
 		case o.Step == providerops.Failed:
 			if o.Source == source && used(o) > 0 {
-				n, failed = n+used(o), append(failed, o.ID+": "+o.Evidence)
+				n, failed = n+used(o), append(failed, o)
 			}
 		case o.Step != providerops.Prepared:
 			return out, fmt.Errorf("%w: %s", ErrWaits, o.ID)
@@ -142,12 +144,12 @@ func (d *Deliveries) once(ctx context.Context, scope string, source store.Ref, p
 		}
 	}
 	if n >= tries {
-		return out, fmt.Errorf("%w: %q", ErrStopped, failed)
+		return out, d.stop(ctx, item, scope, failed)
+	} else if err := d.end(ctx, stopping(item, scope), "It goes on."); err != nil {
+		return out, err
 	}
 	if id == "" {
-		var v [16]byte
-		rand.Read(v[:])
-		if id, err = prepare(store.Command{ID: "cmd_" + hex.EncodeToString(v[:]), Actor: d.Broker.Actor, Correlation: source.ID}, done(had, nil)); err != nil {
+		if id, err = prepare(d.command(source.ID), done(had, nil)); err != nil {
 			return out, err
 		}
 	}

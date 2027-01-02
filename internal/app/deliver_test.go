@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/gittransport"
 	"github.com/blac9216/PriFly/internal/providerops"
 	"github.com/blac9216/PriFly/internal/store"
@@ -55,16 +57,21 @@ type delivery struct {
 	*testing.T
 	*Deliveries
 	h     *hub
+	db    *attempttest.DB
 	begin func() *Deliveries // as after a restart
+
+	starts int64 // how often PriFly told the open item once more
 }
 
 func deliveries(t *testing.T) *delivery {
-	db := attempttest.Admitted(t, providerops.Types())
+	types := providerops.Types()
+	maps.Copy(types, attention.Types())
+	db := attempttest.Admitted(t, types)
 	h := &hub{real: gittransport.Hub{Copy: gittransport.Copy{Dir: t.TempDir() + "/copy"}, Remote: "https://example.com/one"}, got: providerops.Outcome{Done: true, Evidence: "it holds it"}}
-	k := &delivery{T: t, h: h, begin: func() *Deliveries {
+	k := &delivery{T: t, h: h, db: db, begin: func() *Deliveries {
 		b := &providerops.Broker{Book: &providerops.Book{Lane: db.Lane, Published: db.Published, Generation: 7, Actor: attempttest.ID("act", 1)},
 			Profiles: map[providerops.ProfileID]providerops.Profile{gittransport.Branches: h}}
-		return &Deliveries{Broker: b, Hub: h, Remote: h.real.Remote, Identity: "app", Every: time.Millisecond, Log: func(s string) { t.Error(s) },
+		return &Deliveries{Broker: b, Hub: h, Desk: &attention.Desk{Lane: db.Lane, Now: time.Now}, Remote: h.real.Remote, Identity: "app", Every: time.Millisecond, Log: func(s string) { t.Error(s) },
 			Later: func(_ context.Context, _ *store.View, a, b store.Ref) (bool, error) {
 				return a.ID > b.ID, nil
 			}}
@@ -89,13 +96,18 @@ func (k *delivery) want(what string, a Accepted, fails error, sent int) error {
 	return err
 }
 
+func (k *delivery) ok(err error) {
+	k.Helper()
+	if err != nil {
+		k.Fatal(err)
+	}
+}
+
 // prepared is what is there if the controller stops between saving a change and arming it.
 func (k *delivery) prepared(n int, a Accepted) {
 	k.Helper()
 	_, err := k.h.Publish(k.Context(), k.Broker.Book, store.Command{ID: attempttest.ID("cmd", n), Actor: k.Broker.Actor, Correlation: "x"}, "app", a.Item, a.Source, "", a.Candidate)
-	if err != nil {
-		k.Fatal(err)
-	}
+	k.ok(err)
 }
 
 func TestACandidateGetsItsBranch(t *testing.T) {
@@ -149,6 +161,7 @@ func TestItLooksAgain(t *testing.T) {
 		}
 	}
 	k.Deliveries.Run(ctx)
+	k.told("by Run")
 	if looks != 2 {
 		t.Error(looks)
 	}
