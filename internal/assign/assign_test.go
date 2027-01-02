@@ -53,10 +53,12 @@ func begin(t *testing.T) *world {
 	w.ok(err)
 	pin := packets.Pin{ID: "evd", Revision: 1, Digest: strings.Repeat("b", 64)}
 	w.Filler = Filler{Factory: tid("fac", 1), Table: routing, Generation: 7, Lasting: 90 * time.Minute, Fixtures: map[string]*packets.Pin{},
-		Plan: func(context.Context, *store.View, correction.Step) ([]store.Ref, string, error) {
-			return []store.Ref{at("verification_plan", tid("vpl", 1)), at("delivery_baseline", tid("dbl", 1)), at("planning_record", tid("plr", 1)), at("phase_release", tid("phr", 1)), at("phase_release", tid("phr", 3)), at("phase_release", tid("phr", 2))}, commit("e"), nil
+		Plan: func(_ context.Context, _ *store.View, s correction.Step) ([]store.Ref, string, error) {
+			return []store.Ref{at("verification_plan", tid("vpl", 1)), at("delivery_baseline", tid("dbl", 1)), at("planning_record", tid("plr", 1)), at("phase_release", tid("phr", 1)), at("phase_release", tid("phr", 3)), at("phase_release", tid("phr", 2))}, map[string]string{tid("wi", 1): commit("e")}[s.Item], nil
 		},
-		Allowance: func(context.Context, *store.View, string) (string, error) { return "3 of 8 attempts are left.", nil },
+		Allowance: func(_ context.Context, _ *store.View, item string) (string, error) {
+			return map[string]string{tid("wi", 1): "3 of 8 attempts are left."}[item], nil
+		},
 		Exact: func(ctx context.Context, v *store.View, r store.Ref) ([]byte, bool, error) {
 			if r.ID == w.without {
 				return nil, false, nil
@@ -70,6 +72,13 @@ func begin(t *testing.T) *world {
 	for job := range deliver {
 		w.Fixtures[job] = &pin
 	}
+	_, err = w.Lane.Submit(ctx, store.Command{ID: tid("cmd", 100), Type: "test.save", TypeVersion: 1, Actor: tid("act", 1), Correlation: "x", RequestDigest: strings.Repeat("0", 64)}, func(v *store.View) (to store.Write, err error) {
+		item, err := candidate.Record(ctx, v, tid("wi", 1))
+		candidate.Save(&to, item) // its second revision
+		to.Proofs = to.Needs()
+		return to, err
+	})
+	w.ok(err)
 	w.step = correction.Step{Item: tid("wi", 1), Job: correction.Again, After: tid("att", 1), Lacks: []string{"nothing was run"}}
 	return w
 }
@@ -93,13 +102,31 @@ func (w *world) must() packets.Assignment {
 func TestWhatAnotherAttemptLeft(t *testing.T) {
 	w := begin(t)
 	a := w.must()
-	if a.Subject.ID != tid("wi", 1) || !slices.Equal(ids(a.Given, "authority.release"), []string{tid("phr", 2)}) || !slices.Equal(ids(a.Given, "continuation.checkpoints"), []string{tid("att", 1)}) || !strings.Contains(a.Given["environment.expected_state"].Text, "left it") ||
+	if a.Subject.ID != tid("wi", 1) || a.Subject.Revision != 2 || !slices.Equal(ids(a.Given, "authority.release"), []string{tid("phr", 2)}) || !slices.Equal(ids(a.Given, "continuation.checkpoints"), []string{tid("att", 1)}) || !strings.Contains(a.Given["environment.expected_state"].Text, "left it") ||
 		a.Given["continuation.remaining_allowance"].Text != "3 of 8 attempts are left." || !slices.Equal(ids(a.Given, "inputs.task.implementation_envelope"), []string{tid("ien", 1)}) || len(a.Given["inputs.common.evaluations"].References) != 7 {
 		t.Errorf("%+v", a.Given)
 	}
 	if a.Harness.ID != w.Table.Routes["claude"].ID || len(a.Harness.Digest) != 64 || a.Subject.Digest != a.Given["assignment.subject"].References[0].Digest || a.Fixtures == nil || !strings.Contains(string(a.Given["inputs.common.evaluations"].References[0].Attached.Bytes), "- IM-03: ") ||
 		!slices.Equal(ids(a.Given, "inputs.task.delivery_baseline"), []string{tid("dbl", 1)}) || !slices.Equal(ids(a.Given, "inputs.task.design_baseline"), []string{tid("dbl", 1)}) || a.Given["authority.execution_allowance"].Text != "This attempt: 1h30m0s, then it is stopped. The Work Item: 3 of 8 attempts are left." {
 		t.Errorf("%+v", a)
+	}
+	w.route = "codex"
+	a = w.must()
+	for field, want := range map[string]string{"identity.generation": "7", "identity.factory": tid("fac", 1), "identity.attempt": tid("att", 2), "authority.allowed_actions": "change files in", "authority.cancellation": "after 1h30m0s",
+		"environment.runtime": "codex-cli 0.177.4 with the model gpt-6-luna, in the image sha256:aaa", "tools.given.exposed_name": "exec_command"} {
+		if !strings.Contains(a.Given[field].Text, want) {
+			t.Errorf("%s: %q, want %q", field, a.Given[field].Text, want)
+		}
+	}
+	for _, field := range []string{"inputs.common.governing", "inputs.common.evaluations", "inputs.task.implementation_envelope", "inputs.task.workspace_handoff"} {
+		for _, r := range a.Given[field].References {
+			if r.Authority != "governing" {
+				t.Errorf("%s: %s is only %s", field, r.ID, r.Authority)
+			}
+		}
+	}
+	if handoff := string(a.Given["inputs.task.workspace_handoff"].References[0].Attached.Bytes); !strings.Contains(handoff, "left it") {
+		t.Error(handoff)
 	}
 	w.step = correction.Step{Item: tid("wi", 1), Job: correction.Again} // a first attempt
 	if a = w.must(); a.Given["continuation"].Empty == "" || a.Given["continuation.completed_work"].Text != "" || strings.Contains(a.Given["environment.expected_state"].Text, "left it") || a.Given["environment.baseline_and_head"].Text != "base "+commit("e")+"\nhead "+commit("e") {

@@ -154,8 +154,8 @@ func (f *filling) task(item map[string]any, plan map[string][]store.Ref, s corre
 
 func (f *filling) continuation(left string) {
 	f.given["continuation.current_subject"] = f.given["assignment.subject"]
-	f.text("continuation.completed_work", "What the attempt in checkpoints committed is in the workspace. Its record says how it ended. Nothing of it was accepted.")
-	f.none("continuation.evidence", "What it handed in, if anything, is in inputs.task.")
+	f.text("continuation.completed_work", "What the attempt in checkpoints committed is in the workspace. Its record says how it ended. That a commit is there doesn't say that it is right.")
+	f.none("continuation.evidence", "Nothing is attached here. What it lacked is in continuation.changes. If you correct a candidate, the evidence of that candidate is in inputs.task.")
 	f.none("continuation.unresolved_requests", "Its requests ended with it. Ask again for what you still need.")
 	f.text("continuation.remaining_allowance", left)
 }
