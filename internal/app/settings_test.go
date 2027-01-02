@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const good = `{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "b", "storage": "https://s", "actors": {"8": "a"}}`
+const good = `{"dir": "/d", "owner_socket": "/o", "work_socket": "/w", "owner_user": 7, "owner_actor": "b", "storage": "https://s", "bucket": "u", "region": "r", "key_file": "/k", "actors": {"8": "a"}}`
 
 func TestSettings(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
@@ -15,7 +15,7 @@ func TestSettings(t *testing.T) {
 		t.Error("it reads what isn't there")
 	}
 	cases := map[string]string{good: "", strings.Replace(good, "actors", "actor", 1): `unknown field "actor"`, "{": "unexpected EOF", good + " {}": "more follows", good + "]": "more follows"}
-	for name, value := range map[string]string{"dir": `"/d"`, "owner_socket": `"/o"`, "work_socket": `"/w"`, "owner_user": "7", "owner_actor": `"b"`, "storage": `"https://s"`} {
+	for name, value := range map[string]string{"dir": `"/d"`, "owner_socket": `"/o"`, "work_socket": `"/w"`, "owner_user": "7", "owner_actor": `"b"`, "storage": `"https://s"`, "bucket": `"u"`, "region": `"r"`, "key_file": `"/k"`} {
 		cases[strings.Replace(good, `"`+name+`": `+value+", ", "", 1)] = name + " is missing"
 		cases[strings.Replace(good, value, "null", 1)] = name + " is missing"
 		if strings.HasPrefix(value, `"/`) {
@@ -23,7 +23,9 @@ func TestSettings(t *testing.T) {
 		}
 	}
 	cases[strings.Replace(good, `"b"`, `""`, 1)] = "owner_actor is missing"
-	cases[strings.Replace(good, "https", "http", 1)] = "begin with https://"
+	for _, address := range []string{"http://s", "https:s", "https://", "https:///x", "https://:443", "https://?a", "https://a b"} {
+		cases[strings.Replace(good, "https://s", address, 1)] = "has to begin with https://, and name a host"
+	}
 	for text, want := range cases {
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 			t.Fatal(err)

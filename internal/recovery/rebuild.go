@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -23,6 +24,11 @@ var (
 	// ErrUnsettled says that some way ended without an answer, so a later try may succeed.
 	ErrUnsettled = errors.New("the recorded state was not built, and not every way was tried to its end")
 )
+
+// Local is where a generation's local state is, in the folder of the program's.
+func Local(dir string, generation int64) string {
+	return filepath.Join(dir, fmt.Sprintf("generation-%d", generation))
+}
 
 // Stock is the stock tool, which restores from the storage by a plan of its own.
 type Stock interface {

@@ -3,12 +3,21 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +27,11 @@ import (
 	"github.com/blac9216/PriFly/internal/controller"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/owner"
+	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/r2transport"
+	"github.com/blac9216/PriFly/internal/recovery"
+	"github.com/blac9216/PriFly/internal/replica/replicatest"
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 var id = bundletest.ID
@@ -33,17 +47,42 @@ func must(t *testing.T, err error) {
 type machine struct {
 	*testing.T
 	Settings
+	every time.Duration
+	s3    *replicatest.S3
+	cut   atomic.Pointer[http.HandlerFunc] // answers in place of the storage
+
+	mu  sync.Mutex
+	log []string
 }
 
 func on(t *testing.T) *machine {
 	short, err := os.MkdirTemp("", "app") // a socket's path has a limit
 	must(t, err)
 	t.Cleanup(func() { os.RemoveAll(short) })
+	m := &machine{T: t, every: 2 * time.Second, s3: &replicatest.S3{Objects: map[string][]byte{}, Page: 1000}}
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cut := m.cut.Load(); cut != nil {
+			cut.ServeHTTP(w, r)
+		} else if r.Header.Get("X-Amz-Security-Token") == "t" { // the key's. Without it the answer is empty
+			m.s3.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(storage.Close)
+	key := filepath.Join(short, "key.json")
+	must(t, os.WriteFile(key, []byte(`{"id": "i", "secret": "s", "token": "t"}`), 0o600))
 	me := uint32(os.Getuid())
-	return &machine{t, Settings{Dir: filepath.Join(short, "d"), Owner: filepath.Join(short, "o"), Work: filepath.Join(short, "w"), User: me, OwnerActor: id("act", 1), Actors: map[uint32]string{me: id("act", 3)}}}
+	m.Settings = Settings{Dir: filepath.Join(short, "d"), Owner: filepath.Join(short, "o"), Work: filepath.Join(short, "w"), User: me, OwnerActor: id("act", 1), Actors: map[uint32]string{me: id("act", 3)},
+		Storage: storage.URL, Bucket: "b", Region: "auto", Key: key}
+	return m
 }
 
-func (m *machine) program() *Program { return &Program{Settings: m.Settings, Log: func(string) {}} }
+func (m *machine) program() *Program {
+	return &Program{Settings: m.Settings, Every: m.every, Log: func(s string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.log = append(m.log, s)
+	}}
+}
 
 // start runs a new process.
 func (m *machine) start() *Program {
@@ -72,12 +111,75 @@ func ask[T any](t *testing.T, socket string, request any) (out T) {
 	return out
 }
 
-// is fails unless the owner sees this state.
-func (m *machine) is(state string) {
+// becomes waits until the owner sees this state, and returns all of what they see.
+func (m *machine) becomes(state string) (text string) {
 	m.Helper()
-	if r := ask[owner.Reply](m.T, m.Owner, owner.Request{Operation: "status"}); !strings.HasPrefix(r.Text, "state: "+state+"\nwhy: ") || !strings.Contains(r.Text, "\nwhat helps: ") {
-		m.Errorf("it isn't %s: %+v", state, r)
+	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		r := ask[owner.Reply](m.T, m.Owner, owner.Request{Operation: "status"})
+		if text = r.Text; strings.HasPrefix(text, "state: "+state+"\n") {
+			if !strings.Contains(text, "\nwhy: ") || !strings.Contains(text, "\nwhat helps: ") {
+				m.Error(text)
+			}
+			return text
+		}
 	}
+	m.Fatalf("it doesn't become %s, but is %s", state, text)
+	return ""
+}
+
+// goesOn waits until the program says by itself that this machine's generation is the active one.
+func (m *machine) goesOn() {
+	m.Helper()
+	const on = owner.Hold + ": this PriFly can't take up yet"
+	last := ""
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end) && !strings.HasPrefix(last, on); time.Sleep(20 * time.Millisecond) {
+		m.mu.Lock()
+		last = m.log[len(m.log)-1]
+		m.mu.Unlock()
+	}
+	if !strings.HasPrefix(last, on) {
+		m.Fatal("it doesn't go on: ", last)
+	}
+}
+
+// stored does something with the storage, and returns what is stored and what was asked then.
+func (m *machine) stored(do func(objects map[string][]byte)) (map[string][]byte, []string) {
+	m.s3.Lock()
+	defer m.s3.Unlock()
+	do(m.s3.Objects)
+	return maps.Clone(m.s3.Objects), slices.Clone(m.s3.Seen)
+}
+
+func none(map[string][]byte) {}
+
+// local are the files of this machine's own state.
+func (m *machine) local() map[string][]byte {
+	m.Helper()
+	files := map[string][]byte{}
+	must(m.T, filepath.WalkDir(m.Dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() != "lock" {
+			files[path], err = os.ReadFile(path)
+		} else if err == nil && d.IsDir() {
+			files[path] = nil
+		}
+		return err
+	}))
+	return files
+}
+
+// written makes a Factory's record and its local state here, with nothing of it in the storage.
+func (m *machine) written() {
+	m.Helper()
+	path := m.program().database(1)
+	must(m.T, errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), store.Create(m.Context(), path, id("fac", 1), "v-test", time.Now)))
+	sum, tx := strings.Repeat("a", 64), fmt.Sprintf("%016x", 1)
+	b, err := json.Marshal(publication.Coordination{Kind: "coordination_record", Version: 2, Factory: id("fac", 1), Generation: 1, Lifecycle: "ACTIVE", Sequence: 1, TXID: tx, Lineage: "db/1/", Prefix: "db/1/", Update: id("upd", 1),
+		Receipt: &publication.Receipt{Kind: "FULL", Lineage: "db/1/", TXID: tx, First: 1, Last: 1, Members: []publication.Member{}, Image: sum, Tools: publication.Tools{Litestream: sum, Config: sum, Reader: "v"}}})
+	var record any
+	must(m.T, errors.Join(err, json.Unmarshal(b, &record))) // its names in order, as it is stored
+	b, err = json.Marshal(record)
+	must(m.T, err)
+	m.stored(func(o map[string][]byte) { o[Record] = b })
 }
 
 // refuses fails unless both sockets refuse everything else, with the reason.
@@ -96,9 +198,163 @@ func (m *machine) refuses(state string) {
 	}
 }
 
+// Every reason why it isn't active is told as what it is. While there is one, it changes nothing and refuses everything but the question
+// for it. Once it is gone, the program finds that out by itself.
+func TestWhyItIsNotActive(t *testing.T) {
+	answer := func(status int) func(*machine) func() {
+		return func(m *machine) func() {
+			m.s3.Answer = func(*http.Request) int { return status }
+			return func() { m.stored(func(map[string][]byte) { m.s3.Answer = nil }) }
+		}
+	}
+	record := func(old, new string) func(*machine) func() {
+		return func(m *machine) func() {
+			change := func(old, new string) {
+				m.stored(func(o map[string][]byte) {
+					if bytes.Count(o[Record], []byte(old)) != 1 {
+						m.Errorf("%q isn't once in %s", old, o[Record])
+					}
+					o[Record] = bytes.Replace(o[Record], []byte(old), []byte(new), 1)
+				})
+			}
+			change(old, new)
+			return func() { change(new, old) }
+		}
+	}
+	away := func(what func(*machine) string, put uint32) func(*machine) func() {
+		return func(m *machine) func() {
+			path := what(m)
+			must(m.T, os.Rename(path, path+"-elsewhere"))
+			if put != 0 { // a file of this kind, with nothing in it
+				must(m.T, syscall.Mknod(path, put|0o600, 0))
+			}
+			return func() { os.Remove(path); must(m.T, os.Rename(path+"-elsewhere", path)) }
+		}
+	}
+	instead := func(f http.HandlerFunc) func(*machine) func() {
+		return func(m *machine) func() { m.cut.Store(&f); return func() { m.cut.Store(nil) } }
+	}
+	key := func(m *machine) string { return m.Key }
+	folder := func(m *machine) string { return recovery.Local(m.Dir, 1) }
+	for name, c := range map[string]struct {
+		why         func(*machine) func() // and what takes it away
+		state, says string
+	}{
+		"no key":        {away(key, 0), owner.NoSecrets, "Put the key into"},
+		"an empty key":  {away(key, syscall.S_IFREG), owner.NoSecrets, "holds no key"},
+		"a pipe":        {away(key, syscall.S_IFIFO), owner.NoSecrets, "isn't a plain file"},
+		"storage away":  {answer(503), owner.Unreachable, "can't be asked"},
+		"a refused key": {answer(403), owner.Unreachable, "can't be asked"},
+		"no bucket":     {answer(404), owner.Unreachable, "can't be asked"},
+		"no record": {func(m *machine) func() {
+			had, _ := m.stored(none)
+			m.stored(func(o map[string][]byte) { clear(o) })
+			return func() { m.stored(func(o map[string][]byte) { maps.Copy(o, had) }) }
+		}, owner.Unreachable, "can't be asked"},
+		"half an answer": {instead(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "9999")
+			w.Write([]byte("{"))
+		}), owner.Unreachable, "can't be asked"},
+		"no answer":         {instead(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }), owner.Unreachable, "deadline exceeded"},
+		"after a takeover":  {record(`"generation":1`, `"generation":2`), owner.NotOurs, "generation 2 is active, and it isn't this machine's"},
+		"another machine's": {away(folder, 0), owner.NotOurs, "generation 1 is active, and it isn't this machine's"},
+		"no folder":         {away(folder, syscall.S_IFREG), owner.Broken, "Repair the folder"},
+		"a takeover began":  {record(`"ACTIVE"`, `"INITIALIZING"`), owner.Initializing, "hasn't ended"},
+		"a damaged record":  {record(`"claim":null`, `"claim": null`), owner.Hold, "can't be understood"},
+		"another Factory":   {record(id("fac", 1), id("fac", 2)), owner.Another, "is set up for " + id("fac", 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := on(t)
+			m.written()
+			m.Factory = id("fac", 1)
+			gone := c.why(m)
+			stored, _ := m.stored(none)
+			local := m.local()
+			m.start()
+			if text := m.becomes(c.state); !strings.Contains(text, c.says) {
+				t.Error(text)
+			}
+			m.refuses(c.state)
+			now, asked := m.stored(none)
+			if !maps.EqualFunc(now, stored, bytes.Equal) || !maps.EqualFunc(m.local(), local, bytes.Equal) {
+				t.Error("something was changed")
+			}
+			for _, one := range asked {
+				if one != "GET "+Record {
+					t.Error("sent", one)
+				}
+			}
+			gone()
+			m.goesOn()
+		})
+	}
+}
+
+// A machine that isn't told whose it is takes the Factory that the storage has.
+func TestNoFactoryInTheSettings(t *testing.T) {
+	m := on(t)
+	m.written()
+	m.start()
+	m.goesOn()
+}
+
+// The owner's questions don't make it read more often than at its shortest interval, and a state that stays is logged once.
+func TestQuestionsAskTheStorageSeldom(t *testing.T) {
+	m := on(t)
+	m.s3.Answer = func(*http.Request) int { return 440 + len(m.s3.Seen) } // so each look has a reason of its own, and none is tried again
+	began := time.Now()
+	p := m.start()
+	for time.Since(began) < p.Every {
+		m.becomes(owner.Unreachable)
+	}
+	_, seen := m.stored(none)
+	if most := 1 + int(time.Since(began)/(p.Every/10)); len(seen) < 7 || len(seen) > most { // without a question it would be 4 looks
+		t.Errorf("%d looks, and %d is the most: %s", len(seen), most, seen)
+	}
+	time.Sleep(p.Every / 5) // for the last question's look
+	_, seen = m.stored(none)
+	time.Sleep(p.Every * 3 / 2)
+	if _, later := m.stored(none); len(later) <= len(seen) || len(later) > len(seen)+4 {
+		t.Errorf("without a question it looked %d times", len(later)-len(seen))
+	}
+	must(t, p.Stop(t.Context()))
+	if len(m.log) != 2 { // the start, and this
+		t.Errorf("logged: %q", m.log)
+	}
+}
+
+// Nothing that could write leaves it.
+func TestItOnlyReads(t *testing.T) {
+	m := on(t)
+	way := m.program().only(r2transport.Key{ID: r2transport.Hide("i"), Secret: r2transport.Hide("s")}, &http.Transport{})
+	for _, method := range []string{"PUT", "HEAD", "POST", "DELETE"} {
+		_, err := way.Send(t.Context(), publication.CoordinationClient, r2transport.Request{Method: method, Key: Record})
+		if _, seen := m.stored(none); err == nil || len(seen) != 0 {
+			t.Error(method, err, seen)
+		}
+	}
+}
+
+func TestTheKeysFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k")
+	for _, c := range []struct {
+		text string
+		mode os.FileMode
+		want string
+	}{{`{"id": "i", "secret": "hidden"}`, 0o600, ""}, {`{"id": "i", "secret": "hidden"}`, 0o640, "others may read"}, {`{"id": "i", "secret": "hidden"}`, 0o604, "others may read"},
+		{`{"id": "", "secret": "hidden"}`, 0o600, "holds no key"}, {`{"id": "i"}`, 0o600, "holds no key"}, {`hidden`, 0o600, "holds no key"}} {
+		must(t, errors.Join(os.WriteFile(path, []byte(c.text), 0o600), os.Chmod(path, c.mode)))
+		if _, err := secret(path); (err == nil) != (c.want == "") || err != nil && (!strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "hidden")) {
+			t.Errorf("%s: %v", c.text, err)
+		}
+	}
+}
+
 // Only one process has the local state.
 func TestOnlyOneProgram(t *testing.T) {
 	m := on(t)
+	m.every = 10 * time.Minute // the next look is a minute away, and no answer waits for it
 	p := m.start()
 	other, twice := on(t), on(t) // with folders of their own: one has the first one's socket, one the same for both of its own
 	other.Owner, twice.Owner = m.Owner, twice.Work
@@ -107,11 +363,10 @@ func TestOnlyOneProgram(t *testing.T) {
 			t.Error(want, err)
 		}
 	}
-	m.is(owner.Starting) // the first goes on
-	m.refuses(owner.Starting)
+	m.becomes(owner.Unreachable) // the first goes on
 	must(t, p.Stop(t.Context()))
 	m.start()
-	m.is(owner.Starting)
+	m.becomes(owner.Unreachable)
 }
 
 func TestOnlyTheOwnerIsTold(t *testing.T) {

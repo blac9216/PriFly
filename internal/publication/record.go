@@ -104,6 +104,9 @@ func (c *Coordination) encode() ([]byte, error) {
 	return b, err
 }
 
+// ErrRecord is about a coordination record that was read and isn't one.
+var ErrRecord = errors.New("the coordination record")
+
 func decodeCoordination(b []byte) (*Coordination, error) {
 	s, err := recordSchemas()
 	if err != nil {
@@ -121,7 +124,7 @@ func decodeCoordination(b []byte) (*Coordination, error) {
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the coordination record: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrRecord, err)
 	}
 	return c, nil
 }

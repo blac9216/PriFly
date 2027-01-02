@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/app"
 	"github.com/blac9216/PriFly/internal/buildinfo"
@@ -50,5 +51,5 @@ func program(args []string, stderr io.Writer) (*app.Program, error) {
 		return nil, errors.New("want one argument, the settings file")
 	}
 	s, err := app.Read(args[0])
-	return &app.Program{Settings: s, Log: func(s string) { fmt.Fprintf(stderr, "priflyd: %q\n", s) }}, err
+	return &app.Program{Settings: s, Every: 10 * time.Minute, Log: func(s string) { fmt.Fprintf(stderr, "priflyd: %q\n", s) }}, err
 }
