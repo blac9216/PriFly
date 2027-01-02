@@ -52,6 +52,7 @@ func (s *Doors) want(t *testing.T, n int, call string, body any, status int, say
 	must(t, err)
 	defer got.Body.Close()
 	text, err := io.ReadAll(got.Body)
+	text = append(text, got.Header.Get("Api-Version")...)
 	if err != nil || got.StatusCode != status || !strings.Contains(string(text), says) {
 		t.Errorf("%s: %d %s %v, want %d and %q", call, got.StatusCode, text, err, status, says)
 	}
@@ -98,14 +99,19 @@ func TestOnlyTheAttemptsUserIsAnswered(t *testing.T) {
 	s.want(t, 2, "GET /x", nil, 403, "among the calls")
 }
 
-func TestCallsThatAreNotThere(t *testing.T) {
+// What asks for no container is about PriFly's part of the engine, which isn't asked for any other call.
+func TestCallsWithoutAContainer(t *testing.T) {
 	s, e := doors(t, nil)
 	s.mine(t, 1)
 	for _, call := range []string{"POST /build", "POST /containers/x/exec", "POST /containers/prune", "GET /system/df", "POST /images/create?fromImage=alpine", "POST /v1.45/swarm/init", "GET /containers/create", "POST /containers/x/update"} {
 		s.want(t, 1, call, nil, 403, strings.Split(call, "?")[0]+": it isn't among the calls")
 	}
 	s.want(t, 1, "GET /"+strings.Repeat("x", 32<<10), nil, 431, "")
-	if len(e.calls) != 0 {
+	s.want(t, 1, "HEAD /_ping", nil, 200, "1.52")
+	s.want(t, 1, "GET /_ping", nil, 200, "OK1.52")
+	s.want(t, 1, "GET /info", nil, 200, `"ID":"engine-1"`)
+	s.want(t, 1, "GET /version", nil, 404, "no such thing") // the stand-in has none
+	if !slices.Equal(e.calls, []string{"GET /version?"}) {
 		t.Error(e.calls)
 	}
 }
@@ -209,7 +215,7 @@ func TestWhatTheEngineDoesNotDo(t *testing.T) {
 	s.want(t, 4, create+"web", image, 409, "of this name")
 	for _, status := range []int{400, 404, 409} {
 		e.change(func() { e.refuse = map[string]int{"POST": status, "DELETE": 409} })
-		s.want(t, 4, create+"b", image, status, `{"message":"refused"}`) // there is none, and its name is free
+		s.want(t, 4, create+"b", image, status, `{"message":"refused b"}`) // there is none, and its name is free
 	}
 	s.want(t, 4, create+"z", image, 409, "refused") // there is one, whoever made it
 	s.want(t, 4, remove, nil, 409, "refused")       // it runs

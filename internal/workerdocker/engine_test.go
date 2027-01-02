@@ -32,6 +32,7 @@ type engine struct {
 	lose   string         // calls that begin so are done, and get no answer
 	stays  bool           // nothing is removed, whatever it answers
 	before func(call string)
+	does   http.HandlerFunc // answers instead
 	calls  []string
 }
 
@@ -46,15 +47,20 @@ func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, api)
 	call := r.Method + " " + path
 	var before func(string)
-	if e.change(func() { before = e.before }); before != nil {
+	var does http.HandlerFunc
+	if e.change(func() { before, does = e.before, e.does }); before != nil {
 		before(call + "?" + r.URL.RawQuery)
+	}
+	if does != nil {
+		does(w, r)
+		return
 	}
 	e.Lock()
 	defer e.Unlock()
 	e.calls = append(e.calls, call+"?"+r.URL.RawQuery)
 	for begin, status := range e.refuse {
 		if strings.HasPrefix(call, begin) {
-			say(w, status, object{"message": "refused"})
+			say(w, status, object{"message": strings.TrimSpace("refused " + r.URL.Query().Get("name"))})
 			return
 		}
 	}
@@ -77,6 +83,17 @@ func (e *engine) do(call string, part []string, query url.Values, body []byte) (
 		return 200, nil
 	case part[0] == "images" && e.images[name] != "":
 		return 200, object{"Id": e.images[name]}
+	case call == "GET /containers/json":
+		var f struct{ Label []string }
+		json.Unmarshal([]byte(query.Get("filters")), &f)
+		all := []object{}
+		for _, b := range e.boxes {
+			is := []string{label, label + "=" + b.Labels[label]}
+			if b.Labels[label] != "" && !slices.ContainsFunc(f.Label, func(l string) bool { return !slices.Contains(is, l) }) {
+				all = append(all, object{"Id": b.ID, "Names": []string{"/" + b.Name}, "Labels": b.Labels})
+			}
+		}
+		return 200, all
 	case call == "POST /containers/create":
 		b := &box{ID: fmt.Sprintf("%064x", len(e.calls)), Name: query.Get("name")}
 		json.Unmarshal(body, b)
