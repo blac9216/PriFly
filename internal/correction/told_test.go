@@ -60,7 +60,7 @@ func (r *rig) refers(in packets.Input, authority string, ids ...string) {
 	_ = r.Published.Read(func(v *store.View) error {
 		for _, one := range in.References {
 			raw, _, err := v.Record(ctx, one.ID)
-			if err != nil || one.Attached == nil || string(one.Attached.Bytes) != string(raw) || one.Authority != authority {
+			if err != nil || one.Attached == nil || string(one.Attached.Bytes) != string(raw) || one.Authority != authority || one.Kind != r.with(one.ID, nil)["kind"] {
 				r.Errorf("%+v is not the record: %v", one, err)
 			}
 			got = append(got, one.ID)
@@ -69,6 +69,16 @@ func (r *rig) refers(in packets.Input, authority string, ids ...string) {
 	})
 	if !slices.Equal(got, ids) {
 		r.Errorf("%q, want %q", got, ids)
+	}
+}
+
+// lacks wants these lines of what the last attempt lacked, under the sentence that says so.
+func (r *rig) lacks(in packets.Input, want ...string) {
+	r.Helper()
+	var got []string
+	what, text, _ := strings.Cut(in.Text, "\n")
+	if err := json.Unmarshal([]byte(text), &got); err != nil || what != "The last attempt gave nothing that counts. This is what it lacked, all of it:" || !slices.Equal(got, want) {
+		r.Errorf("%q, want %q: %v", in.Text, want, err)
 	}
 }
 
@@ -82,14 +92,11 @@ func TestWhatAnImplementerIsTold(t *testing.T) {
 	r.judged(1, candidate.Incomplete)
 	step, out := r.told(Again, att1, last, lacked)
 	r.refers(out[last], "evidence", att1)
-	if !strings.HasSuffix(out[lacked].Text, "\n[\n \"nothing was run\",\n \"and nothing is said\"\n]") {
-		t.Errorf("%q", out[lacked].Text)
-	}
+	r.lacks(out[lacked], "nothing was run", "and nothing is said")
 	step.Lacks = []string{`the answer says "${x} {{{y}}"`}
 	out, err := r.tell(step, review.Reader{})
-	_, text, _ := strings.Cut(out[lacked].Text, "\n")
-	var again []string
-	if err := errors.Join(err, json.Unmarshal([]byte(text), &again)); err != nil || !slices.Equal(again, step.Lacks) || strings.Contains(text, "${") || strings.Contains(text, "{{") {
+	r.lacks(out[lacked], step.Lacks...)
+	if text := out[lacked].Text; err != nil || strings.Contains(text, "${") || strings.Contains(text, "{{") {
 		t.Errorf("%q %v", text, err)
 	}
 	step.Lacks, step.After = nil, ""
@@ -98,7 +105,7 @@ func TestWhatAnImplementerIsTold(t *testing.T) {
 	}
 
 	r = asks(t)
-	correction := func(after string) Step {
+	correction := func(after string) (Step, packets.Input) {
 		t.Helper()
 		step, out := r.told(Correct, after, task+"current_candidate", task+"prior_review", task+"prior_evidence", task+"finding_set", last, lacked)
 		r.refers(out[last], "evidence", after)
@@ -106,12 +113,15 @@ func TestWhatAnImplementerIsTold(t *testing.T) {
 		r.refers(out[task+"prior_review"], "evidence", tid("rvr", 3))
 		r.refers(out[task+"prior_evidence"], "evidence", tid("evd", 1))
 		r.refers(out[task+"finding_set"], "governing", tid("fnd", 1), tid("fnd", 2))
-		return step
+		return step, out[lacked]
 	}
-	correction(att1)
+	if _, nothing := correction(att1); nothing.Empty == "" {
+		t.Errorf("the attempt before it lacked nothing: %+v", nothing)
+	}
 	r.item("IMPLEMENTING")
 	r.attempt(5, "FAILED", object{"job_contract": "implement.current-correction/v2", "inputs": list{exact("candidate", tid("cnd", 1), 1), exact("finding", tid("fnd", 1), 1), exact("finding", tid("fnd", 2), 1)}})
-	step = correction(tid("att", 5))
+	step, why := correction(tid("att", 5))
+	r.lacks(why, tid("att", 5)+" ended with no result: it is FAILED")
 	r.put(r.with(tid("fnd", 2), object{"proposal": "FOLLOW_UP"}))
 	if _, err := r.tell(step, review.Reader{}); !errors.Is(err, candidate.ErrNotYet) {
 		t.Errorf("a Finding has changed: %v", err)
@@ -136,12 +146,16 @@ func TestWhatAReviewerIsTold(t *testing.T) {
 		t.Error("with no pull request on record:", err)
 	}
 	r.found(1, nil)
+	r.found(2, nil)
 	out, err := r.tell(step, reads(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.refers(out[task+"finding_set"], "governing", tid("fnd", 1))
-	_, text, _ := strings.Cut(out["assignment.success_conditions"].Text, "\n")
+	r.refers(out[task+"finding_set"], "governing", tid("fnd", 1), tid("fnd", 2))
+	what, text, _ := strings.Cut(out["assignment.success_conditions"].Text, "\n")
+	if what != "The review counts only if it answers all of this, each entry under the member of contents that has its name:" {
+		t.Errorf("%q", what)
+	}
 	asked, g := review.Submission{}, review.Given{} // the first as the judge reads an answer
 	_ = r.Published.Read(func(v *store.View) error { g, err = reads(nil).Of(ctx, v, tid("cnd", 1)); return nil })
 	if err := errors.Join(err, json.Unmarshal([]byte(text), &asked)); err != nil {
@@ -151,11 +165,17 @@ func TestWhatAReviewerIsTold(t *testing.T) {
 		Quality:     each(asked.Quality, func(q review.Judged) review.Criterion { return q.Criterion }),
 		Obligations: each(asked.Conformance, func(q review.Judged) string { return q.Obligation }),
 		Conditions:  each(asked.Workflow, func(q review.Judged) string { return q.Condition }),
-		Attacks:     each(asked.Probes, func(p review.Probe) review.Attack { return p.Attack }),
-		Prior:       []store.Ref{{Kind: "finding", ID: asked.Prior[0].Finding, Revision: asked.Prior[0].Revision}}}
+		Attacks:     each(asked.Probes, func(p review.Probe) review.Attack { return p.Attack })}
+	for _, f := range asked.Prior {
+		got.Prior = append(got.Prior, store.Ref{Kind: "finding", ID: f.Finding, Revision: f.Revision})
+	}
 	if !reflect.DeepEqual(got, g) || len(g.Quality) == 0 || len(g.Attacks) == 0 {
 		t.Errorf("%+v\nis asked, and the judge wants\n%+v", got, g)
 	}
+	r.reviewed(5, 1, "") // and the next one is told what this one lacked
+	_, out = r.told(Review, tid("att", 5), last, lacked, "assignment.success_conditions", task+"candidate", task+"supplied_evidence", task+"finding_set")
+	r.refers(out[last], "evidence", tid("att", 5))
+	r.lacks(out[lacked], "nothing is said of O2")
 }
 
 // equipped is what whoever equips an attempt adds to what it is told, and the manifest of both. It fills in every field that
