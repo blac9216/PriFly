@@ -110,12 +110,13 @@ func (r *court) handed(n int, body object) string {
 
 func TestAnIncompleteOneIsSaved(t *testing.T) {
 	refused, hidden := fmt.Errorf("%w: one", gittransport.ErrRefused), "the reason itself looks like a secret, such as a file's name"
+	notMet := `outcome "O1" is not met: ` + example(t)["contents"].(object)["outcomes"].([]any)[0].(object)["how"].(string)
 	with := func(path string, value any) func(*court) { return func(r *court) { set(r.body, path, value) } }
 	for name, one := range map[string]struct {
 		how  func(*court)
 		want []string
 	}{
-		"an outcome not met": {with("contents/outcomes/0/status", "NOT_MET"), []string{`outcome "O1" is not met: ` + example(t)["contents"].(object)["outcomes"].([]any)[0].(object)["how"].(string)}},
+		"an outcome not met": {with("contents/outcomes/0/status", "NOT_MET"), []string{notMet}},
 		"three checks for one ID": {func(r *court) {
 			m := r.body["contents"].(object)
 			m["checks"] = append(m["checks"].([]any), m["checks"].([]any)[0], m["checks"].([]any)[0])
@@ -123,7 +124,11 @@ func TestAnIncompleteOneIsSaved(t *testing.T) {
 		"no contents": {with("contents/checks", nil), []string{"the result can't be read: " + results.WrongContents.Error()}},
 		"another base, and too large": {func(r *court) { r.size = "it is too large"; set(r.body, "contents/candidate/base", commit("9")) },
 			[]string{"it is too large", "the work began on " + commit("c")}},
-		"no answer, said twice":       {func(r *court) { r.unanswered = []string{"nothing is said", "nothing is said"} }, []string{"nothing is said"}},
+		"no answer, said twice": {func(r *court) { r.unanswered = []string{"nothing is said", "nothing is said"} }, []string{"nothing is said"}},
+		"no answer, and another thing missing": {func(r *court) {
+			r.unanswered = []string{"nothing is said"}
+			set(r.body, "contents/outcomes/0/status", "NOT_MET")
+		}, []string{notMet, "nothing is said"}},
 		"no contents and no answer":   {func(r *court) { set(r.body, "contents/checks", nil); r.unanswered = []string{"nothing is said"} }, []string{"the result can't be read: " + results.WrongContents.Error()}},
 		"a text that closes an issue": {with("contents/draft/change", "This fixes #12."), []string{github.ErrText.Error() + `: it would close an issue: " fixes #1"`}},
 		"a secret in the text":        {func(r *court) { r.hub.text = refused }, []string{"refused: one"}},
