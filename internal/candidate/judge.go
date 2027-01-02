@@ -178,6 +178,9 @@ func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said
 	if err == nil {
 		s.size, err = early(ctx, v, ID(s.item))
 	}
+	if err == nil && s.size == "" && s.attempt["first_code"] == nil { // see Coded
+		s.size = "no size that counts was stated, and the folder holds no new code: the next attempt states a size first"
+	}
 	return s, err
 }
 

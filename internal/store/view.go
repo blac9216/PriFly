@@ -361,6 +361,15 @@ func (v *View) Early(ctx context.Context, item string) (attempts [][]byte, err e
 		WHERE a.work_item_id = ? AND json_extract(CAST(c.bytes AS TEXT), '$.first_code') = 'BEFORE_STATEMENT' ORDER BY f.application_sequence, a.id`, item)
 }
 
+// Untouched says whether the folder that a Worker Attempt gave back is known to hold no code of its own: a commit and nothing more,
+// and that one is from, or what an earlier attempt for the same Work Item left.
+func (v *View) Untouched(ctx context.Context, attempt, from string) (is bool, err error) {
+	return is, v.db.QueryRowContext(ctx, `WITH had AS (SELECT a.id, f.application_sequence AS began, CAST(c.bytes AS TEXT) ->> '$.left.commit' AS held, CAST(c.bytes AS TEXT) ->> '$.left.uncommitted' AS more
+			FROM worker_attempt a JOIN record_revision f ON f.record_id = a.id AND f.revision = 1 JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision
+			JOIN record_content c ON c.digest = r.content WHERE a.work_item_id = (SELECT work_item_id FROM worker_attempt WHERE id = ?1))
+		SELECT EXISTS (SELECT 1 FROM had n LEFT JOIN had e ON e.began < n.began AND e.held = n.held WHERE n.id = ?1 AND n.more = 0 AND (n.held = ?2 OR e.id IS NOT NULL))`, attempt, from).Scan(&is)
+}
+
 // TooLarge says whether a size statement of a Worker Attempt ever opened a blocker, also one that is cleared.
 func (v *View) TooLarge(ctx context.Context, attempt string) (is bool, err error) {
 	err = v.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM attempt_report p JOIN work_item_blocker b ON b.work_item_id = p.work_item_id

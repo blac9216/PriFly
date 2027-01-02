@@ -87,7 +87,7 @@ func TestTheEndAfterEveryStep(t *testing.T) {
 			}
 			if name := c.step + c.refuse + c.lose; c.want != "" || cancelled {
 				r.ended(t, name, n, max(c.want, map[bool]string{true: "RELEASED"}[c.want == ""]), result)
-				had := map[bool]string{true: `"left":{"commit":"` + commit + `","uncommitted":true}`}[name != "CREATE_ARMED" && name != "make"] // those never had the folder
+				had := map[bool]string{true: `"left":{"commit":"` + commit + `","uncommitted":false}`}[name != "CREATE_ARMED" && name != "make"] // those never had the folder
 				if _, is, _ := strings.Cut(r.record(t, n), `"left"`); !strings.Contains(r.record(t, n), had) || had == "" && is != "" {
 					t.Errorf("%s: its folder held %s", name, is)
 				}
@@ -107,8 +107,7 @@ func (r *rig) holds(_ context.Context, item string) saved.Left {
 	if user, there := r.world.Places[workspaces.Work(item)]; !strings.HasPrefix(item, "wi_") || user != 0 || !there {
 		return saved.Left{Unread: "its folder isn't given back"}
 	}
-	more := true
-	return saved.Left{Commit: commit, Uncommitted: &more}
+	return saved.Left{Commit: commit, Uncommitted: new(bool)}
 }
 
 func TestNobodyLookedAtItsFolder(t *testing.T) {

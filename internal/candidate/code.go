@@ -3,6 +3,7 @@
 package candidate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,11 +16,11 @@ import (
 // CodeType is the command that saves whether an attempt's first code came after a size statement (PF-PLAN-12).
 const CodeType = "candidate.first_code"
 
-var errKnown = errors.New("it is saved already")
+var errKnown = errors.New("it is saved already, or there is nothing to save")
 
 // Coded saves whether a size was stated before an attempt's first code. It is asked before the attempt's first checkpoint is
 // published, and before its result is judged. Only the first answer counts. What the attempt was told counts for it: if that
-// was that its Work Item has a statement, it had no reason to make one.
+// was that its Work Item has a statement, it had no reason to make one. Nothing is saved of one without, if it surely changed no code.
 func (j *Judge) Coded(ctx context.Context, attempt string) error {
 	var a map[string]any
 	if err := j.Published.Read(func(v *store.View) (err error) { a, err = Record(ctx, v, attempt); return err }); err != nil || a["first_code"] != nil {
@@ -37,6 +38,11 @@ func (j *Judge) Coded(ctx context.Context, attempt string) error {
 			stated := given.Stated
 			if err == nil && !stated {
 				stated, err = counts(ctx, v, attempt, ID(a["work_item"]))
+			}
+			if err == nil && !stated {
+				if same, err := v.Untouched(ctx, attempt, cmp.Or(given.Commit.Before, given.Commit.Base)); err != nil || same {
+					return w, cmp.Or(err, errKnown)
+				}
 			}
 			a["first_code"] = map[bool]string{true: "AFTER_STATEMENT", false: "BEFORE_STATEMENT"}[stated]
 			Save(&w, a)
