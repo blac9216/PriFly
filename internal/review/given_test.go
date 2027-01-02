@@ -9,11 +9,28 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/candidate"
 	"github.com/blac9216/PriFly/internal/store"
 )
+
+// breaks is a context that is over the n-th time that it is asked, and only then. So one read fails, and the next ones don't.
+type breaks struct {
+	context.Context
+	n atomic.Int32
+}
+
+func (b *breaks) Err() error { return context.Canceled }
+
+func (b *breaks) Done() <-chan struct{} {
+	over := make(chan struct{})
+	if b.n.Add(-1) == 0 {
+		close(over)
+	}
+	return over
+}
 
 func TestWhatAReviewIsGiven(t *testing.T) {
 	t.Parallel()
@@ -40,21 +57,29 @@ func TestWhatAReviewIsGiven(t *testing.T) {
 			return "x", is("Contents", id, attempt)
 		},
 	}
-	given := func() (g Given, err error) {
+	given := func(ctx context.Context) (g Given, err error) {
 		r.DB.Published.Read(func(v *store.View) (err error) { holds, err = v.Unsettled(ctx, wi); return err })
 		err = r.DB.Published.Read(func(v *store.View) (err error) { g, err = reader.Given(ctx, v, attempt); return err })
 		return g, err
 	}
-	g, err := given()
+	g, err := given(ctx)
 	want := Given{Contents: "x", Subject: r.given.Subject, Branch: "prifly/wi-1", Obligations: []string{"O1", "O2", tid("req", 1), tid("cst", 1)}, Conditions: conditions,
 		Evidence: []store.Ref{{Kind: "verification_evidence", ID: tid("evd", 1), Revision: 1}}, Prior: []store.Ref{{Kind: "finding", ID: tid("fnd", 1), Revision: 2}}, Again: []string{"the suite", "internal/store/record_test.go", "internal/store/testdata/"}}
 	want.Quality, want.Attacks, _, _ = Checklists()
 	if err != nil || len(holds) != 0 || len(g.Conditions) != 3 || !reflect.DeepEqual(g, want) {
 		t.Errorf("%v %s\n%+v\nand not\n%+v", err, holds, g, want)
 	}
+	for n, done := int32(1), false; !done; n++ { // what a read would have shown isn't left out if it fails
+		c := &breaks{Context: ctx}
+		c.n.Store(n)
+		g, err := given(c)
+		if done = c.n.Load() > 0; err == nil && !reflect.DeepEqual(g, want) {
+			t.Errorf("read %d: %+v", n, g)
+		}
+	}
 	for _, name := range []string{"Shown", "Protected", "Contents"} {
 		fails = map[string]error{name: errors.New(name + " is away")}
-		if _, err := given(); !errors.Is(err, fails[name]) {
+		if _, err := given(ctx); !errors.Is(err, fails[name]) {
 			t.Error(name, err)
 		}
 	}

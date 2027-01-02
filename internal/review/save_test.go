@@ -71,7 +71,10 @@ func TestAnApprovalGivesACertificate(t *testing.T) {
 			"conformance_results": list{object{"criterion": "O1", "result": "PASS", "reason": "Example: an empty name is refused.", "evidence": list{seen}}, object{"criterion": "O2", "result": "PASS", "reason": "Example: the stored test ran on this commit.", "evidence": list{old(1)}}},
 			"workflow_results":    list{object{"criterion": "only this candidate", "result": "PASS", "reason": "Example: the pull request has this commit alone.", "evidence": list{old(2), seen}}},
 			"prior_findings":      list{object{"finding": exact("finding", tid("fnd", 1), json.Number("1")), "disposition": "RESOLVED: Example: the case is refused now."}}}},
-		{own[0], object{"origin": "REVIEWER", "producer": object{"worker_attempt": by, "manifest": r.with(tid("att", 13), nil)["manifest"]}, "scope": object{"requirements": reviewed["requirements"], "outcomes": list{"O1", "O2"}, "checks": list{"e1", "e2"}},
+		{own[0], object{"subject": object{"work_item": was, "verification_plan": exact("verification_plan", tid("vpl", 1), json.Number("1")), "baselines": review["baselines"], "repository": base["repository"], "base": base["base"], "commit": base["commit"], "tree": base["tree"]},
+			"environment": object{"platform": "Example: linux/amd64, go1.27.5", "configuration": r.with(tid("att", 13), nil)["manifest"], "test_data": list{}, "services": list{}, "external_conditions": list{}}, "limitations": review["limitations"],
+			"observations": list{object{"check": "e1", "expected": "Example: it fails without the guard.", "observed": "Example: 1 test failed.", "comparison": "The Reviewer's own, for this candidate.", "uncertainty": "What the review doesn't name wasn't tried."}},
+			"origin":       "REVIEWER", "producer": object{"worker_attempt": by, "manifest": r.with(tid("att", 13), nil)["manifest"]}, "scope": object{"requirements": reviewed["requirements"], "outcomes": list{"O1", "O2"}, "checks": list{"e1", "e2"}},
 			"execution": object{"skipped": list{}, "commands": list{object{"command": "go test ./example", "started_at": "2027-01-01T11:59:00Z", "ended_at": "2027-01-01T12:00:00Z", "exit_code": json.Number("1")}}}}},
 		{own[1], object{"subject": exact("candidate", tid("cnd", 1), json.Number("1")), "producer": object{"worker_attempt": by, "role": "REVIEWER"}, "proposal": "FOLLOW_UP", "treatment": "AWAITING_TRIAGE", "work_item": at("work_item", "wi", 1),
 			"scopes": list{exact("phase_release", tid("phr", 1), json.Number("1"))}, "violated": list{exact("requirement", tid("req", 1), json.Number("1")), exact("constraint", tid("cst", 1), json.Number("1"))},
@@ -113,11 +116,12 @@ func TestWhatIsSavedAsItWasRead(t *testing.T) {
 			return errors.Join(err, err2)
 		}
 		var w, no store.Write
-		s.sub.Probes[0].ProbeVersion = "v2"
+		s.sub.Probes[0].ProbeVersion, s.sub.Checks = "v2", slices.Repeat(s.sub.Checks[:1], 6) // one run twice, and four that differ from it in one thing each
+		s.sub.Checks[2].Command, s.sub.Checks[3].StartedAt, s.sub.Checks[4].EndedAt, s.sub.Checks[5].ExitCode = "x", "x", "x", 9
 		err = r.complete(ctx, v, &w, s)
 		raw, _ := json.Marshal(w.Records)
-		if want := `"probe":"AP-01","probe_version":"v2","profile":"candidate-probes","profile_version":"v1"`; !strings.Contains(string(raw), want) {
-			t.Errorf("no %s in %s", want, raw)
+		if want := `"probe":"AP-01","probe_version":"v2","profile":"candidate-probes","profile_version":"v1"`; !strings.Contains(string(raw), want) || strings.Count(string(raw), `"exit_code"`) != 5 {
+			t.Errorf("no %s, or not five runs, in %s", want, raw)
 		}
 		s.given.Prior[0].ID = tid("fnd", 9) // it can't be read
 		if r.complete(ctx, v, &no, s) == nil {

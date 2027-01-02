@@ -17,9 +17,7 @@ import (
 )
 
 // complete saves a complete review in the lane, with its Findings and what the Reviewer ran and read. If it approves, the
-// certificate, the closing of the earlier Findings and the Work Item's ACCEPTED are in the same save.
-//
-// That a check failed isn't noticed yet: #87's second pull request does that. Until #88, nothing starts the loop.
+// certificate, the closing of the earlier Findings and the Work Item's ACCEPTED are in the same save. Until #88, nothing starts the loop.
 func (j *Judge) complete(ctx context.Context, v *store.View, w *store.Write, s subject) error {
 	rounds, err := v.Rounds(ctx, s.item.ID)
 	item, err2 := candidate.Record(ctx, v, s.item.ID)
