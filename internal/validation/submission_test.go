@@ -35,7 +35,10 @@ func judged(t *testing.T, body object, a Asked) (Submission, results.Body, []str
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(body)
-	schema, _ := r.Contents(Job)
+	schema, stand := r.Contents("validator.target-execution/v1")
+	if stand {
+		t.Fatal("the schema is registered as a test's")
+	}
 	return Complete(r, results.Promise{Job: Job, Contents: digest(schema)}, attempts.Message{Kind: attempts.Result, Identity: attempts.Identity{Job: Job}, Body: raw}, a)
 }
 
@@ -165,5 +168,32 @@ func TestWhatWasNotAsked(t *testing.T) {
 	c["scenarios"] = append(c["scenarios"].(list), object{"target": tid("vt", 2), "revision": 7, "scenario": names[0], "result": Pass, "reason": "x", "findings": list{}})
 	if s, _, _ := judged(t, body, a); len(s.unasked(a)) != 0 {
 		t.Errorf("%q", s.unasked(a))
+	}
+}
+
+// A result with many differences hears of all of them, also of those in an entry that is wrong already.
+func TestAllThatWasNotAskedIsSaidAtOnce(t *testing.T) {
+	body, c := example(t)
+	a, one, two := asked(), strings.Repeat("1", 40), strings.Repeat("2", 40)
+	a.Versions = append(a.Versions, Version{tid("repo", 2), one, two})
+	a.Targets, a.Scenarios[tid("vt", 2)] = append(a.Targets, store.Ref{ID: tid("vt", 2), Revision: 7}), names
+	c["versions"] = list{object{"repository": tid("repo", 2), "commit": one, "tree": two}, in(c, "versions", 0)}
+	if s, _, _ := judged(t, body, a); len(s.unasked(a)) != 2 { // only the second target's: the repositories may come in any order
+		t.Errorf("%q", s.unasked(a))
+	}
+	in(c, "versions", 0)["tree"], c["run"], c["platform"] = one, tid("vrn", 2), "n/a"
+	said := func(revision int, name, reason string) object {
+		return object{"target": tid("vt", 1), "revision": revision, "scenario": name, "result": Pass, "reason": reason, "findings": list{}}
+	}
+	lower, spaced := strings.ToLower(names[1]), " "+names[1]+" "
+	c["scenarios"] = list{said(2, names[0], "TBD"), said(1, names[0], "n/a"), said(2, lower, "-"), said(2, spaced, "x")}
+	s, _, _ := judged(t, body, a)
+	k := func(name string, target int) string { return about{tid("vt", target), name}.String() }
+	if got, want := s.unasked(a), (lacks{
+		"it is about " + tid("vrn", 2) + ", and was given " + tid("vrn", 1), fmt.Sprintf("it ran %+v, and was given %+v", s.Versions, a.Versions), `it doesn't say what it ran on: "n/a"`,
+		k(names[0], 1) + `: its reason explains nothing: "TBD"`, k(names[0], 1) + " is there twice", k(names[0], 1) + ", revision 1, was not given", k(names[0], 1) + `: its reason explains nothing: "n/a"`,
+		k(lower, 1) + ", revision 2, was not given", k(lower, 1) + `: its reason explains nothing: "-"`, k(spaced, 1) + ", revision 2, was not given",
+		"nothing is said of " + k(names[1], 1), "nothing is said of " + k(names[0], 2), "nothing is said of " + k(names[1], 2)}); !slices.Equal(got, want) {
+		t.Errorf("%q\nand not %q", got, want)
 	}
 }
