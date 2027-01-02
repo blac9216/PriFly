@@ -37,11 +37,12 @@ type Grants struct {
 	mu      sync.Mutex
 	all     r2transport.Room // of the live grant
 	renewal *r2transport.Ticket
-	begun   *grant     // the first one, while nothing is planned
-	old     []*grant   // replaced, and not known to be retired
-	found   *inventory // for the next renewal
-	claimed string     // the standby grant that this adapter took
-	like    *grant     // after a restart: what the first renewal issues again
+	begun   *grant          // the first one, while nothing is planned
+	old     []*grant        // replaced, and not known to be retired
+	found   *inventory      // for the next renewal
+	claimed string          // the standby grant that this adapter took
+	like    *grant          // after a restart: what the first renewal issues again
+	began   func() []*grant // a takeover's, whose first publication saves these too
 
 	counting sync.Mutex // held during an inventory
 
@@ -399,17 +400,26 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 	g.old = old
 	open, err := v.OpenGrants(ctx)
 	stands, err2 := newest(open, r2transport.Standby)
-	beside := int64(0)
-	next := stands == nil || stands.ID == g.claimed // else it is still there for whoever starts next
+	live, taken := cmp.Or(g.live.Load(), g.like), int64(0)
+	if g.began != nil {
+		for _, o := range g.began() {
+			if err := add(o, o.ID, 1, "storage_grant.issued", nil); err != nil {
+				return w, err
+			}
+			taken += o.Bytes
+		}
+	}
+	beside := taken
+	next := stands == nil || stands.ID == g.claimed || stands.Generation != live.Generation // else it is still there for whoever starts next
 	if next {
-		beside = standbyRoom.Bytes
+		beside += standbyRoom.Bytes
 	}
 	class := r2transport.Ordinary
 	if admit(ctx, v, beside+r2transport.Most(class).Bytes, keptBack, freed, g.found) != nil {
 		class = r2transport.Control
 		// Stopping and repair come before the next start: without room for both, a later renewal issues the standby grant.
 		next = next && admit(ctx, v, beside+r2transport.Most(class).Bytes, 0, freed, g.found) == nil
-		if err := admit(ctx, v, r2transport.Most(class).Bytes, 0, freed, g.found); err != nil {
+		if err := admit(ctx, v, taken+r2transport.Most(class).Bytes, 0, freed, g.found); err != nil {
 			if _, _, unread := v.Storage(ctx); unread == nil { // else no space that is freed helps
 				err = fmt.Errorf("not even control work goes on, until the owner frees space or raises the limit. Nothing is deleted: %w", err)
 			}
@@ -419,7 +429,7 @@ func (g *Grants) next(ctx context.Context, v *store.View, id string) (w store.Wr
 	if err = errors.Join(err, err2); err != nil { // the sum comes first, which says that nobody knows how much is stored
 		return w, err
 	}
-	live, room := cmp.Or(g.live.Load(), g.like), r2transport.Most(class)
+	room := r2transport.Most(class)
 	err = add(live, id, 1, "storage_grant.issued", map[string]any{"adapter": g.Adapter.Name, "class": string(class), // an earlier process may have had others
 		"bytes": room.Bytes, "writes": room.Writes, "requests": room.Requests})
 	if err != nil || !next {

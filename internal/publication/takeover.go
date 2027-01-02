@@ -2,6 +2,7 @@ package publication
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,15 +10,15 @@ import (
 
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/storage"
+	"github.com/blac9216/PriFly/internal/store"
 )
 
-// ErrNotShown says that the record is not of the Factory and generation that the owner was shown, so nothing was taken over.
+// ErrNotShown says that the record is no longer of the Factory and generation that the owner was shown. An update of this claim whose
+// answer was lost may still have come before the one that is there now.
 var ErrNotShown = errors.New("the published record is no longer the one that was shown")
 
 // Takeover makes the owner's next generation of a Factory. It never goes on by itself, and has no part in who should. A
 // takeover that failed is over: the next one is another generation, and begins at the same published position.
-//
-// Nothing may use it yet: a claimed generation can't publish.
 type Takeover struct {
 	*Grants
 	Key      string
@@ -26,9 +27,11 @@ type Takeover struct {
 	Prefixes []string      // what every generation uses beside its lineage
 	On       func(*r2transport.Account) storage.Transport
 	Proof    Proof
+	Left     func(error) // is told of an old copy for readers that can't be deleted
 
 	Room    *r2transport.Account // what all of this may use
 	control *grant
+	f       *Frontier // once it is claimed
 }
 
 // Claim makes this the only generation that may publish, by one update of the record. The publications of the old
@@ -68,6 +71,7 @@ func (t *Takeover) Claim(ctx context.Context) (*Frontier, error) {
 			return nil, err
 		}
 		f.now, f.tag, f.sure = next, tag, true
+		t.f = f
 		return f, nil
 	}
 }
@@ -91,8 +95,8 @@ type Taken struct {
 // controls is a takeover's grant. Nobody can publish it before its first use, so the owner's command is what allows it,
 // the claim names it in the record, and the first publication afterwards saves it.
 func (t *Takeover) controls(by Taken) *grant {
-	g := r2transport.Grant{ID: by.Grant, Generation: by.Generation, Adapter: by.Adapter, Class: r2transport.Control, Prefixes: append([]string{t.Shown.last().Prefix, t.Lineage(by.Generation)}, t.Prefixes...), Room: r2transport.Most(r2transport.Control)}
-	return &grant{Grant: g}
+	g := r2transport.Grant{ID: by.Grant, Generation: by.Generation, Adapter: by.Adapter, Class: r2transport.Control, Prefixes: append([]string{t.Shown.last().Prefix, t.Lineage(by.Generation)}, t.Prefixes...)}
+	return issues(g)
 }
 
 // last is the last position that was published, by whichever generation.
@@ -109,4 +113,77 @@ func (c *Coordination) succeeded(lineage string, by Taken) *Coordination {
 	from := c.last()
 	return &Coordination{Kind: c.Kind, Version: c.Version, Factory: c.Factory, Generation: c.Generation + 1, Lifecycle: "INITIALIZING", Sequence: from.Sequence, TXID: from.TXID,
 		Lineage: lineage, Prefix: lineage, Update: newUpdateID(), Replaces: &c.Update, Predecessor: from, Claim: c.Claim, Takeovers: append(slices.Clone(c.Takeovers), by)}
+}
+
+// Prove opens the new lineage: what p's Litestream stores of writer must be everything that source holds, a copy of the
+// restored database that nothing wrote to. It returns the copy for readers, in dir.
+func (t *Takeover) Prove(ctx context.Context, p *Prover, writer, source, dir string) (*store.View, error) {
+	r, err := p.Start(ctx, t.Room, writer, source)
+	if err != nil {
+		return nil, err
+	} else if r.Last != t.f.now.Sequence {
+		return nil, fmt.Errorf("the new lineage begins at sequence %d, and %d is published", r.Last, t.f.now.Sequence)
+	}
+	t.f.mu.Lock()
+	t.f.opened = r
+	t.f.mu.Unlock()
+	if err := t.Measure(ctx, t.Room); err != nil {
+		return nil, err
+	}
+	v, err := serve(ctx, dir, p.Image.Path, r.Last, t.Left)
+	if err != nil {
+		return nil, err
+	}
+	bound, err := t.Bound(v, renewalWrites)
+	if err == nil {
+		t.renewal, err = t.Room.Ticket(bound)
+	}
+	earlier, err2 := v.GrantPrefixes(ctx)
+	if err := errors.Join(err, err2); err != nil {
+		return nil, errors.Join(err, v.Close())
+	}
+	// The inventory can only count what a grant covers, and only the record knows the lineages of the takeovers that failed.
+	under := append([]string{t.Lineage(t.Generation())}, t.Prefixes...)
+	for _, by := range t.f.now.Takeovers {
+		earlier = append(earlier, t.Lineage(by.Generation))
+	}
+	for _, one := range earlier {
+		if !slices.Contains(under, one) {
+			under = append(under, one)
+		}
+	}
+	t.like, t.began = issues(r2transport.Grant{Generation: t.Generation(), Adapter: t.Adapter.Name, Class: r2transport.Ordinary, Prefixes: under}), t.begin
+	return v, nil
+}
+
+// Finish publishes the new generation's first grants, alone, and opens the one that everyone uses. With that publication the
+// generation is active, and not before. Commands may be submitted meanwhile, and none shares it. Lane.Keep must run.
+func (t *Takeover) Finish(ctx context.Context, l *Lane) error {
+	id := name("stg")
+	if err := t.renew(ctx, l, id, name("cmd")); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.old = append(t.old, t.control)
+	t.mu.Unlock()
+	defer t.Room.Release()
+	return t.Start(ctx, func() error { return l.snapshot.Read(func(v *store.View) error { return t.Grants.Open(ctx, v, id) }) })
+}
+
+// begin is the grants that nobody could save before: this takeover's, and one for each that failed since the last
+// publication, so none after it. Each counts in full until it is retired, because its requests might still arrive.
+func (t *Takeover) begin() (out []*grant) {
+	for _, by := range t.f.Now().Takeovers {
+		out = append(out, t.controls(by))
+	}
+	return out
+}
+
+// issues is a grant that no database has yet, with its record.
+func issues(g r2transport.Grant) *grant {
+	g.Room = r2transport.Most(g.Class)
+	r := StandbyGrant(g.ID, g.Generation, g.Prefixes)
+	r["class"], r["adapter"], r["bytes"], r["writes"], r["requests"] = string(g.Class), g.Adapter, g.Bytes, g.Writes, g.Requests
+	b, _ := json.Marshal(r) // nothing in it can fail
+	return &grant{Grant: g, record: b}
 }
