@@ -305,6 +305,16 @@ func (v *View) Review(ctx context.Context, attempt string) (b []byte, found bool
 	return v.of(ctx, "incomplete_review", "a.worker_attempt_id = ?", attempt)
 }
 
+// Unlaunched returns the IDs of the Worker Attempts that were admitted and never launched.
+func (v *View) Unlaunched(ctx context.Context) (attempts [][]byte, err error) {
+	return v.records(ctx, "SELECT id FROM worker_attempt WHERE state = 'ADMITTED' AND id NOT IN (SELECT worker_attempt_id FROM attempt_launch) ORDER BY id")
+}
+
+// Going returns the IDs of the Work Items that were begun, and are neither integrated nor cancelled.
+func (v *View) Going(ctx context.Context) (items [][]byte, err error) {
+	return v.records(ctx, "SELECT id FROM work_item WHERE state IN ('IMPLEMENTING', 'IN_REVIEW', 'ACCEPTED', 'MERGE_PENDING') ORDER BY id")
+}
+
 // Merges returns the IDs of the provider obligations that rest on a certificate of a Work Item, but for those that are proved
 // not to have happened.
 func (v *View) Merges(ctx context.Context, item string) ([][]byte, error) {

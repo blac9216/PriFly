@@ -351,3 +351,49 @@ func TestWhatSaysNothingOfTheReview(t *testing.T) {
 		})
 	}
 }
+
+// What a read would have shown isn't left out if the read fails.
+func TestNoReadFailsInSilence(t *testing.T) {
+	r := sits(t)
+	r.before(object{"inputs": list{exact("work_item", wi, 1)}})
+	set(r.body, "findings/0/violated", list{object{"id": tid("req", 1), "revision": 1}, object{"id": tid("req", 77), "revision": 1}})
+	r.set["job"] = r.with(tid("att", 1), nil)["job"]
+	r.put(r.admitted(3))
+	attempt := r.handed()
+	look := func(ctx context.Context) (out []string, err error) {
+		return out, r.DB.Published.Read(func(v *store.View) error {
+			s, err := about(ctx, v, attempt)
+			if err == nil {
+				out, err = r.missing(ctx, v, &s)
+			}
+			if err == nil {
+				var w store.Write
+				err = r.complete(ctx, v, &w, s) // what it would save
+				out = append(out, fmt.Sprint(len(w.Records)))
+			}
+			return err
+		})
+	}
+	want, err := look(ctx)
+	n, done := 0, false
+	for ; !done; n++ {
+		c := &breaks{Context: ctx}
+		c.n.Store(int32(n + 1))
+		got, err := look(c)
+		if done = c.n.Load() > 0; err == nil && !slices.Equal(got, want) {
+			t.Errorf("read %d: %q", n, got)
+		}
+	}
+	over, stop := context.WithCancel(ctx)
+	stop()
+	_, e1 := r.Waiting(over)
+	if _, _, e2 := Of(over, r.DB.Published, attempt); e1 == nil || e2 == nil {
+		t.Error(e1, e2)
+	}
+	all := rubrics
+	defer func() { rubrics = all }()
+	rubrics = append(rubrics, "none/v1")
+	if _, e := look(ctx); err != nil || len(want) != 5 || n < 10 || e == nil {
+		t.Error(want, n, err, e)
+	}
+}

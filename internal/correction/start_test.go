@@ -4,6 +4,7 @@ package correction
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/blac9216/PriFly/internal/candidate"
 	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/review"
 	"github.com/blac9216/PriFly/internal/store"
 	"github.com/blac9216/PriFly/prompts"
 )
@@ -84,7 +86,11 @@ func (s *starting) begins(job, after, same string, given ...object) string {
 	for _, one := range given {
 		inputs = append(inputs, one)
 	}
-	if a["role"] != "IMPLEMENTER" || a["role_contract"] != j.Role.Name || a["job_contract"] != j.Module.Name || a["state"] != "ADMITTED" || a["terminal_result"] != nil || candidate.ID(a["work_item"]) != wi ||
+	role, state := "IMPLEMENTER", "IMPLEMENTING"
+	if job == Review {
+		role, state = "REVIEWER", "IN_REVIEW"
+	}
+	if a["role"] != role || a["role_contract"] != j.Role.Name || a["job_contract"] != j.Module.Name || a["state"] != "ADMITTED" || a["terminal_result"] != nil || candidate.ID(a["work_item"]) != wi ||
 		candidate.ID(a["predecessor"]) != after || candidate.ID(a["route"]) != tid("rte", 1) || !reflect.DeepEqual(a["manifest"], was["manifest"]) || !reflect.DeepEqual(a["grants"], list{"ReadSource"}) || a["scope"] != "one" {
 		s.Errorf("%+v", a)
 	}
@@ -96,7 +102,7 @@ func (s *starting) begins(job, after, same string, given ...object) string {
 			s.Errorf("its job is %v, beside that of %s", a["job"], other)
 		}
 	}
-	if is := s.with(wi, nil); is["state"] != "IMPLEMENTING" || is["returned"] != nil {
+	if is := s.with(wi, nil); is["state"] != state || is["returned"] != nil {
 		s.Errorf("%+v", is)
 	}
 	return id
@@ -207,12 +213,122 @@ func TestWhatKeepsAStartBack(t *testing.T) {
 	}
 	s.refuses(candidate.ErrNotYet, look, equip, look)
 	s = starts(begin(t), baseline)
-	s.judged(1, candidate.Admitted)
-	s.item("IN_REVIEW")
-	s.refuses(candidate.ErrNotYet)
-	s = starts(begin(t), baseline)
 	s.put(s.with(att1, object{"state": "TERMINATED", "terminal_result": "CANCELLED"}))
 	s.refuses(candidate.ErrNotYet) // only the owner has work go on after that
 	s.owner = nil
 	s.begins(Again, att1, att1)
+}
+
+func TestAReviewerStarts(t *testing.T) {
+	s := starts(begin(t), baseline)
+	s.judged(1, candidate.Admitted)
+	s.item("IN_REVIEW")
+	s.envelope()
+	was := s.with(wi, nil)
+	id := s.begins(Review, "", "", s.lists(1)...)
+	s.wants(id, hash("e"), hash("a"), hash("a"))
+	if is := s.with(wi, nil); !reflect.DeepEqual(is, was) {
+		t.Errorf("%+v\nand not\n%+v", is, was) // a review changes nothing about the item
+	}
+	s.over(id, "FAILED")
+	second := s.begins(Review, id, id, s.lists(1)...) // the same review once more
+	s.over(second, "COMPLETED")
+	s.put(s.first("incomplete_review", 0, tid("irv", 1), object{"work_item": exact("work_item", wi, 1), "attempt": object{"kind": "worker_attempt", "id": second}, "candidate": exact("candidate", tid("cnd", 1), 1), "missing": list{"nothing is said of O2"}}))
+	third := s.begins(Review, second, id, s.lists(1)...)
+	s.over(third, "INTERRUPTED")
+	for called, left := range map[string]list{"verification plan": s.plan[1:], "baseline": append(s.plan[:1:1], s.plan[2:]...), "release": s.plan[:2]} {
+		s.put(s.with(att1, object{"inputs": left}))
+		if err := s.refuses(candidate.ErrNotYet); err == nil || !strings.Contains(err.Error(), att1+" was never given a "+called+":") {
+			t.Error(err)
+		}
+	}
+	s.plan = append(s.plan[:2:2], s.plan[3]) // a planning record takes the place of a release
+	s.put(s.with(att1, object{"inputs": s.plan}))
+	s.begins(Review, third, id, s.lists(1)...)
+}
+
+func TestTheSameCandidateIsReviewedTwiceMore(t *testing.T) {
+	s, before := starts(accepted(t), baseline), ""
+	for n := range 2 {
+		s.item("IN_REVIEW") // it was sent back unchanged
+		id := s.begins(Review, "", "", s.lists(1)...)
+		if before != "" && candidate.ID(s.with(id, nil)["job"]) == candidate.ID(s.with(before, nil)["job"]) {
+			t.Error("a fresh review has the job of the one before it")
+		}
+		s.over(id, "COMPLETED")
+		s.put(s.with(tid("rvr", 3), object{"id": tid("rvr", 4+n), "revision": json.Number("0"), "round": 4 + n, "attempt": object{"kind": "worker_attempt", "id": id}}))
+		before = id
+	}
+}
+
+func TestACorrectedCandidateIsReviewedAnew(t *testing.T) {
+	s := starts(asks(t), baseline)
+	s.settled(2)
+	id := s.begins(Correct, att1, "", exact("candidate", tid("cnd", 1), 1), exact("review_result", tid("rvr", 3), 1), exact("finding", tid("fnd", 1), 1))
+	s.over(id, "COMPLETED")
+	s.put(s.with(tid("cnd", 1), object{"id": tid("cnd", 2), "revision": json.Number("0"), "commit": strings.Repeat("e", 40), "attempt": object{"kind": "worker_attempt", "id": id}}))
+	s.item("IN_REVIEW")
+	look := s.begins(Review, "", "", s.lists(2)...)
+	if s.with(tid("fnd", 1), nil)["treatment"] == "RESOLVED" {
+		t.Error("the correction itself closed the Finding")
+	}
+	s.over(look, "COMPLETED")
+	s.settled(1)
+	s.found(3, nil)
+	said := s.with(tid("rvr", 3), object{"id": tid("rvr", 4), "revision": json.Number("0"), "round": 4, "attempt": object{"kind": "worker_attempt", "id": look}})
+	said["candidate"].(object)["commit"] = strings.Repeat("e", 40)
+	s.put(said)
+	// The second correction is a job of its own, and is told nothing of the first candidate.
+	given := []object{exact("candidate", tid("cnd", 2), 1), exact("review_result", tid("rvr", 4), 1), exact("finding", tid("fnd", 3), 1)}
+	second := s.begins(Correct, id, "", given...)
+	if candidate.ID(s.with(second, nil)["job"]) == candidate.ID(s.with(id, nil)["job"]) {
+		t.Error("it has the job of the first correction")
+	}
+	s.over(second, "FAILED")
+	s.begins(Correct, second, second, given...)
+}
+
+func TestWhatTheLoopFinds(t *testing.T) {
+	s := starts(begin(t), baseline)
+	finds := func(launch, going bool) {
+		t.Helper()
+		_ = s.Published.Read(func(v *store.View) error {
+			unlaunched, err := v.Unlaunched(ctx)
+			items, err2 := v.Going(ctx)
+			if err != nil || err2 != nil || len(unlaunched) != map[bool]int{true: 1}[launch] || slices.ContainsFunc(items, func(id []byte) bool { return string(id) == wi }) != going {
+				t.Errorf("%q %v, %q %v", unlaunched, err, items, err2)
+			}
+			return nil
+		})
+	}
+	for _, state := range []string{"IN_REVIEW", "ACCEPTED", "MERGE_PENDING", "IMPLEMENTING"} {
+		s.item(state)
+		finds(false, true)
+	}
+	s.judged(1, candidate.Incomplete)
+	id := s.begins(Again, att1, att1)
+	finds(true, true)
+	s.put(s.first("attempt_launch", 1, tid("lch", 1), object{"attempt": object{"kind": "worker_attempt", "id": id}}))
+	finds(false, true)
+	s.item("CANCELLED")
+	finds(false, false)
+}
+
+// lists is candidate n and all the checklists, which a Reviewer is given.
+func (s *starting) lists(n int) []object {
+	s.Helper()
+	_, _, all, err := review.Checklists()
+	if err != nil || len(all) != 7 {
+		s.Fatal(all, err)
+	}
+	given := []object{exact("candidate", tid("cnd", n), 1)}
+	for _, one := range all {
+		given = append(given, exact(one.Kind, one.ID, one.Revision))
+	}
+	return given
+}
+
+func (s *starting) over(id, result string) {
+	s.Helper()
+	s.put(s.with(id, object{"state": "TERMINATED", "terminal_result": result}))
 }
