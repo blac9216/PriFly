@@ -3,10 +3,12 @@
 package workerdocker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,7 +31,8 @@ var now = time.Now // Only a test changes it.
 type state struct {
 	Engines map[string]string        // by attempt: the engine that it uses
 	Failed  map[string]time.Duration // by attempt: for how long its cleanup was tried in vain
-	Dirty   string                   // why, once one failed for too long. It ends when all are proved
+	Why     map[string]string        // by attempt: how the last try failed
+	Dirty   bool                     // one failed for too long. It ends when all are proved
 }
 
 func (s *Doors) file() string { return filepath.Join(s.Given, "engine.json") }
@@ -37,7 +40,7 @@ func (s *Doors) file() string { return filepath.Join(s.Given, "engine.json") }
 // known reads the state once. s.mu is held.
 func (s *Doors) known() (*state, error) {
 	if s.state == nil {
-		got := &state{map[string]string{}, map[string]time.Duration{}, ""}
+		got := &state{map[string]string{}, map[string]time.Duration{}, map[string]string{}, false}
 		b, err := os.ReadFile(s.file())
 		if err == nil {
 			err = json.Unmarshal(b, got)
@@ -45,7 +48,7 @@ func (s *Doors) known() (*state, error) {
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		s.state = got
+		s.state, s.tried = got, map[string]time.Time{}
 	}
 	return s.state, nil
 }
@@ -77,7 +80,7 @@ func (s *Doors) Clean() error {
 
 func (s *Doors) clean() error {
 	st, err := s.known()
-	if err == nil && (st.Dirty != "" || len(st.Failed) > 0) {
+	if err == nil && len(st.Failed) > 0 {
 		err = ErrDirty
 	}
 	return err
@@ -89,8 +92,9 @@ func (s *Doors) Dirty() string {
 	defer s.mu.Unlock()
 	if st, err := s.known(); err != nil {
 		return "it isn't known what is left on the Workers' engine: " + err.Error() + ". New Docker work waits until no attempt is left, which comes sooner if none begins. Then PriFly writes that file anew by itself"
-	} else if st.Dirty != "" {
-		return "the Workers' engine is DIRTY: " + st.Dirty + ". PriFly goes on trying. If that doesn't help, stop the engine's service, remove its two volumes and start it: nothing of value is there"
+	} else if st.Dirty { // the one that was tried for the longest time, of those that aren't proved
+		one := slices.MaxFunc(slices.Sorted(maps.Keys(st.Failed)), func(a, b string) int { return cmp.Compare(st.Failed[a], st.Failed[b]) })
+		return fmt.Sprintf("the Workers' engine is DIRTY: what %s had there can't be proved gone, after %s of tries: %s", one, st.Failed[one].Round(time.Second), st.Why[one]) + ". PriFly goes on trying. If that doesn't help, stop the engine's service, remove its two volumes and start it: nothing of value is there"
 	}
 	return ""
 }
@@ -125,21 +129,16 @@ func (s *Doors) proved(attempt string, failed error) error {
 	case failed == nil:
 		delete(s.tried, attempt)
 		delete(st.Engines, attempt)
-		if delete(st.Failed, attempt); len(st.Failed) == 0 {
-			st.Dirty = ""
-		}
+		delete(st.Failed, attempt)
+		delete(st.Why, attempt)
+		st.Dirty = st.Dirty && len(st.Failed) > 0
 		return s.save()
 	case !tried:
 		last = at
 	}
-	if s.tried == nil {
-		s.tried = map[string]time.Time{}
-	}
-	s.tried[attempt] = at
 	// A long time without a try says little, so it takes three at least.
-	if st.Failed[attempt] += min(at.Sub(last), Patience/2); st.Dirty == "" && st.Failed[attempt] >= Patience {
-		st.Dirty = fmt.Sprintf("what %s had there can't be proved gone, after %s of tries: %v", attempt, st.Failed[attempt].Round(time.Second), failed)
-	}
+	s.tried[attempt], st.Why[attempt], st.Failed[attempt] = at, failed.Error(), st.Failed[attempt]+min(at.Sub(last), Patience/2)
+	st.Dirty = st.Dirty || st.Failed[attempt] >= Patience
 	return errors.Join(failed, s.save())
 }
 
@@ -150,7 +149,7 @@ func (s *Doors) anew() error {
 	if _, err := s.known(); err == nil {
 		return nil
 	}
-	s.state = &state{map[string]string{}, map[string]time.Duration{}, ""}
+	s.state, s.tried = &state{map[string]string{}, map[string]time.Duration{}, map[string]string{}, false}, map[string]time.Time{}
 	return s.save()
 }
 
@@ -161,14 +160,14 @@ func (s *Doors) Affected(ctx context.Context) (out []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, err := s.known()
-	if err == nil && st.Dirty == "" && len(st.Engines) > 0 {
+	if err == nil && !st.Dirty && len(st.Engines) > 0 {
 		err = silent
 	}
 	if err != nil {
 		return nil, err
 	}
 	for attempt, engine := range st.Engines {
-		if st.Dirty != "" || engine != is {
+		if st.Dirty || engine != is {
 			out = append(out, attempt)
 		}
 	}

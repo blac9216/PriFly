@@ -22,18 +22,18 @@ func TestDirty(t *testing.T) {
 	at := time.Now()
 	now = func() time.Time { return at }
 	s.fill(t, 3)
-	s.mine(t, 4)
+	s.fill(t, 4)
 	e.change(func() { e.stays = true })
 	for i, c := range []struct {
 		later time.Duration
 		off   bool
 		dirty bool
-	}{{0, false, false}, {time.Hour, false, false}, {time.Hour, true, false}, {Patience/2 - 1, false, false}, {1, false, true}} { // the first hour counts as half of Patience, the second not at all
+	}{{0, false, false}, {time.Hour, false, false}, {time.Hour, true, false}, {Patience/2 - time.Minute, false, false}, {time.Minute - 1, false, false}, {1, false, true}} { // the first hour counts as half of Patience, the second not at all
 		at = at.Add(c.later)
 		if c.off {
 			s = s.again() // what was tried isn't forgotten
 		}
-		if err := s.Clean(); i > 0 && !errors.Is(err, ErrDirty) || s.Retire(ctx, att(3)) == nil || (s.Dirty() != "") != c.dirty {
+		if err := s.Clean(); i > 0 && !errors.Is(err, ErrDirty) || s.Retire(ctx, att(3)) == nil || i > 2 && s.Retire(ctx, att(4)) == nil || (s.Dirty() != "") != c.dirty { // the other one fails for a minute too
 			t.Error(i, err, s.Dirty())
 		}
 	}
@@ -46,13 +46,14 @@ func TestDirty(t *testing.T) {
 	if got, err := s.Affected(ctx); err != nil || len(got) != 2 {
 		t.Error("they are affected whatever the engine says now: ", got, err)
 	}
-	e.change(func() { e.refuse = nil })
-	must(t, s.Retire(ctx, att(4)))
-	if s.Dirty() == "" || s.Clean() == nil {
-		t.Error("another attempt's cleanup says nothing about this one")
+	e.change(func() { e.refuse, e.stays = nil, false })
+	must(t, s.Retire(ctx, att(3)))
+	for _, s := range []*Doors{s, s.again()} {
+		if s.Clean() == nil || strings.Contains(s.Dirty(), att(3)) || !strings.Contains(s.Dirty(), att(4)+" had there can't be proved gone, after 1m0s of tries: /containers/") {
+			t.Error("another attempt's cleanup says nothing about this one: ", s.Dirty())
+		}
 	}
-	e.change(func() { e.stays = false })
-	must(t, errors.Join(s.Retire(ctx, att(3)), s.Clean()))
+	must(t, errors.Join(s.Retire(ctx, att(4)), s.Clean()))
 	e.change(func() { e.id = "engine-2" }) // that is nothing to an attempt that is over
 	for _, s := range []*Doors{s, s.again()} {
 		if got, err := s.Affected(ctx); len(got) != 0 || err != nil || s.Dirty() != "" {
@@ -90,8 +91,7 @@ func TestAnotherEngine(t *testing.T) {
 // Without its file nothing is known, so new work waits. What the engine shows still ends an attempt, and after the last
 // one the file is written anew.
 func TestAStateThatCantBeRead(t *testing.T) {
-	r := begin(t)
-	s, e := doors(t, r.Keeper)
+	s, e := doors(t, begin(t).Keeper)
 	d := s.mine(t, 3)
 	must(t, os.WriteFile(s.file(), []byte("{"), 0o600))
 	s = s.again()
@@ -118,12 +118,14 @@ func TestAStateThatCantBeRead(t *testing.T) {
 			t.Error(s.Clean(), s.Dirty(), s.state)
 		}
 	}
+	if e.change(func() { e.lose = "GET /containers" }); s.Retire(ctx, att(4)) == nil || !errors.Is(s.Clean(), ErrDirty) {
+		t.Error("a failure counts again: ", s.Clean())
+	}
 }
 
 // If the state can't be written, no attempt begins, and what failed is known all the same.
 func TestAStateThatCantBeWritten(t *testing.T) {
-	r := begin(t)
-	s, e := doors(t, r.Keeper)
+	s, e := doors(t, begin(t).Keeper)
 	d := s.mine(t, 3)
 	must(t, errors.Join(os.Mkdir(s.file()+".new", 0o700), os.Mkdir(filepath.Join(s.Given, att(4)), 0o755)))
 	for range 2 {
@@ -140,6 +142,5 @@ func TestAStateThatCantBeWritten(t *testing.T) {
 		t.Error("after a restart it would still be known as failed")
 	}
 	must(t, os.Remove(s.file()+".new"))
-	must(t, s.Retire(ctx, d.Attempt))
-	must(t, s.again().Clean())
+	must(t, errors.Join(s.Retire(ctx, d.Attempt), s.again().Clean()))
 }
