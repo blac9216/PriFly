@@ -53,7 +53,9 @@ func TestAnApprovalGivesACertificate(t *testing.T) {
 	c["accepted"] = append(c["accepted"].(list), stored)
 	set(r.body, "contents/workflow/0/accepted", list{tid("evd", 2)})
 	r.put(r.with(tid("evd", 1), object{"id": tid("evd", 2), "revision": json.Number("0")}))
-	reviewed, before := r.with(wi, nil), r.with(tid("fnd", 1), nil)
+	r.put(r.first("review_result", 1, tid("rvr", 9), object{"round": 9, "work_item": exact("work_item", tid("wi", 2), 1), "baselines": list{exact("delivery_baseline", tid("dbl", 1), 1)}})) // of other work
+	set(r.body, "contents/probes/0/accepted", list{tid("evd", 1)})
+	reviewed, before, says := r.with(wi, nil), r.with(tid("fnd", 1), nil), r.body["findings"].(list)[0].(object)
 	review, own := r.judged("APPROVED")
 	found, by := object{"kind": "finding", "id": own[0]["id"]}, at("worker_attempt", "att", 13)
 	was := exact("work_item", wi, reviewed["revision"])
@@ -70,7 +72,8 @@ func TestAnApprovalGivesACertificate(t *testing.T) {
 			"prior_findings":      list{object{"finding": exact("finding", tid("fnd", 1), json.Number("1")), "disposition": "RESOLVED: Example: the case is refused now."}}}},
 		{own[0], object{"subject": exact("candidate", tid("cnd", 1), json.Number("1")), "producer": object{"worker_attempt": by, "role": "REVIEWER"}, "proposal": "FOLLOW_UP", "treatment": "AWAITING_TRIAGE", "work_item": at("work_item", "wi", 1),
 			"scopes": list{exact("phase_release", tid("phr", 1), json.Number("1"))}, "violated": list{exact("requirement", tid("req", 1), json.Number("1")), exact("constraint", tid("cst", 1), json.Number("1"))},
-			"affected": object{"repositories": list{reviewed["repository"]}, "areas": list{"example/name.go"}}, "discovered_at": "2027-01-01T12:05:00Z"}},
+			"affected": object{"repositories": list{reviewed["repository"]}, "areas": list{"example/name.go"}}, "discovered_at": "2027-01-01T12:05:00Z",
+			"claim": says["claim"], "scenario": says["scenario"], "impact": says["impact"], "severity": says["severity"]}},
 		{r.with(r.certificate().ID, nil), object{"work_item": was, "candidate": exact("candidate", tid("cnd", 1), json.Number("1")), "attempt": at("worker_attempt", "att", 1), "review": exact("review_result", review["id"].(string), json.Number("1")), "branch": "prifly/wi-1",
 			"commit": base["commit"], "tree": base["tree"], "base": base["base"], "pull_request": json.Number("12"), "verification_plan": exact("verification_plan", tid("vpl", 1), json.Number("1")), "profiles": review["profiles"], "baselines": review["baselines"],
 			"evidence": list{old(1), old(2)}, "limitations": review["limitations"]}},
@@ -84,13 +87,40 @@ func TestAnApprovalGivesACertificate(t *testing.T) {
 		}
 	}
 	probe := review["probes"].(list)[0].(object)
-	want := object{"profile": "candidate-probes", "profile_version": "v1", "probe": "AP-01", "probe_version": "v1", "outcome": "FOUND_NOTHING", "inspected": list{"a.go"}, "coverage": "x", "limitations": list{}, "evidence": object{"reused": list{}, "new": list{}}}
+	want := object{"profile": "candidate-probes", "profile_version": "v1", "probe": "AP-01", "probe_version": "v1", "outcome": "FOUND_NOTHING", "inspected": list{"a.go"}, "coverage": "x", "limitations": list{}, "evidence": object{"reused": list{old(1)}, "new": list{}}}
 	if n := len(review["profiles"].(list)); n != 7 || !reflect.DeepEqual(probe, want) || len(review["probes"].(list)) != 18 || review["quality_results"].(list)[2].(object)["criterion"] != "implementation-quality/v1 IM-03" {
 		t.Error(n, probe)
 	}
 	if err := r.DB.Published.Read(func(v *store.View) error {
 		_, _, versions, _ := Checklists()
 		return Usable(ctx, v, r.certificate().ID, strings.Repeat("a", 40), versions)
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+// What no checklist and no change has shown yet, so it is handed over as if it had been read.
+func TestWhatIsSavedAsItWasRead(t *testing.T) {
+	t.Parallel()
+	r := sits(t)
+	attempt := r.handed()
+	if err := r.DB.Published.Read(func(v *store.View) error {
+		s, err := about(ctx, v, attempt)
+		if _, err2 := r.missing(ctx, v, &s); err != nil || err2 != nil {
+			return errors.Join(err, err2)
+		}
+		var w, no store.Write
+		s.sub.Probes[0].ProbeVersion = "v2"
+		err = r.complete(ctx, v, &w, s)
+		raw, _ := json.Marshal(w.Records)
+		if want := `"probe":"AP-01","probe_version":"v2","profile":"candidate-probes","profile_version":"v1"`; !strings.Contains(string(raw), want) {
+			t.Errorf("no %s in %s", want, raw)
+		}
+		s.given.Prior[0].ID = tid("fnd", 9) // it can't be read
+		if r.complete(ctx, v, &no, s) == nil {
+			t.Error("a read that fails is no error")
+		}
+		return err
 	}); err != nil {
 		t.Error(err)
 	}
