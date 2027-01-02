@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -119,8 +121,9 @@ func TestWhatAnAttemptLeft(t *testing.T) {
 		{func() {
 			w.write(".git/HEAD", theirs)
 			w.write(".git/objects/info/alternates", strange.tree+"/.git/objects\n")
-		}, "", false, "failed to unpack"},
+		}, "", false, "not a tree object"},
 		{func() {
+			w.write(".git/HEAD", last)
 			w.write("../git", "#!/bin/sh\ncase \"$*\" in *read-tree*) truncate -s 257M ${1#*=}/a; exec sleep 60; esac\nexec "+real+" \"$@\"\n")
 			t.Setenv("PATH", filepath.Dir(w.tree)+":"+os.Getenv("PATH"))
 		}, "", false, "refused: more than 256 MiB arrived"},
@@ -172,6 +175,95 @@ func TestHead(t *testing.T) {
 		}
 		if got := Head(w.tree); got != c.want {
 			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// No repository that a .git in the tree leads to holds PriFly up.
+func TestALookThatCouldWait(t *testing.T) {
+	c, base, w := begin(t)
+	k := Candidate{Base: base, Commit: w.commit("src/a.go", "a\n"), Paths: []string{"src/"}}
+	_, err := c.Take(ctx, w.tree, k)
+	w.must(err)
+	defer func(was time.Duration) { others = was }(others)
+	others = 2 * time.Second
+	away := t.TempDir() + "/away"
+	w.write("a/.git", "") // not the only one, and the first
+	for _, pipe := range []string{"HEAD", "commondir", "packed-refs"} {
+		w.must(os.RemoveAll(away))
+		w.git("init", "-q", "--bare", away)
+		_ = os.Remove(away + "/" + pipe)
+		w.must(unix.Mkfifo(away+"/"+pipe, 0o600))
+		for _, folder := range []string{"new: x\ny", "src/a.go"} { // the commit has the second one as a file
+			w.must(os.RemoveAll(w.tree + "/" + folder))
+			w.write(folder+"/.git", "gitdir: "+away+"\n")
+			w.write(folder+"/b.go", "")
+			start := time.Now()
+			l, err := c.Look(ctx, w.tree, k)
+			if took := time.Since(start); took > time.Minute || err == nil && len(l.Left) == 0 || errors.Is(err, ErrRefused) {
+				t.Errorf("%s in %q: %v %v after %v", pipe, folder, l.Left, err, took)
+			}
+			if folder == "src/a.go" && (err != nil || !slices.Equal(l.Left, []string{folder})) {
+				t.Errorf("%s: it isn't told that the file is a folder now: %v %v", pipe, l.Left, err)
+			}
+			w.must(os.RemoveAll(w.tree + "/" + folder))
+		}
+	}
+	w.must(os.RemoveAll(w.tree + "/a"))
+	w.write("src/a.go", "") // an honest tree, whose files take longer to read than their names
+	w.must(os.Truncate(w.tree+"/src/a.go", 2<<30))
+	start := time.Now()
+	if l, err := c.Look(ctx, w.tree, k); err != nil || !slices.Equal(l.Left, []string{"src/a.go"}) {
+		t.Error(l.Left, err)
+	}
+	if took := time.Since(start); took < others {
+		t.Error("the files were read too quickly to prove anything:", took)
+	}
+}
+
+// A Worker decides how many folders hold a .git. What Git is asked about them is put together once, and not once for each.
+func TestManyFoldersWithAGit(t *testing.T) {
+	gits := slices.Repeat([]string{"./" + strings.Repeat("a", 200) + "/.git"}, 2000)
+	var was, is runtime.MemStats
+	runtime.ReadMemStats(&was)
+	all := holders("c", gits)
+	runtime.ReadMemStats(&is)
+	if took := is.TotalAlloc - was.TotalAlloc; len(names(all)) != len(gits) || took > uint64(20*len(all)) {
+		t.Errorf("%d names, and %d bytes for a text of %d", len(names(all)), took, len(all))
+	}
+}
+
+// Git goes into the folder of a submodule, and there by the settings of a repository that is the Worker's.
+func TestAnAttemptLeftASubmodule(t *testing.T) {
+	for _, what := range []string{"nothing", "a pipe", "core.fsmonitor", "filter.z.clean"} {
+		c, _, w := begin(t)
+		sub, away := worker{t, w.tree + "/src/sub"}, t.TempDir()
+		w.must(os.MkdirAll(sub.tree, 0o755))
+		sub.git("init", "-q")
+		id := sub.commit("f", "a")
+		w.git("update-index", "--add", "--cacheinfo", "160000,"+id+",src/sub")
+		w.git("commit", "-q", "-m", "a submodule")
+		at := w.git("rev-parse", "HEAD")
+		w.must(os.WriteFile(away+"/run", []byte("#!/bin/sh\necho > "+away+"/ran\n"), 0o755))
+		ran := func() bool { _, err := os.Stat(away + "/ran"); return err == nil }
+		switch what {
+		case "a pipe":
+			w.must(errors.Join(os.Rename(sub.tree+"/.git", away+"/git"), os.Remove(away+"/git/config"), unix.Mkfifo(away+"/git/config", 0o600)))
+			w.write("src/sub/.git", "gitdir: "+away+"/git\n")
+		case "core.fsmonitor", "filter.z.clean": // each names a program
+			sub.write(".git/info/attributes", "* filter=z\n")
+			sub.write("f", "b")
+			sub.git("config", what, away+"/run")
+			sub.git("status")
+			if !ran() && os.Getenv("CI") != "" {
+				t.Error("Git doesn't run it in any case, so this proves nothing")
+			}
+			_ = os.Remove(away + "/ran") // some Git here may be one that runs none
+		}
+		start := time.Now()
+		commit, more, err := c.Unsaved(ctx, w.tree)
+		if took := time.Since(start); commit != at || !more || err != nil || ran() || took > time.Minute {
+			t.Errorf("%s: %s %v %v after %v, and the program ran: %v", what, commit, more, err, took, ran())
 		}
 	}
 }

@@ -106,7 +106,13 @@ func (j *Judge) Judge(ctx context.Context, attempt string) (Candidate, error) {
 		}
 	}
 	if len(missing) > 0 {
+		// All are looked through in one go, because a look takes its time, and only then each of them.
+		all := strings.Join(missing, "\n")
+		whole, _ := gittransport.Told(ctx, j.Git.Text, all)
 		for i, why := range missing {
+			if whole == all {
+				break
+			}
 			told, err := gittransport.Told(ctx, j.Git.Text, why)
 			if err != nil {
 				return Candidate{}, err
