@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 var exact = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -29,8 +30,10 @@ type Doors struct {
 	Keep   *Keeper
 	Given  string // the private folder that holds one folder for each attempt, which only that one gets
 
-	mu   sync.Mutex
-	open map[string]*Door
+	mu    sync.Mutex
+	open  map[string]*Door
+	state *state               // nil until it is read
+	tried map[string]time.Time // by attempt: when this process last tried in vain to prove its cleanup
 
 	images sync.Mutex // held while one is loaded, and while those that nobody keeps are taken away
 }
@@ -52,7 +55,12 @@ func (s *Doors) begin(d *Door) error {
 	defer s.mu.Unlock()
 	if s.open[d.Attempt] != nil {
 		return nil
+	} else if err := s.clean(); err != nil {
+		return err
+	} else if err := s.use(d.Attempt, d.id); err != nil {
+		return err
 	}
+	d.clean = s.Clean
 	path := filepath.Join(s.Given, d.Attempt, Socket)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
@@ -74,7 +82,8 @@ func (s *Doors) begin(d *Door) error {
 }
 
 // Retire proves that nothing of an attempt that is over is left on the engine, and takes away what is. After an error the
-// attempt can't be ended, and Retire is called again. Saving waits for the storage as long as ctx allows.
+// attempt can't be ended, and Retire is called again. New Docker work waits
+// only if the engine didn't prove it. Saving waits for the storage as long as ctx allows.
 func (s *Doors) Retire(ctx context.Context, attempt string) error {
 	s.mu.Lock()
 	door := s.open[attempt]
@@ -84,6 +93,9 @@ func (s *Doors) Retire(ctx context.Context, attempt string) error {
 		door.shut()
 	}
 	all, err := s.Keep.Live(ctx)
+	if err != nil {
+		return err
+	}
 	all = slices.DeleteFunc(all, func(c Container) bool { return c.Attempt.ID != attempt })
 	for _, c := range all { // without an ID it is found by its label
 		if err == nil && c.Container != "" {
@@ -93,7 +105,7 @@ func (s *Doors) Retire(ctx context.Context, attempt string) error {
 	if err == nil {
 		err = s.sweep(ctx, attempt, nil)
 	}
-	if err != nil {
+	if err := s.proved(attempt, err); err != nil {
 		return err
 	}
 	for _, c := range all { // only now: until then the records say what has to go
@@ -149,6 +161,9 @@ func (s *Doors) Settle(ctx context.Context, held Held) error {
 		return err
 	}
 	all, err := held()
+	if err == nil && len(all) == 0 {
+		err = s.anew()
+	}
 	kept := slices.Concat(slices.Collect(maps.Values(all))...)
 	for _, i := range images {
 		if err == nil && !slices.Contains(kept, Image+i.ID) {

@@ -60,7 +60,7 @@ func (e *engine) change(f func()) {
 
 // quiet calls aren't noted: each create asks for the engine and the image.
 func (*engine) quiet(call string) bool {
-	return call == "GET /info" || strings.HasPrefix(call, "GET /images/")
+	return call == "GET /info" || strings.HasPrefix(call, "GET /images/") && call != "GET /images/json"
 }
 
 func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
