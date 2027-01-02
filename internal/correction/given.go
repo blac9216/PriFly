@@ -58,7 +58,9 @@ func GivenTo(ctx context.Context, v *store.View, attempt string) (g Given, err e
 			if err != nil {
 				return g, err
 			}
-			g.Before, _ = rec["commit"].(string)
+			if g.Before, _ = rec["commit"].(string); g.Before == "" {
+				return g, fmt.Errorf("%s goes on from %s: %w: its commit", attempt, in.ID, candidate.ErrInputs)
+			}
 			g.From = g.Before
 		}
 	}

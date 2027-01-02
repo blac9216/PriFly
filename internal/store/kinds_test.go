@@ -553,10 +553,11 @@ func TestEveryCommitIsListed(t *testing.T) {
 	item["repository"] = named("repository", tid("repo", 2)) // what names revision 1 stays in the first repository
 	run := fixtureRecord(t, "validation_run", 1, tid("vrn", 1), 1, map[string]any{"targets": []any{exact("validation_target", tid("vt", 1), 1)}})
 	run["version_set"].([]any)[1].(map[string]any)["repository"] = item["repository"]
-	must(t, d, change(2, item, run, fixtureRecord(t, "worker_attempt", 0, tid("att", 2), 2, nil), fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil), fixtureRecord(t, "repository", 0, tid("repo", 2), 1, nil),
-		fixtureRecord(t, "candidate", 0, tid("cnd", 3), 1, map[string]any{"work_item": exact("work_item", tid("wi", 1), 2), "attempt": named("worker_attempt", tid("att", 1))})))
+	must(t, d, change(2, item, run, fixtureRecord(t, "worker_attempt", 0, tid("att", 2), 2, nil), fixtureRecord(t, "worker_attempt", 0, tid("att", 3), 1, nil), fixtureRecord(t, "requirement", 0, tid("req", 1), 2, nil), fixtureRecord(t, "repository", 0, tid("repo", 2), 1, nil),
+		fixtureRecord(t, "candidate", 0, tid("cnd", 3), 1, map[string]any{"work_item": exact("work_item", tid("wi", 1), 2), "attempt": named("worker_attempt", tid("att", 1))}),
+		fixtureRecord(t, "candidate", 0, tid("cnd", 4), 1, map[string]any{"work_item": exact("work_item", tid("wi", 1), 1), "attempt": named("worker_attempt", tid("att", 3)), "base": strings.Repeat("7", 40), "commit": strings.Repeat("8", 40)}))) // no longer the newest
 	if err := d.Now(ctx, func(v *View) error {
-		for seq, want := range []string{"", "540 a40 a40 b64 e40 f40", "540 a40 a40 b64 e40 f40 a40+ a40+ b40+ b64+ c40+ e40+"} {
+		for seq, want := range []string{"", "540 a40 a40 b64 e40 f40", "540 740 840 a40 a40 b64 e40 f40 a40+ a40+ b40+ b64+ c40+ e40+"} {
 			got, err := v.Commits(ctx, int64(seq))
 			names := make([]string, len(got))
 			for i, c := range got {

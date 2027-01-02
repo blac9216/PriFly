@@ -3,10 +3,13 @@
 package correction
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/candidate"
@@ -65,6 +68,27 @@ func TestTheCommitIsMissing(t *testing.T) {
 	}
 }
 
+// A candidate that nobody could check may have no commit, and then no folder can be made from it.
+func TestItGoesOnFromNoCommit(t *testing.T) {
+	s := starts(begin(t), baseline)
+	s.envelope()
+	s.judged(1, candidate.Incomplete)
+	s.put(s.with(att1, object{"inputs": list{exact("candidate", tid("cnd", 1), 1)}}))
+	if _, err := s.toldTo(att1); !errors.Is(err, candidate.ErrInputs) {
+		t.Error(err)
+	}
+}
+
+// failsOnce is a context that is over only when it is asked the nth time.
+type failsOnce struct {
+	context.Context // is over
+	n               atomic.Int32
+}
+
+func (c *failsOnce) Done() <-chan struct{} {
+	return map[bool]<-chan struct{}{true: c.Context.Done()}[c.n.Add(-1) == 0]
+}
+
 // A correction goes on from the candidate's commit, and is compared with the candidate's base. That isn't the one that the attempt
 // before it began on, if Factory joined the candidate with a newer target.
 func TestWhatACorrectionIsGiven(t *testing.T) {
@@ -75,6 +99,21 @@ func TestWhatACorrectionIsGiven(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.wants(id, hash("e"), hash("a"), hash("a"))
+	// Whichever read fails, that is the error. It isn't taken for something that isn't saved, and nothing is left out.
+	whole, err := s.toldTo(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	over, cancel := context.WithCancel(ctx)
+	cancel()
+	for c, n := (&failsOnce{Context: over}), int32(1); c.n.Load() <= 0; n++ { // until it isn't asked that often
+		c.n.Store(n)
+		var got Given
+		err := s.Published.Read(func(v *store.View) (err error) { got, err = GivenTo(c, v, id); return err })
+		if errors.Is(err, candidate.ErrInputs) || errors.Is(err, sql.ErrNoRows) || err == nil && !reflect.DeepEqual(got, whole) {
+			t.Errorf("after failure %d: %+v, %v", n, got, err)
+		}
+	}
 }
 
 // What a step names comes first.
@@ -100,11 +139,15 @@ func TestThePlanOfAStep(t *testing.T) {
 			t.Error(what, all, on, err)
 		}
 	}
-	if err := s.Published.Read(func(v *store.View) error {
-		_, _, err := given(ctx, v, Step{Plan: refs[:2], Target: begun})
-		return err
-	}); !errors.Is(err, candidate.ErrNotYet) {
-		t.Error("a first attempt without a release:", err)
+	s.put(s.with(att1, object{"inputs": list{exact(refs[0].Kind, refs[0].ID, 1), exact(refs[1].Kind, refs[1].ID, 1)}}))
+	for what, one := range map[string]struct {
+		Step
+		want error
+	}{"a first attempt without a release": {Step{Plan: refs[:2], Target: begun}, candidate.ErrNotYet}, "with a release alone": {Step{Plan: refs[:3], Target: begun}, nil},
+		"with a planning record alone": {Step{Plan: append(refs[:2:2], refs[3]), Target: begun}, nil}, "a later attempt needs neither": {Step{Pattern: att1}, nil}} {
+		if err := s.Published.Read(func(v *store.View) error { _, _, err := given(ctx, v, one.Step); return err }); !errors.Is(err, one.want) {
+			t.Error(what, err)
+		}
 	}
 	if err := s.Published.Read(func(v *store.View) error { _, err := Planned(ctx, v, tid("att", 99)); return err }); err == nil {
 		t.Error("what nobody saved has a plan")
