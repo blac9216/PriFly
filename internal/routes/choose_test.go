@@ -112,6 +112,17 @@ func TestTheFirstThatCan(t *testing.T) {
 	}
 }
 
+// used saves what ties Routes' IDs to their content, as an attempt does.
+func (r *rig) used(names ...store.Name) error {
+	return submit(r.DB, "test.change", func(v *store.View, w *store.Write) error {
+		rec, err := candidate.Record(ctx, v, tid("prj", 1))
+		rec["name"] = rec["name"].(string) + "."
+		candidate.Save(w, rec)
+		w.Names = names
+		return err
+	})
+}
+
 func TestOtherContentNeedsAnotherID(t *testing.T) {
 	for name, of := range map[string]struct {
 		id, other string // other is chosen once this one's ID isn't allowed
@@ -121,16 +132,7 @@ func TestOtherContentNeedsAnotherID(t *testing.T) {
 		"codex":  {two, "claude", [][2]string{{`"effort": "xhigh"`, `"effort": "low"`}}},                                                 // and no attempt used the Route before it
 	} {
 		r := begin(t)
-		used := func(names ...store.Name) error {
-			return submit(r.DB, "test.change", func(v *store.View, w *store.Write) error {
-				rec, err := candidate.Record(ctx, v, tid("prj", 1))
-				rec["name"] = rec["name"].(string) + "."
-				candidate.Save(w, rec)
-				w.Names = names
-				return err
-			})
-		}
-		if err := used(r.Table.Name(name)); err != nil {
+		if err := r.used(r.Table.Name(name)); err != nil {
 			t.Fatal(err)
 		}
 		r.is("claude")
@@ -143,13 +145,35 @@ func TestOtherContentNeedsAnotherID(t *testing.T) {
 			if c, err := r.choose(start); !errors.Is(err, candidate.ErrNotYet) || !strings.Contains(err.Error(), "ran on "+name+" with other content") || c.Name != "" {
 				t.Error(name, change, c, err)
 			}
-			if err := used(r.Table.Name(name)); err == nil {
+			if err := r.used(r.Table.Name(name)); err == nil {
 				t.Error("one ID stands for two Routes")
 			}
 			if r.Table, err = Read([]byte(strings.Replace(now, of.id, "rte_"+strings.Repeat("d", 32), 1))); err != nil {
 				t.Fatal(err)
 			}
 			r.is(of.other, "the project doesn't allow it") // it is a new Route
+		}
+	}
+}
+
+// TestAllAlteredRoutesAreNamed always finds the same words, and an unused Route isn't among them.
+func TestAllAlteredRoutesAreNamed(t *testing.T) {
+	r := begin(t)
+	raw := strings.Replace(table, `"routes": {`, `"routes": {"spare": {"id": "rte_`+strings.Repeat("e", 32)+`", "harness": "codex-cli", "version": "0.177.4", "image": "sha256:`+strings.Repeat("a", 64)+`", "model": "gpt-5.6-sol", "effort": "low", "account": "codex-main", "evidence": "x"}, `, 1)
+	var err error
+	if r.Table, err = Read([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.used(r.Table.Name("codex"), r.Table.Name("claude")); err != nil {
+		t.Fatal(err)
+	}
+	for id, route := range r.Table.Routes {
+		route.Effort = "medium"
+		r.Table.Routes[id] = route
+	}
+	for range 20 {
+		if err := r.Published.Read(func(v *store.View) error { return r.Table.Kept(ctx, v) }); !errors.Is(err, candidate.ErrNotYet) || !strings.Contains(err.Error(), "ran on claude, codex with other") {
+			t.Fatal(err)
 		}
 	}
 }
