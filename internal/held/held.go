@@ -210,8 +210,8 @@ var ErrNotWaiting = errors.New("no command with this ID waits for a file to be s
 // Cancel is the owner's decision that a command doesn't wait for its upload any longer. The answer is RELEASED once the
 // command's rejection is published, also when it is asked for again. Every other command goes on as it was.
 func (k *Keeper) Cancel(ctx context.Context, command string) (a publication.Answer, err error) {
-	was := k.Waits.Cancel(command)
 	for {
+		waits := k.Waits.Cancel(command) // before what is saved is read: its end may be saved in between
 		var r struct{ Rejected struct{ Reason string } }
 		err := k.Published.Read(func(v *store.View) error {
 			s, found, err := v.Result(context.WithoutCancel(ctx), command)
@@ -223,7 +223,15 @@ func (k *Keeper) Cancel(ctx context.Context, command string) (a publication.Answ
 		})
 		if err != nil || r.Rejected.Reason == publication.Cancelled {
 			return a, err
-		} else if !was || a.Command != "" {
+		} else if a.Command == "" && !waits { // its end may be saved, and wait to be published
+			s, _, err := k.Desk.Lane.Result(context.WithoutCancel(ctx), command)
+			if err != nil {
+				return publication.Answer{}, err
+			}
+			_ = json.Unmarshal(s.Result, &r) // nothing is saved of a command that nobody knows
+			waits = r.Rejected.Reason == publication.Cancelled
+		}
+		if a.Command != "" || !waits {
 			return publication.Answer{}, ErrNotWaiting
 		}
 		select {

@@ -70,9 +70,11 @@ func (l *Lane) SubmitStored(ctx context.Context, c store.Command, bodies map[str
 			}
 			return err
 		})
+		var cancelled *artifacts.Cancelled
 		if errors.Is(err, errRejected) {
 			continue
-		} else if errors.Is(err, artifacts.ErrCancelled) {
+		} else if errors.As(err, &cancelled) {
+			defer cancelled.Over()
 			return l.Submit(ctx, c, func(*store.View) (store.Write, error) {
 				return store.Write{Rejected: &store.Rejection{Reason: Cancelled, Detail: "The owner cancelled it while its file waited to be stored.", NextAction: "Send a new command if it is wanted after all."},
 					Events: []store.Event{{ID: name("evt"), Type: "command.cancelled", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil

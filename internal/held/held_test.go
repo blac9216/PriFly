@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -521,10 +522,15 @@ func TestAWaitingCommandIsCancelled(t *testing.T) {
 			}
 		}
 		w.db.Port.Fail.Store(&away)
-		short, stop := context.WithTimeout(ctx, time.Second)
-		defer stop()
-		if a, err := w.Cancel(short, attempttest.ID("cmd", 101)); err != nil || a.Disposition != publication.Unresolved {
-			t.Error("before its end is published:", a, err)
+		asks := func(n int) string {
+			short, stop := context.WithTimeout(ctx, time.Second)
+			defer stop()
+			a, err := w.Cancel(short, attempttest.ID("cmd", n))
+			return fmt.Sprint(a.Disposition, err)
+		}
+		const open, never = "OUTCOME_UNRESOLVED<nil>", "no command with this ID waits for a file to be stored"
+		if got := []string{asks(101), asks(101), asks(101)}; !slices.Equal(got, []string{open, open, open}) || len(w.waits.Waiting()) != 1 {
+			t.Error("before its end is published:", got)
 		}
 		w.db.Port.Fail.Store(nil)
 		if err := w.Desk.Lane.Retry(ctx); err != nil {
@@ -547,6 +553,39 @@ func TestAWaitingCommandIsCancelled(t *testing.T) {
 		if a, err := w.Cancel(ctx, attempttest.ID("cmd", 102)); err != nil || a.Disposition != publication.Released || (<-two).Rejection.Reason != "CANCELLED" {
 			t.Error(a, err)
 		}
+		same := []<-chan publication.Answer{keep(ctx, 105), keep(ctx, 105)} // two callers sent it
+		if got := asks(105); got != "RELEASED<nil>" || (<-same[0]).Rejection == nil || (<-same[1]).Rejection == nil {
+			t.Error("not both end:", got)
+		}
+		w.db.Port.Fail.Store(&away)
+		short, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if a, err := w.Desk.Lane.Submit(short, store.Command{ID: attempttest.ID("cmd", 106), Type: "test.keep", TypeVersion: 1, RequestDigest: x, Actor: attempttest.ID("act", 1), Correlation: "test"}, func(*store.View) (store.Write, error) {
+			return store.Write{Rejected: &store.Rejection{Reason: "STALE_REVISION", Detail: "d", NextAction: "n"}, Events: []store.Event{{ID: attempttest.ID("evt", 106), Type: "test.refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: attempttest.ID("cmd", 106), Revision: 1}}}}, nil
+		}); err != nil || a.Disposition != publication.Unresolved || asks(106) != never {
+			t.Error("it is saved as rejected for another reason:", a, err, asks(106))
+		}
+		w.db.Port.Fail.Store(nil)
+		if err := w.Desk.Lane.Retry(ctx); err != nil || asks(106) != never {
+			t.Error("it is rejected for another reason:", err, asks(106))
+		}
+		// The end of one is saved, and that of the next has to wait behind it. Then the callers of both leave.
+		w.db.Port.Fail.Store(&away)
+		leaving, leave := context.WithCancel(ctx)
+		five, six := keep(leaving, 107), keep(leaving, 108)
+		if got := []string{asks(107), asks(108), asks(108)}; !slices.Equal(got, []string{open, open, open}) {
+			t.Error("on their way:", got)
+		}
+		asked := make(chan error, 1)
+		go func() { _, err := w.Cancel(ctx, attempttest.ID("cmd", 108)); asked <- err }()
+		leave()
+		if a, b := <-five, <-six; <-asked != ErrNotWaiting || a.Disposition != publication.Unresolved || b.Disposition != publication.Unresolved || asks(107) != open || asks(108) != never {
+			t.Error("the first is saved, and the second never will be:", a, b, asks(107), asks(108))
+		}
+		w.db.Port.Fail.Store(nil)
+		if err := w.Desk.Lane.Retry(ctx); err != nil || asks(107) != "RELEASED<nil>" {
+			t.Error(err, asks(107))
+		}
 		gone, end := context.WithCancel(ctx)
 		three := keep(gone, 104)
 		if end(); (<-three).Disposition != publication.Unresolved {
@@ -557,6 +596,9 @@ func TestAWaitingCommandIsCancelled(t *testing.T) {
 		}
 		if _, err := w.Cancel(ctx, attempttest.ID("cmd", 500+w.commands)); err != ErrNotWaiting {
 			t.Error("a command that is done:", err)
+		}
+		if err := w.db.Store.Close(); err != nil || asks(500) == never {
+			t.Error("what is saved can't be read:", err, asks(500))
 		}
 		if err := w.db.Published.Read((*store.View).Discard); err != nil {
 			t.Fatal(err)

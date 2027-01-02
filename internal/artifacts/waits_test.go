@@ -169,8 +169,10 @@ func TestCancelledUploads(t *testing.T) {
 		s := Watch(u)
 		w.fails = func(string, time.Duration) int { return 403 }
 		done := map[string]chan error{}
-		for _, id := range []string{"cmd_1", "cmd_2"} {
-			done[id] = make(chan error, 1)
+		for _, id := range []string{"cmd_1", "cmd_2", "cmd_1"} {
+			if done[id] == nil {
+				done[id] = make(chan error, 2)
+			}
 			go func() {
 				_, err := Of{s, id}.Put(context.Background(), "text/plain", []byte("x"), yes)
 				done[id] <- err
@@ -180,15 +182,24 @@ func TestCancelledUploads(t *testing.T) {
 		if s.Cancel("cmd_3") || !s.Cancel("cmd_1") {
 			t.Error("the wrong command")
 		}
-		if err := <-done["cmd_1"]; err != ErrCancelled || s.Cancel("cmd_1") || len(done["cmd_2"]) != 0 {
+		var end *Cancelled
+		if err := <-done["cmd_1"]; !errors.As(err, &end) || len(done["cmd_2"]) != 0 {
 			t.Error(err)
+		}
+		if synctest.Wait(); len(done["cmd_1"]) != 1 || !s.Cancel("cmd_1") {
+			t.Fatal("one caller's upload goes on, or the command is forgotten before its end is over")
+		}
+		end.Over()
+		errors.As(<-done["cmd_1"], &end)
+		if end.Over(); s.Cancel("cmd_1") {
+			t.Error("its end is over")
 		}
 		gone, stop := context.WithCancel(context.Background())
 		stop()
 		if _, err := (Of{s, "cmd_4"}).Put(gone, "text/plain", []byte("x"), yes); err != context.Canceled {
 			t.Error("its caller has gone:", err)
 		}
-		if s.Cancel("cmd_2"); <-done["cmd_2"] != ErrCancelled {
+		if s.Cancel("cmd_2"); !errors.As(<-done["cmd_2"], &end) {
 			t.Error("the second")
 		}
 	})

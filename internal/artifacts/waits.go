@@ -15,7 +15,7 @@ import (
 type Waits struct {
 	uploads *Uploads
 	mu      sync.Mutex
-	all     map[*Wait]context.CancelCauseFunc // every upload that was asked for
+	all     map[*Wait]context.CancelCauseFunc // every upload that was asked for. nil: cancelled, and the command's end isn't saved yet
 	last    map[string]Wait                   // why each artifact waited last, and until when, also while no command wants it
 }
 
@@ -37,17 +37,24 @@ func Watch(u *Uploads) *Waits {
 	return w
 }
 
-// ErrCancelled ends the uploads of a command that the owner cancelled.
-var ErrCancelled = errors.New("the owner cancelled the command")
+var errCancelled = errors.New("the owner cancelled the command")
 
-// Cancel ends a command's uploads that aren't done, and says whether there was one. Others go on, also with the same file.
+// Cancelled ends the uploads of a command that the owner cancelled. Over has to be called once the command's end is saved, or
+// can't be: until then Cancel knows the command.
+type Cancelled struct{ Over func() }
+
+func (*Cancelled) Error() string { return errCancelled.Error() }
+
+// Cancel ends a command's uploads that aren't done. It says whether there was one, or the end of the command is still on its
+// way. Others go on, also with the same file.
 func (w *Waits) Cancel(command string) (is bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for one, cancel := range w.all {
 		if one.Command == command {
-			cancel(ErrCancelled)
-			is = true
+			if is = true; cancel != nil {
+				cancel(errCancelled)
+			}
 		}
 	}
 	return is
@@ -59,7 +66,7 @@ type Of struct {
 	Command string
 }
 
-// Put is Uploads.Put. It ends with ErrCancelled if the owner cancels the command.
+// Put is Uploads.Put. It ends with a *Cancelled if the owner cancels the command.
 func (o Of) Put(ctx context.Context, mediaType string, body []byte, check func(context.Context) error) (Proof, error) {
 	sum := sha256.Sum256(body)
 	one := &Wait{Command: o.Command, Digest: hex.EncodeToString(sum[:])}
@@ -68,15 +75,19 @@ func (o Of) Put(ctx context.Context, mediaType string, body []byte, check func(c
 	o.mu.Lock()
 	o.all[one] = cancel
 	o.mu.Unlock()
-	defer func() {
+	over := func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		delete(o.all, one)
-	}()
-	p, err := o.uploads.Put(cancelled, mediaType, body, check)
-	if err != nil && context.Cause(cancelled) == ErrCancelled {
-		err = ErrCancelled
 	}
+	p, err := o.uploads.Put(cancelled, mediaType, body, check)
+	if err != nil && context.Cause(cancelled) == errCancelled {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.all[one] = nil
+		return p, &Cancelled{over}
+	}
+	over()
 	return p, err
 }
 
@@ -84,8 +95,8 @@ func (o Of) Put(ctx context.Context, mediaType string, body []byte, check func(c
 func (w *Waits) Waiting() (out []Wait) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for one := range w.all {
-		if l := w.last[one.Digest]; l.Why != "" && (l.Until.IsZero() || l.Until.After(time.Now())) {
+	for one, cancel := range w.all {
+		if l := w.last[one.Digest]; cancel != nil && l.Why != "" && (l.Until.IsZero() || l.Until.After(time.Now())) {
 			out = append(out, Wait{one.Command, one.Digest, l.Why, l.Until})
 		}
 	}
