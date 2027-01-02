@@ -20,12 +20,13 @@ import (
 
 // The treatments of a Finding. Only the last one ends it.
 const (
-	Awaiting = "AWAITING_TRIAGE"
-	Held     = "HELD"
-	Grouped  = "GROUPED"
-	Planned  = "RELEASED_TO_PLANNING"
-	InWork   = "WORK_IN_PROGRESS"
-	Resolved = "RESOLVED"
+	Awaiting  = "AWAITING_TRIAGE"
+	Held      = "HELD"
+	Grouped   = "GROUPED"
+	Planned   = "RELEASED_TO_PLANNING"
+	InWork    = "WORK_IN_PROGRESS"
+	Authority = "AWAITING_AUTHORITY"
+	Resolved  = "RESOLVED"
 )
 
 // The proposals of a producer that are treated otherwise here.
@@ -143,11 +144,15 @@ func refused(c store.Command, err error) (store.Write, error) {
 		Events: []store.Event{{ID: newID("evt"), Type: c.Type + ".refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
 }
 
-// free refuses to change a Finding while a Reviewer has it, who has to answer exactly the revision that was given.
+// free refuses to change a Finding while a Reviewer has it, who has to answer exactly the revision that was given. Whose it is
+// has to be what View.Open says: without a Work Item of its own, it belongs to the one that it is about.
 func free(ctx context.Context, v *store.View, f finding) error {
-	item, is := f.object["work_item"].(object)
-	if !is || f.object["proposal"] == followUp { // which no Reviewer is given
+	if f.object["proposal"] == followUp { // which no Reviewer is given
 		return nil
+	}
+	item, is := f.object["work_item"].(object)
+	if !is {
+		item = f.object["subject"].(object)
 	}
 	busy, err := v.Reviewing(ctx, text(item["id"]))
 	if err == nil && busy {
@@ -298,6 +303,8 @@ func Why(ctx context.Context, v *store.View, id string) (out []string, err error
 		out = []string{fmt.Sprintf("%s is held: %s. It comes back: %s", id, f["hold_reason"], f["reconsideration"])}
 	case Grouped:
 		out = []string{fmt.Sprintf("%s is grouped with %s, and none of them is planned", id, strings.Join(ids(f["batch"]), " "))}
+	case Authority:
+		out = []string{id + " waits for somebody with the authority to decide about it"}
 	case Planned:
 		out = []string{id + " is planned, and no Work Item is linked"}
 	default:

@@ -289,7 +289,7 @@ Every part names its author: the template with its version, the package's produc
 | `finding.work` | Links a planned Finding to the Work Items that it takes. A later command can add another. |
 | `finding.reconsider` | Brings Findings back to triage, with the reason: held or planned ones, a whole group, or one whose work didn't settle it. The Finding's earlier revisions keep the decision before. |
 
-A `CURRENT_CORRECTION` goes back to its Implementer, so it is never held, grouped or planned. While a Reviewer has the Finding's Work Item, or its review isn't judged yet, nothing is decided about the Finding, unless it is a `FOLLOW_UP`.
+A `CURRENT_CORRECTION` goes back to its Implementer, so it is never held, grouped or planned. While a Reviewer has the Finding's Work Item, or its review isn't judged yet, nothing is decided about the Finding, unless it is a `FOLLOW_UP`. A Finding that names no Work Item belongs to the one that it is about.
 
 ## Initial execution profile bindings
 
