@@ -117,7 +117,10 @@ Confirm before:  2026-12-29T12:15:00Z
 }
 
 // events are the types of all events of releases.
-func (r *releases) events(t *testing.T) (out []string) {
+func (r *releases) events(t *testing.T) []string { t.Helper(); return r.said(t, "release.") }
+
+// said are the types of all events whose type begins so.
+func (r *releases) said(t *testing.T, prefix string) (out []string) {
 	t.Helper()
 	if err := r.Releaser.Published.Read(func(v *store.View) error {
 		list, err := v.Events(ctx, 0, 1000)
@@ -125,7 +128,7 @@ func (r *releases) events(t *testing.T) (out []string) {
 			var e struct {
 				Type string `json:"event_type"`
 			}
-			if err = errors.Join(err, json.Unmarshal(b, &e)); strings.HasPrefix(e.Type, "release.") {
+			if err = errors.Join(err, json.Unmarshal(b, &e)); strings.HasPrefix(e.Type, prefix) {
 				out = append(out, e.Type)
 			}
 		}

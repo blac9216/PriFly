@@ -277,6 +277,15 @@ If it isn't known who made a package, an item says so, and nothing of the packag
 
 Every part names its author: the template with its version, the package's producer or the authenticated sender. A part that names nobody, or somebody else than the command's words come from, is refused. A Worker's words are quoted as facts. A part that nobody has written is missing, and is named as missing. When an item is raised again, parts that the owner or Pilot wrote stay, but what happened is always the latest from Factory's template, and their options and costs go if they no longer fit what is raised.
 
+## Decisions about Findings
+
+`internal/findings` records what was decided about a Finding. Every decision names the exact revision of each Finding that it is about, changes all of them or none, and saves why. A decision that can't follow is refused, and changes nothing. The Finding stays open, and holds up what it held up before.
+
+| Command | What it does |
+|---|---|
+| `finding.hold` | Keeps a Finding that awaits triage for later, with the reason and what would end the hold. |
+| `finding.reconsider` | Brings held Findings back to triage, with the reason. The Finding's earlier revisions keep the decision before. |
+
 ## Initial execution profile bindings
 
 Bundle inspection/import stages an immutable proposal, checks complete references/evaluations/authority and never directly launches work. The owner transport authenticates local peer identity and binds confirmation to exact package/source/rendered digest, permitted phase, scope and envelope. Pilot/Worker transports cannot confirm those operations. Attempt results bind current generation, run, role/job, subject/revisions, prompt/tool/schema manifests and immutable evidence; replay, wrong head and late results fail.

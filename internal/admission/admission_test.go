@@ -22,6 +22,7 @@ import (
 	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
+	"github.com/blac9216/PriFly/internal/findings"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/r2transport"
@@ -190,6 +191,7 @@ func importer(t *testing.T, db *store.DB, v *store.View) *rig {
 	r := &rig{&Importer{Published: seen, Trusted: bundle.Profile{{Producer: "planner", Reviewer: "reviewer"}, {Producer: "another", Reviewer: "reviewer"}}}, db, seen, down}
 	types, err := Types(), error(nil)
 	maps.Copy(types, attention.Types())
+	maps.Copy(types, findings.Types("test"))
 	types["test"] = publication.Type{}
 	if r.Lane, err = publication.New(ctx, db, disk{down}, r.seen, types, 7, t.TempDir(), disk{}); err != nil {
 		t.Fatal(err)
