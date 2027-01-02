@@ -14,7 +14,6 @@ import (
 
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
 	"github.com/blac9216/PriFly/internal/candidate"
-	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -44,7 +43,7 @@ type rig struct {
 }
 
 func begin(t *testing.T) *rig {
-	r := &rig{T: t, DB: attempttest.Begin(t, map[string]publication.Type{}), owner: candidate.ErrNotYet}
+	r := &rig{T: t, DB: attempttest.Begin(t, Types()), owner: candidate.ErrNotYet}
 	r.Chooser = &Chooser{Owner: func(_ context.Context, _ *store.View, attempt string) error { r.asked = attempt; return r.owner }}
 	evidence := r.first("verification_evidence", 0, tid("evd", 1), nil)
 	of, scope := evidence["subject"].(object), evidence["scope"].(object)
