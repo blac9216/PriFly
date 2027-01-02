@@ -16,7 +16,7 @@ import (
 	"github.com/blac9216/PriFly/internal/store"
 )
 
-// judged judges the review, and returns what was saved: the Review Result, and its own Findings.
+// judged judges the review, and returns what was saved: the Review Result, and its own evidence and Findings.
 func (r *court) judged(verdict string) (review object, own []object) {
 	r.Helper()
 	attempt := r.handed()
@@ -31,7 +31,7 @@ func (r *court) judged(verdict string) (review object, own []object) {
 	}
 	r.waiting()
 	review = r.with(v.ID, nil)
-	for _, one := range review["findings"].(list) {
+	for _, one := range slices.Concat(review["evidence"].(object)["new"].(list), review["findings"].(list)) {
 		own = append(own, r.with(candidate.ID(one), nil))
 	}
 	return review, own
@@ -57,7 +57,8 @@ func TestAnApprovalGivesACertificate(t *testing.T) {
 	set(r.body, "contents/probes/0/accepted", list{tid("evd", 1)})
 	reviewed, before, says := r.with(wi, nil), r.with(tid("fnd", 1), nil), r.body["findings"].(list)[0].(object)
 	review, own := r.judged("APPROVED")
-	found, by := object{"kind": "finding", "id": own[0]["id"]}, at("worker_attempt", "att", 13)
+	seen, found, by := exact("verification_evidence", own[0]["id"].(string), json.Number("1")), at("finding", "fnd", 1), at("worker_attempt", "att", 13)
+	found["id"] = own[1]["id"]
 	was := exact("work_item", wi, reviewed["revision"])
 	base := object{"repository": reviewed["repository"], "commit": strings.Repeat("a", 40), "tree": r.given.Subject.Tree, "base": r.given.Subject.Base}
 	old := func(n int) object { return exact("verification_evidence", tid("evd", n), json.Number("1")) }
@@ -66,18 +67,23 @@ func TestAnApprovalGivesACertificate(t *testing.T) {
 		want object
 	}{
 		{review, object{"round": json.Number("5"), "work_item": was, "attempt": by, "candidate": base, "findings": list{found}, "limitations": list{"Example with made-up identities."},
-			"baselines": list{exact("delivery_baseline", tid("dbl", 1), json.Number("1"))}, "evidence": object{"new": list{}, "accepted": list{object{"evidence": old(1), "reason": "Example: the same commit, and its control fails where it has to."}, object{"evidence": old(2), "reason": stored["reason"]}}},
-			"conformance_results": list{object{"criterion": "O1", "result": "PASS", "reason": "Example: an empty name is refused.", "evidence": list{}}, object{"criterion": "O2", "result": "PASS", "reason": "Example: the stored test ran on this commit.", "evidence": list{old(1)}}},
-			"workflow_results":    list{object{"criterion": "only this candidate", "result": "PASS", "reason": "Example: the pull request has this commit alone.", "evidence": list{old(2)}}},
+			"baselines": list{exact("delivery_baseline", tid("dbl", 1), json.Number("1"))}, "evidence": object{"new": list{seen}, "accepted": list{object{"evidence": old(1), "reason": "Example: the same commit, and its control fails where it has to."}, object{"evidence": old(2), "reason": stored["reason"]}}},
+			"conformance_results": list{object{"criterion": "O1", "result": "PASS", "reason": "Example: an empty name is refused.", "evidence": list{seen}}, object{"criterion": "O2", "result": "PASS", "reason": "Example: the stored test ran on this commit.", "evidence": list{old(1)}}},
+			"workflow_results":    list{object{"criterion": "only this candidate", "result": "PASS", "reason": "Example: the pull request has this commit alone.", "evidence": list{old(2), seen}}},
 			"prior_findings":      list{object{"finding": exact("finding", tid("fnd", 1), json.Number("1")), "disposition": "RESOLVED: Example: the case is refused now."}}}},
-		{own[0], object{"subject": exact("candidate", tid("cnd", 1), json.Number("1")), "producer": object{"worker_attempt": by, "role": "REVIEWER"}, "proposal": "FOLLOW_UP", "treatment": "AWAITING_TRIAGE", "work_item": at("work_item", "wi", 1),
+		{own[0], object{"subject": object{"work_item": was, "verification_plan": exact("verification_plan", tid("vpl", 1), json.Number("1")), "baselines": review["baselines"], "repository": base["repository"], "base": base["base"], "commit": base["commit"], "tree": base["tree"]},
+			"environment": object{"platform": "Example: linux/amd64, go1.27.5", "configuration": r.with(tid("att", 13), nil)["manifest"], "test_data": list{}, "services": list{}, "external_conditions": list{}}, "limitations": review["limitations"],
+			"observations": list{object{"check": "e1", "expected": "Example: it fails without the guard.", "observed": "Example: 1 test failed.", "comparison": "The Reviewer's own, for this candidate.", "uncertainty": "What the review doesn't name wasn't tried."}},
+			"origin":       "REVIEWER", "producer": object{"worker_attempt": by, "manifest": r.with(tid("att", 13), nil)["manifest"]}, "scope": object{"requirements": reviewed["requirements"], "outcomes": list{"O1", "O2"}, "checks": list{"e1", "e2"}},
+			"execution": object{"skipped": list{}, "commands": list{object{"command": "go test ./example", "started_at": "2027-01-01T11:59:00Z", "ended_at": "2027-01-01T12:00:00Z", "exit_code": json.Number("1")}}}}},
+		{own[1], object{"subject": exact("candidate", tid("cnd", 1), json.Number("1")), "producer": object{"worker_attempt": by, "role": "REVIEWER"}, "proposal": "FOLLOW_UP", "treatment": "AWAITING_TRIAGE", "work_item": at("work_item", "wi", 1),
 			"scopes": list{exact("phase_release", tid("phr", 1), json.Number("1"))}, "violated": list{exact("requirement", tid("req", 1), json.Number("1")), exact("constraint", tid("cst", 1), json.Number("1"))},
-			"affected": object{"repositories": list{reviewed["repository"]}, "areas": list{"example/name.go"}}, "discovered_at": "2027-01-01T12:05:00Z",
+			"affected": object{"repositories": list{reviewed["repository"]}, "areas": list{"example/name.go"}}, "evidence": list{own[0]["artifact"]}, "discovered_at": "2027-01-01T12:05:00Z",
 			"claim": says["claim"], "scenario": says["scenario"], "impact": says["impact"], "severity": says["severity"]}},
 		{r.with(r.certificate().ID, nil), object{"work_item": was, "candidate": exact("candidate", tid("cnd", 1), json.Number("1")), "attempt": at("worker_attempt", "att", 1), "review": exact("review_result", review["id"].(string), json.Number("1")), "branch": "prifly/wi-1",
 			"commit": base["commit"], "tree": base["tree"], "base": base["base"], "pull_request": json.Number("12"), "verification_plan": exact("verification_plan", tid("vpl", 1), json.Number("1")), "profiles": review["profiles"], "baselines": review["baselines"],
-			"evidence": list{old(1), old(2)}, "limitations": review["limitations"]}},
-		{r.with(tid("fnd", 1), nil), object{"claim": before["claim"], "treatment": "RESOLVED", "closure": object{"authority": at("actor", "act", 1), "rationale": "Example: the case is refused now.", "evidence": own[0]["evidence"]}}},
+			"evidence": list{old(1), seen, old(2)}, "limitations": review["limitations"]}},
+		{r.with(tid("fnd", 1), nil), object{"claim": before["claim"], "treatment": "RESOLVED", "closure": object{"authority": at("actor", "act", 1), "rationale": "Example: the case is refused now.", "evidence": list{own[0]["artifact"]}}}},
 		{r.with(wi, nil), object{"state": "ACCEPTED", "goal": reviewed["goal"], "returned": nil}},
 	} {
 		for name, want := range one.want {
@@ -87,7 +93,7 @@ func TestAnApprovalGivesACertificate(t *testing.T) {
 		}
 	}
 	probe := review["probes"].(list)[0].(object)
-	want := object{"profile": "candidate-probes", "profile_version": "v1", "probe": "AP-01", "probe_version": "v1", "outcome": "FOUND_NOTHING", "inspected": list{"a.go"}, "coverage": "x", "limitations": list{}, "evidence": object{"reused": list{old(1)}, "new": list{}}}
+	want := object{"profile": "candidate-probes", "profile_version": "v1", "probe": "AP-01", "probe_version": "v1", "outcome": "FOUND_NOTHING", "inspected": list{"a.go"}, "coverage": "x", "limitations": list{}, "evidence": object{"reused": list{old(1)}, "new": list{seen}}}
 	if n := len(review["profiles"].(list)); n != 7 || !reflect.DeepEqual(probe, want) || len(review["probes"].(list)) != 18 || review["quality_results"].(list)[2].(object)["criterion"] != "implementation-quality/v1 IM-03" {
 		t.Error(n, probe)
 	}
@@ -110,11 +116,12 @@ func TestWhatIsSavedAsItWasRead(t *testing.T) {
 			return errors.Join(err, err2)
 		}
 		var w, no store.Write
-		s.sub.Probes[0].ProbeVersion = "v2"
+		s.sub.Probes[0].ProbeVersion, s.sub.Checks = "v2", slices.Repeat(s.sub.Checks[:1], 6) // one run twice, and four that differ from it in one thing each
+		s.sub.Checks[2].Command, s.sub.Checks[3].StartedAt, s.sub.Checks[4].EndedAt, s.sub.Checks[5].ExitCode = "x", "x", "x", 9
 		err = r.complete(ctx, v, &w, s)
 		raw, _ := json.Marshal(w.Records)
-		if want := `"probe":"AP-01","probe_version":"v2","profile":"candidate-probes","profile_version":"v1"`; !strings.Contains(string(raw), want) {
-			t.Errorf("no %s in %s", want, raw)
+		if want := `"probe":"AP-01","probe_version":"v2","profile":"candidate-probes","profile_version":"v1"`; !strings.Contains(string(raw), want) || strings.Count(string(raw), `"exit_code"`) != 5 {
+			t.Errorf("no %s, or not five runs, in %s", want, raw)
 		}
 		s.given.Prior[0].ID = tid("fnd", 9) // it can't be read
 		if r.complete(ctx, v, &no, s) == nil {
@@ -123,6 +130,22 @@ func TestWhatIsSavedAsItWasRead(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestAnApprovalLeavesAPlanningChangeOpen(t *testing.T) {
+	t.Parallel()
+	r := sits(t)
+	r.put(r.with(tid("fnd", 1), object{"proposal": "PLANNING_CHANGE"}))
+	r.given.Prior[0].Revision = 2
+	set(r.body, "contents/prior/0/revision", 2)
+	r.judged("APPROVED")
+	_, _, versions, _ := Checklists()
+	err := r.DB.Published.Read(func(v *store.View) error {
+		return Usable(ctx, v, r.certificate().ID, strings.Repeat("a", 40), versions)
+	})
+	if now := r.with(tid("fnd", 1), nil); now["treatment"] == "RESOLVED" || now["closure"] != nil || !errors.Is(err, ErrUnusable) || !strings.Contains(err.Error(), tid("fnd", 1)) {
+		t.Errorf("%v %v", now, err)
 	}
 }
 
@@ -142,12 +165,12 @@ func TestARequestForChanges(t *testing.T) {
 			set(r.body, f+"proposal", "CURRENT_CORRECTION")
 			set(r.body, f+"evidence", list{"e2", "e1"})
 			set(r.body, "evidence/0/observed_at", "2027-01-01T12:05:00.5Z")
-		}, 1, []string{`"discovered_at":"2027-01-01T12:05:00.5Z"`, `"disposition":"RESOLVED: `}},
+		}, 2, []string{`"discovered_at":"2027-01-01T12:05:00.5Z"`, `"disposition":"RESOLVED: `}},
 		"for a criterion that fails": {func(r *court) {
 			set(r.body, f+"proposal", "PLANNING_CHANGE")
 			set(r.body, f+"evidence", list{"e1"}) // seen before e2
 			set(r.body, c+"conformance/0/result", "FAIL")
-		}, 1, []string{`"result":"FAIL"`, `"proposal":"PLANNING_CHANGE"`, `"discovered_at":"2027-01-01T12:00:00Z"`}},
+		}, 2, []string{`"result":"FAIL"`, `"proposal":"PLANNING_CHANGE"`, `"discovered_at":"2027-01-01T12:00:00Z"`}},
 		"with nothing of its own": {func(r *court) { // and a probe that found what an earlier Finding says
 			open(r)
 			all := r.body["contents"].(object)
@@ -163,7 +186,7 @@ func TestARequestForChanges(t *testing.T) {
 			set(r.body, c+"probes/1/outcome", "FOUND")
 			set(r.body, c+"probes/1/findings", list{"f1", tid("fnd", 1)})
 			maps.Copy(r.body["contents"].(object)["probes"].(list)[2].(object), object{"inspected": list{}, "outcome": "NOT_APPLICABLE", "limitations": list{"one"}, "reason": "It has none."})
-		}, 2, []string{`"outcome":"NOT_APPLICABLE"`, `"reason":"It has none."`, `"limitations":["one"]`}},
+		}, 3, []string{`"outcome":"NOT_APPLICABLE"`, `"reason":"It has none."`, `"limitations":["one"]`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -181,15 +204,15 @@ func TestARequestForChanges(t *testing.T) {
 			if len(own) != one.own || r.certificate().ID != "" || r.with(wi, nil)["state"] != "IN_REVIEW" || !reflect.DeepEqual(r.with(tid("fnd", 1), nil), before) {
 				t.Error(own)
 			}
-			if one.own == 2 && !reflect.DeepEqual(review["probes"].(list)[1].(object)["findings"], list{object{"kind": "finding", "id": own[0]["id"]}, first}) {
-				t.Error(review["probes"].(list)[1], own[0]["id"])
+			if one.own == 3 && !reflect.DeepEqual(review["probes"].(list)[1].(object)["findings"], list{object{"kind": "finding", "id": own[1]["id"]}, first}) {
+				t.Error(review["probes"].(list)[1], own[1]["id"])
 			}
 		})
 	}
 }
 
-// A Finding names what the review was asked about, whether that is saved as a record yet or not. And the
-// Reviewer goes on from two reviews of the same candidate.
+// A Finding names what the review was asked about, whether that is saved as a record yet or not. One run shows two things. And
+// the Reviewer goes on from two reviews of the same candidate.
 func TestWhatAFindingNames(t *testing.T) {
 	t.Parallel()
 	r := sits(t)
@@ -201,8 +224,13 @@ func TestWhatAFindingNames(t *testing.T) {
 		names, want = append(names, object{"id": one.ID, "revision": 1}), append(want, exact(one.Kind, one.ID, json.Number("1")))
 	}
 	set(r.body, "findings/0/violated", names)
+	c := r.body["contents"].(object)
+	again := maps.Clone(c["checks"].(list)[0].(object))
+	again["evidence"], again["observed"] = "e2", "Example: the second thing."
+	c["checks"] = append(c["checks"].(list), again)
+	set(r.body, "evidence/1/basis", "EXECUTED")
 	review, own := r.judged("APPROVED")
-	if review["round"] != json.Number("1") || !reflect.DeepEqual(own[0]["violated"], want) {
+	if review["round"] != json.Number("1") || !reflect.DeepEqual(own[1]["violated"], want) || len(own[0]["execution"].(object)["commands"].(list)) != 1 || len(own[0]["observations"].(list)) != 2 {
 		t.Error(review["round"], own)
 	}
 }

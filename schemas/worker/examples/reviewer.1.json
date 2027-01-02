@@ -24,7 +24,7 @@
   ],
   "workflow": [{"condition": "only this candidate", "result": "PASS", "reason": "Example: the pull request has this commit alone.", "evidence": ["e2"], "accepted": [], "findings": []}],
   "accepted": [{"evidence": "evd_00000000000000000000000000000001", "revision": 1, "reason": "Example: the same commit, and its control fails where it has to."}],
-  "checks": [{"evidence": "e1", "command": "go test ./example", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "started_at": "2027-01-01T11:59:00Z", "ended_at": "2027-01-01T12:00:00Z", "exit_code": 1, "expected_exit": 1, "expected": "Example: it fails without the guard.", "observed": "Example: 1 test failed.", "covers": ["the guard"]}],
+  "checks": [{"evidence": "e1", "command": "go test ./example", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "started_at": "2027-01-01T11:59:00Z", "ended_at": "2027-01-01T12:00:00Z", "exit_code": 1, "expected_exit": 1, "expected": "Example: it fails without the guard.", "observed": "Example: 1 test failed.", "covers": []}],
   "platform": "Example: linux/amd64, go1.27.5",
   "probes": [
    {"profile": "ai-code-traps", "version": "v1", "probe": "AA-01", "probe_version": "v1", "outcome": "FOUND_NOTHING", "evidence": ["e2"], "accepted": [], "findings": [], "limitations": [], "inspected": ["example/name.go"], "coverage": "Example: every new name was traced to an outcome."},

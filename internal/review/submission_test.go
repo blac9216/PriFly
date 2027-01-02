@@ -76,7 +76,7 @@ func TestTheExampleIsRead(t *testing.T) {
 	}
 	// Members of one kind get different values, so that each can be seen where it belongs.
 	const c, p = "contents/checks/0/", "contents/probes/0/"
-	for path, value := range map[string]any{c + "exit_code": 3, c + "expected_exit": 4, c + "commit": strings.Repeat("d", 40), p + "version": "v2", p + "probe_version": "v3", p + "accepted": list{"evd_" + strings.Repeat("3", 32)}, p + "findings": list{"f2"}, p + "limitations": list{"l"}, p + "reason": "r"} {
+	for path, value := range map[string]any{c + "exit_code": 3, c + "expected_exit": 4, c + "commit": strings.Repeat("d", 40), c + "covers": list{"the guard"}, p + "version": "v2", p + "probe_version": "v3", p + "accepted": list{"evd_" + strings.Repeat("3", 32)}, p + "findings": list{"f2"}, p + "limitations": list{"l"}, p + "reason": "r"} {
 		set(sent, path, value)
 	}
 	s, body, err := Read(read(t, sent))
@@ -281,13 +281,13 @@ func TestWhatIsMissing(t *testing.T) {
 		{object{verdict: changes, "findings/0/proposal": "CURRENT_CORRECTION", o + "result": "FAIL"}, nil, ""},
 		{object{verdict: changes, "findings/0/proposal": "PLANNING_CHANGE", o + "result": "FAIL", w + "result": "UNKNOWN", w + "evidence": none}, nil, ""},
 		{object{verdict: changes, "contents/prior/0/disposition": "UNRESOLVED", p + "0/outcome": "NOT_PROBED", p + "0/reason": "Example: no time."}, nil, ""},
-		{object{q + "reason": strings.Repeat("long ", 400), "contents/checks": none, q + "accepted": list{evd + "1"}, "contents/accepted/0/revision": 3, "contents/accepted/0/evidence": evd + "2", "contents/conformance/1/accepted": list{evd + "2"}, q + "evidence": none}, nil, im3 + ` names what it didn't accept: ["` + evd + `1"]` + "\nnothing shows that " + im3 + " is PASS"},
+		{object{q + "reason": strings.Repeat("long ", 400), "contents/checks": none, q + "accepted": list{evd + "1"}, "contents/accepted/0/revision": 3, "contents/accepted/0/evidence": evd + "2", "contents/conformance/1/accepted": list{evd + "2"}, q + "evidence": none}, nil, `evidence "e1" was executed, and no check says what ran` + "\n" + im3 + ` names what it didn't accept: ["` + evd + `1"]` + "\nnothing shows that " + im3 + " is PASS"},
 		{object{verdict: changes, "findings/0/proposal": "CURRENT_CORRECTION", w + "result": "FAIL"}, nil, only + uncorrected},
 		// a defect that has a Finding already
 		{object{verdict: changes, "contents/prior/0/disposition": "UNRESOLVED", o + "result": "FAIL", o + "findings": list{fnd + "1"}, p + "0/outcome": "FOUND", p + "0/findings": list{fnd + "1"}}, nil, ""},
 		{object{verdict: changes, "findings/0/proposal": "CURRENT_CORRECTION", o + "result": "FAIL", o + "findings": list{fnd + "1"}}, nil, `obligation "O1" names what is no Finding of its own, and no open one: ["` + fnd + `1"]` + "\n" + `obligation "O1"` + uncorrected},
 		{object{verdict: changes, "contents/prior/0/disposition": "UNRESOLVED", o + "result": "FAIL", o + "findings": list{fnd + "2"}}, nil, `obligation "O1" names what is no Finding of its own, and no open one: ["` + fnd + `2"]` + "\n" + `obligation "O1"` + uncorrected},
-		{object{"contents/checks/0/evidence": "f1"}, nil, `a check names "f1", which is no evidence`},
+		{object{"contents/checks/0/evidence": "f1"}, nil, `a check names "f1", which is no evidence` + "\n" + `evidence "e1" was executed, and no check says what ran`},
 		{object{"findings/0/severity/reason": "-"}, nil, `the severity of Finding "f1" gives no reason: "-"`},
 		{object{"evidence/1/observed_at": nil}, nil, `Finding "f1" names what doesn't say when it was seen: ["e2"]`},
 		// what was given
@@ -317,7 +317,7 @@ func TestWhatIsMissing(t *testing.T) {
 			"contents/probes": list{probe("AA-06", "FOUND", object{"findings": list{"f1", "f2"}, "inspected": list{"-", "a"}}), probe("AA-02", "FOUND_NOTHING", object{"inspected": list{"a"}, "coverage": "all"}), probe("AA-01", "NOT_PROBED", object{"reason": "tbd"}), probe("AA-06", "NOT_APPLICABLE", object{"reason": "x"})},
 			"contents/prior":  list{stored("finding", fnd+"1", "disposition", "RESOLVED", "x"), stored("finding", fnd+"2", "disposition", "UNRESOLVED", "none"), stored("finding", fnd+"1", "disposition", "UNRESOLVED", "x")}}, nil,
 			strings.Join([]string{"accepting " + evd + `1 gives no reason: "LGTM"`, "accepting " + evd + `3 gives no reason: "-"`, `Finding "f2" names what doesn't say when it was seen: ["e4" "e5"]`, `Finding "f2" rests on nothing that the Reviewer ran or read`,
-				`Finding "f4" names what doesn't say when it was seen: ["e2"]`, `a check names "e8", which is no evidence`, `a check names "e7", which is no evidence`, `nothing shows that obligation "O4" is PASS`, `obligation "O5" gives no reason: "yes"`, `obligation "O5" names what is no evidence: ["e9" "e8"]`,
+				`Finding "f4" names what doesn't say when it was seen: ["e2"]`, `a check names "e8", which is no evidence`, `check "e2" names evidence that is only READ`, `a check names "e7", which is no evidence`, `nothing shows that obligation "O4" is PASS`, `obligation "O5" gives no reason: "yes"`, `obligation "O5" names what is no evidence: ["e9" "e8"]`,
 				`obligation "O5" names what is only assumed or supplied: ["e5" "e3"]`, `obligation "O5" names what it didn't accept: ["` + evd + `4" "` + evd + `6"]`, `obligation "O5" names what is no Finding of its own, and no open one: ["e1" "f9"]`, `obligation "O5"` + uncorrected,
 				`obligation "O6" names what is no evidence: ["f1"]`, `obligation "O6" names what is no Finding of its own, and no open one: ["f8"]`, `obligation "O7" names what is only assumed or supplied: ["e3"]`, `obligation "O7" names what it didn't accept: ["` + evd + `5"]`, `nothing shows that obligation "O7" is FAIL`,
 				aa1 + ` gives no reason: "tbd"`, "Finding " + fnd + `2 of revision 1 gives no reason: "none"`, "evidence " + evd + "2 of revision 1 was not given", "evidence " + evd + "3 of revision 1 was not given", "evidence " + evd + "1 of revision 1 is there twice",
@@ -356,7 +356,7 @@ func TestWhatIsMissing(t *testing.T) {
 	for i, change := range []func(*Subject){func(s *Subject) { s.Candidate += "1" }, func(s *Subject) { s.Commit = s.Commit[1:] + "b" }, func(s *Subject) { s.Tree = "a" + s.Tree[1:] }, func(s *Subject) { s.Base = s.Base[1:] + "d" }, func(s *Subject) { s.PullRequest = 112 }} {
 		g := given()
 		change(&g.Subject)
-		if _, _, missing := complete(t, example(t), g); len(missing) != 1 {
+		if _, _, missing := complete(t, example(t), g); len(missing) != 1 && i != 1 || len(missing) == 0 { // of another commit, the check is named too
 			t.Errorf("another subject, %d", i)
 		}
 	}
