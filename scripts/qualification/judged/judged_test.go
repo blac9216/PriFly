@@ -13,15 +13,17 @@ type part struct {
 }
 
 type run struct {
-	Real  bool      `json:"real"`
-	At    time.Time `json:"at"`
-	Parts []part    `json:"parts"`
-	May   *part     `json:"may,omitempty"`
+	Real  bool            `json:"real"`
+	At    time.Time       `json:"at"`
+	Parts []part          `json:"parts"`
+	May   *part           `json:"may,omitempty"`
+	Cases map[string]part `json:"cases,omitempty"`
+	Two   [2]int          `json:"two,omitempty"`
 }
 
 var rules = []Criterion[run]{
 	{"first", []string{"parts"}, func(r *run, v *Verdict) { v.No(r.Parts[0].Name == "bad", "it is %s", r.Parts[0].Name) }},
-	{"second", []string{"at", "may"}, func(r *run, v *Verdict) { v.Unsure(r.At.IsZero(), "when") }},
+	{"second", []string{"at", "may", "cases.*.name", "two"}, func(r *run, v *Verdict) { v.Unsure(r.At.IsZero(), "when") }},
 }
 
 const good = `{"real": true, "at": "2026-12-31T00:00:00Z", "parts": [{"name": "a", "of": {"x": 0}}]}`
@@ -38,12 +40,15 @@ func TestWhatIsMissingIsUnknownWhereItIsNeeded(t *testing.T) {
 		{"true", "false", Pass, Pass, ""},
 		{`"name": "a", `, "", Unknown, Pass, "UNKNOWN: parts.0.name is not recorded"},
 		{`"x": 0`, `"x": null`, Unknown, Pass, "UNKNOWN: parts.0.of.x is not recorded"},
+		{`"x": 0`, `"z": null, "y": null, "x": null`, Unknown, Pass, "UNKNOWN: parts.0.of.x is not recorded; UNKNOWN: parts.0.of.y is not recorded; UNKNOWN: parts.0.of.z is not recorded"},
 		{`{"x": 0}`, "null", Unknown, Pass, "UNKNOWN: parts.0.of is not recorded"},
 		{`[{"name": "a", "of": {"x": 0}}]`, "null", Unknown, Pass, "UNKNOWN: parts is not recorded"},
 		{`{"name": "a", "of": {"x": 0}}`, "null", Unknown, Pass, "UNKNOWN: parts.0 is not recorded"},
 		{`"at": "2026-12-31T00:00:00Z", `, "", Pass, Unknown, "UNKNOWN: at is not recorded"},
 		{`"real"`, `"may": null, "real"`, Pass, Unknown, "UNKNOWN: may is not recorded"},
 		{`"real"`, `"may": {"name": "b"}, "real"`, Pass, Unknown, "UNKNOWN: may.of is not recorded"},
+		{`"real"`, `"cases": {"one.b": {"of": {}}}, "real"`, Pass, Unknown, "UNKNOWN: cases.one.b.name is not recorded"},
+		{`"real"`, `"two": [1, null], "real"`, Pass, Unknown, "UNKNOWN: two.1 is not recorded"},
 		{`"a"`, `"bad"`, Fail, Pass, "it is bad"},
 		{`2026-`, `0001-`, Pass, Pass, ""},
 		{`2026-12-31`, `0001-01-01`, Pass, Unknown, "UNKNOWN: when"},
@@ -77,7 +82,7 @@ func TestAPartOfAPartIsNeeded(t *testing.T) {
 }
 
 func TestEvidenceThatIsNotOfTheFormIsAnError(t *testing.T) {
-	for _, bad := range []string{"", "[]", good + "{}", strings.Replace(good, `"real"`, `"verdict": "PASS", "real"`, 1), strings.Replace(good, `"a"`, "1", 1)} {
+	for _, bad := range []string{"", "[]", "null", good + "{}", strings.Replace(good, `"real"`, `"PARTS": null, "real"`, 1), strings.Replace(good, `"at"`, `"at": null, "at"`, 1), strings.Replace(good, `"real"`, `"verdict": "PASS", "real"`, 1), strings.Replace(good, `"a"`, "1", 1)} {
 		if _, _, err := judge(bad); err == nil {
 			t.Errorf("%q was read", bad)
 		}
