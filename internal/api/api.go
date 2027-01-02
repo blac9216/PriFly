@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/admission"
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -25,10 +26,11 @@ import (
 
 // Request asks for one operation. The prifly command writes it.
 type Request struct {
-	Operation string            `json:"operation"` // "bundle.import" or "query"
+	Operation string            `json:"operation"` // "bundle.import", "query", or one of spoken
 	Command   string            `json:"command"`
 	Files     map[string][]byte `json:"files"` // bundle.json, and each file that it names, by path
 	Query     *query.Ask        `json:"query,omitempty"`
+	Question  *attention.Words  `json:"question,omitempty"`
 }
 
 // Reply is the answer. With an Error, no outcome is known, and the same command may be asked again. With Findings and
@@ -45,7 +47,7 @@ type Reply struct {
 	Findings    []string `json:"findings,omitempty"`
 	Notices     []string `json:"notices,omitempty"`
 
-	Refused string        `json:"refused,omitempty"` // why a query has no answer, which asking again won't change
+	Refused string        `json:"refused,omitempty"` // why a query has no answer, or a question wasn't changed, which asking again won't change
 	Answer  *query.Answer `json:"answer,omitempty"`
 }
 
@@ -59,11 +61,15 @@ var commandID = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
 // badPath are the errors of admission.Unpack that a file's path causes, and not the disk.
 var badPath = []error{syscall.EINVAL, syscall.ENOTDIR, syscall.EISDIR, syscall.EEXIST, syscall.ENAMETOOLONG}
 
+// spoken is all that can be done with a question here. It changes words, or ends an observation, and decides nothing.
+var spoken = []string{"attention.observe", "attention.end", "attention.reword", "attention.not_clear"}
+
 // Server answers requests.
 type Server struct {
 	Actors map[uint32]string                                                      // the actor that each user of the system may ask as
 	Import func(context.Context, store.Command, string) (admission.Answer, error) // an Importer's
 	Query  func(context.Context, query.Ask) (query.Answer, error)                 // a Reader's
+	Desk   *attention.Desk                                                        // nil: nobody can speak of a question
 	Folder string                                                                 // for the files of a running request
 	Wait   time.Duration                                                          // for the caller, and then for the outcome
 }
@@ -97,6 +103,17 @@ func (s *Server) answer(conn net.Conn) (out Reply, err error) {
 			return out, nil
 		}
 		out.Answer = &a
+		return out, err
+	}
+	if s.Desk != nil && r.Question != nil && commandID.MatchString(r.Command) && slices.Contains(spoken, r.Operation) {
+		a, err := s.Desk.Say(ctx, store.Command{ID: r.Command, Actor: s.Actors[user], Correlation: r.Command}, r.Operation, *r.Question)
+		if attention.Refused(err) {
+			return Reply{Refused: err.Error()}, nil
+		}
+		if a.Rejection != nil {
+			out.Refused = a.Rejection.Detail
+		}
+		out.Disposition, out.Sequence, out.Generation = string(a.Disposition), a.Sequence, a.Generation
 		return out, err
 	}
 	if r.Operation != "bundle.import" || !commandID.MatchString(r.Command) {

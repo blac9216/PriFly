@@ -82,7 +82,7 @@ func TestTheOwnersDoor(t *testing.T) {
 		{"no command ID", `{"operation":"release.ask","command":"x"}`, `"refused":"no command ID"`},
 		{"more than a command ID", strings.Replace(request("release.ask", 71, 10, ""), "cmd_", "xcmd_", 1), `"refused":"no command ID"`},
 		{"nothing asked for", `{"operation":"release.ask","command":"` + bundletest.ID("cmd", 71) + `"}`, `"refused":"unknown operation"`},
-		{"another operation", request("release", 71, 10, ""), `"refused":"unknown operation"`},
+		{"another operation", request("release", 71, 10, `,"question":{}`), `"refused":"unknown operation"`},
 		{"half a request", `{"operation":"release.ask"`, `"error":"not a request`},
 		{"refused", request("release.ask", 72, 0, ""), `"next":"correct the plan or what is asked for"`},
 		{"other words", request("release.confirm", 73, 10, words("yes")), `"refused":"this confirms something else than request `},
