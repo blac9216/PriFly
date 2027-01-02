@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/scheduler"
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -149,6 +150,16 @@ func (w *work) names(t *testing.T, n int, want ...string) {
 	}
 }
 
+func (w *work) makeReady(t *testing.T, n int) error {
+	t.Helper()
+	w.n++
+	a, err := w.judge.Ready(ctx, w.rig.Lane, command(w.n), wi(n))
+	if err == nil && a.Disposition != publication.Released {
+		t.Errorf("%+v", a)
+	}
+	return err
+}
+
 func TestTheReleaseSaysWhatItCovers(t *testing.T) {
 	w := planned(t)
 	w.waits(t, 2, "release: no open execution release covers it")
@@ -191,6 +202,33 @@ func TestTheReleaseSaysWhatItCovers(t *testing.T) {
 	w.waits(t, 2, "state: it is IN_REVIEW")
 }
 
+func TestOnlyTheOwnersReleaseMakesWorkReady(t *testing.T) {
+	w := planned(t)
+	if err := w.makeReady(t, 2); !errors.Is(err, scheduler.ErrHeld) || w.published(t, wi(2))["state"] != "PROPOSED" {
+		t.Error(err)
+	}
+	w.confirm(t, w.ask(t, Ask{w.pkg, execution, Budget{10, 900}, ""}))
+	if err := w.makeReady(t, 1); !errors.Is(err, scheduler.ErrHeld) || !strings.Contains(err.Error(), "dependency: ") {
+		t.Error("its dependency isn't met:", err)
+	}
+	if err := w.makeReady(t, 2); err != nil {
+		t.Fatal(err)
+	}
+	if rec := w.published(t, wi(2)); rec["state"] != "READY" || rec["goal"] != "g" {
+		t.Error(rec)
+	}
+	if err := w.makeReady(t, 2); !errors.Is(err, scheduler.ErrHeld) || !strings.Contains(err.Error(), "it is READY") {
+		t.Error("ready twice:", err)
+	}
+	// What only keeps an attempt from starting doesn't keep the work from being ready. A spent limit does.
+	for says, n := range map[string]int{"limits": 3, "place": 4, "verdict": 5} {
+		w.says[says+" "+wi(n)] = "none left"
+		if err := w.makeReady(t, n); errors.Is(err, scheduler.ErrHeld) != (says == "limits") {
+			t.Error(says, err)
+		}
+	}
+}
+
 // A release of the planning lets nobody build, also if the package holds the Work Items.
 func TestAPlanningReleaseStartsNothing(t *testing.T) {
 	w := planned(t, bundletest.Set("rpk2", "proposed_release", "DELIVERY_PLANNING"))
@@ -227,6 +265,22 @@ func TestADependencyNamesItsCondition(t *testing.T) {
 	w.on(t, "PR integrated; done", "done has to be met", nil)
 }
 
+func TestMergedIsNeitherQualifiedNorValidated(t *testing.T) {
+	w := released(t)
+	vt := bundletest.ID("vt", 1)
+	w.set(t, wi(2), object{"state": "INTEGRATED", "validation_targets": []any{}})
+	w.on(t, "profile qualified", "no record can say yet", nil)
+	w.on(t, "target validated", "names no Validation Target", nil)
+	w.set(t, wi(2), object{"validation_targets": []any{named("validation_target", vt)}})
+	w.on(t, "target validated", vt+" is PENDING_VALIDATION", nil)
+	w.validated(t, vt)
+	w.on(t, "target validated", "", nil)
+	w.set(t, wi(2), object{"state": "ACCEPTED"})
+	w.on(t, "target validated", "it is ACCEPTED", nil)
+	w.on(t, "target validated", "", object{"prerequisite": exact(store.Ref{Kind: "validation_target", ID: vt, Revision: 1})})
+	w.on(t, "PR integrated", "nobody can judge", nil)
+}
+
 func (w *work) owned(t *testing.T, kind, by string) (out []object) {
 	t.Helper()
 	if err := w.rig.Published.Read(func(v *store.View) error {
@@ -247,6 +301,11 @@ func (w *work) owned(t *testing.T, kind, by string) (out []object) {
 	return out
 }
 
+func (w *work) validated(t *testing.T, vt string) {
+	t.Helper()
+	w.set(t, vt, object{"state": "NOT_REQUIRED", "basis": "b", "policy": exact(store.Ref{Kind: "policy", ID: bundletest.ID("pol", 1), Revision: 1})})
+}
+
 func TestAnActiveBlockerHoldsOnlyItsItem(t *testing.T) {
 	w := released(t)
 	block := object{"work_item": named("work_item", wi(2)), "reason": "too big", "clear_condition": "a new plan", "cause": exact(store.Ref{Kind: "work_item", ID: wi(2), Revision: 1})}
@@ -254,8 +313,112 @@ func TestAnActiveBlockerHoldsOnlyItsItem(t *testing.T) {
 	w.waits(t, 2, "blocker: too big. It ends when: a new plan")
 	w.names(t, 2, bundletest.ID("blk", 1))
 	w.waits(t, 4)
+	if err := w.makeReady(t, 2); !errors.Is(err, scheduler.ErrHeld) {
+		t.Error(err)
+	}
 	w.set(t, bundletest.ID("blk", 1), object{"state": "CLEARED"})
 	w.waits(t, 2)
+}
+
+func TestAnOpenFindingHoldsWhatItIsAbout(t *testing.T) {
+	w := released(t)
+	base := store.Ref{Kind: "delivery_baseline", ID: text(w.published(t, wi(2))["delivery_baseline"].(object)["id"]), Revision: 1}
+	release := w.look(t, wi(2)).Plan[0]
+	graph := w.published(t, release.ID)["planning_record"].(object)
+	envelope := store.Ref{Kind: "implementation_envelope", ID: text(w.published(t, wi(2))["implementation_envelope"].(object)["id"]), Revision: 1}
+	for i, about := range []store.Ref{{Kind: "work_item", ID: wi(2), Revision: 1}, base, release, w.look(t, wi(2)).Plan[1], envelope, {Kind: "review_package", ID: w.pkg, Revision: 1}, {Kind: "planning_record", ID: text(graph["id"]), Revision: 1}} {
+		f := w.finding(t, w.pkg, 70+i, about)
+		id := text(f["id"])
+		f["proposal"], f["treatment"] = "PLANNING_CHANGE", "AWAITING_TRIAGE"
+		delete(f, "work_item")
+		w.n++
+		w.write(t, w.n, f)
+		w.waits(t, 2, "finding: "+text(f["claim"]))
+		if i == 0 {
+			w.waits(t, 4)
+		}
+		w.set(t, id, object{"proposal": "FOLLOW_UP"})
+		w.waits(t, 2)
+	}
+	d := w.finding(t, w.pkg, 79, store.Ref{Kind: "work_item_dependency", ID: text(w.owned(t, "work_item_dependency", wi(1))[0]["id"]), Revision: 1})
+	delete(d, "work_item")
+	w.n++
+	w.write(t, w.n, d)
+	w.waits(t, 1, "finding: ", "dependency: ")
+}
+
+func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
+	w := released(t)
+	vt := bundletest.ID("vt", 1)
+	for n := range 4 {
+		if err := w.makeReady(t, n+2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := w.published(t, vt)
+	target["id"], target["revision"] = bundletest.ID("vt", 2), json.Number("1")
+	delete(target, "provenance")
+	w.n++
+	w.write(t, w.n, target)
+	names := func(n, target int) {
+		w.set(t, wi(n), object{"validation_targets": []any{named("validation_target", bundletest.ID("vt", target))}})
+	}
+	names(2, 1)
+	names(3, 2)
+	w.set(t, wi(4), object{"validation_targets": []any{}})
+	names(5, 1)
+	target1, base := store.Ref{Kind: "validation_target", ID: vt, Revision: 1}, store.Ref{Kind: "delivery_baseline", ID: text(w.published(t, wi(3))["delivery_baseline"].(object)["id"]), Revision: 1}
+	repair := func(n int) object {
+		return object{"proposal": "PLANNING_CHANGE", "treatment": "WORK_IN_PROGRESS", "links": []any{exact(store.Ref{Kind: "work_item", ID: wi(n), Revision: 1})}}
+	}
+	found := func(n int, about store.Ref, more object) {
+		f := w.finding(t, w.pkg, n, about)
+		f["proposal"], f["treatment"] = "PLANNING_CHANGE", "AWAITING_TRIAGE"
+		delete(f, "work_item")
+		maps.Copy(f, more)
+		w.n++
+		w.write(t, w.n, f)
+	}
+	found(80, target1, repair(5))
+	found(84, base, object{"proposal": "FOLLOW_UP", "blocks": []any{exact(target1)}}) // it says nothing of work that doesn't name the target
+	w.set(t, vt, object{"state": "VALIDATION_FAILED", "blockers": []any{named("finding", bundletest.ID("fnd", 80))},
+		"version_set": []any{object{"repository": named("repository", bundletest.ID("repo", 1)), "commit": head, "tree": head}}})
+	w.waits(t, 2, "finding: ", "finding: ", "validation: this work adds to it")
+	w.waits(t, 3)
+	w.waits(t, 4, "validation: nothing says whether")
+	w.waits(t, 5) // it is the repair
+	// Work that is built on what adds to the target waits too, however far below that is.
+	depend := func(n, on, by int) {
+		w.save(t, "work_item_dependency", n, object{"work_item": named("work_item", wi(by)), "prerequisite": exact(store.Ref{Kind: "work_item", ID: wi(on), Revision: 1}), "condition": "PR integrated"})
+	}
+	names(1, 2)
+	w.set(t, wi(1), object{"state": "READY"})
+	w.set(t, wi(2), object{"state": "INTEGRATED"})
+	w.waits(t, 1, "validation: "+vt+" failed, and this work is built on "+wi(2))
+	names(4, 2)
+	depend(90, 1, 4)
+	w.set(t, wi(1), object{"state": "INTEGRATED"})
+	w.waits(t, 4, "validation: "+vt+" failed, and this work is built on "+wi(2))
+	depend(91, 2, 5)
+	w.waits(t, 5) // but the repair goes on
+	// A second Finding on the target, without a repair yet, and then with one that doesn't name the target.
+	names(3, 2)
+	found(81, target1, nil)
+	w.waits(t, 5)
+	w.set(t, bundletest.ID("fnd", 81), repair(3))
+	w.waits(t, 3)
+	w.waits(t, 5)
+	w.set(t, wi(5), object{"state": "INTEGRATED"}) // its Finding is still open
+	w.waits(t, 3)
+	// Nor do repairs wait for each other's Findings on anything else that they rest on.
+	found(82, base, object{"links": w.finding(t, w.pkg, 82, base)["scopes"]}) // a plan, and no work yet
+	w.waits(t, 3, "finding: ")
+	w.waits(t, 4, "finding: ", "validation: ")
+	w.set(t, bundletest.ID("fnd", 82), repair(4))
+	w.waits(t, 3)
+	w.waits(t, 4, "validation: ") // it repairs, but not the target
+	found(83, store.Ref{Kind: "work_item", ID: wi(3), Revision: 1}, repair(4))
+	w.waits(t, 3, "finding: ")
 }
 
 func TestWhatKeepsAnAttemptFromStarting(t *testing.T) {
@@ -322,6 +485,9 @@ func TestTheStoreFails(t *testing.T) {
 
 func TestAnAttemptHoldsItsItemUntilItEnded(t *testing.T) {
 	w := released(t)
+	if err := w.makeReady(t, 2); err != nil {
+		t.Fatal(err)
+	}
 	w.save(t, "worker_attempt", 5, object{"work_item": named("work_item", wi(2)), "inputs": []any{}, "outputs": []any{}, "input_artifacts": []any{}, "manifest": w.published(t, w.pkg)["manifest"], "state": "RUNNING", "cancellation": nil, "evidence": []any{}, "predecessor": nil})
 	for _, state := range []string{"ADMITTED", "RUNNING", "DRAINING"} {
 		w.set(t, bundletest.ID("att", 5), object{"state": state})

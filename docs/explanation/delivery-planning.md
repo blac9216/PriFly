@@ -44,6 +44,8 @@ GAO's estimating guidance supplies the basis/method/uncertainty discipline, not 
 
 A dependency must name the condition that releases its dependent work. Typical conditions are “the prerequisite PR is integrated,” “the interface decision is baselined,” or “this Validation Target is validated.” It must not rely on an ambiguous generic `done` flag.
 
+Factory judges three conditions, in exactly these words; several are joined by `; `, and all have to be met. A Work Item with any other words waits, and says so. `PR integrated`: the prerequisite Work Item is `INTEGRATED`. `profile qualified`: a live run qualified the profile that it brings; no record can say so yet, and an import refuses it. `target validated`: the named Validation Target, or every one that the prerequisite Work Item names, is `VALIDATED` or `NOT_REQUIRED`, and that Work Item is `INTEGRATED`.
+
 Lanes group work for useful concurrency. Planned area/file overlap is a conservative scheduling hint. Actual edits, shared public contracts, schema changes, shared deployment environments, and validation targets can create conflicts even when filenames differ. Factory may serialize admission where safe independence is unproven.
 
 ### Gate 2 — Delivery Readiness
