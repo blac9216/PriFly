@@ -26,6 +26,7 @@ Commands:
                                         List what is published, the newest first, 50 at a time.
                                         A family is work, attempt, attention or validation.
   <family> show [--json] <socket> <id>  Show one of them, and what has to do with it.
+  status <socket>                       Tell the owner whether PriFly is active, why not, and what helps.
   release [--replace <release>] <socket> <package> <phase> <attempts> <worker-minutes>
                                         Show the owner exactly what they would release, and release it
                                         once they have typed the words it asks for.
@@ -62,6 +63,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	if len(args) >= 2 && args[0] == "attention" && args[1] != "list" && args[1] != "show" {
 		return runQuestion(args[1:], os.Stdin, stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "status" {
+		return runStatus(args[1:], stdout, stderr)
 	}
 	if len(args) >= 1 && families[args[0]] != "" {
 		return runQuery(args, stdout, stderr)

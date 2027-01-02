@@ -98,9 +98,14 @@ func runRelease(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return confirmRelease(args[0], asked, stdin, stdout, stderr)
 }
 
+// unsafe says whether a text could show the owner something else than it says.
+func unsafe(text string) bool {
+	return slices.ContainsFunc([]rune(text), func(c rune) bool { return c != '\n' && (c < ' ' || c > '~') })
+}
+
 // confirmRelease shows the owner what they were asked for, and releases it if they type its words.
 func confirmRelease(socket string, asked releaseReply, stdin io.Reader, stdout, stderr io.Writer) int {
-	if slices.ContainsFunc([]rune(asked.Text+asked.Phrase), func(c rune) bool { return c != '\n' && (c < ' ' || c > '~') }) {
+	if unsafe(asked.Text + asked.Phrase) {
 		fmt.Fprintln(stderr, "prifly: what priflyd shows can't be shown safely, so nothing is released")
 		return 1
 	}
@@ -140,7 +145,7 @@ func askOwner(socket string, request releaseRequest, stderr io.Writer) (r releas
 	case err == nil && r.Refused != "" && r.Error == "" && (r.Disposition == "" || r.Disposition == "REJECTED"): // the door itself refuses without a disposition
 		fmt.Fprintf(stderr, "prifly: refused: %s\nWhat helps: %s\n", bundle.Quote(r.Refused), bundle.Quote(r.Next))
 		return r, 1
-	case err != nil || r.Error != "" || r.Disposition != "RELEASED" && request.Operation != "release.show" && (request.Operation != "release.list" || r.Releases == nil): // these two save nothing, and have no disposition
+	case err != nil || r.Error != "" || r.Disposition != "RELEASED" && request.Operation != "release.show" && request.Operation != "status" && (request.Operation != "release.list" || r.Releases == nil): // these save nothing, and have no disposition
 		now := "Nothing is released by this, and asking again at the owner's socket does no harm."
 		if request.Operation == "release.confirm" {
 			now = "\"prifly release list\" shows whether it is released. Asking again can't release it twice."
