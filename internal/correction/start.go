@@ -32,8 +32,9 @@ func Types() map[string]publication.Type {
 type Starter struct {
 	Chooser
 	Lane interface {
-		Submit(context.Context, store.Command, publication.Decide) (publication.Answer, error)
+		SubmitStored(context.Context, store.Command, map[string]publication.Body, publication.Uploads, publication.Decide) (publication.Answer, error)
 	}
+	Uploads   publication.Uploads
 	Published *query.Snapshot
 	Actor     string
 	// Withdraw withdraws a prepared merge (#633).
@@ -52,6 +53,14 @@ type Equipment struct {
 	Manifest map[string]any
 	Grants   []string
 	Scope    string
+	// Artifacts are what the attempt is given that is no record: its instructions, and why it runs on this Route.
+	Artifacts []any
+	// Bodies are the manifest's bytes and those of Artifacts, by digest. They are stored before the attempt is ADMITTED.
+	Bodies map[string]publication.Body
+	// Names are saved with the first attempt that has them.
+	Names []store.Name
+	// Still says, on the state that the start is decided on, that the Route is still the one to choose. ErrBusy if it isn't.
+	Still func(ctx context.Context, v *store.View) error
 }
 
 // Start starts what a Work Item needs next, and returns the new attempt. It is ADMITTED, and not launched. While it goes on,
@@ -86,11 +95,23 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	a, err := s.Lane.Submit(ctx, store.Command{ID: candidate.NewID("cmd"), Type: StartType, TypeVersion: 1, Actor: s.Actor, Correlation: item, RequestDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(item+" "+step.Job+" "+step.Last)))}, func(v *store.View) (w store.Write, err error) {
+	a, err := s.Lane.SubmitStored(ctx, store.Command{ID: candidate.NewID("cmd"), Type: StartType, TypeVersion: 1, Actor: s.Actor, Correlation: item, RequestDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(item+" "+step.Job+" "+step.Last)))}, with.Bodies, s.Uploads, func(v *store.View) (w store.Write, err error) {
 		if now, left, err := look(v, &w); err != nil {
 			return w, err
 		} else if len(left) > 0 || !reflect.DeepEqual(now, step) {
 			return w, fmt.Errorf("%s changed meanwhile: %w", item, candidate.ErrNotYet)
+		}
+		if with.Still != nil {
+			if err := with.Still(ctx, v); err != nil {
+				return w, err
+			}
+		}
+		for _, n := range with.Names {
+			if old, _, err := v.Named(ctx, n.Name, n.Revision); err != nil {
+				return w, err
+			} else if old.ID == "" {
+				w.Names = append(w.Names, n)
+			}
 		}
 		rec, err := record(ctx, v, id, step, with, inputs, on)
 		if err != nil {
@@ -186,7 +207,7 @@ func record(ctx context.Context, v *store.View, id string, step Step, with Equip
 	}
 	role := map[bool]string{false: "IMPLEMENTER", true: "REVIEWER"}[step.Job == Review]
 	rec := map[string]any{"kind": "worker_attempt", "base": on, "schema_version": 1, "id": id, "revision": json.Number("0"), "job": map[string]any{"kind": "worker_job", "id": candidate.NewID("job")},
-		"work_item": map[string]any{"kind": "work_item", "id": step.Item}, "role": role, "role_contract": job.Role.Name, "job_contract": job.Module.Name, "inputs": inputs, "input_artifacts": []any{}, "outputs": []any{},
+		"work_item": map[string]any{"kind": "work_item", "id": step.Item}, "role": role, "role_contract": job.Role.Name, "job_contract": job.Module.Name, "inputs": inputs, "input_artifacts": append([]any{}, with.Artifacts...), "outputs": []any{},
 		"route": map[string]any{"kind": "route", "id": with.Route.ID}, "manifest": with.Manifest, "grants": each(with.Grants, func(g string) any { return g }), "scope": with.Scope, "state": "ADMITTED", "usage": map[string]any{}, "evidence": []any{}}
 	if step.After != "" {
 		before, err := candidate.Record(ctx, v, step.After)
