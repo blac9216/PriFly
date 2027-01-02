@@ -111,16 +111,19 @@ Executable JSON Schemas and tests must exist when a real producer/consumer for t
 | Name | Meaning |
 |---|---|
 | `dir` | The folder of the local state. Only one `priflyd` uses it at a time, and a second one ends at once. |
+| `short` | A folder whose path has at most 87 bytes, for the socket of Litestream, the program that copies the database to the storage. |
 | `owner_socket`, `work_socket` | The paths of the owner's door and of the local door. Anyone on the machine may connect, and each request's user is checked. |
 | `owner_user`, `owner_actor` | The number of the owner's Linux user, and the actor that they are. |
+| `actor` | The actor that PriFly itself is: `act_` and 32 digits of `0` to `9` and `a` to `f`. |
 | `actors` | Who may use the local door: a user's number, and the actor that they are. |
 | `factory` | The Factory whose machine this is. Leave it out if that isn't known yet. |
 | `storage`, `bucket`, `region` | The storage's address, which has to begin with `https://` and name a host, and where in it the Factory is. |
+| `litestream` | The file of the Litestream program, which must be the approved version. |
 | `key_file` | The plain file with the storage's key: `{"id": "...", "secret": "..."}`, and a `token` if there is one. Only its owner may be able to read it. |
 
-`priflyd` can't become active yet. It reads the storage's record at intervals of 1 to 10 minutes, changes nothing, and `prifly status` says why it isn't active. After `prifly status` it reads again as soon as a minute is over since the last time.
+`priflyd` always starts not active. It reads the storage's record at intervals of 1 to 10 minutes, changes nothing, and `prifly status` says why it isn't active. After `prifly status` it reads again as soon as a minute is over since the last time.
 
-If the storage has the record of this machine's generation, `priflyd` looks at the local state once. What it finds there stays the reason until the next start. `RECOVERY_HOLD` means that the local state is wrong or can't be proved, and that only a takeover helps. `NEEDS_REPAIR` means that something else on the machine is in the way, or that `priflyd` and the database are of different versions: then the local state may be sound, and a takeover isn't the way.
+If the storage has the record of this machine's generation, `priflyd` opens the local state, claims the standby storage grant, publishes what the last run left, and is active then. If that fails, it isn't tried again before the next start. `RECOVERY_HOLD` means that the local state is wrong or can't be proved, or that the grant's tries are used up, and that only a takeover helps. `NEEDS_REPAIR` means that something else on the machine is in the way, or that `priflyd` and the database are of different versions: then the local state may be sound, and a takeover isn't the way.
 
 ## The local door
 

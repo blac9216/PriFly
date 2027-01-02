@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -41,12 +42,14 @@ type Program struct {
 	Every time.Duration // the longest between two reads of the record while it isn't active. The shortest is a tenth of it
 
 	lock    *os.File
+	name    string // of this run, new at every start
 	owner   atomic.Pointer[owner.Server]
 	work    atomic.Pointer[api.Server]
 	sockets []net.Listener
 	mu      sync.Mutex
 	why     owner.Status
-	kept    owner.Status  // why this generation's local state can't be taken up. It stays so until another start
+	kept    owner.Status // why this generation's local state can't be taken up. It stays so until another start
+	active  *active
 	ask     chan struct{} // the owner wants to know now
 	stop    context.CancelFunc
 	done    chan struct{}
@@ -67,7 +70,7 @@ func (p *Program) Start() (err error) {
 	if err := syscall.Flock(int(p.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.Join(fmt.Errorf("another priflyd uses %s: %w", p.Dir, err), p.lock.Close())
 	}
-	p.ask, p.done = make(chan struct{}, 1), make(chan struct{})
+	p.name, p.ask, p.done = "adp_"+random(), make(chan struct{}, 1), make(chan struct{})
 	p.rest(owner.Status{State: owner.Starting, Why: "PriFly has just started.", Next: "Nothing: it reads the storage now."})
 	for _, s := range []struct {
 		path   string
@@ -126,7 +129,7 @@ func (p *Program) Stop(ctx context.Context) error {
 func (p *Program) rest(s owner.Status) {
 	p.mu.Lock()
 	changed := p.why.State != s.State || p.why.Why != s.Why && s.State != owner.Unreachable // whose reason may name another port each time
-	p.why = s
+	p.why, p.active = s, nil
 	p.mu.Unlock()
 	refuse := func() string { s := p.Status(); return "PriFly isn't active: " + s.Why }
 	p.owner.Store(&owner.Server{User: p.User, Actor: p.OwnerActor, Wait: wait, Status: p.look, Refuse: refuse})
@@ -139,8 +142,12 @@ func (p *Program) rest(s owner.Status) {
 // Status is what is known now. It is provisional.
 func (p *Program) Status() owner.Status {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.why
+	s, a := p.why, p.active
+	p.mu.Unlock()
+	if a != nil {
+		return a.status()
+	}
+	return s
 }
 
 // look is Status for the owner. It has the storage asked again as soon as the shortest interval is over.
@@ -156,10 +163,12 @@ func (p *Program) look(context.Context) owner.Status {
 func (p *Program) run(ctx context.Context) {
 	defer close(p.done)
 	for pause := p.Every / 10; ctx.Err() == nil; pause = min(2*pause, p.Every) {
-		shown, s := p.read(ctx)
+		shown, key, s := p.read(ctx)
 		if s.State == "" {
-			s = p.be(ctx, shown)
-			p.kept = s
+			pause = p.Every / 10
+			if s = p.be(ctx, shown, key); s.State != owner.NotOurs { // that one is over, and nothing is wrong with it
+				p.kept = s
+			}
 		}
 		if ctx.Err() != nil { // what was read says nothing then
 			return
@@ -179,10 +188,10 @@ func (p *Program) run(ctx context.Context) {
 
 // read finds out if this machine's generation is active, and gives no state if it is. If not, it says why, and takes no reason for
 // another. It changes nothing.
-func (p *Program) read(ctx context.Context) (*publication.Coordination, owner.Status) {
+func (p *Program) read(ctx context.Context) (*publication.Coordination, r2transport.Key, owner.Status) {
 	key, err := secret(p.Key)
 	if err != nil {
-		return nil, owner.Status{State: owner.NoSecrets, Why: "it can't read the storage's key: " + err.Error(), Next: "Put the key into " + p.Key + ". PriFly goes on by itself then."}
+		return nil, key, owner.Status{State: owner.NoSecrets, Why: "it can't read the storage's key: " + err.Error(), Next: "Put the key into " + p.Key + ". PriFly goes on by itself then."}
 	}
 	via := &http.Transport{}
 	defer via.CloseIdleConnections()
@@ -195,17 +204,17 @@ func (p *Program) read(ctx context.Context) (*publication.Coordination, owner.St
 		if files, err = Files(ctx, t); err == nil {
 			local, err := os.ReadDir(p.Dir)
 			if err != nil {
-				return nil, owner.Status{State: owner.Broken, Why: "the local state can't be read: " + err.Error(), Next: "Repair the folder " + p.Dir + ". PriFly goes on by itself then."}
+				return nil, key, owner.Status{State: owner.Broken, Why: "the local state can't be read: " + err.Error(), Next: "Repair the folder " + p.Dir + ". PriFly goes on by itself then."}
 			} else if files || slices.ContainsFunc(local, func(d os.DirEntry) bool { return strings.HasPrefix(d.Name(), "generation-") }) { // whatever is in it
-				return nil, owner.Status{State: owner.Hold, Why: "the storage has no Factory's record, but there are files of one there or on this machine.", Next: "Find out who removed " + Record + ", or correct the bucket in the settings. Don't make a new Factory."}
+				return nil, key, owner.Status{State: owner.Hold, Why: "the storage has no Factory's record, but there are files of one there or on this machine.", Next: "Find out who removed " + Record + ", or correct the bucket in the settings. Don't make a new Factory."}
 			}
-			return nil, owner.Status{State: owner.NoFactory, Why: "the storage has no Factory.", Next: "Make one, or correct the bucket in the settings if there is one."}
+			return nil, key, owner.Status{State: owner.NoFactory, Why: "the storage has no Factory.", Next: "Make one, or correct the bucket in the settings if there is one."}
 		}
 	}
 	if errors.Is(err, publication.ErrRecord) {
-		return nil, owner.Status{State: owner.Hold, Why: "the Factory's record can't be understood: " + err.Error(), Next: "Find out what changed it. PriFly reads it again by itself, and changes nothing."}
+		return nil, key, owner.Status{State: owner.Hold, Why: "the Factory's record can't be understood: " + err.Error(), Next: "Find out what changed it. PriFly reads it again by itself, and changes nothing."}
 	} else if err != nil {
-		return nil, owner.Status{State: owner.Unreachable, Why: "the storage can't be asked: " + err.Error(), Next: "PriFly asks again by itself. If the storage refuses the key, replace it."}
+		return nil, key, owner.Status{State: owner.Unreachable, Why: "the storage can't be asked: " + err.Error(), Next: "PriFly asks again by itself. If the storage refuses the key, replace it."}
 	}
 	s := owner.Status{Factory: shown.Factory, Generation: shown.Generation, Sequence: shown.Sequence}
 	const takeover = "If the other machine is lost, a takeover makes this one go on. It is yours alone to ask for."
@@ -220,7 +229,7 @@ func (p *Program) read(ctx context.Context) (*publication.Coordination, owner.St
 	} else if p.kept.Factory == shown.Factory && p.kept.Generation == shown.Generation {
 		s = p.kept
 	}
-	return shown, s
+	return shown, key, s
 }
 
 // Files says if the storage has a file of a Factory, its record aside. One is enough, so nothing more is asked for then. t has a
@@ -239,17 +248,26 @@ func Files(ctx context.Context, t *r2transport.Transport) (bool, error) {
 
 // only is the way to the storage, for reading.
 func (p *Program) only(key r2transport.Key, via *http.Transport) *r2transport.Transport {
-	at, _ := url.Parse(p.Storage) // Read has done that before
-	return r2transport.New(r2transport.Transport{Storage: at, Bucket: p.Bucket, Region: p.Region, Key: key, Done: func(r2transport.Record) {},
-		Clients: map[string]r2transport.Client{publication.CoordinationClient: {Prefix: Record}, Lineages: {Prefix: Lineages}, Artifacts: {Prefix: Artifacts}, Manifests: {Prefix: Manifests}},
-		Charge: func(_ string, r r2transport.Request) (func(r2transport.Record), error) {
+	return p.transport(key, via, map[string]r2transport.Client{publication.CoordinationClient: {Prefix: Record}, Lineages: {Prefix: Lineages}, Artifacts: {Prefix: Artifacts}, Manifests: {Prefix: Manifests}},
+		func(_ string, r r2transport.Request) (func(r2transport.Record), error) {
 			if r.Method != http.MethodGet {
 				return nil, errors.New("PriFly isn't active, and only reads") // no grant is open that could be charged
 			}
 			return func(r2transport.Record) {}, nil
-		}}, via)
+		})
+}
+
+func (p *Program) transport(key r2transport.Key, via *http.Transport, clients map[string]r2transport.Client, charge func(string, r2transport.Request) (func(r2transport.Record), error)) *r2transport.Transport {
+	at, _ := url.Parse(p.Storage) // Read has done that before
+	return r2transport.New(r2transport.Transport{Storage: at, Bucket: p.Bucket, Region: p.Region, Key: key, Clients: clients, Charge: charge, Done: func(r2transport.Record) {}}, via)
 }
 
 func (p *Program) database(generation int64) string {
 	return filepath.Join(recovery.Local(p.Dir, generation), "factory.db")
+}
+
+func random() string {
+	var v [16]byte
+	rand.Read(v[:]) // never fails
+	return fmt.Sprintf("%x", v)
 }
