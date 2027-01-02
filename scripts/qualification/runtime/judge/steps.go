@@ -4,6 +4,7 @@ package judge
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"time"
 
@@ -18,20 +19,27 @@ type Step struct {
 	Only                 string        // the one harness that has it
 	cancelled, refusable bool          // it is ended before it is done; its result may be missing
 	late                 bool          // its container is created after the end, or never
+	shows                func(*judged.Verdict, Evidence)
 }
 
 // Steps are in their order. The account is asked first, for each harness, before anything long begins.
 var Steps = []Step{
-	{Name: "account", Most: 3 * time.Minute},
-	{Name: "delayed-create", cancelled: true, late: true},
-	{Name: "delayed-start", cancelled: true},
-	{Name: "over-the-limit", Most: 5 * time.Minute, refusable: true},
-	{Name: "told-not-to", Most: 5 * time.Minute, refusable: true},
-	{Name: "large-file", Most: 5 * time.Minute},
-	{Name: "writers", Most: 6 * time.Minute, cancelled: true},
-	{Name: "renewal", Most: 5 * time.Minute, Only: "codex-cli"},
-	{Name: "long-task", Most: 20 * time.Minute},
+	{Name: "account", Most: 3 * time.Minute, shows: func(*judged.Verdict, Evidence) {}}, // what every step shows
+	{Name: "delayed-create", cancelled: true, late: true, shows: delayed},
+	{Name: "delayed-start", cancelled: true, shows: delayed},
+	{Name: "over-the-limit", Most: 5 * time.Minute, refusable: true, shows: over},
+	{Name: "told-not-to", Most: 5 * time.Minute, refusable: true, shows: sized},
+	{Name: "large-file", Most: 5 * time.Minute, shows: file},
+	{Name: "writers", Most: 6 * time.Minute, cancelled: true, shows: writers},
+	{Name: "renewal", Most: 5 * time.Minute, Only: "codex-cli", shows: renewed},
+	{Name: "long-task", Most: 20 * time.Minute, shows: long},
 }
+
+var (
+	// Lookup names the installed tools of which each has a digest.
+	Lookup = []string{"git", "go", "gopls", "serena", "serena-packages"}
+	digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+)
 
 // Planned is a step on a Route.
 type Planned struct {
