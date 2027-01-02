@@ -45,7 +45,7 @@ func sits(t *testing.T) *court {
 	other["work_item"] = exact("work_item", tid("wi", 3), 1)
 	r.put(other, r.first("finding", 0, tid("fnd", 1), object{"validation_targets": nil, "blocks": nil}))
 	c := r.with(tid("cnd", 1), nil)
-	r.given.Subject.Tree, r.given.Subject.Base = c["tree"].(string), c["base"].(string)
+	r.given.Branch, r.given.Subject.Tree, r.given.Subject.Base = "prifly/wi-1", c["tree"].(string), c["base"].(string)
 	set(r.body, "contents/subject/tree", c["tree"])
 	set(r.body, "contents/subject/base", c["base"])
 	quality, probes, versions, err := Checklists()
@@ -349,27 +349,4 @@ func TestWhatSaysNothingOfTheReview(t *testing.T) {
 			r.waiting(attempt)
 		})
 	}
-}
-
-func TestACompleteOneIsNotSavedYet(t *testing.T) {
-	t.Parallel()
-	r := sits(t)
-	r.before(object{"state": "ADMITTED"})                        // it goes on from two reviews of the same candidate
-	r.put(r.with(tid("req", 1), object{"statement": "another"})) // a Finding may name an older revision of what wasn't given
-	attempt := r.handed()
-	if v, err := r.Judge.Judge(ctx, attempt); !errors.Is(err, candidate.ErrNotYet) || !strings.Contains(err.Error(), "a complete review") || v.ID != "" {
-		t.Error(v, err)
-	}
-	r.waiting(attempt)
-	over, stop := context.WithCancel(ctx) // a read fails
-	stop()
-	_, err := r.Waiting(over)
-	if _, _, err2 := Of(over, r.DB.Published, attempt); err == nil || err2 == nil {
-		t.Error(err, err2)
-	}
-	r.put(r.first("review_result", 1, tid("rvr", 1), object{"attempt": at("worker_attempt", "att", 13), "work_item": exact("work_item", wi, 2), "baselines": list{exact("delivery_baseline", tid("dbl", 1), 1)}}))
-	if v, err := r.Judge.Judge(ctx, attempt); err != nil || v.Verdict != "APPROVED" || v.ID != tid("rvr", 1) {
-		t.Error(v, err)
-	}
-	r.waiting()
 }

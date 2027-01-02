@@ -100,6 +100,7 @@ type Given struct {
 	Obligations, Conditions []string
 	Attacks                 []Attack
 	Evidence, Prior         []store.Ref
+	Branch                  string // of the pull request
 }
 
 // Register adds the Reviewer's contents schema to r, for job.
