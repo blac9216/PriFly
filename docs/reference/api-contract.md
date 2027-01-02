@@ -216,6 +216,8 @@ Factory remembers accepted messages, not rejected ones. The command ID of a reme
 
 [`implementer.1.json`](../../schemas/worker/implementer.1.json) defines the `contents` of an Implementer's result, and [an example](../../schemas/worker/examples/implementer.1.json) shows it. `internal/candidate` names everything that such a result lacks by itself, each thing once, so that one correction can cover it. All of it is the Implementer's own word: nothing here compares it with Git.
 
+An Implementer that corrects hands in the same, with what [`correction.1.json`](../../schemas/worker/correction.1.json) adds ([example](../../schemas/worker/examples/correction.1.json)): the commit that it corrects, and one answer to each Finding that it was given, in the revision that was given. `FIXED` names a check that passed. `DISPUTED` and `OPEN` need none. `internal/correction` names everything that is missing. No answer settles a Finding: only a later review or its owner does.
+
 ### What a Reviewer hands in
 
 [`reviewer.1.json`](../../schemas/worker/reviewer.1.json) defines the `contents` of a Reviewer's result, and [an example](../../schemas/worker/examples/reviewer.1.json) shows it. Quality, conformance and workflow are judged apart from each other. A PASS or a FAIL rests on what the Reviewer ran or read itself, or on stored evidence that it accepted. `internal/review` compares the result with what was given to review, and names everything that keeps it from being a complete review, each thing once, so that one correction can cover it. All of it is the Reviewer's own word.

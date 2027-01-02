@@ -57,6 +57,9 @@ type Judge struct {
 	// Size says why the Work Item's size statement (#555) forbids a candidate, or "", or gives ErrNotYet. Until #845 brings
 	// it, it is nil: then a candidate is admitted without a word about its size.
 	Size func(ctx context.Context, v *store.View, attempt string) (string, error)
+	// Answers says what the contents of a result lack as an answer to what the attempt was given to correct (internal/correction).
+	// It has to be set.
+	Answers func(ctx context.Context, v *store.View, attempt string, contents json.RawMessage) ([]string, error)
 }
 
 // Given is what an attempt was given to begin with.
@@ -74,6 +77,7 @@ type said struct {
 	promise       results.Promise
 	given         Given
 	size          string
+	unanswered    []string
 }
 
 // Waiting is every attempt whose result is to be judged.
@@ -173,6 +177,10 @@ func (j *Judge) read(ctx context.Context, v *store.View, attempt string) (s said
 	if err == nil && j.Size != nil {
 		s.size, err = j.Size(ctx, v, attempt)
 	}
+	var body struct{ Contents json.RawMessage }
+	if err == nil && json.Unmarshal(s.message.Body, &body) == nil { // complete says so if it can't be read
+		s.unanswered, err = j.Answers(ctx, v, attempt, body.Contents)
+	}
 	return s, err
 }
 
@@ -206,6 +214,9 @@ func (j *Judge) complete(s said) (sub Submission, body results.Body, missing []s
 		required = append(required, o.(map[string]any)["key"].(string))
 	}
 	sub, body, missing = Complete(j.Results, s.promise, s.message, required)
+	if sub.Candidate.Commit != "" { // else the result can't be read, and that is all there is to say
+		missing = distinct(append(missing, s.unanswered...))
+	}
 	if s.size != "" {
 		missing = append(missing, s.size)
 	}
