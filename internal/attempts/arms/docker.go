@@ -13,8 +13,6 @@ import (
 	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
-var errNoEngine = errors.New("there is no engine for the Workers")
-
 // equip loads the attempt's images, and opens its way to the Workers' engine, if its plan says so.
 func (a *Arms) equip(ctx context.Context, p Plan, user int64, keeps []string) error {
 	if !p.Docker {
@@ -45,14 +43,11 @@ func (a *Arms) open(ctx context.Context, attempt string, user int64, keeps []str
 	if err != nil {
 		return err
 	}
+	from := map[string]string{}
 	for _, m := range mounts {
-		switch m.Target {
-		case workspaces.TreeAt:
-			to.Tree = m.Source
-		case workspaces.CacheAt:
-			to.Cache = m.Source
-		}
+		from[m.Target] = m.Source
 	}
+	to.Tree, to.Cache = from[workspaces.TreeAt], from[workspaces.CacheAt]
 	return a.Docker.Open(ctx, to)
 }
 

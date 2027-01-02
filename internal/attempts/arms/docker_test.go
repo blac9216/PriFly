@@ -26,7 +26,7 @@ type docker struct {
 func (d *docker) note(call string) error {
 	step := d.world.Step()
 	d.world.Change(func() { d.world.Calls = append(d.world.Calls, step+" "+call) })
-	if name, _, _ := strings.Cut(call, " "); name == d.fail {
+	if name, _, _ := strings.Cut(call, " "); name == d.fail || call == d.fail {
 		return lost
 	}
 	return nil
@@ -44,7 +44,7 @@ func (d *docker) Load(_ context.Context, digest string, open func() (io.ReadClos
 func (d *docker) Open(_ context.Context, a workerdocker.Access) error {
 	if _, is := d.open[a.Attempt]; is {
 		return nil
-	} else if err := d.note("open"); err != nil {
+	} else if err := d.note("open " + a.Attempt); err != nil {
 		return err
 	}
 	d.open[a.Attempt] = a
@@ -103,7 +103,7 @@ func (d *docker) did(t *testing.T, name, want string) {
 	}
 }
 
-// An attempt has its images and its way to the engine once its launch is saved and before its container is made, and
+// An attempt has its images and its way to the engine once its launch is saved and before its container may start, and
 // again after a restart. All that it had there is gone before its folders are given back.
 func TestAnAttemptWithDocker(t *testing.T) {
 	for n, place := range map[int]string{3: "work/" + attempttest.ID("wi", 3), 4: "view/" + attempttest.ID("att", 4), 25: ""} {
@@ -119,7 +119,7 @@ func TestAnAttemptWithDocker(t *testing.T) {
 			want.Tree, want.Cache = "/srv/pf/"+place+"/tree", "/srv/pf/"+place+"/cache"
 			keeps, made, back = append([]string{place}, keeps...), "CLAIMED make, ", "SEEN_RUNNING back, "
 		}
-		d.did(t, "launched", made+"CREATE_ARMED load sha256:aa first, CREATE_ARMED load sha256:bb second, CREATE_ARMED open, CREATE_ARMED create, START_ARMED permit, START_ARMED pane, ")
+		d.did(t, "launched", made+"CREATE_ARMED create, CREATE_OBSERVED load sha256:aa first, CREATE_OBSERVED load sha256:bb second, CREATE_OBSERVED open, START_ARMED permit, START_ARMED pane, ")
 		if env := fmt.Sprint(r.world.Containers[0].Config["Env"]); env != "[HOME=/tmp DOCKER_HOST=unix:///run/prifly/given/docker.sock]" || len(p.Spec.Env) != 1 {
 			t.Error(env, p.Spec.Env)
 		}
@@ -139,8 +139,8 @@ func TestAnAttemptWithDocker(t *testing.T) {
 		}
 		d.did(t, "not proved", "SEEN_RUNNING remove, SEEN_RUNNING strip "+id+", ")
 		r.want(t, "not proved", n, "SEEN_RUNNING DRAINING")
-		d.fail = ""
-		r.retire(t)
+		d.fail = "settle" // which holds up nobody's cleanup
+		_ = r.Retire(ctx)
 		d.did(t, "proved", "SEEN_RUNNING remove, SEEN_RUNNING strip "+id+", SEEN_RUNNING close, "+back+"SEEN_RUNNING delete, ")
 		r.ended(t, "proved", n, "RELEASED", "CANCELLED")
 		if d.fail = "settle"; !errors.Is(r.Retire(ctx), lost) || len(d.held) != 0 {
@@ -150,13 +150,12 @@ func TestAnAttemptWithDocker(t *testing.T) {
 	}
 }
 
-// A launch that doesn't get its images or its way to the engine makes no container, and nothing of it is left. While it
+// A launch that doesn't get its images or its way to the engine starts no container, and nothing of it is left. While it
 // goes on, nobody else opens the way: its images may still be missing. Without an engine it isn't even claimed.
 func TestNoDockerNoContainer(t *testing.T) {
 	r, d := equipped(t)
 	for i, fail := range []string{"load", "open", "archive"} {
-		n := 3 + i
-		p := d.with(t, n)
+		n, p := 3+i, d.with(t, 3+i)
 		if d.fail = fail; fail == "archive" {
 			p.Images["sha256:bb"] = func() (io.ReadCloser, error) {
 				if r.retire(t); len(d.held[r.attempt]) != 4 || len(d.open) != 0 {
@@ -169,9 +168,11 @@ func TestNoDockerNoContainer(t *testing.T) {
 			t.Error(fail, err)
 		}
 		r.world.Calls, d.fail = nil, ""
+		d.again() // a new controller knows it too
 		r.retire(t)
-		d.did(t, fail, "CREATE_ARMED strip "+r.attempt+", CREATE_ARMED back, CREATE_ARMED delete, ")
-		if r.ended(t, fail, n, "CREATE_ARMED", "INTERRUPTED"); len(r.world.Containers)+len(d.open) != 0 {
+		r.look(t)
+		d.did(t, fail, "CREATE_OBSERVED remove, CREATE_OBSERVED strip "+r.attempt+", CREATE_OBSERVED back, CREATE_OBSERVED delete, ")
+		if r.ended(t, fail, n, "RELEASED", "INTERRUPTED"); len(r.world.Containers)+len(d.open) != 0 {
 			t.Error(fail, r.world.Containers, d.open)
 		}
 	}
@@ -226,4 +227,17 @@ func TestWithoutDocker(t *testing.T) {
 	r.Docker = d
 	r.retire(t)
 	r.ended(t, "with its engine again", 4, "RELEASED", "CANCELLED")
+}
+
+// A way that can't be opened again is said, and the others are opened.
+func TestOneWayStaysClosed(t *testing.T) {
+	r, d := equipped(t)
+	err := errors.Join(r.Launch(ctx, d.with(t, 3)), r.Launch(ctx, d.with(t, 4)))
+	for _, n := range []int{3, 4} {
+		d.again()
+		d.fail = "open " + attempttest.ID("att", n)
+		if got := r.Retire(ctx); err != nil || !errors.Is(got, lost) || len(d.open) != 1 {
+			t.Error(n, err, got, d.open)
+		}
+	}
 }

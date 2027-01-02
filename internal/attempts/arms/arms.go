@@ -77,7 +77,8 @@ type Docker interface {
 
 var (
 	// ErrStopped refuses every launch. Stopped says why.
-	ErrStopped = errors.New("no attempt is launched now")
+	ErrStopped  = errors.New("no attempt is launched now")
+	errNoEngine = errors.New("there is no engine for the Workers")
 	// ErrNever says that an attempt which nobody has launched can't be launched later either. Drop ends it.
 	ErrNever = errors.New("it can never be launched")
 )
@@ -162,7 +163,6 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 			}
 			return save("CREATE_ARMED", saved.Said{Keeps: keeps, Create: &saved.Create{Name: spec.Name, Labels: []string{launcher.AttemptLabel + "=" + p.Attempt}, Settings: settings}})
 		}},
-		{"its Docker", func() error { return a.equip(ctx, p, user, keeps) }}, // what is saved by now keeps the images
 		{"the create", func() (err error) {
 			if made, err = a.Launcher.Create(ctx, spec, item, view); err == nil && made.Digest() != settings {
 				err = fmt.Errorf("container %s is not the one that was asked for", made.ID)
@@ -170,6 +170,7 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 			return err
 		}},
 		{"CREATE_OBSERVED", func() error { return save("CREATE_OBSERVED", saved.Said{Container: made.ID}) }},
+		{"its Docker", func() error { return a.equip(ctx, p, user, keeps) }}, // what is saved by now keeps the images, and names a container that can be proved gone
 		{"START_ARMED", func() error { return save("START_ARMED", saved.Said{}) }},
 		{"the permit", func() error { return a.Launcher.Permit(ctx, p.Attempt, made.ID) }},
 		{"the pane", func() error { _, err := a.Panes.Start(ctx, p.Attempt, made.ID); return err }},

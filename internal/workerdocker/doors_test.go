@@ -241,3 +241,17 @@ func TestSettleBesideANewAttempt(t *testing.T) {
 		t.Error("the image went after it was loaded")
 	}
 }
+
+// A load can take long. Settle doesn't wait for it, and another load waits only as long as it may.
+func TestNobodyWaitsForALoad(t *testing.T) {
+	s, e := doors(t, begin(t).Keeper)
+	e.change(func() { e.images = map[string]string{"sha256:old": "sha256:old"} })
+	within, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if err := s.Load(ctx, img, func() (io.ReadCloser, error) {
+		must(t, s.Settle(ctx, func() (map[string][]string, error) { return nil, nil }))
+		return nil, s.Load(within, img, nil)
+	}); !errors.Is(err, context.DeadlineExceeded) || len(e.images) != 1 {
+		t.Error(err, e.images)
+	}
+}
