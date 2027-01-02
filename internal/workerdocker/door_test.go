@@ -60,7 +60,7 @@ func (s *Doors) want(t *testing.T, n int, call string, body any, status int, say
 }
 
 func TestOnlyTheAttemptsUserIsAnswered(t *testing.T) {
-	s, _ := doors(t, nil)
+	s, e := doors(t, nil)
 	must(t, os.Mkdir(filepath.Join(s.Given, att(1)), 0o755))
 	for name, a := range map[string]Access{"root": {Attempt: att(1)}, "an image by its name": {Attempt: att(1), User: 1, Images: []string{img, "alpine"}}} {
 		if err := s.Open(ctx, a); err == nil {
@@ -82,8 +82,10 @@ func TestOnlyTheAttemptsUserIsAnswered(t *testing.T) {
 	s.mu.Unlock()
 	must(t, <-opened)
 	first := s.open[att(1)]
+	e.change(func() { e.refuse = map[string]int{"GET /info": 500} }) // it isn't asked again
 	must(t, s.Open(ctx, a))
 	socket := filepath.Join(s.Given, att(1), Socket)
+	e.change(func() { e.refuse = nil })
 	if at, err := os.Stat(socket); err != nil || at.Mode().Perm() != 0o666 || s.open[att(1)] != first || first.id != "engine-1" {
 		t.Error(at, err)
 	}

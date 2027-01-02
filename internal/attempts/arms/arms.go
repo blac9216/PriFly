@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/blac9216/PriFly/internal/launcher"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
+	"github.com/blac9216/PriFly/internal/workerdocker"
 	"github.com/blac9216/PriFly/internal/workspaces"
 )
 
@@ -64,9 +67,18 @@ type Panes interface {
 	Close(ctx context.Context, p herdr.Program) error
 }
 
+// Docker is what it needs of workerdocker.Doors, the way to the Workers' own engine.
+type Docker interface {
+	Load(ctx context.Context, digest string, open func() (io.ReadCloser, error)) error
+	Open(ctx context.Context, to workerdocker.Access) error
+	Retire(ctx context.Context, attempt string) error
+	Settle(ctx context.Context, held workerdocker.Held) error
+}
+
 var (
 	// ErrStopped refuses every launch. Stopped says why.
-	ErrStopped = errors.New("no attempt is launched now")
+	ErrStopped  = errors.New("no attempt is launched now")
+	errNoEngine = errors.New("there is no engine for the Workers")
 	// ErrNever says that an attempt which nobody has launched can't be launched later either. Drop ends it.
 	ErrNever = errors.New("it can never be launched")
 )
@@ -80,6 +92,7 @@ type Arms struct {
 	Actor    string
 	Given    string // the private folder that holds one folder for each attempt
 	Folders  Folders
+	Docker   Docker        // nil without an engine for the Workers
 	Settle   time.Duration // how long a start that got every reply may take to be seen
 	Now      func() time.Time
 
@@ -100,6 +113,9 @@ type Plan struct {
 	View    bool          // it gets clean folders of its own, and not those of its Work Item
 	Repo    string        // PriFly's own copy of the repository
 	Commit  string        // what new folders hold. A Work Item's are made once, and stay as its last attempt left them
+	// Docker lets it use the Workers' engine, and there these images: each one's archive, by the image's digest.
+	Docker bool
+	Images map[string]func() (io.ReadCloser, error)
 }
 
 // Launch takes an attempt from its claim to the start of its pane. Its error names the step where it stopped.
@@ -112,6 +128,7 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 	defer func() { a.end(p.Attempt, err == nil) }()
 	secret, b := attempts.Bind(p.Identity, p.Expires, p.Allowed...)
 	spec, item, view, settings, made := p.Spec, "", "", "", launcher.Container{}
+	user, keeps := int64(0), []string(nil)
 	save := func(step string, said saved.Said) error { return a.save(ctx, p.Attempt, step, said) }
 	for _, step := range []struct {
 		name string
@@ -120,15 +137,16 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 		{"CLAIMED", func() error {
 			if why := a.Stopped(); why != "" {
 				return fmt.Errorf("%w: %s", ErrStopped, why)
+			} else if p.Docker && a.Docker == nil {
+				return errNoEngine
 			}
 			return released(a.Keeper.Claim(ctx, a.command(p.Attempt), p.Kind, b, a.Users))
 		}},
 		{"the secret's file", func() error { return channel.WriteCredentials(a.Given, p.Attempt, secret, p.Identity) }},
 		{"CREATE_ARMED", func() (err error) {
-			if spec, item, view, settings, err = a.asked(ctx, p); err != nil {
+			if spec, item, view, settings, user, err = a.asked(ctx, p); err != nil {
 				return err
 			}
-			var keeps []string
 			if item != "" {
 				keeps, err = []string{"work/" + item}, a.Folders.Make(ctx, workspaces.Work(item), p.Repo, p.Commit)
 			} else if view != "" {
@@ -136,6 +154,12 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 			}
 			if err != nil && (item == "" || !errors.Is(err, fs.ErrExist)) {
 				return err
+			}
+			if p.Docker {
+				keeps = append(keeps, workerdocker.Uses)
+				for _, digest := range slices.Sorted(maps.Keys(p.Images)) {
+					keeps = append(keeps, workerdocker.Image+digest)
+				}
 			}
 			return save("CREATE_ARMED", saved.Said{Keeps: keeps, Create: &saved.Create{Name: spec.Name, Labels: []string{launcher.AttemptLabel + "=" + p.Attempt}, Settings: settings}})
 		}},
@@ -146,6 +170,7 @@ func (a *Arms) Launch(ctx context.Context, p Plan) (err error) {
 			return err
 		}},
 		{"CREATE_OBSERVED", func() error { return save("CREATE_OBSERVED", saved.Said{Container: made.ID}) }},
+		{"its Docker", func() error { return a.equip(ctx, p, user, keeps) }}, // what is saved by now keeps the images, and names a container that can be proved gone
 		{"START_ARMED", func() error { return save("START_ARMED", saved.Said{}) }},
 		{"the permit", func() error { return a.Launcher.Permit(ctx, p.Attempt, made.ID) }},
 		{"the pane", func() error { _, err := a.Panes.Start(ctx, p.Attempt, made.ID); return err }},
@@ -189,11 +214,11 @@ func (a *Arms) goes(attempt string) bool {
 
 // asked is what to ask the launcher for, under the user of the published claim, and the digest of the container that it
 // makes. The launcher adds the mounts, so they are only in the digest.
-func (a *Arms) asked(ctx context.Context, p Plan) (spec launcher.Spec, item, view, settings string, err error) {
+func (a *Arms) asked(ctx context.Context, p Plan) (spec launcher.Spec, item, view, settings string, user int64, err error) {
 	all, err := a.Keeper.Launches(ctx)
 	i := slices.IndexFunc(all, func(h saved.Held) bool { return h.Attempt.ID == p.Attempt })
 	if i < 0 {
-		return spec, "", "", "", errors.Join(err, errors.New("its claim was not read"))
+		return spec, "", "", "", 0, errors.Join(err, errors.New("its claim was not read"))
 	}
 	place := workspaces.Place{}
 	if p.View {
@@ -203,9 +228,12 @@ func (a *Arms) asked(ctx context.Context, p Plan) (spec launcher.Spec, item, vie
 	}
 	spec = p.Spec
 	spec.Name, spec.User, spec.Labels = "prifly-"+p.Attempt, fmt.Sprintf("%d:%[1]d", all[i].User), map[string]string{launcher.AttemptLabel: p.Attempt}
+	if p.Docker {
+		spec.Env = append(slices.Clone(spec.Env), "DOCKER_HOST=unix://"+workspaces.GivenAt+"/"+workerdocker.Socket)
+	}
 	whole := spec
 	whole.Mounts, err = a.Folders.List(place, p.Attempt)
-	return spec, item, view, whole.Made().Digest(), err
+	return spec, item, view, whole.Made().Digest(), all[i].User, err
 }
 
 func (a *Arms) save(ctx context.Context, attempt, step string, said saved.Said) error {

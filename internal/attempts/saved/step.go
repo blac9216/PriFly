@@ -16,7 +16,7 @@ import (
 // Said is what the steps after the claim say. A step names what it adds, and may repeat what is saved.
 type Said struct {
 	Create    *Create   `json:"create,omitempty"`
-	Keeps     []string  `json:"keeps,omitempty"` // what outlasts the container and belongs to the attempt's user
+	Keeps     []string  `json:"keeps,omitempty"` // what outlasts the container and belongs to the attempt's user, and what workerdocker names
 	Container string    `json:"container,omitempty"`
 	Unknown   string    `json:"unknown,omitempty"`
 	Started   time.Time `json:"started,omitzero"`

@@ -43,6 +43,12 @@ func (s *Doors) Open(ctx context.Context, a Access) error {
 	if a.User == 0 || slices.ContainsFunc(a.Images, func(i string) bool { return !exact.MatchString(i) }) {
 		return fmt.Errorf("%+v: it needs a user of its own, and each image its digest", a)
 	}
+	s.mu.Lock()
+	open := s.open[a.Attempt] != nil
+	s.mu.Unlock()
+	if open {
+		return nil // it is asked for often, and the engine only once
+	}
 	engine, err := s.Engine.ID(ctx)
 	if err != nil {
 		return err
@@ -148,12 +154,14 @@ func (s *Doors) sweep(ctx context.Context, attempt string, held Held) error {
 }
 
 // Settle takes away what belongs to no attempt that is held: what a create left that ended late, and images. An image is
-// loaded only after the launch that keeps it is saved.
+// loaded only after the launch that keeps it is saved. While one is loaded, the images wait for a later call.
 func (s *Doors) Settle(ctx context.Context, held Held) error {
 	if err := s.sweep(ctx, "", held); err != nil {
 		return err
 	}
-	s.images.Lock()
+	if !s.images.TryLock() {
+		return nil // one is loaded, which can take long. The next time sees to the images
+	}
 	defer s.images.Unlock()
 	var images []thing
 	err := s.Engine.call(ctx, "GET", "/images/json", url.Values{"all": {"1"}}, nil, &images)
@@ -179,7 +187,11 @@ func (s *Doors) Load(ctx context.Context, digest string, open func() (io.ReadClo
 	if !exact.MatchString(digest) {
 		return fmt.Errorf("%q is not the digest of an image", digest)
 	}
-	s.images.Lock()
+	for !s.images.TryLock() {
+		if time.Sleep(20 * time.Millisecond); ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	defer s.images.Unlock()
 	has := func() error {
 		var got struct{ ID string }
