@@ -45,10 +45,11 @@ const (
 	Attempt    = "attempt"     // an attempt of it hasn't ended, or its result has no verdict
 	Place      = "place"       // no Route that is allowed has a free place
 	Base       = "base commit" // nobody knows the target branch's commit
+	Unready    = "not ready"   // nobody made it READY yet
 )
 
 // late are the reasons that only keep an attempt from starting. With one of them, a Work Item can be READY.
-var late = []string{Collision, Attempt, Place, Base}
+var late = []string{Collision, Attempt, Place, Base, Unready}
 
 // Reason is one thing that a Work Item waits for, in words for the owner, and the records that it is about.
 type Reason struct {
@@ -133,6 +134,9 @@ func (j *Judge) look(ctx context.Context, v *store.View, item string, all map[st
 	l.ask(Limits, l.Limits)
 	l.ask(Place, l.Place)
 	l.ask(Attempt, l.Verdict)
+	if l.out.State == "PROPOSED" {
+		l.wait(Unready, "it is PROPOSED, and only READY work may start")
+	}
 	return l.out, l.err
 }
 
@@ -396,10 +400,13 @@ func (j *Judge) Ready(ctx context.Context, lane *publication.Lane, c store.Comma
 		}
 		l := &look{ctx: ctx, v: v}
 		rec := l.record(item)
+		if l.err != nil {
+			return store.Write{}, l.err
+		}
 		delete(rec, "provenance")
 		to := store.Ref{Kind: "work_item", ID: item, Revision: number(rec["revision"]) + 1}
 		rec["state"], rec["revision"] = "READY", to.Revision
-		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: drawn("evt"), Type: ReadyType, TypeVersion: 1, Subject: to}}}, l.err
+		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: drawn("evt"), Type: ReadyType, TypeVersion: 1, Subject: to}}}, nil
 	})
 }
 
@@ -412,7 +419,10 @@ func (j *Judge) ReadyAll(ctx context.Context, lane *publication.Lane, published 
 			continue
 		}
 		id := drawn("cmd")
-		_, e := j.Ready(ctx, lane, store.Command{ID: id, Actor: actor, Correlation: id}, w.Item)
+		a, e := j.Ready(ctx, lane, store.Command{ID: id, Actor: actor, Correlation: id}, w.Item)
+		if e == nil && a.Disposition != publication.Released {
+			e = fmt.Errorf("making %s READY: %s", w.Item, a.Disposition)
+		}
 		if !errors.Is(e, ErrHeld) { // something changed since
 			err = errors.Join(err, e)
 		}

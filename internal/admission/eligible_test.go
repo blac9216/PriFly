@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -126,10 +127,23 @@ func (w *work) look(t *testing.T, item string) (v scheduler.Verdict) {
 	return v
 }
 
+// reasons are what the item waits for. Without its last one, that it isn't READY, which every PROPOSED item has to have.
+func (w *work) reasons(t *testing.T, n int) []scheduler.Reason {
+	t.Helper()
+	v := w.look(t, wi(n))
+	last := len(v.Waits) - 1
+	if v.State != "PROPOSED" {
+		return v.Waits
+	} else if last < 0 || v.Waits[last].Why != scheduler.Unready {
+		t.Fatalf("%d isn't READY, and nothing says so: %v", n, v.Waits)
+	}
+	return v.Waits[:last]
+}
+
 // waits fails unless the item waits for exactly these, each given as "why: part of the words".
 func (w *work) waits(t *testing.T, n int, want ...string) {
 	t.Helper()
-	got := w.look(t, wi(n)).Waits
+	got := w.reasons(t, n)
 	if len(got) != len(want) {
 		t.Errorf("%d waits for %v, want %q", n, got, want)
 		return
@@ -145,7 +159,7 @@ func (w *work) waits(t *testing.T, n int, want ...string) {
 // names fails unless the only thing that the item waits for is about exactly these records.
 func (w *work) names(t *testing.T, n int, want ...string) {
 	t.Helper()
-	if got := w.look(t, wi(n)).Waits; len(got) != 1 || !slices.Equal(got[0].About, want) {
+	if got := w.reasons(t, n); len(got) != 1 || !slices.Equal(got[0].About, want) {
 		t.Errorf("%d waits for %v, want it about %q", n, got, want)
 	}
 }
@@ -206,7 +220,7 @@ func TestTheReleaseSaysWhatItCovers(t *testing.T) {
 			t.Error(p, saved["revision"])
 		}
 	}
-	if !slices.Equal(kinds, []string{"phase_release", "verification_plan", "delivery_baseline"}) || v.Base != head || v.Plan[0].ID != first || v.Err() != nil {
+	if !slices.Equal(kinds, []string{"phase_release", "verification_plan", "delivery_baseline"}) || v.Base != head || v.Plan[0].ID != first || !errors.Is(v.Err(), scheduler.ErrHeld) {
 		t.Errorf("%+v", v)
 	}
 	// Another budget is another release of the same package. The old one covers nothing any more.
@@ -458,12 +472,12 @@ func TestWorkThatMayChangeTheSameWaits(t *testing.T) {
 	w.readyAll(t, "")
 	w.is(t, "1 PROPOSED", "2 READY", "3 IMPLEMENTING")
 	w.waits(t, 2, "collision: internal/b/")
-	for path, same := range map[string]bool{".": true, "internal/*/x.go": true, "internal/b": true, "internal/b/": true, "internal/b/x": false, "internal/c*": false,
+	for path, same := range map[string]bool{".": true, "internal/*/x.go": true, "internal/b": true, "internal/b/": true, "internal/b/x": false, "internal/b/x/": false, "internal/c*": false,
 		"internal/*_test.go": true, "internal/?/x.go": false, "internal/[ab]/x.go": false} {
 		for _, both := range [][]string{{path, "internal/b/x.go"}, {"internal/b/x.go", path}} {
-			w.set(t, wi(3), object{"predicted_footprint": []any{both[0]}})
-			w.set(t, wi(2), object{"predicted_footprint": []any{both[1]}})
-			if got := len(w.look(t, wi(2)).Waits) > 0; got != same {
+			w.set(t, wi(3), object{"predicted_footprint": []any{"q", both[0], "r"}}) // each of them counts
+			w.set(t, wi(2), object{"predicted_footprint": []any{"y", both[1], "z"}})
+			if got := len(w.reasons(t, 2)) > 0; got != same {
 				t.Error(both, got)
 			}
 		}
@@ -515,18 +529,28 @@ func TestAllThatIsReleasedBecomesReady(t *testing.T) {
 	}
 }
 
-// All five were looked at, and then nothing could be saved.
+// All five were looked at, and then each fails.
 func TestReadyAllTellsWhatFailsLater(t *testing.T) {
 	w := released(t)
-	asked := 0
-	w.judge.Limits = func(context.Context, *store.View, string) (string, error) {
-		if asked++; asked > 5 {
-			return "", errors.New("broken later")
+	c, stop := context.WithCancel(ctx)
+	for _, one := range []struct {
+		want  string
+		later func() error
+	}{{"broken later", func() error { return errors.New("broken later") }},
+		// The caller goes before the item is read once more, and waits until the store has noticed.
+		{"making " + wi(2) + " READY: OUTCOME_UNRESOLVED", func() error { stop(); time.Sleep(50 * time.Millisecond); return nil }}} {
+		asked := 0
+		w.judge.Limits = func(context.Context, *store.View, string) (string, error) {
+			if asked++; asked > 5 {
+				return "", one.later()
+			}
+			return "", nil
 		}
-		return "", nil
+		if err := w.judge.ReadyAll(c, w.rig.Lane, w.rig.Published, bundletest.ID("prj", 1), bundletest.ID("act", 7)); err == nil || !strings.Contains(err.Error(), one.want) {
+			t.Error(err)
+		}
+		w.is(t, "2 PROPOSED", "4 PROPOSED")
 	}
-	w.readyAll(t, "broken later")
-	w.is(t, "2 PROPOSED", "4 PROPOSED")
 }
 
 func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
@@ -674,12 +698,16 @@ func TestAFailedReadLetsNothingStart(t *testing.T) {
 	w.set(t, vt, object{"state": "VALIDATION_FAILED", "blockers": []any{named("finding", bundletest.ID("fnd", 80))},
 		"version_set": []any{object{"repository": named("repository", bundletest.ID("repo", 1)), "commit": head, "tree": head}}})
 	w.order(t)
+	_, whole := w.next(t)
 	failed := 0
 	for n := int64(0); ; n++ {
 		e := &ending{Context: ctx}
 		e.left.Store(n)
 		err := w.rig.Published.Read(func(v *store.View) error {
-			next, _, err := w.judge.Next(e, v, bundletest.ID("prj", 1))
+			next, waits, err := w.judge.Next(e, v, bundletest.ID("prj", 1))
+			if err == nil && len(waits) != whole {
+				t.Errorf("after %d, only %d are left, and nobody was told", n, len(waits))
+			}
 			if len(next) > 0 {
 				t.Fatalf("after %d, held work may start: %+v %v", n, next, err)
 			}
