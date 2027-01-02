@@ -159,7 +159,7 @@ func TestWhatShowsNothing(t *testing.T) {
 	}
 	before, another := r.target(1, "a", nil), r.target(2, "a", nil)
 	target := r.merge(before, "a")
-	run := r.running(target)
+	run, shows := r.running(target), []store.Ref{r.evidence(target, "a", nil)}
 	for what, how := range map[string]func(e, s object){
 		"another commit":     func(_, s object) { s["commit"] = strings.Repeat("b", 40) },
 		"another tree":       func(_, s object) { s["tree"] = strings.Repeat("b", 40) },
@@ -183,9 +183,13 @@ func TestWhatShowsNothing(t *testing.T) {
 			e["execution"].(object)["skipped"] = []any{object{"check": "Fresh host restore", "reason": "no time"}}
 		},
 	} {
-		r.ends(what, r.finish(run, pass(target, r.evidence(target, "a", how))), ErrProof)
+		no := r.evidence(target, "a", how)
+		r.ends(what, r.finish(run, pass(target, no)), ErrProof)
+		if what != "a scenario left out" { // the other evidence has that one
+			r.ends("good evidence, and "+what, r.finish(run, pass(target, shows[0], no)), ErrProof)
+		}
 	}
-	shows, blocking := []store.Ref{r.evidence(target, "a", nil)}, r.finding(target)
+	blocking := r.finding(target)
 	for what, c := range map[string]struct {
 		Result
 		want error
@@ -202,8 +206,21 @@ func TestWhatShowsNothing(t *testing.T) {
 		c.Target = target
 		r.ends(what, r.finish(run, c.Result), c.want)
 	}
+	// Each piece of several counts, and what one of them skipped was not checked.
+	checks := func(names ...any) func(e, s object) {
+		return func(e, s object) {
+			e["scope"].(object)["checks"], s["validation_targets"] = names, []any{plain(another), plain(target)}
+		}
+	}
+	skips := r.evidence(target, "a", func(e, _ object) {
+		e["execution"].(object)["skipped"] = []any{object{"check": "any other", "reason": "no time"}, object{"check": "Fresh host restore", "reason": "no time"}}
+	})
+	half, rest := r.evidence(target, "a", checks("Fresh host restore")), r.evidence(target, "a", checks("Restore after a lost primary"))
+	r.ends("one skipped what the next names", r.finish(run, pass(target, skips, shows[0])), ErrProof)
+	r.ends("half of the scenarios", r.finish(run, pass(target, rest)), ErrProof)
 	r.is("nothing is shown", target, "2", Pending, nil)
-	r.ends("and it still runs", r.b.Interrupt(ctx, r.cmd(), run, "enough"), nil)
+	r.ends("each has half of them, and names another target first", r.finish(run, pass(target, half, rest)), nil)
+	r.is("all of them", target, "3", Validated, []store.Ref{half, rest})
 	// Two repositories may have the same commit.
 	both := r.target(3, "a", object{"version_set": append(of(1, "a"), of(2, "a")...)})
 	run, one, other := r.running(both), r.evidence(both, "a", nil), r.evidence(both, "a", func(_, s object) { s["repository"] = of(2, "a")[0].(object)["repository"] })
