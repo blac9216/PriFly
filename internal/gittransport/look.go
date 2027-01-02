@@ -56,7 +56,8 @@ func (c *Copy) Look(ctx context.Context, tree string, k Candidate) (l Look, err 
 }
 
 // Unsaved is the commit that the tree of an ended attempt is at, and whether the tree holds more than that. Nobody checked
-// the commit, so nothing of it gets into the copy.
+// the commit, so nothing of it gets into the copy. One with a submodule counts as more, whatever lies there: Git would go into
+// that folder, and follow the settings of the Worker's repository there. Those can name programs to run, or hold Git up.
 func (c *Copy) Unsaved(ctx context.Context, tree string) (commit string, more bool, err error) {
 	if commit = Head(tree); commit == "" {
 		return "", false, errors.New("its Git folder names no commit")
@@ -75,7 +76,14 @@ func (c *Copy) Unsaved(ctx context.Context, tree string) (commit string, more bo
 	}
 	within, stop := bounded(ctx, dir, 2*limit) // a few small folders can name a file very often
 	defer stop()
-	has, err := left(within, dir, tree, commit)
+	kinds, err := ask(within, dir, "ls-tree", "-r", "--format=%(objecttype)", commit)
+	if err == nil && strings.Contains(kinds, "commit") {
+		return commit, true, nil
+	}
+	var has []string
+	if err == nil {
+		has, err = left(within, dir, tree, commit)
+	}
 	if err != nil {
 		return "", false, errors.Join(context.Cause(within), err)
 	}
@@ -115,7 +123,17 @@ func Head(tree string) string {
 	return commitID.FindString(now)
 }
 
-// left is what a tree holds that isn't in the commit. dir is a repository of PriFly's own that can read the commit.
+// holders asks cat-file what the commit has in place of each folder that holds one of gits. A Worker decides how many there are.
+func holders(commit string, gits []string) string {
+	var ask strings.Builder
+	for _, name := range gits {
+		ask.WriteString(commit + ":" + path.Dir(name[2:]) + "\x00")
+	}
+	return ask.String()
+}
+
+// left is what a tree holds that isn't in the commit. dir is a repository of PriFly's own that can read the commit, which has
+// no submodule.
 func left(ctx context.Context, dir, tree, commit string) (all []string, err error) {
 	here := func(in string, args ...string) string {
 		var out text
@@ -143,11 +161,7 @@ func left(ctx context.Context, dir, tree, commit string) (all []string, err erro
 	}
 	// Where the commit has a file, and the tree a folder with a .git, diff opens the repository that this .git leads to, which can
 	// hold a pipe in place of any file. Such a folder is a difference already, so Git isn't asked about this tree.
-	ask := ""
-	for _, name := range gits {
-		ask += commit + ":" + path.Dir(name[2:]) + "\x00"
-	}
-	for i, is := range names(here(ask, "cat-file", "--batch-check=%(objecttype)", "-Z")) {
+	for i, is := range names(here(holders(commit, gits), "cat-file", "--batch-check=%(objecttype)", "-Z")) {
 		if is == "blob" {
 			all = append(all, path.Dir(gits[i][2:]))
 		}
