@@ -57,13 +57,17 @@ type Equipment struct {
 // nothing else starts, also after a restart.
 func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 	id := candidate.NewID("att")
+	var inputs []any
 	look := func(v *store.View, w *store.Write) (step Step, withdraw []string, err error) {
 		if step, withdraw, err = s.Next(ctx, v, item); err != nil {
 			return step, nil, err
 		} else if step.Job == Review {
 			return step, nil, fmt.Errorf("a Reviewer for %s: %w", item, candidate.ErrNotYet) // the next part starts one
 		}
-		if err = s.Mendable(ctx, v, item); err == nil {
+		if inputs, err = given(ctx, v, step); err == nil {
+			err = s.Mendable(ctx, v, item)
+		}
+		if err == nil {
 			err = s.Afford(ctx, v, w, id, step)
 		}
 		return step, withdraw, err
@@ -88,7 +92,7 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 		} else if len(left) > 0 || !reflect.DeepEqual(now, step) {
 			return w, fmt.Errorf("%s changed meanwhile: %w", item, candidate.ErrNotYet)
 		}
-		rec, err := record(ctx, v, id, step, with)
+		rec, err := record(ctx, v, id, step, with, inputs)
 		if err != nil {
 			return w, err
 		}
@@ -113,12 +117,9 @@ func (s *Starter) Start(ctx context.Context, item string) (string, error) {
 	return id, nil
 }
 
-// record is the new attempt.
-func record(ctx context.Context, v *store.View, id string, step Step, with Equipment) (map[string]any, error) {
-	job, err := prompts.ForJob(step.Job)
-	if err != nil {
-		return nil, err
-	}
+// given is what the new attempt is given: the plan, the baselines and the release as the attempt that it is like, and then
+// what it goes on from. Without a plan or a baseline there is nothing to work by, and no start can bring one.
+func given(ctx context.Context, v *store.View, step Step) ([]any, error) {
 	pattern, err := candidate.Record(ctx, v, step.Pattern)
 	if err != nil {
 		return nil, err
@@ -130,13 +131,24 @@ func record(ctx context.Context, v *store.View, id string, step Step, with Equip
 			inputs, has[kind] = append(inputs, ref), true
 		}
 	}
-	if !has["verification_plan"] || !has["design_baseline"] && !has["delivery_baseline"] {
-		return nil, fmt.Errorf("%s: %w", step.Pattern, candidate.ErrInputs)
+	if !has["verification_plan"] {
+		return nil, fmt.Errorf("%s: %s was never given a verification plan: %w", step.Item, step.Pattern, candidate.ErrNotYet)
+	} else if !has["design_baseline"] && !has["delivery_baseline"] {
+		return nil, fmt.Errorf("%s: %s was never given a baseline: %w", step.Item, step.Pattern, candidate.ErrNotYet)
 	}
 	for _, r := range append([]store.Ref{step.Of.Ref, step.Review}, step.Findings...) {
 		if r.ID != "" {
 			inputs = append(inputs, map[string]any{"kind": r.Kind, "id": r.ID, "revision": r.Revision})
 		}
+	}
+	return inputs, nil
+}
+
+// record is the new attempt.
+func record(ctx context.Context, v *store.View, id string, step Step, with Equipment, inputs []any) (map[string]any, error) {
+	job, err := prompts.ForJob(step.Job)
+	if err != nil {
+		return nil, err
 	}
 	rec := map[string]any{"kind": "worker_attempt", "schema_version": 1, "id": id, "revision": json.Number("0"), "job": map[string]any{"kind": "worker_job", "id": candidate.NewID("job")},
 		"work_item": map[string]any{"kind": "work_item", "id": step.Item}, "role": "IMPLEMENTER", "role_contract": job.Role.Name, "job_contract": job.Module.Name, "inputs": inputs, "input_artifacts": []any{}, "outputs": []any{},

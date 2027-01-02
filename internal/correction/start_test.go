@@ -22,8 +22,9 @@ type starting struct {
 	*rig
 	*Starter
 	mend, afford, lane error
-	silent             bool // the lane doesn't say that it is published
-	did                []string
+	silent             bool     // the lane doesn't say that it is published
+	did, ids           []string // ids is every attempt that a function was told of
+	plan               list     // what attempt 1 was given, and its successors are given too
 }
 
 // Submit is the lane, for which what an attempt is given is stored already.
@@ -41,21 +42,22 @@ func (s *starting) Submit(ctx context.Context, c store.Command, d publication.De
 	})
 }
 
-// plan is what attempt 1 was given, and its successors are given too.
-var plan = list{exact("verification_plan", tid("vpl", 1), 1), exact("delivery_baseline", tid("dbl", 1), 1), exact("phase_release", tid("phr", 1), 1)}
-
-func starts(r *rig) *starting {
-	r.put(r.with(att1, object{"inputs": append(slices.Clone(plan), exact("requirement", tid("req", 1), 1))}))
-	s := &starting{rig: r}
+func starts(r *rig, baseline object) *starting {
+	s := &starting{rig: r, plan: list{exact("verification_plan", tid("vpl", 1), 1), baseline, exact("phase_release", tid("phr", 1), 1), exact("planning_record", tid("plr", 1), 1)}}
+	r.put(r.with(att1, object{"inputs": append(slices.Clone(s.plan), exact("requirement", tid("req", 1), 1))}))
 	note := func(what string, all ...string) { s.did = append(s.did, what+" "+strings.Join(all, " ")) }
 	s.Starter = &Starter{Chooser: *r.Chooser, Lane: s, Published: r.Published, Actor: tid("act", 1),
 		Withdraw: func(_ context.Context, id, _ string) error { note("withdraw", id); return nil },
 		Equip: func(_ context.Context, id string, step Step) (Equipment, error) {
 			note("equip", step.Job)
+			s.ids = append(s.ids, id)
 			return Equipment{Route: store.Ref{ID: tid("rte", 1)}, Manifest: r.with(att1, nil)["manifest"].(object), Grants: []string{"ReadSource"}, Scope: "one"}, nil
 		},
 		Mendable: func(_ context.Context, _ *store.View, item string) error { note("mendable", item); return s.mend },
-		Afford:   func(context.Context, *store.View, *store.Write, string, Step) error { return s.afford },
+		Afford: func(_ context.Context, _ *store.View, _ *store.Write, id string, _ Step) error {
+			s.ids = append(s.ids, id)
+			return s.afford
+		},
 		Carry: func(_ context.Context, _ *store.View, w *store.Write, id, from string) error {
 			note("carry", from)
 			w.Names = append(w.Names, store.Name{Name: "a test of " + id, Revision: 1, ID: id})
@@ -67,16 +69,17 @@ func starts(r *rig) *starting {
 // begins wants a new attempt that goes on from after, is given these beside the plan, and has another job, or that of same.
 func (s *starting) begins(job, after, same string, given ...object) string {
 	s.Helper()
+	s.ids = nil
 	id, err := s.Start(ctx, wi)
-	if err != nil {
-		s.Fatal(err)
+	if err != nil || !slices.Equal(s.ids, []string{id, id, id}) { // the look, Equip and the save
+		s.Fatal(id, err, s.ids)
 	}
 	a, was := s.with(id, nil), s.with(att1, nil)
 	j, err := prompts.ForJob(job)
 	if err != nil {
 		s.Fatal(err)
 	}
-	inputs := slices.Clone(plan)
+	inputs := slices.Clone(s.plan)
 	for _, one := range given {
 		inputs = append(inputs, one)
 	}
@@ -99,7 +102,7 @@ func (s *starting) begins(job, after, same string, given ...object) string {
 }
 
 // refuses wants that nothing is saved, and that these were done before.
-func (s *starting) refuses(want error, did ...string) {
+func (s *starting) refuses(want error, did ...string) error {
 	s.Helper()
 	before := s.with(wi, nil)
 	s.did = nil
@@ -113,10 +116,13 @@ func (s *starting) refuses(want error, did ...string) {
 		}
 		return nil
 	})
+	return err
 }
 
 func TestTheSameWorkOnceMore(t *testing.T) {
-	s := starts(begin(t))
+	r := begin(t)
+	r.put(r.first("design_baseline", 0, tid("dsb", 1), nil))
+	s := starts(r, exact("design_baseline", tid("dsb", 1), 1))
 	s.judged(1, candidate.Incomplete)
 	id := s.begins(Again, att1, att1)
 	if want := []string{"mendable " + wi, "equip " + Again, "mendable " + wi, "carry " + att1}; !slices.Equal(s.did, want) {
@@ -134,7 +140,7 @@ func TestTheSameWorkOnceMore(t *testing.T) {
 }
 
 func TestACorrectionStarts(t *testing.T) {
-	s := starts(asks(t))
+	s := starts(asks(t), baseline)
 	given := []object{exact("candidate", tid("cnd", 1), 1), exact("review_result", tid("rvr", 3), 1), exact("finding", tid("fnd", 1), 1), exact("finding", tid("fnd", 2), 1)}
 	id := s.begins(Correct, att1, "", given...)
 	s.put(s.with(id, object{"state": "TERMINATED", "terminal_result": "FAILED"}))
@@ -146,9 +152,11 @@ func TestACorrectionStarts(t *testing.T) {
 	}
 }
 
+var baseline = exact("delivery_baseline", tid("dbl", 1), 1)
+
 // back is accepted work that was sent back once, has a prepared merge, and needs a correction.
 func back(t *testing.T) *starting {
-	s := starts(accepted(t))
+	s := starts(accepted(t), baseline)
 	s.found(1, nil)
 	s.put(s.with(wi, object{"returned": object{"certificate": exact("acceptance_certificate", tid("crt", 1), 1), "reason": "main has moved"}}))
 	s.merge(1, "PREPARED", tid("crt", 1))
@@ -156,17 +164,21 @@ func back(t *testing.T) *starting {
 }
 
 func TestAPreparedMergeIsWithdrawnFirst(t *testing.T) {
-	s, away := back(t), errors.New("the database is away")
-	look, withdraw, equip := "mendable "+wi, "withdraw "+tid("pob", 1), "equip "+Correct
-	s.refuses(candidate.ErrNotYet, look, withdraw, equip, look) // Withdraw did nothing here
-	works := s.Withdraw
-	s.Withdraw = func(context.Context, string, string) error { return away }
-	s.refuses(away, look)
-	s.Withdraw = func(ctx context.Context, id, why string) error {
-		s.put(s.with(id, object{"step": "FAILED", "evidence": "never sent"}))
-		return works(ctx, id, why)
+	for _, state := range []string{"ACCEPTED", "MERGE_PENDING"} {
+		s, away := back(t), errors.New("the database is away")
+		s.item(state)
+		s.merge(2, "PREPARED", tid("crt", 1))
+		look, withdraw, equip := "mendable "+wi, "withdraw ", "equip "+Correct
+		s.refuses(candidate.ErrNotYet, look, withdraw+tid("pob", 1), withdraw+tid("pob", 2), equip, look) // Withdraw did nothing here
+		works := s.Withdraw
+		s.Withdraw = func(context.Context, string, string) error { return away }
+		s.refuses(away, look)
+		s.Withdraw = func(ctx context.Context, id, why string) error {
+			s.put(s.with(id, object{"step": "FAILED", "evidence": "never sent"}))
+			return works(ctx, id, why)
+		}
+		s.begins(Correct, att1, "", exact("candidate", tid("cnd", 1), 1), exact("review_result", tid("rvr", 3), 1), exact("finding", tid("fnd", 1), 1))
 	}
-	s.begins(Correct, att1, "", exact("candidate", tid("cnd", 1), 1), exact("review_result", tid("rvr", 3), 1), exact("finding", tid("fnd", 1), 1))
 }
 
 func TestWhatKeepsAStartBack(t *testing.T) {
@@ -178,6 +190,13 @@ func TestWhatKeepsAStartBack(t *testing.T) {
 	s.afford, s.mend = nil, none
 	s.refuses(none, look)
 	s.mend = nil
+	for kind, called := range map[string]string{"verification_plan": "verification plan", "delivery_baseline": "baseline"} {
+		s.put(s.with(att1, object{"inputs": slices.DeleteFunc(slices.Clone(s.plan), func(in any) bool { return in.(object)["kind"] == kind })}))
+		if err := s.refuses(candidate.ErrNotYet); err == nil || !strings.Contains(err.Error(), att1+" was never given a "+called+":") { // and the merge stays
+			t.Error(err)
+		}
+	}
+	s.put(s.with(att1, object{"inputs": s.plan}))
 	s.Withdraw = func(_ context.Context, id, _ string) error {
 		s.put(s.with(id, object{"step": "FAILED", "evidence": "never sent"}))
 		return nil
@@ -198,16 +217,11 @@ func TestWhatKeepsAStartBack(t *testing.T) {
 		return works(ctx, id, step)
 	}
 	s.refuses(candidate.ErrNotYet, look, equip, look)
-	s.Equip = works
-	for _, kind := range []string{"verification_plan", "delivery_baseline"} {
-		s.put(s.with(att1, object{"inputs": slices.DeleteFunc(slices.Clone(plan), func(in any) bool { return in.(object)["kind"] == kind })}))
-		s.refuses(candidate.ErrInputs, look, equip, look)
-	}
-	s = starts(begin(t))
+	s = starts(begin(t), baseline)
 	s.judged(1, candidate.Admitted)
 	s.item("IN_REVIEW")
 	s.refuses(candidate.ErrNotYet)
-	s = starts(begin(t))
+	s = starts(begin(t), baseline)
 	s.put(s.with(att1, object{"state": "TERMINATED", "terminal_result": "CANCELLED"}))
 	s.refuses(candidate.ErrNotYet) // only the owner has work go on after that
 	s.owner = nil
