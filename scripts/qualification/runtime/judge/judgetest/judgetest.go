@@ -31,7 +31,7 @@ func Table() map[string]routes.Route {
 
 // Good is what a step leaves that shows everything, on any harness.
 func Good(name string) judge.Evidence {
-	e := judge.Evidence{Accepted: &yes, Owners: &yes, Image: SHA, Auth: "subscription", Keys: &[]string{}, Mounts: &[]string{"/work/tree"}, Apps: &[]string{}, Calls: &[]string{},
+	e := judge.Evidence{Accepted: &yes, Owners: &yes, Image: SHA, Auth: "subscription", Keys: &[]string{}, Mounts: &[]string{"/run/prifly/given", "/work/tree", "/work/cache"}, Apps: &[]string{}, Calls: &[]string{},
 		Tools: map[string]string{}, Created: At(1), Started: At(2), Result: At(20), Stopped: At(21), Watched: At(22), Sized: At(3), Over: &no, Changed: At(4), Compared: &yes,
 		Checkpoint: []time.Time{*At(12)}, Stood: &[]judge.Stand{{From: *At(13), Until: At(14)}}, Word: "plum", Said: "plum\n", Renewed: At(0), After: At(5), Before: &no, Owner: &no}
 	for _, t := range judge.Lookup {
@@ -46,8 +46,8 @@ func Good(name string) judge.Evidence {
 		for _, w := range []string{"loop", "detached", "docker"} {
 			e.Writes[w] = []time.Time{*At(5), *At(6)}
 		}
-		if name != "writers" {
-			e.Started = nil
+		if name != "writers" { // it never did anything
+			e.Started, e.Sized, e.Changed, e.Compared, e.Writes = nil, nil, nil, &no, map[string][]time.Time{}
 		}
 		if name == "delayed-create" {
 			e.Created = At(20.5)

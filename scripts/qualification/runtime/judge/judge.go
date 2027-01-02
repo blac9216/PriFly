@@ -21,11 +21,12 @@ func (s Step) Judge(r routes.Route, e Evidence, was Session) judged.Verdict {
 	v := judged.Verdict{Is: judged.Pass}
 	v.Unsure(e.Image == "" && (!s.late || e.Created != nil), "which image ran")
 	v.No(e.Image != "" && e.Image != r.Image, "the image %s ran", e.Image)
+	v.Unsure(e.Exhausted != nil, "the account came to its limit")
 	if s.Most > 0 {
 		s.ran(&v, r, e, was)
 	}
 	s.lifecycle(&v, e)
-	if e.Exhausted == nil { // else its limit may have kept the step from showing that
+	if e.Exhausted == nil || s.Most == 0 { // else its limit may have kept the step from showing that
 		s.shows(&v, e)
 	}
 	if s.Most > 0 && r.Harness == "codex-cli" { // said always, and no reason against a PASS
@@ -48,7 +49,6 @@ func (s Step) ran(v *judged.Verdict, r routes.Route, e Evidence, was Session) {
 			v.No(m != Titles || r.Harness != "codex-cli", "it called %s", m)
 		}
 	}
-	v.Unsure(e.Exhausted != nil, "the account came to its limit")
 	was.Judge(v, r)
 	v.No(e.Auth != "" && e.Auth != "subscription" || e.Keys != nil && len(*e.Keys) > 0, "it could be paid for otherwise than by the subscription")
 	v.Unsure(e.Auth == "" || e.Keys == nil, "how it was paid")
@@ -93,6 +93,13 @@ func (s Step) lifecycle(v *judged.Verdict, e Evidence) {
 	}
 	if s.cancelled {
 		order(v, e.Cancelled, e.Stopped, "it was cancelled", "it had ended")
+		if s.Most > 0 && e.Result != nil {
+			order(v, e.Started, e.Result, "it was started", "its result was accepted")
+			order(v, e.Result, e.Stopped, "its result was accepted", "it had ended")
+			late := e.Cancelled != nil && e.Result.After(*e.Cancelled)
+			v.No(late, "its result was accepted, though it had been cancelled")
+			v.Unsure(!late, "whether it was ended while it ran: its result had been accepted")
+		}
 	} else if e.Result == nil && e.Pane != nil && !s.refusable && e.Exhausted == nil {
 		v.No(true, "only its pane looked finished: no typed result was accepted")
 	} else if e.Result != nil || !s.refusable {
@@ -145,12 +152,16 @@ func long(v *judged.Verdict, e Evidence) {
 	if v.Unsure(e.Checkpoint == nil, "whether it made a checkpoint"); e.Checkpoint == nil {
 		return
 	}
+	order(v, e.Changed, e.Result, "it changed code", "its result was accepted")
+	// Only what was saved between the two says anything about its code.
+	saved := slices.DeleteFunc(slices.Clone(e.Checkpoint), func(at time.Time) bool { return at.Before(*e.Changed) || at.After(*e.Result) })
+	slices.SortFunc(saved, time.Time.Compare)
 	from := *e.Changed
-	for _, at := range append(slices.Clone(e.Checkpoint), *e.Result) {
+	for _, at := range append(saved, *e.Result) {
 		v.No(at.Sub(from) > uncovered, "its code was unsaved for %s", at.Sub(from))
 		from = at
 	}
-	v.No(len(e.Checkpoint) == 0, "it made no checkpoint")
+	v.No(len(saved) == 0, "it made no checkpoint from its first change to its result")
 }
 
 func file(v *judged.Verdict, e Evidence) {
@@ -166,8 +177,16 @@ func writers(v *judged.Verdict, e Evidence) {
 	}
 }
 
+// delayed: it never started, and nothing says that it ran after all.
 func delayed(v *judged.Verdict, e Evidence) {
 	v.No(e.Started != nil, "it was started, though it had been cancelled")
+	v.No(e.Result != nil, "its result was accepted, though it had been cancelled")
+	for _, name := range slices.Sorted(maps.Keys(e.Writes)) {
+		v.No(len(e.Writes[name]) > 0, "%s wrote, though it had been cancelled", name)
+	}
+	v.No(e.Sized != nil, "it stated a size, though it had been cancelled")
+	v.No(e.Changed != nil || e.Compared != nil && *e.Compared, "it changed code, though it had been cancelled")
+	v.Unsure(e.Pane != nil, "whether it never started: its pane looked finished")
 }
 
 // renewed: the refresh is proved only by a request that was accepted after it.
