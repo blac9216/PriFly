@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -173,5 +174,45 @@ func TestHead(t *testing.T) {
 		if got := Head(w.tree); got != c.want {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// No repository that a .git in the tree leads to holds PriFly up.
+func TestALookThatCouldWait(t *testing.T) {
+	c, base, w := begin(t)
+	k := Candidate{Base: base, Commit: w.commit("src/a.go", "a\n"), Paths: []string{"src/"}}
+	_, err := c.Take(ctx, w.tree, k)
+	w.must(err)
+	defer func(was time.Duration) { others = was }(others)
+	others = 2 * time.Second
+	away := t.TempDir() + "/away"
+	for _, pipe := range []string{"HEAD", "commondir", "packed-refs"} {
+		w.must(os.RemoveAll(away))
+		w.git("init", "-q", "--bare", away)
+		_ = os.Remove(away + "/" + pipe)
+		w.must(unix.Mkfifo(away+"/"+pipe, 0o600))
+		for _, folder := range []string{"new: x\ny", "src/a.go"} { // the commit has the second one as a file
+			w.must(os.RemoveAll(w.tree + "/" + folder))
+			w.write(folder+"/.git", "gitdir: "+away+"\n")
+			w.write(folder+"/b.go", "")
+			start := time.Now()
+			l, err := c.Look(ctx, w.tree, k)
+			if took := time.Since(start); took > time.Minute || err == nil && len(l.Left) == 0 || errors.Is(err, ErrRefused) {
+				t.Errorf("%s in %q: %v %v after %v", pipe, folder, l.Left, err, took)
+			}
+			if folder == "src/a.go" && (err != nil || !slices.Equal(l.Left, []string{folder})) {
+				t.Errorf("%s: it isn't told that the file is a folder now: %v %v", pipe, l.Left, err)
+			}
+			w.must(os.RemoveAll(w.tree + "/" + folder))
+		}
+	}
+	w.write("src/a.go", "") // an honest tree, whose files take longer to read than their names
+	w.must(os.Truncate(w.tree+"/src/a.go", 2<<30))
+	start := time.Now()
+	if l, err := c.Look(ctx, w.tree, k); err != nil || !slices.Equal(l.Left, []string{"src/a.go"}) {
+		t.Error(l.Left, err)
+	}
+	if took := time.Since(start); took < others {
+		t.Error("the files were read too quickly to prove anything:", took)
 	}
 }

@@ -10,7 +10,11 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+// others is how long the list of a tree's new files may take. Only a test changes it.
+var others = 30 * time.Second
 
 // Look is what Git shows of a commit that was taken, and of the tree that it came from.
 type Look struct {
@@ -18,7 +22,7 @@ type Look struct {
 	Paths []string // each file that differs from the base
 	// Left is what the tree holds that isn't in the commit, but for what the commit says to ignore. An empty folder, a pipe
 	// and a socket aren't seen: Git can't hold any of them. Nor is a change that the commit's own attributes undo. If a pipe is
-	// called HEAD, only such pipes are named.
+	// called HEAD, only such pipes are named, and else only folders with a .git of their own where the commit has a file.
 	Left []string
 }
 
@@ -137,6 +141,20 @@ func left(ctx context.Context, dir, tree, commit string) (all []string, err erro
 	if err != nil || len(all) > 0 {
 		return all, err
 	}
+	// Where the commit has a file, and the tree a folder with a .git, diff opens the repository that this .git leads to, which can
+	// hold a pipe in place of any file. Such a folder is a difference already, so Git isn't asked about this tree.
+	ask := ""
+	for _, name := range gits {
+		ask += commit + ":" + path.Dir(name[2:]) + "\x00"
+	}
+	for i, is := range names(here(ask, "cat-file", "--batch-check=%(objecttype)", "-Z")) {
+		if is == "blob" {
+			all = append(all, path.Dir(gits[i][2:]))
+		}
+	}
+	if err != nil || len(all) > 0 {
+		return all, err
+	}
 	here("", "read-tree", commit)
 	all = append(all, names(here("", "diff", "--name-only", "-z"))...)
 	// The commit's rules get a name in the index that no file of the tree has, so a rule that lies only in the tree hides nothing.
@@ -146,7 +164,12 @@ func left(ctx context.Context, dir, tree, commit string) (all []string, err erro
 	here(here("", "ls-files", "-z", "--", ":(top,glob)**/.gitignore"), "-c", "core.symlinks=false", "--work-tree="+dir+"/rules", "checkout-index", "-z", "--stdin")
 	here(strings.ReplaceAll(here("", "ls-files", "-s", "-z", "--", ":(top,glob)**/.gitignore"), ".gitignore\x00", rules+"\x00"), "update-index", "-z", "--index-info")
 	here(here("", "ls-files", "-z", "--", ":(top,glob)**/"+rules), "update-index", "-z", "--skip-worktree", "--stdin")
+	// In a folder that the commit doesn't have, this opens what a .git there leads to. It reads names only, so it is quick.
+	whole := ctx
+	ctx, stop := context.WithTimeout(whole, others)
 	all = append(all, names(here("", "ls-files", "-z", "--others", "--directory", "--no-empty-directory", "--exclude-per-directory="+rules))...)
+	stop()
+	ctx = whole
 	ignored := names(here(strings.Join(append(gits, rules), "\x00"), "--work-tree="+dir+"/rules", "check-ignore", "-z", "--stdin", "--no-index"))
 	for _, name := range gits { // both in the same order
 		if len(ignored) > 0 && ignored[0] == name {

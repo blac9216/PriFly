@@ -138,6 +138,9 @@ func TestAnIncompleteOneIsSaved(t *testing.T) {
 			if err != nil || v.Verdict != Incomplete || v.Evidence.ID != "" || v.Item != (store.Ref{Kind: "work_item", ID: tid("wi", 3), Revision: 2}) || !slices.Equal(v.Missing, one.want) {
 				t.Errorf("%+v %v", v, err)
 			}
+			if last := r.hub.did[len(r.hub.did)-1]; !slices.Contains(one.want, hidden) && last != strings.Join(one.want, "\n") {
+				t.Errorf("the reasons aren't looked through in one go: %q", r.hub.did)
+			}
 			if i := r.now(tid("wi", 3)); i["state"] != "IMPLEMENTING" || i["revision"] != json.Number("2") {
 				t.Error(i)
 			}
