@@ -5,16 +5,26 @@ package scheduler
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
 type object = map[string]any
+
+// ReadyType is the command type that makes a Work Item READY.
+const ReadyType = "work_item.ready"
+
+// Types are the commands of this package. Needs isn't declared, so each is published alone, after all that it relies on.
+func Types() map[string]publication.Type { return map[string]publication.Type{ReadyType: {}} }
 
 // ErrHeld says that a Work Item may not start, or not be READY. What it waits for is in the error.
 var ErrHeld = errors.New("the Work Item is held")
@@ -24,13 +34,19 @@ const (
 	State      = "state"       // it is past its start, or cancelled
 	Release    = "release"     // no open execution release covers exactly this
 	Dependency = "dependency"  // the named condition of a dependency isn't met
+	Finding    = "finding"     // an open Finding blocks it, or what it rests on
 	Blocker    = "blocker"     // a blocker of it is active
 	Limits     = "limits"      // nothing is left for one more attempt
+	Validation = "validation"  // a failed Validation Target isn't shown to be another's
 	Plan       = "plan"        // what its first attempt has to be given isn't saved
+	Collision  = "collision"   // work that isn't merged may change the same
 	Attempt    = "attempt"     // an attempt of it hasn't ended, or its result has no verdict
 	Place      = "place"       // no Route that is allowed has a free place
 	Base       = "base commit" // nobody knows the target branch's commit
 )
+
+// late are the reasons that only keep an attempt from starting. With one of them, a Work Item can be READY.
+var late = []string{Collision, Attempt, Place, Base}
 
 // Reason is one thing that a Work Item waits for, in words for the owner, and the records that it is about.
 type Reason struct {
@@ -45,13 +61,14 @@ type Verdict struct {
 	Waits []Reason
 	// What its first attempt is given: the verification plan, the delivery baseline and the release, and the commit of the
 	// target branch that its work begins on.
-	Plan []store.Ref
-	Base string
+	Plan   []store.Ref
+	Base   string
+	repair bool // it settles a Finding
 }
 
 // Err says what it waits for. Not everything is looked at yet, so nothing may start.
 func (w Verdict) Err() error {
-	return held(w.Item, append(slices.Clone(w.Waits), Reason{Why: State, Detail: "nothing looks at Findings, failed validation, or what may collide yet"}))
+	return held(w.Item, append(slices.Clone(w.Waits), Reason{Why: State, Detail: "nothing looks at what may collide yet"}))
 }
 
 func held(item string, waits []Reason) error {
@@ -77,11 +94,13 @@ type Judge struct {
 // look is one Work Item, looked at once.
 type look struct {
 	*Judge
-	ctx context.Context
-	v   *store.View
-	rec object
-	out Verdict
-	err error
+	ctx    context.Context
+	v      *store.View
+	rec    object
+	out    Verdict
+	err    error
+	failed []string // the failed Validation Targets of its project
+	fixes  bool     // it repairs one of them
 }
 
 // Look says what a Work Item waits for. It looks at everything, so that the owner sees all of it at once.
@@ -98,7 +117,7 @@ func (j *Judge) Look(ctx context.Context, v *store.View, item string) (Verdict, 
 		l.wait(State, "it is "+l.out.State)
 		return l.out, nil
 	}
-	for _, step := range []func(){l.release, l.blockers, l.dependencies, l.given, l.attempts} {
+	for _, step := range []func(){l.release, l.findings, l.blockers, l.dependencies, l.targets, l.given, l.attempts} {
 		if step(); l.err != nil {
 			return l.out, l.err
 		}
@@ -138,6 +157,59 @@ func (l *look) release() {
 	}
 }
 
+// findings looks for open ones that block the item, or what it rests on. One that is linked to the item, because its work is to
+// settle it, doesn't hold it. Nor do those that another repair is to settle, or that a failed target has: repairs don't wait for each
+// other, because the target stays failed until all of them are merged. One that names the item itself always holds it.
+func (l *look) findings() {
+	rests := append([]string{l.out.Item, id(l.rec["delivery_baseline"]), id(l.rec["implementation_envelope"])}, ids(l.rec["requirements"])...)
+	rests = append(append(rests, ids(l.rec["constraints"])...), ids(l.rec["validation_targets"])...)
+	for _, r := range l.out.Plan {
+		release := l.record(r.ID)
+		rests = append(rests, r.ID, id(release["package"]), id(release["planning_record"]))
+	}
+	for _, t := range l.owned("validation_target", id(l.rec["project"])) {
+		if t["state"] == "VALIDATION_FAILED" {
+			l.failed = append(l.failed, id(t))
+		}
+	}
+	of := []any{}
+	for _, one := range rests {
+		of = append(of, object{"id": one})
+	}
+	open, err := l.v.Blocking(l.ctx, of) // it adds the item's verification plan and dependencies
+	own, wrong := l.v.Repairs(l.ctx, l.out.Item)
+	l.err = errors.Join(l.err, err, wrong)
+	settles := strings.Fields(own)
+	for _, one := range settles { // whatever it is about, also what the item doesn't rest on
+		if blocks := about(l.record(one)); len(blocks) > 0 {
+			l.out.repair, l.fixes = true, l.fixes || common(blocks, l.failed)
+		}
+	}
+	for _, one := range strings.Fields(open) {
+		f := l.record(one)
+		if !slices.Contains(settles, one) && (!l.out.repair || slices.Contains(about(f), l.out.Item) || !common(about(f), l.failed) && !linked(f, "work_item")) {
+			l.wait(Finding, text(f["claim"]), id(f))
+		}
+	}
+}
+
+// about are the records that a Finding blocks. A later improvement doesn't block what it is about.
+func about(f object) []string {
+	if f["proposal"] == "FOLLOW_UP" {
+		return ids(f["blocks"])
+	}
+	return append(ids(f["blocks"]), id(f["subject"]))
+}
+
+func common(a, b []string) bool {
+	return slices.ContainsFunc(a, func(one string) bool { return slices.Contains(b, one) })
+}
+
+func linked(f object, kind string) bool {
+	list, _ := f["links"].([]any)
+	return slices.ContainsFunc(list, func(one any) bool { return one.(object)["kind"] == kind })
+}
+
 func (l *look) blockers() {
 	for _, b := range l.owned("work_item_blocker", l.out.Item) {
 		if b["state"] == "ACTIVE" {
@@ -146,8 +218,12 @@ func (l *look) blockers() {
 	}
 }
 
-// Integrated is the condition that a dependency can name. Several are joined by "; ", and all have to be met.
-const Integrated = "PR integrated"
+// The conditions that a dependency can name. Several are joined by "; ", and all have to be met.
+const (
+	Integrated = "PR integrated"
+	Qualified  = "profile qualified"
+	Validated  = "target validated"
+)
 
 func (l *look) dependencies() {
 	for _, d := range l.owned("work_item_dependency", l.out.Item) {
@@ -161,7 +237,7 @@ func (l *look) dependencies() {
 	}
 }
 
-// condition says what a prerequisite lacks for one condition.
+// condition says what a prerequisite lacks for one condition. Being merged doesn't qualify a profile, and neither validates a target.
 func (l *look) condition(name string, rec object) string {
 	state := text(rec["state"])
 	switch {
@@ -172,8 +248,66 @@ func (l *look) condition(name string, rec object) string {
 			return "it is " + state
 		}
 		return ""
+	case name == Qualified && rec["kind"] == "work_item":
+		return "no record can say yet that a profile is qualified"
+	case name == Validated && rec["kind"] == "validation_target":
+		return unvalidated(rec)
+	case name == Validated && rec["kind"] == "work_item":
+		targets := ids(rec["validation_targets"])
+		if len(targets) == 0 {
+			return "it names no Validation Target"
+		}
+		for _, t := range targets {
+			if lacks := unvalidated(l.record(t)); lacks != "" {
+				return lacks
+			}
+		}
+		return l.condition(Integrated, rec) // a target that passed before this was in it says nothing
 	}
 	return "nobody can judge this condition"
+}
+
+func unvalidated(target object) string {
+	if state := text(target["state"]); state != "VALIDATED" && state != "NOT_REQUIRED" {
+		return fmt.Sprintf("%s is %s", id(target), state)
+	}
+	return ""
+}
+
+// targets holds what a failed Validation Target may concern: work that names it, that names none, or that is built on such work. Work
+// goes on that names only others, and so does every repair of a failed one.
+func (l *look) targets() {
+	if l.fixes {
+		return
+	}
+	own, under := ids(l.rec["validation_targets"]), map[string]string{}
+	if len(l.failed) > 0 {
+		l.built(l.out.Item, under, map[string]bool{})
+	}
+	for _, failed := range l.failed {
+		if len(own) == 0 {
+			l.wait(Validation, failed+" failed, and nothing says whether this work concerns it", failed)
+		} else if slices.Contains(own, failed) {
+			l.wait(Validation, failed+" failed, and this work adds to it", failed)
+		} else if on := under[failed]; on != "" {
+			l.wait(Validation, fmt.Sprintf("%s failed, and this work is built on %s, which adds to it", failed, on), failed, on)
+		}
+	}
+}
+
+// built finds the targets of all that an item depends on, however far away.
+func (l *look) built(item string, under map[string]string, seen map[string]bool) {
+	for _, d := range l.owned("work_item_dependency", item) {
+		on := id(d["prerequisite"])
+		if seen[on] || !strings.HasPrefix(on, "wi_") {
+			continue
+		}
+		seen[on] = true
+		for _, t := range ids(l.record(on)["validation_targets"]) {
+			under[t] = on
+		}
+		l.built(on, under, seen)
+	}
 }
 
 // given finds what the first attempt is given.
@@ -202,6 +336,35 @@ func (l *look) attempts() {
 			l.wait(Attempt, fmt.Sprintf("%s is %s", id(a), a["state"]), id(a))
 		}
 	}
+}
+
+// early says what keeps a Work Item from being READY.
+func early(w Verdict) error {
+	waits := slices.DeleteFunc(slices.Clone(w.Waits), func(r Reason) bool { return slices.Contains(late, r.Why) })
+	if w.State == "READY" {
+		waits = append(waits, Reason{Why: State, Detail: "it is READY"})
+	}
+	return held(w.Item, waits)
+}
+
+// Ready makes a Work Item READY, if the owner released it and nothing but a free place is missing. It is a save of its own. An ErrHeld saves nothing.
+func (j *Judge) Ready(ctx context.Context, lane *publication.Lane, c store.Command, item string) (publication.Answer, error) {
+	c.Type, c.TypeVersion, c.RequestDigest = ReadyType, 1, fmt.Sprintf("%x", sha256.Sum256([]byte(item)))
+	return lane.Submit(ctx, c, func(v *store.View) (store.Write, error) {
+		w, err := j.Look(ctx, v, item)
+		if err != nil {
+			return store.Write{}, err
+		}
+		if err := early(w); err != nil {
+			return store.Write{}, err
+		}
+		l := &look{ctx: ctx, v: v}
+		rec := l.record(item)
+		delete(rec, "provenance")
+		to := store.Ref{Kind: "work_item", ID: item, Revision: number(rec["revision"]) + 1}
+		rec["state"], rec["revision"] = "READY", to.Revision
+		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: drawn("evt"), Type: ReadyType, TypeVersion: 1, Subject: to}}}, l.err
+	})
 }
 
 func (l *look) record(id string) object {
@@ -238,7 +401,21 @@ func number(v any) int64 { n, _ := v.(json.Number); i, _ := n.Int64(); return i 
 // id is the ID in a reference or a record.
 func id(v any) string { o, _ := v.(object); return text(o["id"]) }
 
+func ids(v any) (out []string) {
+	list, _ := v.([]any)
+	for _, one := range list {
+		out = append(out, id(one))
+	}
+	return out
+}
+
 func exact(v any) store.Ref {
 	o, _ := v.(object)
 	return store.Ref{Kind: text(o["kind"]), ID: id(v), Revision: number(o["revision"])}
+}
+
+func drawn(prefix string) string {
+	var b [16]byte
+	rand.Read(b[:]) // never fails: the program stops if the system gives no random bytes
+	return prefix + "_" + hex.EncodeToString(b[:])
 }

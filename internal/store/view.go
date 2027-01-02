@@ -219,6 +219,12 @@ func (v *View) Blocking(ctx context.Context, records []any) (ids string, err err
 			OR EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.blocks') b WHERE json_extract(b.value, '$.id') IN these))`, string(list)).Scan(&ids)
 }
 
+// Repairs returns the IDs, joined by spaces, of the unresolved Findings that are linked to a Work Item, because its work is to settle them.
+func (v *View) Repairs(ctx context.Context, item string) (ids string, err error) {
+	return ids, v.db.QueryRowContext(ctx, `SELECT coalesce(group_concat(f.id, ' '), '') FROM finding f JOIN record_revision r ON r.record_id = f.id AND r.revision = f.revision
+		JOIN record_content c ON c.digest = r.content WHERE f.treatment <> 'RESOLVED' AND EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.links') l WHERE l.value ->> 'id' = ?)`, item).Scan(&ids)
+}
+
 // Prerequisites returns the IDs of the Work Items that one depends on.
 func (v *View) Prerequisites(ctx context.Context, item string) (ids []string, err error) {
 	var joined string
