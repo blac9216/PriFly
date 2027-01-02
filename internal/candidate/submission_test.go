@@ -223,7 +223,7 @@ func TestAnAnswerThatSaysNothing(t *testing.T) {
 		true:  {"0", "ok", "x", "None: only a test changes.", "no output", "Nothing else calls it.", "nab", "é"},
 	} {
 		for _, text := range all {
-			if empty.MatchString(text) == says {
+			if Empty(text) == says {
 				t.Errorf("%q: %t", text, !says)
 			}
 		}

@@ -1,0 +1,23 @@
+{
+ "schema_version": 1,
+ "artifacts": [], "evidence": [
+  {"id": "e1", "statement": "Example: the restored host answered with the last saved command.", "basis": "EXECUTED", "source": "prifly work list", "observed_at": "2026-12-29T10:04:11Z", "artifacts": []},
+  {"id": "e2", "statement": "Example: the second restore ended with an error, and nothing was restored.", "basis": "EXECUTED", "source": "prifly factory restore --from backup-2", "observed_at": "2026-12-29T10:09:40Z", "artifacts": []}
+ ],
+ "findings": [
+  {"id": "f1", "proposal": "FOLLOW_UP", "claim": "Example: a backup that was made while a command ran can't be restored.", "violated": [{"id": "req_00000000000000000000000000000001", "revision": 1}], "scenario": "Example: start a command, take a backup, stop the host, and restore on a new one.", "evidence": ["e2"], "severity": {"assessment": "High", "reason": "Example: the backup is the only way back after a lost host."}, "impact": "Example: after a lost host nothing could be restored.", "affected": ["prifly factory restore"]}
+ ],
+ "usage": {}, "limitations": ["Example: only one size of database was tried."],
+ "contents": {
+  "run": "vrn_00000000000000000000000000000001", "versions": [{"repository": "repo_00000000000000000000000000000001", "commit": "1111111111111111111111111111111111111111", "tree": "2222222222222222222222222222222222222222"}],
+  "platform": "Example: linux/amd64, go1.27.5", "services": ["Example: a local storage stand-in, as the configuration says"], "external_conditions": [],
+  "scenarios": [
+   {"target": "vt_00000000000000000000000000000001", "revision": 2, "scenario": "Fresh host restore", "result": "PASSED", "reason": "Example: the new host showed the last saved command.", "findings": []},
+   {"target": "vt_00000000000000000000000000000001", "revision": 2, "scenario": "Restore of a backup made under load", "result": "FAILED", "reason": "Example: the restore ended with an error.", "findings": ["f1"]}
+  ],
+  "checks": [
+   {"evidence": "e1", "target": "vt_00000000000000000000000000000001", "scenario": "Fresh host restore", "command": "prifly work list", "started_at": "2026-12-29T10:04:10Z", "ended_at": "2026-12-29T10:04:11Z", "exit_code": 0, "expected_exit": 0, "expected": "Example: the last saved command is listed.", "observed": "Example: it was listed."},
+   {"evidence": "e2", "target": "vt_00000000000000000000000000000001", "scenario": "Restore of a backup made under load", "command": "prifly factory restore --from backup-2", "started_at": "2026-12-29T10:09:00Z", "ended_at": "2026-12-29T10:09:40Z", "exit_code": 1, "expected_exit": 0, "expected": "Example: the restore ends without an error.", "observed": "error: the image has no last command"}
+  ]
+ }
+}
