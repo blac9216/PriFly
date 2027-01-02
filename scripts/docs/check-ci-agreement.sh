@@ -13,9 +13,10 @@
 #   go-checks.yml,   job q13-probe    <->  the Q13 probe job table
 #   go-checks.yml,   job q13-accept   <->  the Q13 accept job table
 #   go-checks.yml,   job docker       <->  the Docker job table
-# Those five were one job, go, until #494, #743 and #753; what is recorded below as measured on job go was
+#   go-checks.yml,   job priflyd      <->  the program job table
+# Those were one job, go, until #494, #743 and #753; what is recorded below as measured on job go was
 # measured on that job. The job go is now the last job of go-checks.yml: it waits for the
-# other five and runs no documented command, so it is not paired but compared whole with
+# others and runs no documented command, so it is not paired but compared whole with
 # the text declared in the last job section below. A job of either file that is neither
 # paired nor that one is a failure.
 # Both sides are order-bearing, so reordering two adjacent rows is a failure, and the
@@ -450,13 +451,14 @@ TESTING = "docs/process/testing.md"
 MANIFEST = "docs/doc-manifest.md"
 PROBE_PROOF = "tests/qualification/early_publication/test-probe.sh"
 # The jobs whose steps pair with documentation rows. The written lists below are keyed by
-# these, not by file, because go-checks.yml holds five of them (#494, #743, #753).
+# these, not by file, because go-checks.yml holds six of them (#494, #743, #753).
 DOCS_JOB = DOCS + " job design-docs"
 SUITE_JOB = GO + " job go-suite"
 PUBLICATION_JOB = GO + " job publication"
 PROBE_JOB = GO + " job q13-probe"
 ACCEPT_JOB = GO + " job q13-accept"
 DOCKER_JOB = GO + " job docker"
+PRIFLYD_JOB = GO + " job priflyd"
 
 # --- the exemption list -------------------------------------------------------------
 # Every entry is a step or row that is deliberately unpaired, with the reason it is.
@@ -563,7 +565,7 @@ WORKFLOW_PERMITTED = ["name", "on", "permissions", "concurrency", "jobs"]
 # Load-bearing in both directions like the exemption list, so a live block cannot
 # become a way to wave a job through: an entry naming a job with no env: block, or without
 # that variable, or setting another value, is an error, and a variable no entry names is an
-# error too. The two below are what the five long jobs of go-checks.yml set today, and testing.md's local Go
+# error too. The two below are what the six long jobs of go-checks.yml set today, and testing.md's local Go
 # recipe exports exactly them, so the documented commands and the CI commands run under the
 # same environment.
 DECLARED_JOB_ENV = {
@@ -712,7 +714,7 @@ DECLARED_EXEMPT_POSITION: dict[str, dict[str, int]] = {
 # all four, and an entry deleted above is missing for all four.
 for declared in (EXEMPT_STEPS, DECLARED_JOB_ENV, DECLARED_EXEMPT_CONTENT, DECLARED_EXEMPT_POSITION):
     if PROBE_JOB in declared:
-        for job in (ACCEPT_JOB, PUBLICATION_JOB, DOCKER_JOB):
+        for job in (ACCEPT_JOB, PUBLICATION_JOB, DOCKER_JOB, PRIFLYD_JOB):
             declared[job] = declared[PROBE_JOB]
 # --- end of the declared exempt position list ----------------------------------------
 
@@ -761,11 +763,14 @@ TABLE_FIRST_STEP = {
     DOCKER_JOB: {
         "Docker job": "File-mode enforcement probe (a run that bypasses modes fails here)",
     },
+    PRIFLYD_JOB: {
+        "program job": "File-mode enforcement probe (a run that bypasses modes fails here)",
+    },
 }
 # --- end of the table boundary list --------------------------------------------------
 
 TABLES = ["documentation suite", "Go suite", "qualification local proofs", "Q13 probe job", "Q13 accept job",
-          "publication job", "Docker job"]
+          "publication job", "Docker job", "program job"]
 PAIRINGS = [
     (DOCS, "design-docs", ["documentation suite"]),
     (GO, "go-suite", ["Go suite", "qualification local proofs"]),
@@ -773,6 +778,7 @@ PAIRINGS = [
     (GO, "q13-accept", ["Q13 accept job"]),
     (GO, "publication", ["publication job"]),
     (GO, "docker", ["Docker job"]),
+    (GO, "priflyd", ["program job"]),
 ]
 
 # --- the last job (#494) ------------------------------------------------------------

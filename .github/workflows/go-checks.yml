@@ -6,7 +6,7 @@
 #   At the same time q13-accept runs the longest group of the Q13 probe proof, q13-probe its
 #   other groups, publication the three early publication proofs, and docker the four proofs
 #   that use an engine: together they are most of the work. go, the required check, waits for
-#   all five and passes only if each succeeded.
+#   all six and passes only if each succeeded.
 #   GitHub reports a skipped job as a success, and a job whose needs: failed is skipped, so
 #   go carries if: always(): without it a failed proof would leave the required check green.
 #   A new job goes in go's needs: list and in check-ci-agreement.sh, which fails until it does.
@@ -47,7 +47,7 @@
 #   skipped. TMPDIR stays unset (/tmp): the harness proof exits 1 on an
 #   upper-case TMPDIR.
 # - Every job but go, docs-checks.yml's too, runs scripts/ci/check-mode-enforcement.sh
-#   as their first step after checkout (#341). Seven verification cases across five
+#   as their first step after checkout (#341). Seven verification cases across six
 #   sites self-disable when the running process can bypass file modes, and every one of them leaves its job green;
 #   two of them are dropped by a bare continue that records no skip at all. The probe
 #   makes that precondition mechanical the way the namespace probe above already does
@@ -80,7 +80,7 @@
 #   first runs check-stored.sh against the same stand-in, with the same download, in under a minute.
 #   Then tests/litestream/test-real.sh runs the product's own tests that need Litestream, which go-suite skips, in about six minutes.
 #   They are there because that job is the shortest of the long ones.
-# - timeout-minutes is 45 on the five long jobs: each takes about 8 to 16 minutes, and runs of nearly
+# - timeout-minutes is 45 on the six long jobs: each takes about 8 to 16 minutes, and runs of nearly
 #   the same tree have differed by a third. The bound is a backstop against a hang, not a budget.
 # - The Q12 launcher proof (#221) runs in docker: test-launcher.sh runs the real launcher
 #   (scripts/qualification/early/launcher/) on this runner's Docker, a second dockerd it starts
@@ -121,14 +121,14 @@ concurrency:
 jobs:
   go:
     if: ${{ always() }}
-    needs: [go-suite, q13-probe, q13-accept, publication, docker]
+    needs: [go-suite, q13-probe, q13-accept, publication, docker, priflyd]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every other job succeeded (failed, cancelled or skipped is red)
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = "success success success success success"
+        run: test "$RESULTS" = "success success success success success success"
   q13-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -247,6 +247,33 @@ jobs:
         run: bash tests/workerdocker/test-real.sh
       - name: Container client proof (real Docker)
         run: bash tests/launcher/test-real.sh
+  priflyd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Check out the PR head commit (not the synthetic merge ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: File-mode enforcement probe (a run that bypasses modes fails here)
+        run: bash scripts/ci/check-mode-enforcement.sh
+      - name: Install pinned Go toolchain (go-suite's pin, read by the script)
+        run: bash scripts/live/go-toolchain.sh --into "$RUNNER_TEMP/gotc" >> "$GITHUB_PATH"
+      - name: Restore Go module cache (keyed by go.sum)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      - name: go mod verify (cached modules match go.sum)
+        run: go mod verify
+      - name: Install pinned gitleaks (go test)
+        run: bash scripts/live/gitleaks-install.sh --path-file "$GITHUB_PATH" --into "$RUNNER_TEMP/gitleaks"
+      - name: Program proof (S3 stand-in, pinned Litestream and gitleaks)
+        run: PRIFLY_GITLEAKS="$RUNNER_TEMP/gitleaks/gitleaks" bash tests/litestream/test-real.sh ./internal/app
   go-suite:
     runs-on: ubuntu-latest
     timeout-minutes: 45

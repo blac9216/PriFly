@@ -120,6 +120,8 @@ Executable JSON Schemas and tests must exist when a real producer/consumer for t
 
 `priflyd` can't become active yet. It reads the storage's record at intervals of 1 to 10 minutes, changes nothing, and `prifly status` says why it isn't active. After `prifly status` it reads again as soon as a minute is over since the last time.
 
+If the storage has the record of this machine's generation, `priflyd` looks at the local state once. What it finds there stays the reason until the next start. `RECOVERY_HOLD` means that the local state is wrong or can't be proved, and that only a takeover helps. `NEEDS_REPAIR` means that something else on the machine is in the way, or that `priflyd` and the database are of different versions: then the local state may be sound, and a takeover isn't the way.
+
 ## The local door
 
 `priflyd` listens on a Unix socket for the `prifly` command. Each connection carries one request and
