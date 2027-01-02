@@ -61,14 +61,15 @@ func (r Renewer) Renew(ctx context.Context, account string) (did bool, err error
 	if err := os.RemoveAll(home); err != nil || ends.Sub(r.Now()) > due {
 		return false, err
 	}
-	if ctx.Err() != nil {
-		return false, ErrNotAsked
-	}
 	if err := errors.Join(os.Mkdir(home, 0o700), os.WriteFile(filepath.Join(home, "from"), sum(raw), 0o600), os.WriteFile(filepath.Join(home, "auth.json"), raw, 0o600),
 		os.WriteFile(filepath.Join(home, "config.toml"), []byte("cli_auth_credentials_store = \"file\"\ncheck_for_update_on_startup = false\n"), 0o600)); err != nil {
 		return false, errors.Join(err, os.RemoveAll(home))
 	}
-	if idle, err := r.Idle(ctx, account); err != nil || !idle { // asked now, when none can start any more
+	idle, err := r.Idle(ctx, account) // asked now, when none can start any more
+	if ctx.Err() != nil {
+		idle, err = false, nil // PriFly stops, whatever the answer is
+	}
+	if err != nil || !idle {
 		if err = errors.Join(err, os.RemoveAll(home)); err == nil {
 			err = ErrNotAsked
 		}
@@ -154,10 +155,11 @@ func (r Renewer) ask(ctx context.Context, home string) error {
 	answered := false
 	for id, ask := range []string{`{"id":0,"method":"initialize","params":{"clientInfo":{"name":"prifly","title":"PriFly","version":"1"}}}`,
 		`{"method":"initialized"}` + "\n" + `{"id":1,"method":"account/read","params":{"refreshToken":true}}`} {
+		answered = false
 		if _, err := io.WriteString(in, ask+"\n"); err != nil {
 			break
 		}
-		for answered = false; !answered; {
+		for !answered {
 			line, err := lines.ReadBytes('\n')
 			if err != nil {
 				break

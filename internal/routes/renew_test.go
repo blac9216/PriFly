@@ -84,9 +84,9 @@ func TestNoAttemptRunsWhileASignInIsRenewed(t *testing.T) {
 }
 
 func TestARenewalThatFailsLeavesTheSignIn(t *testing.T) {
-	for what, does := range map[string]string{"refused": ":", "no answer": "exit 0", "no sign-in": `echo PLANTED >"$HOME/auth.json"`, "one that can't be renewed": `printf %s "$OLD" >"$HOME/auth.json"`, "none": `rm "$HOME/auth.json"`, "the same one in other words": `echo >>"$HOME/auth.json"`} {
+	for what, does := range map[string]string{"refused": ":", "no answer": "exit 0", "no sign-in": `echo PLANTED >"$HOME/auth.json"`, "one that can't be renewed": `printf %s "$OLD" >"$HOME/auth.json"`, "one that nobody can use": `printf %s "$ODD" >"$HOME/auth.json"`, "none": `rm "$HOME/auth.json"`, "the same one in other words": `echo >>"$HOME/auth.json"`} {
 		r := renewer(t, does)
-		r.Env = append(r.Env, "OLD="+strings.Replace(auth(start.Add(99*time.Hour).Unix()), "LONG-LIVED", "", 1))
+		r.Env = append(r.Env, "OLD="+strings.Replace(auth(start.Add(99*time.Hour).Unix()), "LONG-LIVED", "", 1), "ODD="+auth("one day"))
 		r.put(t, "codex-main", auth(start.Add(time.Hour).Unix()))
 		did, err := r.Renew(context.Background(), "codex-main")
 		if did || err == nil || strings.Contains(err.Error(), "PLANTED") || strings.Contains(err.Error(), "gave no answer") != (what == "no answer") || !r.lasts(t, time.Hour) {
@@ -97,6 +97,12 @@ func TestARenewalThatFailsLeavesTheSignIn(t *testing.T) {
 			t.Error("the next one, after", what, did, err)
 		}
 	}
+	r := renewer(t, "")
+	r.put(t, "codex-main", auth(start.Unix()))
+	wrote := os.WriteFile(r.Codex, []byte("#!/bin/sh\nread a; exec <&-; echo '{\"id\":0}'; sleep 0.1"), 0o755)
+	if did, err := r.Renew(context.Background(), "codex-main"); wrote != nil || did || err == nil || !strings.Contains(err.Error(), "gave no answer") {
+		t.Error("it ends after its first answer:", did, err)
+	}
 	limit = 300 * time.Millisecond
 	defer func() { limit = 2 * time.Minute }()
 	for _, does := range []string{"sleep 60", "setsid sleep 30 & exit 0"} {
@@ -106,6 +112,31 @@ func TestARenewalThatFailsLeavesTheSignIn(t *testing.T) {
 		if did, err := r.Renew(context.Background(), "codex-main"); did || err == nil || time.Since(began) > 10*time.Second || !r.lasts(t, 0) {
 			t.Error("it doesn't end:", does, did, err)
 		}
+	}
+}
+
+func TestAStopBeginsNoRenewalAndEndsNone(t *testing.T) {
+	r := renewer(t, `touch "$HOME/../asked"; sleep 0.3; `+saves)
+	r.put(t, "codex-main", auth(start.Add(time.Hour).Unix()))
+	for what, says := range map[string]error{"nobody hears it": nil, "it is heard": context.Canceled} {
+		ctx, stop := context.WithCancel(context.Background())
+		r.Idle = func(context.Context, string) (bool, error) { stop(); return says == nil, says }
+		for range 2 { // the stop comes while it is asked, and is there already
+			if did, err := r.Renew(ctx, "codex-main"); did || err != ErrNotAsked || !r.lasts(t, time.Hour) || r.lasts(t, 2*time.Hour) {
+				t.Error("begun after a stop,", what, did, err)
+			}
+		}
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	r.Idle = func(context.Context, string) (bool, error) { return true, nil }
+	go func() {
+		for _, err := os.Stat(filepath.Join(r.Dir, "asked")); err != nil; _, err = os.Stat(filepath.Join(r.Dir, "asked")) {
+			time.Sleep(time.Millisecond)
+		}
+		stop()
+	}()
+	if did, err := r.Renew(ctx, "codex-main"); !did || err != nil || ctx.Err() == nil || !r.lasts(t, 240*time.Hour) {
+		t.Error("the stop cut it off", did, err)
 	}
 }
 
@@ -120,10 +151,13 @@ func TestTheOwnersNewSignInCounts(t *testing.T) {
 
 func TestANewSignInMayEndSooner(t *testing.T) {
 	r := renewer(t, `printf %s "$SHORT" >"$HOME/auth.json"`)
-	r.Env = append(r.Env, "SHORT="+auth(start.Add(24*time.Hour).Unix()))
 	r.put(t, "codex-main", auth(start.Add(71*time.Hour).Unix()))
-	if did, err := r.Renew(context.Background(), "codex-main"); !did || err != nil || !r.lasts(t, 24*time.Hour) || r.lasts(t, 71*time.Hour) {
-		t.Error(did, err)
+	short := auth(start.Add(24 * time.Hour).Unix())
+	for _, next := range []string{short, strings.Replace(short, "LONG-LIVED", "ANOTHER", 1)} { // and only what renews it may be new
+		r.Env = append(r.Env, "SHORT="+next)
+		if did, err := r.Renew(context.Background(), "codex-main"); !did || err != nil || !r.lasts(t, 24*time.Hour) || r.lasts(t, 71*time.Hour) {
+			t.Error(did, err)
+		}
 	}
 }
 
