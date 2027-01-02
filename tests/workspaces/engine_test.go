@@ -269,7 +269,7 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 	must(0, os.Chown(tree+"/new", third, first)) // by group only
 	must(0, h.Give(item, third, third))
 	h.owned(tree, third)
-	must(0, os.WriteFile(tree+"/root", nil, 0o600)) // a file of another user
+	must(0, os.WriteFile(tree+"/root", []byte("x"), 0o600)) // a file of another user
 	for _, bad := range [][2]int{{0, third}, {third, 0}, {-1, third}, {third, first}} {
 		if h.Give(item, bad[0], bad[1]) == nil {
 			t.Errorf("gave from %d to %d", bad[0], bad[1])
@@ -277,9 +277,18 @@ func TestRealWorkStaysWhileAttemptsChange(t *testing.T) {
 	}
 	must(0, os.Remove(tree+"/root"))
 	must(0, h.Give(item, third, first)) // what was given before the root's file stopped it, and the rest
+	// What a container of the attempt's own makes the engine leave: places for a volume and for its working folder.
+	out, err := exec.Command("docker", "-H", "unix://"+os.Getenv("ENGINE"), "run", "--rm", "--network=none", fmt.Sprintf("--user=%d:%d", first, first), "-v", tree+":/src", "-v", "/src/node_modules", "-v", "/src/not/there",
+		"-w", "/src/new.d/er", "--label", launcher.AttemptLabel+"=ws", os.Getenv("IMAGE"), "/t", "-test.run=^TestInside$").CombinedOutput()
+	if err != nil || must(os.Stat(tree+"/node_modules")).Sys().(*syscall.Stat_t).Uid != 0 || must(os.Stat(tree+"/new.d/er")).Sys().(*syscall.Stat_t).Uid != 0 {
+		t.Fatalf("the engine leaves nothing of root's any more: %v: %s", err, out)
+	}
+	must(0, h.over.Back("i1", "", "a1", first))
+	must(h.over.For("i1", "", "a2", first))
+	h.owned(tree, first)
 	must(0, os.Mkdir(tree+"/m", 0o700))
 	must(0, unix.Mount("none", tree+"/m", "tmpfs", 0, ""))
-	err := h.over.Back("i1", "", "a3", first)
+	err = h.over.Back("i1", "", "a3", first)
 	unix.Unmount(tree+"/m", 0)
 	if err == nil || !strings.Contains(err.Error(), "another file system") {
 		t.Errorf("another file system was entered: %v", err)

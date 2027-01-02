@@ -53,6 +53,8 @@ func TestNetworksAndVolumes(t *testing.T) {
 		s.want(t, 4, "POST "+at+"create", object{"Name": "n8"}, 409, "at most 8")
 		s.want(t, 4, "POST "+at+"create", object{"Name": "host/x"}, 403, "it needs one of")
 		s.want(t, 3, "POST "+at+"create", object{"Name": strings.Repeat("x", 64<<10)}, 403, "64 KiB")
+		e.change(func() { e.refuse = map[string]int{"POST /" + kind: 409} })
+		s.want(t, 3, "POST "+at+"create", object{"Name": "y"}, 409, "refused")
 		e.change(func() { e.refuse = map[string]int{"GET /" + kind: 500} })
 		s.want(t, 3, "POST "+at+"create", object{"Name": "y"}, 500, "refused")
 		s.want(t, 3, "DELETE "+at+"x", nil, 500, "refused")
@@ -104,6 +106,11 @@ func TestVolumesThatComeWithAContainer(t *testing.T) {
 		}
 	}
 	s.want(t, 3, "POST /containers/create?name=b", image, 409, "at most 8")
+	e.change(func() { e.wants = object{"/t": object{}} })
+	s.want(t, 4, "POST /containers/create?name=t", object{"Image": img, "HostConfig": object{"Tmpfs": object{"/t": ""}}}, 201, "") // its own memory is there
+	if m := e.boxes[len(e.boxes)-1].HostConfig.Mounts; len(m) != 1 || m[0].Type != "tmpfs" {
+		t.Errorf("%+v", m)
+	}
 	e.change(func() { e.wants = nil })
 	s.want(t, 3, "POST /containers/create?name=b", with(0, 1, 5), 201, "")
 	s.want(t, 3, "POST /containers/create?name=c", with(0, 1, 5), 201, "")
@@ -138,6 +145,10 @@ func TestFiltersAndImages(t *testing.T) {
 			t.Error(c, got)
 		}
 	}
+	asked := 0 // only the first call fails, the one for the names
+	e.before = func(string) { asked++; e.change(func() { e.refuse = map[int]map[string]int{1: {"GET": 500}}[asked] }) }
+	s.want(t, 3, `GET /volumes?filters={"name":["web"]}`, nil, 500, "refused")
+	e.before, e.refuse = nil, nil
 	s.want(t, 3, "GET /images/"+img+"/json", nil, 200, `"Id":"`+img+`"`)
 	s.want(t, 3, "GET /images/alpine/json", nil, 404, "by its digest")
 }
