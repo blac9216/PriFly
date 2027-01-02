@@ -18,12 +18,13 @@ import (
 // Branches is the operation profile that publishes candidate branches.
 var Branches = providerops.ProfileID{Name: "github.candidate_branch", Version: 1}
 
-// push is an obligation's payload: exactly one change of one branch.
-type push struct {
-	Branch string `json:"branch"`
-	Commit string `json:"commit"`
-	Before string `json:"before"` // what the branch must hold when the change arrives, or "" if it must not exist
-	Pack   int64  `json:"pack"`   // about how many bytes it sends
+// Push is an obligation's payload: exactly one change of one branch.
+type Push struct {
+	Branch string    `json:"branch"`
+	Commit string    `json:"commit"`
+	Before string    `json:"before"`      // what the branch must hold when the change arrives, or "" if it must not exist
+	Pack   int64     `json:"pack"`        // about how many bytes it sends, or 0 if nobody knows
+	At     time.Time `json:"at,omitzero"` // of a checkpoint: when the attempt's files were copied
 }
 
 // A Work Item has one branch, and it is never the target of a pull request (PF-GIT-01).
@@ -49,7 +50,7 @@ func (h *Hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Comman
 	}
 	pack, bad := h.Take(ctx, tree, k)
 	branch := Branch(item)
-	payload, err := json.Marshal(push{branch, k.Commit, k.Before, pack})
+	payload, err := json.Marshal(Push{branch, k.Commit, k.Before, pack, k.At.UTC()})
 	if err != nil {
 		return "", err
 	}
@@ -82,9 +83,32 @@ func Told(ctx context.Context, text func(context.Context, string) error, reason 
 	return reason, nil
 }
 
+// Pushed is what an obligation of this profile publishes.
+func Pushed(o providerops.Obligation) (p Push, err error) {
+	return p, json.Unmarshal([]byte(o.Payload), &p)
+}
+
+// ErrRoom says that a push would take more than all of them may send together. Only the owner can give more, by a release.
+var ErrRoom = errors.New("there is no room left for this push")
+
+const allPushes = 1 << 30 // bytes: C4
+
+// room says whether all pushes that count, with those that are only prepared, are within the limit.
+func (h *Hub) room(ctx context.Context, v *store.View) error {
+	since, err := h.Since(ctx, v)
+	if err != nil {
+		return err
+	}
+	sum, known, err := v.Pushes(ctx, Branches.Name, h.Remote, since)
+	if err == nil && (!known || sum > allPushes) {
+		err = fmt.Errorf("%w: %d MiB of %d, and every size is known: %t", ErrRoom, sum>>20, allPushes>>20, known)
+	}
+	return err
+}
+
 // what reads an obligation, and refuses one that is not for this repository.
-func (h *Hub) what(o providerops.Obligation) (p push, err error) {
-	err = json.Unmarshal([]byte(o.Payload), &p)
+func (h *Hub) what(o providerops.Obligation) (p Push, err error) {
+	p, err = Pushed(o)
 	item, ours := strings.CutPrefix(p.Branch, "prifly/")
 	if err == nil && (o.Target != h.Remote || !ours || !workItem.MatchString(item) || !commitID.MatchString(p.Commit) || p.Before != "" && !commitID.MatchString(p.Before)) {
 		err = errors.New("it is not a change of a candidate branch here")
@@ -93,10 +117,13 @@ func (h *Hub) what(o providerops.Obligation) (p push, err error) {
 }
 
 // Allowed is part of providerops.Profile.
-func (h *Hub) Allowed(ctx context.Context, _ *store.View, o providerops.Obligation) error {
+func (h *Hub) Allowed(ctx context.Context, v *store.View, o providerops.Obligation) error {
 	p, err := h.what(o)
 	if err == nil {
 		_, err = ask(ctx, h.Dir, "cat-file", "-e", "refs/taken/"+p.Commit+"^{commit}") // it passed the checks
+	}
+	if err == nil {
+		err = h.room(ctx, v)
 	}
 	return err
 }
@@ -149,7 +176,7 @@ func (h *Hub) Look(ctx context.Context, o providerops.Obligation) providerops.Ou
 }
 
 // found proves a push by what the branch holds.
-func (h *Hub) found(ctx context.Context, p push, failed error) providerops.Outcome {
+func (h *Hub) found(ctx context.Context, p Push, failed error) providerops.Outcome {
 	at, err := h.at(ctx, p.Branch)
 	if err == nil && at == p.Commit {
 		return providerops.Outcome{Done: true, Evidence: p.Branch + " holds " + at}
@@ -158,7 +185,7 @@ func (h *Hub) found(ctx context.Context, p push, failed error) providerops.Outco
 }
 
 // push sends the change once. no says why it certainly changed nothing.
-func (h *Hub) push(ctx context.Context, p push) (no string, err error) {
+func (h *Hub) push(ctx context.Context, p Push) (no string, err error) {
 	ref := "refs/heads/" + p.Branch
 	var out strings.Builder
 	err = h.git(ctx, &out, "push", "--porcelain", "--no-verify", "--no-signed", "--recurse-submodules=no",

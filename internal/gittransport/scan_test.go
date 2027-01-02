@@ -42,7 +42,7 @@ func TestAnOldLine(t *testing.T) {
 	old := secret + "\n" + strings.Repeat(" x\n", 9)
 	base := w.commit("a", old)
 	w.must(git(ctx, own.Dir, nil, io.Discard, "fetch", "-q", w.tree, "main:refs/provider/new"))
-	if _, err := own.Take(ctx, w.tree, Candidate{w.commit("a", old+" y\n"), base, "", paths}); err != nil {
+	if _, err := own.Take(ctx, w.tree, Candidate{Commit: w.commit("a", old+" y\n"), Base: base, Paths: paths}); err != nil {
 		t.Error(err)
 	}
 }
@@ -70,7 +70,7 @@ func TestVeryManySecrets(t *testing.T) {
 	for i := range 300_000 {
 		fmt.Fprintf(&many, "%s%06d\n", secret[:34], i)
 	}
-	_, err := own.Take(ctx, w.tree, Candidate{w.commit("a", many.String()), base, "", paths})
+	_, err := own.Take(ctx, w.tree, Candidate{Commit: w.commit("a", many.String()), Base: base, Paths: paths})
 	if refused := errors.Is(err, ErrRefused); err == nil || !strings.Contains(err.Error(), map[bool]string{true: "far too much", false: "limit of 1 GiB of memory"}[refused]) || strings.Contains(err.Error(), secret[:34]) {
 		t.Error(err)
 	}
@@ -78,7 +78,7 @@ func TestVeryManySecrets(t *testing.T) {
 
 func TestWhatCantBeScanned(t *testing.T) {
 	own, base, w := begin(t)
-	k := Candidate{w.commit("src/a.go", strings.Repeat("x\n", 1<<20)), base, "", paths}
+	k := Candidate{Commit: w.commit("src/a.go", strings.Repeat("x\n", 1<<20)), Base: base, Paths: paths}
 	for _, c := range []struct{ what, scanner, want string }{
 		{"nonsense", "cat >/dev/null; echo fine", "the scan for secrets: invalid character"},
 		{"no answer", "cat >/dev/null; echo []; exit 9", "the scan for secrets: exit status 9"},

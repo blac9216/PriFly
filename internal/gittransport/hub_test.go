@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 // github is a stand-in for the provider: Git's own server, over HTTPS, with a credential.
@@ -88,7 +90,7 @@ func there(t *testing.T) (g *github, base string) {
 	}))
 	t.Cleanup(s.Close)
 	w.write("../ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})))
-	g.c = &Hub{Copy: *c, Remote: s.URL + "/repository.git", env: []string{"GIT_SSL_CAINFO=" + top + "/ca.pem"}, Token: func(context.Context) (string, error) { return "the token", nil }}
+	g.c = &Hub{Copy: *c, Remote: s.URL + "/repository.git", env: []string{"GIT_SSL_CAINFO=" + top + "/ca.pem"}, Token: func(context.Context) (string, error) { return "the token", nil }, Since: func(context.Context, *store.View) (int64, error) { return 0, nil }}
 	return g, base
 }
 

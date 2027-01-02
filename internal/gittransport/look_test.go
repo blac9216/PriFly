@@ -5,6 +5,7 @@ package gittransport
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -91,5 +92,86 @@ func TestLook(t *testing.T) {
 	}
 	if all, _ := os.ReadDir(filepath.Dir(c.Dir)); slices.ContainsFunc(all, func(f os.DirEntry) bool { return strings.HasPrefix(f.Name(), ".look-") }) {
 		t.Error("something is left behind")
+	}
+}
+
+func TestWhatAnAttemptLeft(t *testing.T) {
+	c, _, w := begin(t)
+	real, err := exec.LookPath("git")
+	w.must(err)
+	last := w.commit("src/a.go", "password = 'not looked for here'\n")
+	strange := worker{t, w.tree + "/../strange"}
+	w.must(os.Mkdir(strange.tree, 0o755))
+	strange.git("init", "-q")
+	theirs := strange.commit("a", "another project's")
+	w.must(errors.Join(os.Remove(w.tree+"/.git/config"), unix.Mkfifo(w.tree+"/.git/config", 0o600))) // Git would wait for it
+	for _, step := range []struct {
+		do     func()
+		commit string
+		more   bool
+		why    string
+	}{
+		{func() {}, last, false, ""},
+		{func() { w.write("src/b.go", "new") }, last, true, ""},
+		{func() { w.must(os.Remove(w.tree + "/src/b.go")); w.write("new/.git", "x") }, last, true, ""},
+		{func() { w.must(errors.Join(os.RemoveAll(w.tree+"/new"), unix.Mkfifo(w.tree+"/.gitattributes", 0o600))) }, last, false, ""},
+		{func() { w.write("src/a.go", "b") }, last, true, ""},
+		{func() {
+			w.write(".git/HEAD", theirs)
+			w.write(".git/objects/info/alternates", strange.tree+"/.git/objects\n")
+		}, "", false, "failed to unpack"},
+		{func() {
+			w.write("../git", "#!/bin/sh\ncase \"$*\" in *read-tree*) truncate -s 257M ${1#*=}/a; exec sleep 60; esac\nexec "+real+" \"$@\"\n")
+			t.Setenv("PATH", filepath.Dir(w.tree)+":"+os.Getenv("PATH"))
+		}, "", false, "refused: more than 256 MiB arrived"},
+		{func() { w.write(".git/HEAD", "x") }, "", false, "names no commit"},
+		{func() { w.must(os.RemoveAll(w.tree + "/.git")) }, "", false, "names no commit"},
+	} {
+		step.do()
+		if at, more, err := c.Unsaved(ctx, w.tree); at != step.commit || more != step.more || (err == nil) != (step.why == "") || err != nil && !strings.Contains(err.Error(), step.why) {
+			t.Error(at, more, err, step.why)
+		}
+	}
+	if _, err := ask(ctx, c.Dir, "cat-file", "-e", last); err == nil {
+		t.Error("a commit that nobody checked stays in the copy")
+	}
+	if all, _ := filepath.Glob(filepath.Dir(c.Dir) + "/.look-*"); len(all) != 0 {
+		t.Error("it leaves", all)
+	}
+}
+
+func TestHead(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for name, c := range map[string]struct {
+		files map[string]string // what begins with "->" is a link, and "|" is a pipe
+		want  string
+	}{
+		"detached":        {map[string]string{"HEAD": a + "\n"}, a},
+		"a branch":        {map[string]string{"HEAD": "ref: refs/heads/x\n", "refs/heads/x": b + "\n", "packed-refs": a + " refs/heads/x\n"}, b},
+		"a packed one":    {map[string]string{"HEAD": "ref: refs/heads/x\n", "packed-refs": "# pack-refs\n" + b + " refs/heads/x\n" + a + " refs/heads/xy\n"}, b},
+		"no commit yet":   {map[string]string{"HEAD": "ref: refs/heads/x\n"}, ""},
+		"out of the tree": {map[string]string{"HEAD": "ref: ../../secret\n", "../../secret": a}, ""},
+		"no name":         {map[string]string{"HEAD": "-" + a + "\n"}, ""},
+		"a large file":    {map[string]string{"HEAD": a + strings.Repeat("\n", 1<<20)}, ""},
+		"a link":          {map[string]string{"HEAD": "->there", "there": a}, ""},
+		"a linked folder": {map[string]string{"HEAD": "ref: refs/x\n", "refs": "->other", "other/x": a}, ""},
+		"up from a link":  {map[string]string{"HEAD": "ref: a/../p\n", "p": a, "a": "->sub/deep", "sub/deep/x": "", "sub/p": "|"}, ""}, // to a pipe
+		"and to a file":   {map[string]string{"HEAD": "ref: a/../p\n", "p": "x", "a": "->sub/deep", "sub/deep/x": "", "sub/p": a}, ""},
+		"a pipe":          {map[string]string{"HEAD": "|"}, ""}, // reading one never ends
+		"a folder":        {map[string]string{"HEAD/x": a}, ""},
+		"nothing":         {nil, ""},
+	} {
+		w := worker{t, t.TempDir() + "/a"}
+		for file, text := range c.files {
+			w.write(".git/"+file, text)
+			if to, is := strings.CutPrefix(text, "->"); is {
+				w.must(errors.Join(os.Remove(w.tree+"/.git/"+file), os.Symlink(to, w.tree+"/.git/"+file)))
+			} else if text == "|" {
+				w.must(errors.Join(os.Remove(w.tree+"/.git/"+file), unix.Mkfifo(w.tree+"/.git/"+file, 0o600)))
+			}
+		}
+		if got := Head(w.tree); got != c.want {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }

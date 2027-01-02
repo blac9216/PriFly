@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/blac9216/PriFly/internal/store"
 )
 
 // Hub is a copy together with the repository at the provider that it is a copy of.
@@ -18,6 +20,9 @@ type Hub struct {
 	Copy
 	Remote string                                // the repository's https address, with no user or password in it
 	Token  func(context.Context) (string, error) // a credential for this repository alone
+	// Since is the sequence of the last execution release in the whole Factory, or 0. Settled pushes from before it don't count.
+	// The limit is for the pushes to Remote: PriFly has one repository, and a second would get a limit of its own.
+	Since func(context.Context, *store.View) (int64, error)
 
 	env []string // for tests
 }
