@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -157,9 +159,9 @@ func (m *machine) local() map[string][]byte {
 	m.Helper()
 	files := map[string][]byte{}
 	must(m.T, filepath.WalkDir(m.Dir, func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && d.Name() != "lock" {
+		if err == nil && d.Type().IsRegular() && d.Name() != "lock" {
 			files[path], err = os.ReadFile(path)
-		} else if err == nil && d.IsDir() {
+		} else if err == nil && d.Name() != "lock" {
 			files[path] = nil
 		}
 		return err
@@ -234,34 +236,68 @@ func TestWhyItIsNotActive(t *testing.T) {
 	instead := func(f http.HandlerFunc) func(*machine) func() {
 		return func(m *machine) func() { m.cut.Store(&f); return func() { m.cut.Store(nil) } }
 	}
+	lists := func(fails func(q url.Values) bool, rest string) func(*machine) func() { // nothing is in them, and there is no record
+		return instead(func(w http.ResponseWriter, r *http.Request) {
+			if q := r.URL.Query(); q.Get("list-type") == "" || fails(q) {
+				w.WriteHeader(404)
+			} else {
+				fmt.Fprint(w, "<ListBucketResult><IsTruncated>"+rest+"</ListBucketResult>")
+			}
+		})
+	}
 	key := func(m *machine) string { return m.Key }
+	database := func(m *machine) string { return m.program().database(1) }
 	folder := func(m *machine) string { return recovery.Local(m.Dir, 1) }
+	removed := func(left string, local bool) func(*machine) func() {
+		return func(m *machine) func() {
+			had, _ := m.stored(none)
+			m.stored(func(o map[string][]byte) {
+				if delete(o, Record); left != "" {
+					o[left+"1/x"] = nil
+				}
+			})
+			back := func() {}
+			if local {
+				must(m.T, os.Rename(folder(m), filepath.Join(m.Dir, "elsewhere")))
+				back = func() { must(m.T, os.Rename(filepath.Join(m.Dir, "elsewhere"), folder(m))) }
+			}
+			return func() { back(); m.stored(func(o map[string][]byte) { maps.Copy(o, had) }) }
+		}
+	}
 	for name, c := range map[string]struct {
 		why         func(*machine) func() // and what takes it away
 		state, says string
 	}{
-		"no key":        {away(key, 0), owner.NoSecrets, "Put the key into"},
-		"an empty key":  {away(key, syscall.S_IFREG), owner.NoSecrets, "holds no key"},
-		"a pipe":        {away(key, syscall.S_IFIFO), owner.NoSecrets, "isn't a plain file"},
-		"storage away":  {answer(503), owner.Unreachable, "can't be asked"},
-		"a refused key": {answer(403), owner.Unreachable, "can't be asked"},
-		"no bucket":     {answer(404), owner.Unreachable, "can't be asked"},
-		"no record": {func(m *machine) func() {
-			had, _ := m.stored(none)
-			m.stored(func(o map[string][]byte) { clear(o) })
-			return func() { m.stored(func(o map[string][]byte) { maps.Copy(o, had) }) }
-		}, owner.Unreachable, "can't be asked"},
+		"no key":                  {away(key, 0), owner.NoSecrets, "Put the key into"},
+		"an empty key":            {away(key, syscall.S_IFREG), owner.NoSecrets, "holds no key"},
+		"a pipe":                  {away(key, syscall.S_IFIFO), owner.NoSecrets, "isn't a plain file"},
+		"storage away":            {answer(503), owner.Unreachable, "can't be asked"},
+		"a refused key":           {answer(403), owner.Unreachable, "can't be asked"},
+		"no bucket":               {answer(404), owner.Unreachable, "can't be asked"},
+		"a list cut short":        {lists(func(q url.Values) bool { return q.Get("continuation-token") != "" }, "true</IsTruncated><NextContinuationToken>n</NextContinuationToken>"), owner.Unreachable, "can't be asked"},
+		"one of the lists fails":  {lists(func(q url.Values) bool { return q.Get("prefix") == Artifacts }, "false</IsTruncated>"), owner.Unreachable, "can't be asked"},
+		"no record":               {removed(Lineages, false), owner.Hold, "there are files of one"},
+		"an empty storage":        {removed("", false), owner.Hold, "or on this machine"},
+		"only a database's files": {removed(Lineages, true), owner.Hold, "Don't make a new Factory"},
+		"only artifacts":          {removed(Artifacts, true), owner.Hold, "there are files of one"},
+		"only the lists of them":  {removed(Manifests, true), owner.Hold, "there are files of one"},
 		"half an answer": {instead(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "9999")
 			w.Write([]byte("{"))
 		}), owner.Unreachable, "can't be asked"},
 		"no answer":         {instead(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }), owner.Unreachable, "deadline exceeded"},
 		"after a takeover":  {record(`"generation":1`, `"generation":2`), owner.NotOurs, "generation 2 is active, and it isn't this machine's"},
-		"another machine's": {away(folder, 0), owner.NotOurs, "generation 1 is active, and it isn't this machine's"},
-		"no folder":         {away(folder, syscall.S_IFREG), owner.Broken, "Repair the folder"},
-		"a takeover began":  {record(`"ACTIVE"`, `"INITIALIZING"`), owner.Initializing, "hasn't ended"},
-		"a damaged record":  {record(`"claim":null`, `"claim": null`), owner.Hold, "can't be understood"},
-		"another Factory":   {record(id("fac", 1), id("fac", 2)), owner.Another, "is set up for " + id("fac", 1)},
+		"another machine's": {away(folder, 0), owner.NotOurs, "If it should be there, correct the folder in the settings"},
+		"no database":       {away(database, 0), owner.Broken, "factory.db: no such file"},
+		"a link to nowhere": {func(m *machine) func() {
+			back := away(database, 0)(m)
+			must(m.T, os.Symlink("/nowhere", database(m)))
+			return back
+		}, owner.Broken, "factory.db: no such file"},
+		"no folder":        {away(folder, syscall.S_IFREG), owner.Broken, "Repair the folder"},
+		"a takeover began": {record(`"ACTIVE"`, `"INITIALIZING"`), owner.Initializing, "hasn't ended"},
+		"a damaged record": {record(`"claim":null`, `"claim": null`), owner.Hold, "can't be understood"},
+		"another Factory":  {record(id("fac", 1), id("fac", 2)), owner.Another, "is set up for " + id("fac", 1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -272,7 +308,7 @@ func TestWhyItIsNotActive(t *testing.T) {
 			stored, _ := m.stored(none)
 			local := m.local()
 			m.start()
-			if text := m.becomes(c.state); !strings.Contains(text, c.says) {
+			if text := m.becomes(c.state); !strings.Contains(text, c.says) || strings.Contains(text, "takeover") != (c.state == owner.Initializing || c.state == owner.NotOurs) {
 				t.Error(text)
 			}
 			m.refuses(c.state)
@@ -281,7 +317,7 @@ func TestWhyItIsNotActive(t *testing.T) {
 				t.Error("something was changed")
 			}
 			for _, one := range asked {
-				if one != "GET "+Record {
+				if one != "GET "+Record && one != "GET " { // the record, and the list
 					t.Error("sent", one)
 				}
 			}
@@ -297,6 +333,172 @@ func TestNoFactoryInTheSettings(t *testing.T) {
 	m.written()
 	m.start()
 	m.goesOn()
+}
+
+func TestWithNoFactoryAtAll(t *testing.T) {
+	m := on(t)
+	m.stored(func(o map[string][]byte) { o["releases/x"], o["founding/x"] = nil, nil }) // no sign of a Factory
+	m.start()
+	if text := m.becomes(owner.NoFactory); !strings.Contains(text, "Make one") {
+		t.Error(text)
+	}
+	m.refuses(owner.NoFactory)
+	if stored, _ := m.stored(none); len(stored) != 2 || len(m.local()) != 1 {
+		t.Error("something was made")
+	}
+	must(t, os.Rename(m.Dir, m.Dir+"-elsewhere")) // now nobody knows if the machine has anything
+	defer os.Rename(m.Dir+"-elsewhere", m.Dir)
+	m.becomes(owner.Broken)
+}
+
+// The local state is taken only if it is the published Factory's, and is tried once. What is wrong with it is told apart from what the owner
+// can repair, and stays the reason until the next start, also after another trouble.
+func TestTheLocalState(t *testing.T) {
+	ledger := func(what string) func(string) error {
+		return func(path string) error {
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				return err
+			}
+			_, err = db.Exec(what)
+			return errors.Join(err, db.Close())
+		}
+	}
+	file := func(b string) func(string) error {
+		return func(path string) error { return os.WriteFile(path, []byte(b), 0o600) }
+	}
+	beside := func(name string, f func(string) error) func(string) error {
+		return func(path string) error { return f(filepath.Join(filepath.Dir(path), name)) }
+	}
+	folder := func(path string) error { return os.Mkdir(path, 0o700) }
+	pipe := func(path string) error { return syscall.Mkfifo(path, 0o600) }
+	for name, c := range map[string]struct {
+		wrong       func(path string) error
+		state, says string
+	}{
+		"another Factory's": {func(path string) error {
+			return errors.Join(os.Remove(path), store.Create(t.Context(), path, id("fac", 2), "v-test", time.Now))
+		}, owner.Hold, "it is of the Factory " + id("fac", 2)},
+		"damaged": {file(strings.Repeat("x", 1<<13)), owner.Hold, "file is not a database"},
+		"cut":     {func(path string) error { return os.Truncate(path, 4096) }, owner.Hold, "malformed"},
+		"empty":   {file(""), owner.Hold, "isn't the published one"},
+		"no PriFly's": {func(path string) error {
+			return errors.Join(os.Remove(path), ledger("PRAGMA journal_mode = WAL; CREATE TABLE x(y)")(path))
+		}, owner.Hold, "no migration ledger"},
+		"a mismatch": {func(path string) error {
+			return errors.Join(beside("audits", folder)(path), beside("audits/mismatch", file("page 7"))(path), file("")(path)) // the mark is looked for first
+		}, owner.Hold, "page 7"},
+		"an older's": {ledger("DELETE FROM schema_migration WHERE id = (SELECT max(id) FROM schema_migration)"), owner.Broken, "is pending"},
+		"a newer's":  {ledger("INSERT INTO schema_migration SELECT '99999999999999999999_later', checksum, applied_at, factory_version, baseline FROM schema_migration LIMIT 1"), owner.Broken, "migrations but the lineage has"},
+		"no file":    {func(path string) error { return errors.Join(os.Remove(path), folder(path)) }, owner.Broken, "isn't a plain file"},
+		"no log":     {beside("factory.db-wal", folder), owner.Broken, "unable to open"},
+		"a pipe":     {func(path string) error { return errors.Join(os.Remove(path), pipe(path)) }, owner.Broken, "isn't a plain file"},
+		"a pipe for a mark": {func(path string) error {
+			return errors.Join(beside("audits", folder)(path), beside("audits/mismatch", pipe)(path))
+		}, owner.Broken, "isn't a plain file"},
+		"no audits' folder": {beside("audits", file("")), owner.Broken, "not a directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := on(t)
+			m.written()
+			dir := recovery.Local(m.Dir, 1)
+			must(t, errors.Join(os.CopyFS(dir+"-right", os.DirFS(dir)), c.wrong(m.program().database(1))))
+			local := m.local()
+			p := m.start()
+			text := m.becomes(c.state)
+			version := strings.HasSuffix(name, "er's")
+			if !strings.Contains(text, c.says) || strings.Contains(text, "takeover") != (c.state == owner.Hold) || strings.Contains(text, "don't take over for this") != version || !strings.Contains(text, ", generation 1, published up to 1\n") || strings.Contains(text, "?") {
+				t.Error(text)
+			}
+			m.refuses(c.state)
+			if !maps.EqualFunc(m.local(), local, bytes.Equal) {
+				t.Error("something was changed")
+			}
+			must(t, errors.Join(os.Rename(dir, dir+"-wrong"), os.Rename(dir+"-right", dir))) // it isn't tried again by itself
+			again := func() {
+				if again := m.becomes(c.state); again != text {
+					t.Errorf("%s\nwas\n%s", again, text)
+				}
+			}
+			away := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) })
+			m.cut.Store(&away)
+			m.becomes(owner.Unreachable)
+			m.cut.Store(nil)
+			again()
+			must(t, os.Chmod(m.Key, 0o644))
+			m.becomes(owner.NoSecrets)
+			must(t, os.Chmod(m.Key, 0o600))
+			again()
+			must(t, p.Stop(t.Context()))
+			m.start()
+			m.goesOn()
+		})
+	}
+}
+
+// What a killed run saved last is still in SQLite's log. A look may move it into the database, and loses none of it.
+func TestAKilledRunsLogIsKept(t *testing.T) {
+	rows := func(path string) []byte { // the content alone, written anew: equal bytes are equal rows
+		into := filepath.Join(t.TempDir(), "rows")
+		db, err := sql.Open("sqlite", path)
+		must(t, err)
+		defer db.Close()
+		_, err = db.Exec("VACUUM INTO ?", into)
+		must(t, err)
+		b, err := os.ReadFile(into)
+		must(t, err)
+		return b
+	}
+	m := on(t)
+	m.written()
+	dir := recovery.Local(m.Dir, 1)
+	run, err := sql.Open("sqlite", m.program().database(1))
+	must(t, err)
+	defer run.Close()
+	_, err = run.Exec("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER); INSERT INTO _litestream_seq VALUES (1, 77)")
+	must(t, errors.Join(err, os.CopyFS(dir+"-killed", os.DirFS(dir)), os.CopyFS(dir+"-copy", os.DirFS(dir)), run.Close(), os.RemoveAll(dir), os.Rename(dir+"-killed", dir)))
+	if i, err := os.Stat(m.program().database(1) + "-wal"); err != nil || i.Size() == 0 {
+		t.Fatal("nothing is in the log: ", err)
+	}
+	want := rows(filepath.Join(dir+"-copy", "factory.db"))
+	p := m.start()
+	m.goesOn()
+	must(t, p.Stop(t.Context()))
+	if !bytes.Equal(rows(m.program().database(1)), want) {
+		t.Error("the rows aren't the same")
+	}
+}
+
+// Why one Factory's state can't be taken up says nothing about another's of the same generation, or about its own of another one.
+func TestAnotherIsLookedAtAnew(t *testing.T) {
+	for i, c := range [][2]string{{id("fac", 2), id("fac", 1)}, {`"generation":1`, `"generation":2`}} { // first wrong, then right
+		m := on(t)
+		m.written()
+		must(t, os.CopyFS(recovery.Local(m.Dir, 2), os.DirFS(recovery.Local(m.Dir, 1))))
+		if i == 1 { // generation 1 is marked
+			audits := filepath.Join(recovery.Local(m.Dir, 1), "audits")
+			must(t, errors.Join(os.Mkdir(audits, 0o700), os.WriteFile(filepath.Join(audits, "mismatch"), nil, 0o600)))
+		}
+		says := func(old, new string) {
+			m.stored(func(o map[string][]byte) { o[Record] = bytes.Replace(o[Record], []byte(old), []byte(new), 1) })
+		}
+		says(c[1], c[0])
+		m.start()
+		m.becomes(owner.Hold)
+		says(c[0], c[1])
+		m.goesOn()
+	}
+}
+
+func TestOneStoredFileIsEnough(t *testing.T) {
+	m := on(t)
+	m.s3.Page = 1
+	m.s3.Objects = map[string][]byte{Lineages + "1/1": nil, Lineages + "1/2": nil, Artifacts + "1": nil}
+	way := m.program().only(r2transport.Key{ID: r2transport.Hide("i"), Secret: r2transport.Hide("s"), Token: r2transport.Hide("t")}, &http.Transport{})
+	if there, err := Files(t.Context(), way); !there || err != nil || len(m.s3.Seen) != 1 {
+		t.Error(there, err, m.s3.Seen)
+	}
 }
 
 // The owner's questions don't make it read more often than at its shortest interval, and a state that stays is logged once.
@@ -363,10 +565,10 @@ func TestOnlyOneProgram(t *testing.T) {
 			t.Error(want, err)
 		}
 	}
-	m.becomes(owner.Unreachable) // the first goes on
+	m.becomes(owner.NoFactory) // the first goes on
 	must(t, p.Stop(t.Context()))
 	m.start()
-	m.becomes(owner.Unreachable)
+	m.becomes(owner.NoFactory)
 }
 
 func TestOnlyTheOwnerIsTold(t *testing.T) {

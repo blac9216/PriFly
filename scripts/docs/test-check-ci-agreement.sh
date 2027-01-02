@@ -262,10 +262,10 @@ PY
 
 reset_fixture
 check_case 'unmodified copies agree' 0 'workflow steps agree with their documented commands'
-also_expect 'unmodified copies account for every key of both scopes' '6 job scopes and 2 workflow scopes carry no unaccounted-for key'
-also_expect 'unmodified copies use the live job environment declaration' '10 job environment variables are declared and in use'
+also_expect 'unmodified copies account for every key of both scopes' '7 job scopes and 2 workflow scopes carry no unaccounted-for key'
+also_expect 'unmodified copies use the live job environment declaration' '12 job environment variables are declared and in use'
 also_expect 'unmodified copies use every exemption' 'exemptions are all in use'
-also_expect 'unmodified copies hold every declared exempt position' '16 exempt step positions are declared and hold'
+also_expect 'unmodified copies hold every declared exempt position' '19 exempt step positions are declared and hold'
 also_expect 'unmodified copies match the manifest CI list' "CI list of sixteen matches"
 
 check_case 'empty root is a usage error' 2 '--root must name a directory' --root ''
@@ -368,7 +368,7 @@ printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' >>"$testing
 check_case 'a Commands table with no rows fails' 3 'Commands table with no rows'
 reset_fixture
 printf '%s\n' '' '| Suite | Command | Environment |' '|---|---|---|' '| Extra | `true` | Scratch. |' >>"$testing"
-check_case 'an eighth Commands table fails' 3 'tables, not the 7 this checker pairs'
+check_case 'a ninth Commands table fails' 3 'tables, not the 8 this checker pairs'
 reset_fixture
 sed -i 's@^| Vet | .*@| Vet | run go vet over the tree | Same. |@' "$testing"
 check_case 'a Command cell with no command fails' 3 'the Command cell holds no backtick-quoted command'
@@ -1438,12 +1438,12 @@ last_case() {
 }
 last_case 'the last job without its if: fails' 1 '/^    if:/d'
 last_case 'the last job with another if: fails' 1 's/always()/!cancelled()/'
-for job in go-suite q13-probe q13-accept publication docker; do
+for job in go-suite q13-probe q13-accept publication docker priflyd; do
   last_case "the last job not waiting for $job fails" 2 "/needs:/ { s/$job//; s/, ,/,/; s/\[, /[/; s/, \]/]/ }"
 done
 last_case 'continue-on-error on the last job fails' 3 's/^    runs-on:.*/    continue-on-error: true\n&/'
 last_case 'continue-on-error on the step of the last job fails' 9 's/^        run:.*/        continue-on-error: true\n&/'
-last_case 'a last job that reads fixed text instead of the results fails' 8 's/RESULTS: .*/RESULTS: success success success success success/'
+last_case 'a last job that reads fixed text instead of the results fails' 8 's/RESULTS: .*/RESULTS: success success success success success success/'
 last_case 'a last job with another command fails' 9 's/^        run:.*/        run: test -n "$RESULTS"/'
 last_case 'a second step in the last job fails' 10 's/^        run:.*/&\n      - name: More\n        run: true/'
 last_case 'a last job that stops at its env: fails' 9 '/^        run:/d'
@@ -1453,9 +1453,9 @@ for line in 1 2 3 4 5 6 7 8 9; do
 done
 reset_fixture
 in_job go 's/^    steps:$/# a comment\n\n&/'
-check_case 'a comment and a blank line in the last job change nothing' 0 'job go waits for the other 5 and is the one declared'
+check_case 'a comment and a blank line in the last job change nothing' 0 'job go waits for the other 6 and is the one declared'
 
-for job in go-suite q13-probe q13-accept publication docker; do
+for job in go-suite q13-probe q13-accept publication docker priflyd; do
   for key in 'if: ${{ success() }}' 'needs: go' 'continue-on-error: true'; do
     reset_fixture
     in_job "$job" "s/^    timeout-minutes: 45\$/&\\n    $key/"
@@ -1501,8 +1501,9 @@ docker|Container client proof:Docker job table (position 8)|HerdR client proof|H
 docker|Container client proof:Docker job table (position 8)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
 docker|Container client proof:Docker job table (position 8)|Worker engine proof|Worker engine proof|bash tests/workerdocker/test-real.sh
 docker|Container client proof:Docker job table (position 8)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
+priflyd|Program proof:program job table (position 4)|Program proof|Program proof|PRIFLY_GITLEAKS="$RUNNER_TEMP/gitleaks/gitleaks" bash tests/litestream/test-real.sh ./internal/app
 PROOFS
-for job in q13-accept publication docker; do
+for job in q13-accept publication docker priflyd; do
   reset_fixture
   awk -v job="  $job:" '/^  [a-z]/ { skip = $0 == job } !skip' "$REPO/.github/workflows/go-checks.yml" >"$wf_go"
   check_case "the whole job $job deleted fails" 3 "go-checks.yml has no job named $job"
@@ -1558,18 +1559,18 @@ held_case 'the suite told apart by the answer false fails' main-checks 30 "s/!= 
 held_case 'another script in the small job fails' main-checks 27 's/main-tested.sh/x.sh/'
 held_case 'a job more in main-checks fails' main-checks 34 '$ a\  extra:'
 
-# The last job's command, taken from the workflow and run on each five results GitHub
+# The last job's command, taken from the workflow and run on each six results GitHub
 # can report: it exits 0 only when all are success.
 reset_fixture
 gate="$(sed -n '/^  go:$/,/^  q13-probe:$/ s/^        run: //p' "$wf_go")"
 green=''
 outcomes='success failure cancelled skipped'
-for a in $outcomes; do for b in $outcomes; do for c in $outcomes; do for d in $outcomes; do for e in $outcomes; do
-  if RESULTS="$a $b $c $d $e" bash -e -c "$gate"; then green+="[$a $b $c $d $e]"; fi
-done; done; done; done; done
+for a in $outcomes; do for b in $outcomes; do for c in $outcomes; do for d in $outcomes; do for e in $outcomes; do for f in $outcomes; do
+  if RESULTS="$a $b $c $d $e $f" bash -e -c "$gate"; then green+="[$a $b $c $d $e $f]"; fi
+done; done; done; done; done; done
 echo "green: $green" >"$fixture_dir/output"
-also_expect 'the last job is green only when every other job succeeded' 'green: [success success success success success]'
-also_reject 'and on no other of the 1024 sets of results' ']['
+also_expect 'the last job is green only when every other job succeeded' 'green: [success success success success success success]'
+also_reject 'and on no other of the 4096 sets of results' ']['
 
 reset_fixture
 echo "test-check-ci-agreement: $passed cases passed, $failed failed"

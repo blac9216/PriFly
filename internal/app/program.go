@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -22,10 +24,14 @@ import (
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/r2transport"
 	"github.com/blac9216/PriFly/internal/recovery"
+	"github.com/blac9216/PriFly/internal/storage"
 )
 
 // Record is the coordination record's name in the storage.
 const Record = "coordination.json"
+
+// Lineages, Artifacts and Manifests are before the names of a Factory's other files there.
+const Lineages, Artifacts, Manifests = "db/", "artifacts/", "roots/"
 
 // Program is priflyd. It always starts not active: it only reads, and says what is missing. It is active once
 // the published record says that the Factory's active generation is this machine's own, and what that one left is published.
@@ -40,6 +46,7 @@ type Program struct {
 	sockets []net.Listener
 	mu      sync.Mutex
 	why     owner.Status
+	kept    owner.Status  // why this generation's local state can't be taken up. It stays so until another start
 	ask     chan struct{} // the owner wants to know now
 	stop    context.CancelFunc
 	done    chan struct{}
@@ -149,9 +156,10 @@ func (p *Program) look(context.Context) owner.Status {
 func (p *Program) run(ctx context.Context) {
 	defer close(p.done)
 	for pause := p.Every / 10; ctx.Err() == nil; pause = min(2*pause, p.Every) {
-		s := p.read(ctx)
+		shown, s := p.read(ctx)
 		if s.State == "" {
-			s.State, s.Why, s.Next = owner.Hold, "this PriFly can't take up yet what the last run left.", "A newer one."
+			s = p.be(ctx, shown)
+			p.kept = s
 		}
 		if ctx.Err() != nil { // what was read says nothing then
 			return
@@ -171,20 +179,33 @@ func (p *Program) run(ctx context.Context) {
 
 // read finds out if this machine's generation is active, and gives no state if it is. If not, it says why, and takes no reason for
 // another. It changes nothing.
-func (p *Program) read(ctx context.Context) owner.Status {
+func (p *Program) read(ctx context.Context) (*publication.Coordination, owner.Status) {
 	key, err := secret(p.Key)
 	if err != nil {
-		return owner.Status{State: owner.NoSecrets, Why: "it can't read the storage's key: " + err.Error(), Next: "Put the key into " + p.Key + ". PriFly goes on by itself then."}
+		return nil, owner.Status{State: owner.NoSecrets, Why: "it can't read the storage's key: " + err.Error(), Next: "Put the key into " + p.Key + ". PriFly goes on by itself then."}
 	}
 	via := &http.Transport{}
 	defer via.CloseIdleConnections()
+	t := p.only(key, via)
 	ctx, end := context.WithTimeout(ctx, wait)
 	defer end()
-	shown, _, err := publication.ReadRecord(ctx, p.only(key, via).For(publication.CoordinationClient), Record)
+	shown, _, err := publication.ReadRecord(ctx, t.For(publication.CoordinationClient), Record)
+	if errors.Is(err, storage.ErrMissing) { // a bucket that isn't there answers so too, and only its list tells them apart
+		var files bool
+		if files, err = Files(ctx, t); err == nil {
+			local, err := os.ReadDir(p.Dir)
+			if err != nil {
+				return nil, owner.Status{State: owner.Broken, Why: "the local state can't be read: " + err.Error(), Next: "Repair the folder " + p.Dir + ". PriFly goes on by itself then."}
+			} else if files || slices.ContainsFunc(local, func(d os.DirEntry) bool { return strings.HasPrefix(d.Name(), "generation-") }) { // whatever is in it
+				return nil, owner.Status{State: owner.Hold, Why: "the storage has no Factory's record, but there are files of one there or on this machine.", Next: "Find out who removed " + Record + ", or correct the bucket in the settings. Don't make a new Factory."}
+			}
+			return nil, owner.Status{State: owner.NoFactory, Why: "the storage has no Factory.", Next: "Make one, or correct the bucket in the settings if there is one."}
+		}
+	}
 	if errors.Is(err, publication.ErrRecord) {
-		return owner.Status{State: owner.Hold, Why: "the Factory's record can't be understood: " + err.Error(), Next: "Find out what changed it. PriFly reads it again by itself, and changes nothing."}
+		return nil, owner.Status{State: owner.Hold, Why: "the Factory's record can't be understood: " + err.Error(), Next: "Find out what changed it. PriFly reads it again by itself, and changes nothing."}
 	} else if err != nil {
-		return owner.Status{State: owner.Unreachable, Why: "the storage can't be asked: " + err.Error(), Next: "PriFly asks again by itself. If the storage refuses the key, replace it."}
+		return nil, owner.Status{State: owner.Unreachable, Why: "the storage can't be asked: " + err.Error(), Next: "PriFly asks again by itself. If the storage refuses the key, replace it."}
 	}
 	s := owner.Status{Factory: shown.Factory, Generation: shown.Generation, Sequence: shown.Sequence}
 	const takeover = "If the other machine is lost, a takeover makes this one go on. It is yours alone to ask for."
@@ -192,19 +213,35 @@ func (p *Program) read(ctx context.Context) owner.Status {
 		s.State, s.Why, s.Next = owner.Another, fmt.Sprintf("the storage has the Factory %s, and this machine is set up for %s.", shown.Factory, p.Factory), "Correct the bucket or the Factory in the settings, and start PriFly again."
 	} else if shown.Lifecycle != "ACTIVE" {
 		s.State, s.Why, s.Next = owner.Initializing, fmt.Sprintf("generation %d is %s: a takeover began and hasn't ended.", shown.Generation, shown.Lifecycle), takeover
-	} else if errors.Is(err, os.ErrNotExist) {
-		s.State, s.Why, s.Next = owner.NotOurs, fmt.Sprintf("generation %d is active, and it isn't this machine's.", shown.Generation), takeover
+	} else if _, gone := os.Lstat(recovery.Local(p.Dir, shown.Generation)); errors.Is(gone, os.ErrNotExist) {
+		s.State, s.Why, s.Next = owner.NotOurs, fmt.Sprintf("generation %d is active, and it isn't this machine's: there is no %s.", shown.Generation, recovery.Local(p.Dir, shown.Generation)), "If it should be there, correct the folder in the settings, and start PriFly again. "+takeover
 	} else if err != nil {
 		s.State, s.Why, s.Next = owner.Broken, "the local state can't be read: "+err.Error(), "Repair the folder "+p.Dir+". PriFly goes on by itself then."
+	} else if p.kept.Factory == shown.Factory && p.kept.Generation == shown.Generation {
+		s = p.kept
 	}
-	return s
+	return shown, s
 }
 
-// only is the way to the record in the storage, for reading.
+// Files says if the storage has a file of a Factory, its record aside. One is enough, so nothing more is asked for then. t has a
+// client for each of the three folders, with its name. Anything else in the bucket is no sign of a Factory.
+func Files(ctx context.Context, t *r2transport.Transport) (bool, error) {
+	one := errors.New("one is there")
+	for _, folder := range []string{Lineages, Artifacts, Manifests} {
+		if err := t.List(ctx, folder, folder, func(string, int64) error { return one }); err == one {
+			return true, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// only is the way to the storage, for reading.
 func (p *Program) only(key r2transport.Key, via *http.Transport) *r2transport.Transport {
 	at, _ := url.Parse(p.Storage) // Read has done that before
 	return r2transport.New(r2transport.Transport{Storage: at, Bucket: p.Bucket, Region: p.Region, Key: key, Done: func(r2transport.Record) {},
-		Clients: map[string]r2transport.Client{publication.CoordinationClient: {Prefix: Record}},
+		Clients: map[string]r2transport.Client{publication.CoordinationClient: {Prefix: Record}, Lineages: {Prefix: Lineages}, Artifacts: {Prefix: Artifacts}, Manifests: {Prefix: Manifests}},
 		Charge: func(_ string, r r2transport.Request) (func(r2transport.Record), error) {
 			if r.Method != http.MethodGet {
 				return nil, errors.New("PriFly isn't active, and only reads") // no grant is open that could be charged
