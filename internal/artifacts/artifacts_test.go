@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type world struct {
 	waits    time.Duration // for room
 	asks     time.Duration // the accounting, about each send
 	tight    bool          // the first reservation has no room after all
+	reads    func(storage.Request) storage.Answer
 }
 
 func newWorld() (*world, *Uploads) {
@@ -132,7 +134,9 @@ func (r *room) Send(ctx context.Context, q storage.Request) (storage.Answer, err
 		if r.reads--; r.reads < 0 {
 			return storage.Answer{}, errors.New("no room for a read")
 		}
-		if b, ok := r.objects[q.Key]; ok {
+		if r.world.reads != nil {
+			return r.world.reads(q), nil
+		} else if b, ok := r.objects[q.Key]; ok {
 			return storage.Answer{Status: 200, Body: b}, nil
 		}
 		return storage.Answer{Status: 404}, nil
@@ -703,6 +707,48 @@ func TestAnErrorBetweenTwoSendsSaysNothingOfTheFirst(t *testing.T) {
 			w.noPlace = nil
 			if _, err := u.Put(t.Context(), "x", body, yes); err != nil || w.sends[key] != 2 || time.Since(w.start) < 30*time.Second || len(w.places) != 0 || w.open != 0 {
 				t.Errorf("another command: %v after %d sends and %v", err, w.sends[key], time.Since(w.start))
+			}
+		})
+	}
+}
+
+func TestAnArtifactIsReadWholeOrNotAtAll(t *testing.T) {
+	for name, c := range map[string]struct {
+		body                      string
+		status, size, fails, sent int
+		err                       error
+	}{
+		"a brief failure":     {"evidence", 200, 8, 2, 3, nil},
+		"a byte changed":      {"evidencE", 200, 8, 0, 1, storage.ErrOtherBytes},
+		"one more":            {"evidence!", 200, 8, 0, 1, storage.ErrOtherBytes},
+		"one less":            {"evidenc", 200, 8, 0, 1, storage.ErrOtherBytes},
+		"another size stated": {"evidence", 200, 9, 0, 1, storage.ErrOtherBytes},
+		"below zero":          {"evidence", 200, -1, 0, 0, storage.ErrOtherBytes},
+		"no possible size":    {"evidence", 200, math.MaxInt, 0, 0, storage.ErrOtherBytes},
+		"nothing there":       {"", 404, 8, 0, 1, storage.ErrMissing},
+		"away":                {"evidence", 200, 8, 99, storage.Sends, storage.ErrRanOut},
+		"refused":             {"", 403, 8, 0, 1, storage.ErrFinal},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			w, _ := newWorld()
+			sent, of := 0, digest([]byte("evidence"))
+			w.reads = func(q storage.Request) storage.Answer {
+				if sent++; q.Key != "a/"+of || q.Limit != int64(c.size)+1 || w.asked[0] != "0 0 4" {
+					t.Errorf("%s: asked %+v, reserved %v", name, q, w.asked)
+				}
+				if sent <= c.fails {
+					return storage.Answer{Status: 503}
+				}
+				return storage.Answer{Status: c.status, Body: []byte(c.body)}
+			}
+			b, err := Read(t.Context(), w, "a/", of, int64(c.size))
+			ends := errors.Is(err, storage.ErrOtherBytes) || errors.Is(err, storage.ErrMissing)
+			if !errors.Is(err, c.err) || ends != (c.err == storage.ErrOtherBytes || c.err == storage.ErrMissing) || (err == nil) != (string(b) == "evidence") || sent != c.sent || w.open != 0 {
+				t.Errorf("%s: %q, %v, sent %d times, %d open", name, b, err, sent, w.open)
+			}
+			w.granting = errors.New("the grant is over")
+			if _, err := Read(t.Context(), w, "a/", of, 8); err != w.granting {
+				t.Errorf("without a grant: %v", err)
 			}
 		})
 	}
