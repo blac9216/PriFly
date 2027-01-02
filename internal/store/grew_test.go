@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -102,6 +103,9 @@ func TestADamagedRowIsNoticed(t *testing.T) {
 		"INSERT INTO record_name VALUES ('f', 7, 'x', 'lan_x', 3)":                                                    nil, // which has no record
 		fmt.Sprintf("INSERT INTO record_name VALUES ('f', 7, 'x', '%s', 1)", id("wi", 1)):                             ErrDiffers,
 		"DROP TABLE artifact_pin": ErrDiffers,
+		fmt.Sprintf("INSERT INTO publication_receipt VALUES ('%s', 1, 1, 'x', 3)", id("upd", 9)): ErrDiffers, // its rule can't read it
+		"DROP TABLE schema_migration":                                                       ErrDiffers,
+		"ALTER TABLE schema_migration RENAME TO x":                                          ErrDiffers,
 		"CREATE TABLE xlitestream_x (id INTEGER); INSERT INTO xlitestream_x VALUES (1)":     ErrDiffers,
 		"CREATE TABLE _litestream_seq (id INTEGER); INSERT INTO _litestream_seq VALUES (1)": nil,
 		"UPDATE application_transaction SET sequence = 0 WHERE sequence = 3":                ErrDiffers,
@@ -111,15 +115,52 @@ func TestADamagedRowIsNoticed(t *testing.T) {
 			t.Errorf("%s: %v", s, err)
 		}
 	}
-	torn, _ := os.ReadFile(old)
-	copy(torn[len(torn)/2/4096*4096:], strings.Repeat("x", 4096*20))
-	path := filepath.Join(t.TempDir(), "torn.db")
-	os.WriteFile(path, torn, 0o600)
-	if err := Grew(ctx, old, path); !errors.Is(err, ErrDiffers) {
-		t.Errorf("a torn file: %v", err)
+}
+
+// A page of a table, of an index or of the layout may be the broken one.
+func TestABrokenFileIsNoticed(t *testing.T) {
+	old := made(t, "")
+	whole, _ := os.ReadFile(old)
+	path := filepath.Join(t.TempDir(), "x.db")
+	put := func(name string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := Grew(ctx, old, path+"x"); err == nil || errors.Is(err, ErrDiffers) {
-		t.Errorf("no file: %v", err)
+	for at := 0; at < len(whole); at += 4096 {
+		torn := bytes.Clone(whole)
+		copy(torn[at:], strings.Repeat("x", 4096))
+		put(path, torn)
+		if err := Grew(ctx, old, path); !errors.Is(err, ErrDiffers) {
+			t.Errorf("page %d is torn: %v", at/4096+1, err)
+		}
+	}
+	put(path, nil)
+	if err := Grew(ctx, old, path); !errors.Is(err, ErrDiffers) {
+		t.Errorf("an empty file: %v", err)
+	}
+	put(path, whole)
+	t.Chdir(t.TempDir())
+	put("file:x", whole)
+	if err := Grew(ctx, "file:x", path); err != nil { // a name, and no address
+		t.Errorf("a file of another name: %v", err)
+	}
+	gone := path + "x"
+	for _, c := range [][2]string{{old, gone}, {gone, path}} {
+		if err := Grew(ctx, c[0], c[1]); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrDiffers) {
+			t.Errorf("no file: %v", err)
+		}
+	}
+	put(path+"-wal", []byte("x"))
+	for _, c := range [][2]string{{old, path}, {path, old}} {
+		if err := Grew(ctx, c[0], c[1]); err == nil || errors.Is(err, ErrDiffers) {
+			t.Errorf("a file with a journal: %v", err)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Dir(path) + "/*")
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, whole) || len(files) != 2 {
+		t.Errorf("not as they were: %q", files)
 	}
 }
 

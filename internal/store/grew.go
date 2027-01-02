@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	"modernc.org/sqlite"
@@ -23,7 +24,8 @@ const (
 
 // Grew compares every row of the database at path with its earlier image at old. Only what the commands after that image
 // wrote may differ: their own rows, and those of the records that they wrote, at the revisions that they gave them.
-// Litestream's own tables don't count. It leaves both files as they were.
+// Litestream's own tables don't count. A file at path that SQLite finds broken, or that is empty, differs too. A file that
+// is missing or has a journal beside it is another error. Grew leaves both files as they were.
 func Grew(ctx context.Context, old, path string) error {
 	err := grew(ctx, old, path)
 	if e := (*sqlite.Error)(nil); errors.As(err, &e) && slices.Contains([]int{lib.SQLITE_CORRUPT, lib.SQLITE_NOTADB}, e.Code()&0xff) {
@@ -36,6 +38,18 @@ func grew(ctx context.Context, old, path string) error {
 	p, err := approved()
 	if err != nil {
 		return err
+	}
+	if old, err = absolute(old); err != nil { // or SQLite would read a name as an address
+		return err
+	}
+	for _, name := range []string{old, path} { // SQLite would create the one, and write the other's journal into it
+		if f, err := os.Stat(name); err != nil {
+			return err
+		} else if f.Size() == 0 {
+			return fmt.Errorf("%w: %s is empty", ErrDiffers, name)
+		} else if err := alone(name); err != nil {
+			return err
+		}
 	}
 	db, err := p.connect(path, "rw&_pragma=query_only(1)", "wal")
 	if err != nil {
@@ -51,13 +65,28 @@ func grew(ctx context.Context, old, path string) error {
 		return err
 	}
 	var had, has int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM main.sqlite_schema WHERE name = 'schema_migration'").Scan(&has); err != nil {
+		return err
+	} else if has == 0 {
+		return fmt.Errorf("%w: no table schema_migration", ErrDiffers)
+	}
 	if err := conn.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM old.schema_migration), (SELECT count(*) FROM main.schema_migration)").Scan(&had, &has); err != nil {
 		return err
 	}
 	if has > had {
 		return fmt.Errorf("the image has %d migrations, and the one before it %d", has, had)
 	}
-	return differ(ctx, conn, had)
+	if err := differ(ctx, conn, had); err != nil {
+		return err
+	}
+	// The rows were read from the tables, so only this reads every index. A column's own rule can fail on what it holds.
+	broken, err := texts(ctx, conn, "PRAGMA main.integrity_check(1)")
+	if e := (*sqlite.Error)(nil); errors.As(err, &e) && e.Code() == lib.SQLITE_ERROR {
+		return fmt.Errorf("%w: integrity check: %w", ErrDiffers, err)
+	} else if err == nil && !slices.Equal(broken, []string{"ok"}) {
+		return fmt.Errorf("%w: integrity check: %q", ErrDiffers, broken)
+	}
+	return err
 }
 
 func differ(ctx context.Context, conn *sql.Conn, migrations int) error {

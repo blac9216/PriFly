@@ -19,18 +19,26 @@ func OpenImage(ctx context.Context, path string) (*View, error) {
 	return p.openImage(ctx, path)
 }
 
+// alone refuses a journal beside the database file at path.
+func alone(path string) error {
+	for _, name := range []string{path + "-wal", path + "-journal"} {
+		if f, err := os.Lstat(name); err == nil && f.Size() > 0 { // an empty one is what a check that was killed leaves
+			return fmt.Errorf("%s is beside it", name)
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (p profile) openImage(ctx context.Context, path string) (_ *View, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("open image %q: %w", path, err)
 		}
 	}()
-	for _, name := range []string{path + "-wal", path + "-journal"} {
-		if f, err := os.Lstat(name); err == nil && f.Size() > 0 { // an empty one is what a check that was killed leaves
-			return nil, fmt.Errorf("%s is beside it", name)
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+	if err := alone(path); err != nil {
+		return nil, err
 	}
 	// On a read-only connection SQLite's integrity check leaves out the CHECK rules, so this one may write but doesn't.
 	db, err := p.connect(path, "rw&_pragma=query_only(1)", "wal")
