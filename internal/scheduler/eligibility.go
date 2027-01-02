@@ -4,6 +4,7 @@ package scheduler
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/blac9216/PriFly/internal/publication"
+	"github.com/blac9216/PriFly/internal/query"
 	"github.com/blac9216/PriFly/internal/store"
 )
 
@@ -43,10 +45,11 @@ const (
 	Attempt    = "attempt"     // an attempt of it hasn't ended, or its result has no verdict
 	Place      = "place"       // no Route that is allowed has a free place
 	Base       = "base commit" // nobody knows the target branch's commit
+	Unready    = "not ready"   // nobody made it READY yet
 )
 
 // late are the reasons that only keep an attempt from starting. With one of them, a Work Item can be READY.
-var late = []string{Collision, Attempt, Place, Base}
+var late = []string{Collision, Attempt, Place, Base, Unready}
 
 // Reason is one thing that a Work Item waits for, in words for the owner, and the records that it is about.
 type Reason struct {
@@ -61,15 +64,16 @@ type Verdict struct {
 	Waits []Reason
 	// What its first attempt is given: the verification plan, the delivery baseline and the release, and the commit of the
 	// target branch that its work begins on.
-	Plan   []store.Ref
-	Base   string
-	repair bool // it settles a Finding
+	Plan []store.Ref
+	Base string
+	// Its place in the order: a repair first, then as the owner released it, then as the plan lists it.
+	repair   bool
+	sequence int64
+	place    int64
 }
 
-// Err says what it waits for. Not everything is looked at yet, so nothing may start.
-func (w Verdict) Err() error {
-	return held(w.Item, append(slices.Clone(w.Waits), Reason{Why: State, Detail: "nothing looks at what may collide yet"}))
-}
+// Err is nil if it may start, or an ErrHeld that says what it waits for.
+func (w Verdict) Err() error { return held(w.Item, w.Waits) }
 
 func held(item string, waits []Reason) error {
 	if len(waits) == 0 {
@@ -99,13 +103,18 @@ type look struct {
 	rec    object
 	out    Verdict
 	err    error
-	failed []string // the failed Validation Targets of its project
-	fixes  bool     // it repairs one of them
+	failed []string            // the failed Validation Targets of its project
+	fixes  bool                // it repairs one of them
+	all    map[string][]object // what belongs to the project, read once for all its items
 }
 
 // Look says what a Work Item waits for. It looks at everything, so that the owner sees all of it at once.
 func (j *Judge) Look(ctx context.Context, v *store.View, item string) (Verdict, error) {
-	l := &look{Judge: j, ctx: ctx, v: v, out: Verdict{Item: item}}
+	return j.look(ctx, v, item, map[string][]object{})
+}
+
+func (j *Judge) look(ctx context.Context, v *store.View, item string, all map[string][]object) (Verdict, error) {
+	l := &look{Judge: j, ctx: ctx, v: v, out: Verdict{Item: item}, all: all}
 	if l.rec = l.record(item); l.err == nil && l.rec["kind"] != "work_item" {
 		l.err = fmt.Errorf("%s is no Work Item", item)
 	}
@@ -117,7 +126,7 @@ func (j *Judge) Look(ctx context.Context, v *store.View, item string) (Verdict, 
 		l.wait(State, "it is "+l.out.State)
 		return l.out, nil
 	}
-	for _, step := range []func(){l.release, l.findings, l.blockers, l.dependencies, l.targets, l.given, l.attempts} {
+	for _, step := range []func(){l.release, l.findings, l.blockers, l.dependencies, l.targets, l.given, l.conflicts, l.attempts} {
 		if step(); l.err != nil {
 			return l.out, l.err
 		}
@@ -125,6 +134,9 @@ func (j *Judge) Look(ctx context.Context, v *store.View, item string) (Verdict, 
 	l.ask(Limits, l.Limits)
 	l.ask(Place, l.Place)
 	l.ask(Attempt, l.Verdict)
+	if l.out.State == "PROPOSED" {
+		l.wait(Unready, "it is PROPOSED, and only READY work may start")
+	}
 	return l.out, l.err
 }
 
@@ -155,6 +167,7 @@ func (l *look) release() {
 	} else {
 		l.out.Plan = append(l.out.Plan, r.Ref)
 	}
+	l.out.sequence, l.out.place = r.Sequence, r.Place
 }
 
 // findings looks for open ones that block the item, or what it rests on. One that is linked to the item, because its work is to
@@ -338,6 +351,33 @@ func (l *look) attempts() {
 	}
 }
 
+// Next lists the READY Work Items of a project that may start, the first one first, and says of all others that haven't
+// begun what they wait for.
+func (j *Judge) Next(ctx context.Context, v *store.View, project string) (next, waits []Verdict, err error) {
+	l := &look{ctx: ctx, v: v, all: map[string][]object{}}
+	for _, rec := range l.owned("work_item", project) {
+		if rec["state"] != "PROPOSED" && rec["state"] != "READY" {
+			continue
+		}
+		w, e := j.look(ctx, v, id(rec), l.all)
+		if err = errors.Join(err, e); e != nil {
+			continue // one that can't be judged holds up no other
+		}
+		if w.State == "READY" && w.Err() == nil {
+			next = append(next, w)
+		} else {
+			waits = append(waits, w)
+		}
+	}
+	slices.SortStableFunc(next, func(a, b Verdict) int {
+		if a.repair != b.repair {
+			return map[bool]int{true: -1, false: 1}[a.repair]
+		}
+		return cmp.Or(cmp.Compare(a.sequence, b.sequence), cmp.Compare(a.place, b.place))
+	})
+	return next, waits, errors.Join(err, l.err)
+}
+
 // early says what keeps a Work Item from being READY.
 func early(w Verdict) error {
 	waits := slices.DeleteFunc(slices.Clone(w.Waits), func(r Reason) bool { return slices.Contains(late, r.Why) })
@@ -360,11 +400,34 @@ func (j *Judge) Ready(ctx context.Context, lane *publication.Lane, c store.Comma
 		}
 		l := &look{ctx: ctx, v: v}
 		rec := l.record(item)
+		if l.err != nil {
+			return store.Write{}, l.err
+		}
 		delete(rec, "provenance")
 		to := store.Ref{Kind: "work_item", ID: item, Revision: number(rec["revision"]) + 1}
 		rec["state"], rec["revision"] = "READY", to.Revision
-		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: drawn("evt"), Type: ReadyType, TypeVersion: 1, Subject: to}}}, l.err
+		return store.Write{Records: []map[string]any{rec}, Events: []store.Event{{ID: drawn("evt"), Type: ReadyType, TypeVersion: 1, Subject: to}}}, nil
 	})
+}
+
+// ReadyAll makes each Work Item of a project READY that can be, in saves of their own. One that fails holds up no other.
+func (j *Judge) ReadyAll(ctx context.Context, lane *publication.Lane, published *query.Snapshot, project, actor string) (err error) {
+	var waits []Verdict
+	err = published.Read(func(v *store.View) (err error) { _, waits, err = j.Next(ctx, v, project); return err })
+	for _, w := range waits {
+		if w.State != "PROPOSED" || early(w) != nil {
+			continue
+		}
+		id := drawn("cmd")
+		a, e := j.Ready(ctx, lane, store.Command{ID: id, Actor: actor, Correlation: id}, w.Item)
+		if e == nil && a.Disposition != publication.Released {
+			e = fmt.Errorf("making %s READY: %s", w.Item, a.Disposition)
+		}
+		if !errors.Is(e, ErrHeld) { // something changed since
+			err = errors.Join(err, e)
+		}
+	}
+	return err
 }
 
 func (l *look) record(id string) object {
@@ -377,10 +440,17 @@ func (l *look) record(id string) object {
 }
 
 func (l *look) owned(kind, by string) (out []object) {
+	key := kind + " " + by
+	if out, read := l.all[key]; read {
+		return out
+	}
 	all, err := l.v.Owned(l.ctx, kind, by)
 	l.err = errors.Join(l.err, err)
 	for _, b := range all {
 		out = append(out, l.read(b))
+	}
+	if l.all != nil && l.err == nil { // what couldn't be read isn't empty for the next item
+		l.all[key] = out
 	}
 	return out
 }

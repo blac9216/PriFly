@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
 	"github.com/blac9216/PriFly/internal/publication"
@@ -126,10 +127,23 @@ func (w *work) look(t *testing.T, item string) (v scheduler.Verdict) {
 	return v
 }
 
+// reasons are what the item waits for. Without its last one, that it isn't READY, which every PROPOSED item has to have.
+func (w *work) reasons(t *testing.T, n int) []scheduler.Reason {
+	t.Helper()
+	v := w.look(t, wi(n))
+	last := len(v.Waits) - 1
+	if v.State != "PROPOSED" {
+		return v.Waits
+	} else if last < 0 || v.Waits[last].Why != scheduler.Unready {
+		t.Fatalf("%d isn't READY, and nothing says so: %v", n, v.Waits)
+	}
+	return v.Waits[:last]
+}
+
 // waits fails unless the item waits for exactly these, each given as "why: part of the words".
 func (w *work) waits(t *testing.T, n int, want ...string) {
 	t.Helper()
-	got := w.look(t, wi(n)).Waits
+	got := w.reasons(t, n)
 	if len(got) != len(want) {
 		t.Errorf("%d waits for %v, want %q", n, got, want)
 		return
@@ -145,7 +159,7 @@ func (w *work) waits(t *testing.T, n int, want ...string) {
 // names fails unless the only thing that the item waits for is about exactly these records.
 func (w *work) names(t *testing.T, n int, want ...string) {
 	t.Helper()
-	if got := w.look(t, wi(n)).Waits; len(got) != 1 || !slices.Equal(got[0].About, want) {
+	if got := w.reasons(t, n); len(got) != 1 || !slices.Equal(got[0].About, want) {
 		t.Errorf("%d waits for %v, want it about %q", n, got, want)
 	}
 }
@@ -158,6 +172,28 @@ func (w *work) makeReady(t *testing.T, n int) error {
 		t.Errorf("%+v", a)
 	}
 	return err
+}
+
+func (w *work) next(t *testing.T) (next []string, waits int) {
+	t.Helper()
+	if err := w.rig.Published.Read(func(view *store.View) error {
+		can, other, err := w.judge.Next(ctx, view, bundletest.ID("prj", 1))
+		for _, v := range can {
+			next = append(next, strings.TrimLeft(v.Item, "wi_0"))
+		}
+		waits = len(other)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return next, waits
+}
+
+func (w *work) order(t *testing.T, want ...string) {
+	t.Helper()
+	if got, _ := w.next(t); !slices.Equal(got, want) {
+		t.Errorf("next %v, want %v", got, want)
+	}
 }
 
 func TestTheReleaseSaysWhatItCovers(t *testing.T) {
@@ -400,6 +436,123 @@ func TestARepairOfOtherWorkIsNoLessOne(t *testing.T) {
 	w.waits(t, 4, "finding: ") // about 3, but it names 4 as blocked
 }
 
+func TestWorkOfOneReleaseGoesAsItsPlanListsIt(t *testing.T) {
+	w := planned(t, func(d bundletest.Draft) { slices.Reverse(d["rpk2"]["inputs"].([]any)) })
+	w.confirm(t, w.ask(t, Ask{w.pkg, execution, Budget{10, 900}, ""}))
+	w.readyAll(t, "")
+	w.order(t, "5", "4", "3", "2")
+}
+
+func TestWorkThatMayChangeTheSameWaits(t *testing.T) {
+	w := released(t)
+	for n := range 4 {
+		if err := w.makeReady(t, n+2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.order(t, "2", "3", "4", "5")
+	for _, state := range []string{"IMPLEMENTING", "IN_REVIEW", "ACCEPTED", "MERGE_PENDING"} {
+		w.set(t, wi(2), object{"state": state})
+		w.waits(t, 3, "collision: "+wi(2)+" is "+state+", and may change the same: internal/b/x.go")
+		w.order(t, "4", "5")
+	}
+	w.set(t, wi(4), object{"state": "IMPLEMENTING"})
+	w.waits(t, 5, "collision: the key k")
+	w.order(t)
+	w.set(t, wi(2), object{"state": "INTEGRATED"})
+	w.order(t, "3")
+	// Nobody knows the keys of a lane that no plan made.
+	w.set(t, wi(4), object{"lane": named("lane", bundletest.ID("lan", 9))})
+	w.waits(t, 3, "collision: nobody knows")
+	w.set(t, wi(4), object{"state": "CANCELLED"})
+	w.order(t, "3", "5")
+	// A colliding item can become READY: it only may not start.
+	w = released(t)
+	w.set(t, wi(3), object{"state": "IMPLEMENTING"})
+	w.readyAll(t, "")
+	w.is(t, "1 PROPOSED", "2 READY", "3 IMPLEMENTING")
+	w.waits(t, 2, "collision: internal/b/")
+	for path, same := range map[string]bool{".": true, "internal/*/x.go": true, "internal/b": true, "internal/b/": true, "internal/b/x": false, "internal/b/x/": false, "internal/c*": false,
+		"internal/*_test.go": true, "internal/?/x.go": false, "internal/[ab]/x.go": false} {
+		for _, both := range [][]string{{path, "internal/b/x.go"}, {"internal/b/x.go", path}} {
+			w.set(t, wi(3), object{"predicted_footprint": []any{"q", both[0], "r"}}) // each of them counts
+			w.set(t, wi(2), object{"predicted_footprint": []any{"y", both[1], "z"}})
+			if got := len(w.reasons(t, 2)) > 0; got != same {
+				t.Error(both, got)
+			}
+		}
+	}
+	// The same path in another repository is another file.
+	second := w.published(t, bundletest.ID("repo", 1))
+	second["id"], second["repository_name"] = bundletest.ID("repo", 9), "Second"
+	delete(second, "provenance")
+	w.n++
+	w.write(t, w.n, second)
+	w.set(t, wi(2), object{"predicted_footprint": []any{"internal/b/"}})
+	w.set(t, wi(3), object{"predicted_footprint": []any{"internal/b/"}, "repository": named("repository", bundletest.ID("repo", 9))})
+	w.waits(t, 2)
+}
+
+func (w *work) readyAll(t *testing.T, want string) {
+	t.Helper()
+	err := w.judge.ReadyAll(ctx, w.rig.Lane, w.rig.Published, bundletest.ID("prj", 1), bundletest.ID("act", 7))
+	if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+		t.Errorf("%v, want %q", err, want)
+	}
+}
+
+func (w *work) is(t *testing.T, want ...string) {
+	t.Helper()
+	for i, one := range want {
+		n, state, _ := strings.Cut(one, " ")
+		if got := w.published(t, "wi_"+strings.Repeat("0", 31)+n)["state"]; got != state {
+			t.Errorf("%d: %s is %v, want %s", i, n, got, state)
+		}
+	}
+}
+
+// Every one that can be is made READY, in the owner's order, and one that breaks holds up no other.
+func TestAllThatIsReleasedBecomesReady(t *testing.T) {
+	w := planned(t)
+	w.readyAll(t, "")
+	w.is(t, "2 PROPOSED")
+	w.confirm(t, w.ask(t, Ask{w.pkg, execution, Budget{10, 900}, ""}))
+	w.says["limits "+wi(3)], w.says["place "+wi(4)] = "broken", "none"
+	w.readyAll(t, "broken")
+	w.is(t, "1 PROPOSED", "2 READY", "3 PROPOSED", "4 READY", "5 READY")
+	before := w.published(t, wi(2))["revision"]
+	delete(w.says, "limits "+wi(3))
+	w.readyAll(t, "")
+	w.is(t, "3 READY")
+	if got := w.published(t, wi(2))["revision"]; got != before {
+		t.Error("made READY again", got)
+	}
+}
+
+// All five were looked at, and then each fails.
+func TestReadyAllTellsWhatFailsLater(t *testing.T) {
+	w := released(t)
+	c, stop := context.WithCancel(ctx)
+	for _, one := range []struct {
+		want  string
+		later func() error
+	}{{"broken later", func() error { return errors.New("broken later") }},
+		// The caller goes before the item is read once more, and waits until the store has noticed.
+		{"making " + wi(2) + " READY: OUTCOME_UNRESOLVED", func() error { stop(); time.Sleep(50 * time.Millisecond); return nil }}} {
+		asked := 0
+		w.judge.Limits = func(context.Context, *store.View, string) (string, error) {
+			if asked++; asked > 5 {
+				return "", one.later()
+			}
+			return "", nil
+		}
+		if err := w.judge.ReadyAll(c, w.rig.Lane, w.rig.Published, bundletest.ID("prj", 1), bundletest.ID("act", 7)); err == nil || !strings.Contains(err.Error(), one.want) {
+			t.Error(err)
+		}
+		w.is(t, "2 PROPOSED", "4 PROPOSED")
+	}
+}
+
 func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	w := released(t)
 	vt := bundletest.ID("vt", 1)
@@ -424,7 +577,8 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	w.waits(t, 2, "finding: ", "finding: ", "validation: this work adds to it")
 	w.waits(t, 3)
 	w.waits(t, 4, "validation: nothing says whether")
-	w.waits(t, 5) // it is the repair
+	w.waits(t, 5) // it is the repair, and goes first
+	w.order(t, "5", "3")
 	// Work that is built on what adds to the target waits too, however far below that is.
 	depend := func(n, on, by int) {
 		w.save(t, "work_item_dependency", n, object{"work_item": named("work_item", wi(by)), "prerequisite": exact(store.Ref{Kind: "work_item", ID: wi(on), Revision: 1}), "condition": "PR integrated"})
@@ -441,7 +595,11 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	depend(90, 1, 4)
 	w.set(t, wi(1), object{"state": "INTEGRATED"})
 	w.waits(t, 4, "validation: "+vt+" failed, and this work is built on "+wi(2))
+	depend(92, 1, 5)
 	depend(91, 2, 5)
+	if got := w.owned(t, "work_item_dependency", wi(5)); len(got) != 2 || got[0]["id"] != bundletest.ID("dep", 91) {
+		t.Error("not by ID:", got)
+	}
 	w.waits(t, 5) // but the repair goes on
 	// A second Finding on the target, without a repair yet, and then with one that doesn't name the target.
 	names(3, 2)
@@ -450,6 +608,7 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	w.set(t, bundletest.ID("fnd", 81), repair(3))
 	w.waits(t, 3)
 	w.waits(t, 5)
+	w.order(t, "3", "5")
 	w.set(t, wi(5), object{"state": "INTEGRATED"}) // its Finding is still open
 	w.waits(t, 3)
 	// Nor do repairs wait for each other's Findings on anything else that they rest on.
@@ -527,6 +686,44 @@ func TestTheStoreFails(t *testing.T) {
 	}
 }
 
+// A list that couldn't be read for one item isn't empty for the next one.
+func TestAFailedReadLetsNothingStart(t *testing.T) {
+	w := released(t)
+	w.readyAll(t, "")
+	vt := bundletest.ID("vt", 1)
+	for n := range 4 {
+		w.set(t, wi(n+2), object{"validation_targets": []any{}}) // so each is held by the list of failed targets alone
+	}
+	w.found(t, 80, store.Ref{Kind: "validation_target", ID: vt, Revision: 1}, nil)
+	w.set(t, vt, object{"state": "VALIDATION_FAILED", "blockers": []any{named("finding", bundletest.ID("fnd", 80))},
+		"version_set": []any{object{"repository": named("repository", bundletest.ID("repo", 1)), "commit": head, "tree": head}}})
+	w.order(t)
+	_, whole := w.next(t)
+	failed := 0
+	for n := int64(0); ; n++ {
+		e := &ending{Context: ctx}
+		e.left.Store(n)
+		err := w.rig.Published.Read(func(v *store.View) error {
+			next, waits, err := w.judge.Next(e, v, bundletest.ID("prj", 1))
+			if err == nil && len(waits) != whole {
+				t.Errorf("after %d, only %d are left, and nobody was told", n, len(waits))
+			}
+			if len(next) > 0 {
+				t.Fatalf("after %d, held work may start: %+v %v", n, next, err)
+			}
+			return err
+		})
+		if err != nil {
+			failed++
+		} else if e.left.Load() >= 0 {
+			break
+		}
+	}
+	if failed < 5 {
+		t.Error("the store failed only", failed)
+	}
+}
+
 func TestAnAttemptHoldsItsItemUntilItEnded(t *testing.T) {
 	w := released(t)
 	if err := w.makeReady(t, 2); err != nil {
@@ -538,8 +735,30 @@ func TestAnAttemptHoldsItsItemUntilItEnded(t *testing.T) {
 		w.waits(t, 2, "attempt: is "+state)
 		w.names(t, 2, bundletest.ID("att", 5))
 	}
+	w.order(t)
 	w.set(t, bundletest.ID("att", 5), object{"state": "TERMINATED", "terminal_result": "FAILED"})
-	w.waits(t, 2)
+	w.order(t, "2")
+}
+
+// One item that can't be judged holds up no other, and the error is told.
+func TestOneBrokenItemHoldsUpNoOther(t *testing.T) {
+	w := released(t)
+	for _, n := range []int{2, 4} {
+		if err := w.makeReady(t, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.says["limits "+wi(2)] = "broken"
+	err := w.rig.Published.Read(func(v *store.View) error {
+		next, waits, err := w.judge.Next(ctx, v, bundletest.ID("prj", 1))
+		if len(next) != 1 || next[0].Item != wi(4) || len(waits) != 3 {
+			t.Errorf("%+v %+v", next, waits)
+		}
+		return err
+	})
+	if err == nil {
+		t.Error("nobody was told")
+	}
 }
 
 // Every item that a plan brings has a verification plan, and one without it doesn't start.
@@ -580,13 +799,21 @@ func TestTheReleaseInForceCounts(t *testing.T) {
 		if got := w.look(t, wi(2)).Plan[0].ID; got != second {
 			t.Error(got)
 		}
-		if a, b := w.asOf(t, wi(2), then), w.asOf(t, wi(4), then); a != first || b != first || w.asOf(t, wi(2), 0) != "" {
+		if a, b := w.covers(t, wi(2), then).Ref.ID, w.covers(t, wi(4), then).Ref.ID; a != first || b != first || w.covers(t, wi(2), 0).Ref.ID != "" {
 			t.Error("which one covered them then:", a, b)
 		}
 		if replaces {
 			w.waits(t, 4, "release: no open")
 		} else {
 			w.waits(t, 4)
+			w.readyAll(t, "")
+			w.order(t, "3", "4", "5", "2") // the older release first
+			for n, want := range map[int]scheduled{1: {second, 10, 2}, 2: {second, 10, 3}, 3: {first, 5, 4}, 4: {first, 5, 5}} {
+				r := w.covers(t, wi(n), w.now())
+				if got := (scheduled{r.Ref.ID, r.Sequence, r.Place}); got != want {
+					t.Errorf("%d: %+v, want %+v", n, got, want)
+				}
+			}
 		}
 	}
 }
@@ -609,11 +836,17 @@ func (w *work) now() (at int64) {
 	return at
 }
 
-// asOf is the release that covered an item at a sequence.
-func (w *work) asOf(t *testing.T, item string, at int64) (id string) {
+// scheduled is the release that covers an item, when that was saved, and the item's place in the plan.
+type scheduled struct {
+	release   string
+	at, place int64
+}
+
+// covers is the release that covered an item at a sequence.
+func (w *work) covers(t *testing.T, item string, at int64) (r store.Release) {
 	t.Helper()
-	if err := w.rig.Published.Read(func(v *store.View) error { r, err := v.ReleaseOf(ctx, item, at); id = r.Ref.ID; return err }); err != nil {
+	if err := w.rig.Published.Read(func(v *store.View) (err error) { r, err = v.ReleaseOf(ctx, item, at); return err }); err != nil {
 		t.Fatal(err)
 	}
-	return id
+	return r
 }

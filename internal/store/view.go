@@ -724,3 +724,8 @@ func (v *View) Published(ctx context.Context, position uint64, image string) (li
 	}
 	return lineage, sequence, err == nil, err
 }
+
+// Name returns the first name that became the record, and "" if none did.
+func (v *View) Name(ctx context.Context, id string) (name string, err error) {
+	return name, v.db.QueryRowContext(ctx, "SELECT coalesce(min(name), '') FROM record_name WHERE record_id = ?", id).Scan(&name)
+}
