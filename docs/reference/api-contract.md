@@ -279,12 +279,17 @@ Every part names its author: the template with its version, the package's produc
 
 ## Decisions about Findings
 
-`internal/findings` records what was decided about a Finding. Every decision names the exact revision of each Finding that it is about, changes all of them or none, and saves why. A decision that can't follow is refused, and changes nothing. The Finding stays open, and holds up what it held up before.
+`internal/findings` records what was decided about a Finding. Every decision names the exact revision of each Finding that it is about, changes all of them or none, and saves why. A decision that can't follow is refused, and changes nothing. The Finding stays open, and holds up what it held up before. `findings.Why` says what it still waits for, and what it holds up.
 
 | Command | What it does |
 |---|---|
 | `finding.hold` | Keeps a Finding that awaits triage for later, with the reason and what would end the hold. |
-| `finding.reconsider` | Brings held Findings back to triage, with the reason. The Finding's earlier revisions keep the decision before. |
+| `finding.group` | Puts several Findings of one project together, to be planned as one. Each names the others, and until they are planned they move together. |
+| `finding.plan` | Hands a Finding or a whole group over to planning, with the Planning Record that plans it. |
+| `finding.work` | Links a planned Finding to the Work Items that it takes. A later command can add another. |
+| `finding.reconsider` | Brings Findings back to triage, with the reason: held or planned ones, a whole group, or one whose work didn't settle it. The Finding's earlier revisions keep the decision before. |
+
+A `CURRENT_CORRECTION` goes back to its Implementer, so it is never held, grouped or planned. While a Reviewer has the Finding's Work Item, or its review isn't judged yet, nothing is decided about the Finding, unless it is a `FOLLOW_UP`. A Finding that names no Work Item belongs to the one that it is about.
 
 ## Initial execution profile bindings
 

@@ -219,6 +219,14 @@ func (v *View) Blocking(ctx context.Context, records []any) (ids string, err err
 			OR EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.blocks') b WHERE json_extract(b.value, '$.id') IN these))`, string(list)).Scan(&ids)
 }
 
+// Reviewing says whether a Reviewer of a Work Item works, or handed in a review of which nothing was saved yet.
+func (v *View) Reviewing(ctx context.Context, item string) (is bool, err error) {
+	return is, v.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM worker_attempt a JOIN record_revision r ON r.record_id = a.id AND r.revision = a.revision JOIN record_content c ON c.digest = r.content
+		WHERE a.work_item_id = ? AND json_extract(CAST(c.bytes AS TEXT), '$.role') = 'REVIEWER' AND (a.state <> 'TERMINATED' OR a.terminal_result = 'COMPLETED')
+		AND NOT EXISTS (SELECT 1 FROM record_revision s JOIN record_content d ON d.digest = s.content WHERE s.kind IN ('review_result', 'incomplete_review')
+		AND json_extract(CAST(d.bytes AS TEXT), '$.attempt.id') = a.id))`, item).Scan(&is)
+}
+
 // Prerequisites returns the IDs of the Work Items that one depends on.
 func (v *View) Prerequisites(ctx context.Context, item string) (ids []string, err error) {
 	var joined string
