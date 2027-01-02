@@ -136,6 +136,12 @@ func TestABrokenFileIsNoticed(t *testing.T) {
 			t.Errorf("page %d is torn: %v", at/4096+1, err)
 		}
 	}
+	torn := bytes.Clone(whole)
+	torn[47] ^= 64 // the file's format
+	put(path, torn)
+	if err := Grew(ctx, old, path); !errors.Is(err, ErrDiffers) {
+		t.Errorf("another format: %v", err)
+	}
 	put(path, nil)
 	if err := Grew(ctx, old, path); !errors.Is(err, ErrDiffers) {
 		t.Errorf("an empty file: %v", err)
@@ -161,6 +167,43 @@ func TestABrokenFileIsNoticed(t *testing.T) {
 	files, _ := filepath.Glob(filepath.Dir(path) + "/*")
 	if now, _ := os.ReadFile(path); !bytes.Equal(now, whole) || len(files) != 2 {
 		t.Errorf("not as they were: %q", files)
+	}
+}
+
+func TestAMigrationIsComparedAfterItself(t *testing.T) {
+	p := approvedProfile(t)
+	whole := p.lineage
+	p.lineage = whole[:len(whole)-3]
+	old := madeFrom(t, p, revision(id("prj", 1), 1, 1)+revision(id("cmd", 1), 1, 1)+fmt.Sprintf(`INSERT INTO project VALUES ('%s', 1);
+		INSERT INTO command_result VALUES ('%s', 1, 'x', 1, 'RELEASED'); INSERT INTO application_transaction VALUES (1, '%[2]s')`, id("prj", 1), id("cmd", 1)))
+	was, _ := os.ReadFile(old)
+	os.WriteFile(old+migrated, was, 0o600) // an earlier process ended while it compared, and left a copy with a log
+	left := unchecked(t, old+migrated)
+	left.Exec("UPDATE project SET revision = 7")
+	log, _ := os.ReadFile(old + migrated + "-wal")
+	left.Close()
+	if err := os.WriteFile(old+migrated+"-wal", log, 0o600); err != nil || len(log) == 0 {
+		t.Fatal(err, len(log))
+	}
+	next := altered(t, old)
+	db := unchecked(t, next)
+	if _, err := ApplyDisposable(ctx, db, whole[:len(whole)-1], "v-next", time.Now); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for s, want := range map[string]error{
+		"":                                nil,
+		"UPDATE project SET revision = 2": ErrDiffers,
+		"INSERT INTO schema_migration SELECT id || 'x', checksum, applied_at, factory_version, baseline FROM schema_migration": ErrDiffers, // a later PriFly's
+		"UPDATE schema_migration SET factory_version = 'x' WHERE id < '" + whole[len(whole)-3].ID + "'":                        ErrDiffers,
+	} {
+		if err := Grew(ctx, old, altered(t, next, s)); !errors.Is(err, want) {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Dir(old) + "/*")
+	if now, _ := os.ReadFile(old); string(now) != string(was) || len(files) != 1 {
+		t.Errorf("the image before is not as it was: %q", files)
 	}
 }
 

@@ -176,15 +176,19 @@ func TestARecoveryFollowsEveryFile(t *testing.T) {
 		}
 	}
 	im := seeded(t, at[1], 2)
-	if err := im.Advance(t.Context(), s, "db/", 3, ends(2)); !errors.Is(err, ErrWhole) {
-		t.Errorf("a proof took a whole database: %v", err)
+	s.files["db/"+replicatest.Name(3)] = replicatest.File(3, nil, rotted(t, at[2]))
+	if err := im.Advance(t.Context(), s, "db/", 3, ends(2)); !errors.Is(err, ErrMismatch) {
+		t.Errorf("a proof took a damaged row: %v", err)
 	}
 	s.answer = func(key string) int { return map[bool]int{true: 403}[key == "db/"+replicatest.Name(4)] }
 	if err := follow(im, 4); !errors.Is(err, storage.ErrFinal) || im.At != 2 {
 		t.Error(err)
 	}
-	if err := im.Advance(t.Context(), s, "db/", 3, ends(2)); !errors.Is(err, ErrWhole) {
-		t.Errorf("a proof after a recovery took a whole database: %v", err)
+	if err := im.Advance(t.Context(), s, "db/", 3, ends(2)); !errors.Is(err, ErrMismatch) || im.At != 2 {
+		t.Errorf("a proof after a recovery took a damaged row: %v", err)
+	}
+	if err := follow(im, 3); err != nil || im.At != 3 {
+		t.Errorf("a recovery compared rows: %v", err)
 	}
 	os.WriteFile(im.Path, at[2], 0o600)
 	if err := follow(im, 2); !errors.Is(err, ErrDoubt) || errors.As(err, new(*Broken)) || im.At != 0 {
@@ -237,7 +241,7 @@ func TestAnyDoubtDiscardsTheImage(t *testing.T) {
 			os.Rename(im.Path, filepath.Dir(im.Path)+"/other.db")
 			os.Symlink("other.db", im.Path)
 		},
-		"no image": func(_ [][]byte, _ *shelf, im *Image) { os.Remove(im.Path) },
+		"no image": func(_ [][]byte, _ *shelf, im *Image) { os.Rename(im.Path, im.Path+".old") }, // a crash can leave that
 	} {
 		at, s := history(t)
 		im := seeded(t, at[1], 2)
@@ -290,10 +294,12 @@ func TestWhatIsNoDoubtKeepsTheImage(t *testing.T) {
 		fifth := "db/" + replicatest.Name(5)
 		good := s.files[fifth]
 		s.files[fifth] = replicatest.File(5, nil, at[4])
-		if err := im.Advance(t.Context(), s, "db/", 5, ends(4)); !errors.Is(err, ErrWhole) || errors.Is(err, ErrDoubt) || !im.is(at[1], 2) {
-			t.Errorf("a file with every page: %v", err)
+		os.Mkdir(im.Path+".old", 0o700)
+		if err := im.Advance(t.Context(), s, "db/", 5, ends(4)); err == nil || errors.Is(err, ErrDoubt) || errors.Is(err, ErrMismatch) || !im.is(at[1], 2) {
+			t.Errorf("no place for the image before: %v", err)
 		}
 		s.files[fifth] = good
+		delete(im.files, fifth)
 		if err := im.Advance(t.Context(), s, "db/", 5, ends(4)); err != nil || !im.is(at[4], 5) || len(s.read) != 3 {
 			t.Errorf("afterwards: %v, read %q", err, s.read) // the third file is not read again
 		}
@@ -306,4 +312,48 @@ func TestWhatIsNoDoubtKeepsTheImage(t *testing.T) {
 			t.Errorf("another replica was brought up to date with this one's files: %v", err)
 		}
 	})
+}
+
+// rotted is the database with a row changed that no command writes, as damage on the disk would leave it.
+func rotted(t *testing.T, b []byte) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "x.db")
+	werr := os.WriteFile(path, b, 0o600)
+	db, err := sql.Open("sqlite", path)
+	if err == nil {
+		_, err = db.Exec("UPDATE schema_migration SET factory_version = 'x' WHERE id = (SELECT min(id) FROM schema_migration)")
+	}
+	err = errors.Join(werr, err, db.Close())
+	b, rerr := os.ReadFile(path)
+	if err := errors.Join(err, rerr); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A file with every page is taken wherever it stands among the files, when every row is what the image before it had or
+// a later command wrote.
+func TestAWholeDatabaseIsComparedWithTheImageBefore(t *testing.T) {
+	for _, whole := range []uint64{3, 4, 5} {
+		at, s := history(t)
+		name := "db/" + replicatest.Name(whole)
+		s.files[name] = replicatest.File(whole, nil, at[whole-1])
+		im := seeded(t, at[1], 2)
+		if err := im.Advance(t.Context(), s, "db/", 5, ends(4)); err != nil || !im.is(at[4], 5) {
+			t.Errorf("a whole file at %d: %v", whole, err)
+		}
+		if left, _ := filepath.Glob(im.Path + "*"); len(left) != 1 {
+			t.Errorf("beside the image: %q", left)
+		}
+		s.files[name] = replicatest.File(whole, nil, rotted(t, at[whole-1]))
+		im = seeded(t, at[1], 2)
+		for range 2 { // and again: nothing makes it right
+			if err := im.Advance(t.Context(), s, "db/", 5, ends(4)); !errors.Is(err, ErrMismatch) || !im.is(at[1], 2) {
+				t.Errorf("a damaged row at %d: %v", whole, err)
+			}
+		}
+		if left, _ := filepath.Glob(im.Path + "*"); len(left) != 1 {
+			t.Errorf("beside the image: %q", left)
+		}
+	}
 }

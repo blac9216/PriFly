@@ -75,7 +75,7 @@ func (p *Prover) Charge(client string, r r2transport.Request) (func(r2transport.
 // Prove proves that g, which is everything that is committed and not published, is stored, and charges round. A
 // restore of the published position is charged to restores, in a later round too. After
 // an error it may be called again with g, and does not repeat what was reached. The group stays unresolved then, and
-// after ErrDamaged, replica.ErrMismatch and replica.ErrWhole that may need more than another round.
+// after ErrDamaged and replica.ErrMismatch that may need more than another round.
 func (p *Prover) Prove(ctx context.Context, g Group, round, restores *r2transport.Account) (*Receipt, error) {
 	program, config := p.Replica.Digests()
 	r := &Receipt{Kind: "INCREMENTAL", Lineage: p.Lineage, First: g.First, Last: g.Last, Tools: Tools{program, config, reader()}}
@@ -118,6 +118,8 @@ func (p *Prover) Prove(ctx context.Context, g Group, round, restores *r2transpor
 		})
 		if errors.Is(err, replica.ErrDoubt) {
 			p.Discard()
+		} else if errors.Is(err, replica.ErrMismatch) { // the image from before is back
+			p.at = 0
 		}
 		return err
 	}
@@ -132,6 +134,11 @@ func (p *Prover) Prove(ctx context.Context, g Group, round, restores *r2transpor
 		}
 		if err = advance(); errors.Is(err, replica.ErrDoubt) {
 			err = fmt.Errorf("%w: %w", ErrDamaged, err)
+		}
+	}
+	if errors.Is(err, replica.ErrMismatch) && p.Restored != nil { // the stored file is wrong, or the local one that it was made of
+		if at, recorded, e := p.Published(); e == nil {
+			p.Restored(at, recorded, err)
 		}
 	}
 	if err != nil {

@@ -537,3 +537,117 @@ type restoring func(path string) error
 func (restoring) Sync(context.Context) (uint64, error)                               { return 0, errors.New("not here") }
 func (restoring) Digests() (string, string)                                          { return "", "" }
 func (f restoring) Restore(_ context.Context, _ string, _ uint64, path string) error { return f(path) }
+
+// A pending group has the later round that every group has, and a new image if a file is missing. A copy of 64 MiB fits
+// one later round only.
+func TestAPendingGroupHasALaterRound(t *testing.T) {
+	for name, c := range map[string]struct {
+		size, fails, syncs, seeds int // MiB; how many copies fail; how many copies and restores there are then
+		gone                      bool
+		stops                     error
+	}{
+		"64 MiB once":        {64, 1, 2, 1, false, nil},
+		"64 MiB twice":       {64, 9, 2, 1, false, r2transport.ErrNoRoom}, // there is no third
+		"a file isn't there": {0, 0, 2, 2, true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, cp := copied(t)
+			h := halt(t, p)
+			h.commit(t)
+			r := h.restart("new")
+			bound := r.Bound
+			r.Bound = func(v *store.View, w ...store.Size) (r2transport.Room, error) {
+				b, err := bound(v, w...)
+				b.Bytes += int64(c.size) * mib
+				return b, err
+			}
+			before, asked := cp.syncs, 0
+			cp.before = func() error {
+				if asked++; asked > c.fails {
+					return nil
+				}
+				ended, err := h.Meter.Charge(LitestreamClient, r2transport.Request{Method: "PUT", Key: "db/1/x", Body: make([]byte, c.size*mib)})
+				if err == nil {
+					ended(r2transport.Record{Status: 503})
+					err = errors.New("away")
+				}
+				return err
+			}
+			h.s3.Answer = func(q *http.Request) int {
+				if c.gone && q.Method == "GET" && strings.Contains(q.URL.Path, "/0000/") {
+					c.gone = false
+					return 404
+				}
+				return 0
+			}
+			f, v, err := r.Claim(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.lane, err = New(t.Context(), r.db, f, query.New(v), map[string]Type{"project.change": {}, RenewType: {}}, 7, r.dir, r.Grants); err != nil {
+				t.Fatal(err)
+			}
+			var stopped error
+			r.lane.Replaced, r.lane.OnStop = f.Replaced, func(err error) { stopped = err }
+			r.lane.resume(r.pending, nil, nil)
+			for r.lane.Retry(t.Context()) != nil && stopped == nil {
+			}
+			if !errors.Is(stopped, c.stops) || (stopped == nil) != (h.record(t).Sequence == 2) || len(cp.seeds) != c.seeds || cp.syncs-before != c.syncs {
+				t.Errorf("stopped by %v at %d, after %d copies and %d restores", stopped, h.record(t).Sequence, cp.syncs-before, len(cp.seeds))
+			}
+		})
+	}
+}
+
+// PriFly and Litestream both stop, and Litestream's first file then holds the whole local database (V10d).
+func TestARestartComparesTheWholeDatabase(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		for _, pending := range []int{0, 2} {
+			t.Run(fmt.Sprint(damaged, pending), func(t *testing.T) {
+				p, l := withLitestream(t, "")
+				h := halt(t, p)
+				for range pending {
+					h.commit(t)
+				}
+				path := filepath.Join(h.dir, "factory.db")
+				if err := errors.Join(l.Stop(), h.db.Close()); err != nil {
+					t.Fatal(err)
+				}
+				if damaged {
+					rot(t, p)
+				}
+				db, err := store.Open(t.Context(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { db.Close() })
+				h.db, h.Prover.Local = db, db
+				l = litestream(t, p, "")
+				h.Prover.Replica = l
+				r := h.restart("new")
+				a := &Auditor{Replica: l, Transport: h.via, Meter: h.Meter, Lineage: "db/1/", Dir: t.TempDir(), Published: func() (uint64, string, error) { return r.f.Proven() }, news: make(chan struct{})}
+				r.Reread, h.Prover.Restored = a.Reread, a.Restored
+				before := h.record(t).Sequence
+				err = r.finish(t.Context())
+				at := h.record(t).Sequence
+				if !damaged && (err != nil || at != before+int64(pending)+1 || a.Hold() != nil) || damaged && (!errors.Is(err, replica.ErrMismatch) || at != before || !errors.Is(a.Hold(), replica.ErrMismatch)) {
+					t.Errorf("%v, from %d to %d, held by %v", err, before, at, a.Hold())
+				}
+				if after, err := db.After(t.Context(), before); damaged && (err != nil || len(after) != pending) {
+					t.Errorf("%d commands are saved, %v", len(after), err) // the renewal is not among them
+				}
+				if damaged { // what was published before can still be built again from every file (#463)
+					published, recorded, err := r.f.Proven()
+					reader := r2transport.New(r2transport.Transport{Storage: h.via.Storage, Bucket: "b", Region: "auto", Clients: map[string]r2transport.Client{AuditClient: {Prefix: "db/1/"}},
+						Charge: func(string, r2transport.Request) (func(r2transport.Record), error) {
+							return func(r2transport.Record) {}, nil
+						}, Done: func(r2transport.Record) {}}, &http.Transport{})
+					im := replica.Image{Path: filepath.Join(t.TempDir(), "rebuilt.db")}
+					if err := errors.Join(err, im.Follow(t.Context(), reader.For(AuditClient), "db/1/", published)); err != nil || im.SHA256 != recorded {
+						t.Errorf("rebuilt: %v, %s is not %s", err, im.SHA256, recorded)
+					}
+				}
+			})
+		}
+	}
+}

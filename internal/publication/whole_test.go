@@ -62,6 +62,10 @@ func processes(t *testing.T, p *proving) func() (*Lane, *Frontier) {
 			t.Fatal(err)
 		}
 		l.Replaced = f.Replaced
+		l.Audited = func() *store.Audit {
+			at, image, _ := f.Proven()
+			return &store.Audit{Position: at, Image: image, At: time.Now()}
+		}
 		p.Published = f.Proven
 		p.Discard() // as a restart does
 		return l, f
@@ -135,9 +139,14 @@ func whole(t *testing.T, p *proving) {
 }
 
 func TestACommandGoesTheWholeWay(t *testing.T) {
-	t.Parallel()
-	p, _ := copied(t)
-	whole(t, p)
+	for _, every := range []bool{false, true} { // each file with every page: a receipt and an audit were replaced in it
+		t.Run(fmt.Sprint(every), func(t *testing.T) {
+			t.Parallel()
+			p, c := copied(t)
+			c.whole = every
+			whole(t, p)
+		})
+	}
 }
 
 func TestTheWholeWayWithLitestream(t *testing.T) {
@@ -161,7 +170,7 @@ func goesOn(t *testing.T, p *proving, c *copier) {
 	}
 	fails := func() (failed error) { // the first round of one more command
 		n++
-		l.Helpless, l.OnStop = []error{ErrStopped, replica.ErrWhole}, func(error) { stops++; p.Silence() }
+		l.Helpless, l.OnStop = []error{ErrStopped}, func(error) { stops++; p.Silence() }
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		go l.Submit(ctx, command(n, "project.change", "a"), change(n, int64(n)))
@@ -207,8 +216,9 @@ func goesOn(t *testing.T, p *proving, c *copier) {
 	published()
 	if c != nil {
 		c.whole = true
-		if err := fails(); !errors.Is(err, ErrStops) || !errors.Is(err, replica.ErrWhole) || stops != 2 {
-			t.Errorf("a file with every page: %v", err)
+		rot(t, p)
+		if err := fails(); !errors.Is(err, ErrStops) || !errors.Is(err, replica.ErrMismatch) || stops != 2 {
+			t.Errorf("a damaged row in a file with every page: %v", err)
 		}
 	}
 }
@@ -240,7 +250,7 @@ func TestNothingIsSentAfterAStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
-		l.Helpless, l.OnStop = []error{ErrStopped, replica.ErrMismatch}, func(error) {
+		l.Helpless, l.OnStop = []error{ErrStopped}, func(error) {
 			if _, err, _ := l.Pending(); !errors.Is(err, ErrStops) { // whoever is told may ask at once
 				t.Error(what, err)
 			}
