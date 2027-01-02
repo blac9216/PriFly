@@ -137,7 +137,29 @@ func TestAPlanComesAfterItsBasis(t *testing.T) {
 			d["rpk1"]["inputs"], d["rpk2"]["inputs"] = []any{"@pgr1", "@wi5"}, []any{"@bsl1", "@bsl2", "@wi1", "@wi2", "@wi3", "@wi4"}
 		})
 		w.report(t, closure.Open, 1, append(append([]string{closure.Release + " "}, rows(closure.Work, "it is planned, and", 1, 2, 3, 4)...), closure.Targets+" ")...)
+		was := w.proposed(t)
+		w.newer(t, 2) // another import, whose manifest holds no plan that is based on the older package
+		other := w.published(t, w.proposed(t)[2])
+		w.set(t, was[0], object{"manifest": other["manifest"]})
+		if now := w.proposed(t); len(was) != 2 || len(now) != 3 || !slices.Equal(now[:2], was) {
+			t.Errorf("%q, then %q", was, now)
+		}
 	}
+}
+
+// proposed is the packages of the Initiative, in their order.
+func (w *work) proposed(t *testing.T) (packages []string) {
+	t.Helper()
+	if err := w.rig.Published.Read(func(v *store.View) error {
+		all, err := v.Proposed(ctx, initiative)
+		for _, one := range all {
+			packages = append(packages, one.Package)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return slices.Compact(packages)
 }
 
 func TestEachBaselineCounts(t *testing.T) {
@@ -150,6 +172,21 @@ func TestEachBaselineCounts(t *testing.T) {
 		d["wi2"]["requirements"] = []any{"OB9"}
 	}), execution, Budget{10, 900}, ""}))
 	w.report(t, closure.Open, 2, append(rows(closure.Work, "", 1, 2, 3, 4, 5), closure.Targets+" ")...)
+}
+
+// Only what the plan calls not applicable needs no work. What nobody has decided on does.
+func TestAnUndecidedRequirementIsOpen(t *testing.T) {
+	w := released(t)
+	work := append(rows(closure.Work, "", 1, 2, 3, 4, 5), closure.Targets+" ")
+	w.report(t, closure.Open, 1, work...)
+	for _, m := range w.published(t, text(w.published(t, wi(1))["delivery_baseline"].(object)["id"]))["members"].([]any) {
+		if m := m.(object); m["kind"] == "requirement" {
+			w.set(t, text(m["id"]), object{"applicability": "NOT_APPLICABLE"})
+			w.report(t, closure.Open, 0, work...)
+			w.set(t, text(m["id"]), object{"applicability": "UNKNOWN"})
+		}
+	}
+	w.report(t, closure.Open, 1, work...)
 }
 
 func TestAReleasedPlanIsNoReleasedWork(t *testing.T) {
@@ -185,6 +222,24 @@ func TestMergedIsNotValidated(t *testing.T) {
 	w.report(t, closure.Review, 0, append(slices.Clone(merged), closure.Validated+" "+vt+proved)...)
 	w.set(t, vt, object{"version_set": version(2)})
 	w.report(t, closure.Open, 0, append([]string{target + " it was tested without " + bundletest.ID("repo", 1) + "; verification_evidence"}, merged...)...)
+	w.set(t, wi(1), object{"repository": named("repository", bundletest.ID("repo", 2))}) // now its work is in two
+	for with, without := range []int{1: 2, 2: 1} {
+		if with > 0 {
+			w.set(t, vt, object{"version_set": version(with)})
+			w.report(t, closure.Open, 0, append([]string{target + " it was tested without " + bundletest.ID("repo", without) + "; verification_evidence"}, merged...)...)
+		}
+	}
+	w.set(t, vt, object{"version_set": append(version(1), version(2)...)})
+	w.report(t, closure.Review, 0, append(slices.Clone(merged), closure.Validated+" "+vt+proved)...)
+	w.save(t, "worker_attempt", 5, object{"work_item": named("work_item", wi(2)), "inputs": []any{}, "outputs": []any{}, "input_artifacts": []any{}, "manifest": w.published(t, w.pkg)["manifest"], "state": "RUNNING", "cancellation": nil, "evidence": []any{}, "predecessor": nil})
+	found := like(t, "finding", 0, 1, object{"scopes": []any{w.published(t, text(w.published(t, wi(1))["delivery_baseline"].(object)["id"]))["phase_release"]},
+		"subject": exact(store.Ref{Kind: "verification_evidence", ID: text(proof["id"]), Revision: 1}), "violated": target1["requirements"],
+		"producer": object{"worker_attempt": named("worker_attempt", bundletest.ID("att", 5)), "role": "VALIDATOR"}})
+	stored(found, target1["configuration"])
+	w.n++
+	w.write(t, w.n, found)
+	w.set(t, vt, object{"state": "VALIDATION_FAILED", "blockers": []any{named("finding", bundletest.ID("fnd", 1))}})
+	w.report(t, closure.Open, 0, append([]string{target + " verification_evidence"}, merged...)...)
 	w.validated(t, vt)
 	w.report(t, closure.Review, 0, append(slices.Clone(merged), closure.Validated+" "+vt+proved)...)
 }
@@ -217,6 +272,9 @@ func TestABlockerIsSaid(t *testing.T) {
 	w.state(t, "IMPLEMENTING", 2)
 	w.save(t, "work_item_blocker", 1, object{"work_item": named("work_item", wi(2)), "reason": "too big", "clear_condition": "a new plan", "cause": exact(store.Ref{Kind: "work_item", ID: wi(2), Revision: 1})})
 	shown = slices.Delete(shown, 1, 2)
+	w.save(t, "work_item_blocker", 2, object{"work_item": named("work_item", wi(2)), "reason": "no key", "clear_condition": "a new key", "cause": exact(store.Ref{Kind: "work_item", ID: wi(2), Revision: 1})})
+	w.report(t, closure.Open, 0, append(rows(closure.Work, "too big; no key", 2), shown...)...)
+	w.set(t, bundletest.ID("blk", 2), object{"state": "CLEARED"})
 	w.report(t, closure.Open, 0, append(rows(closure.Work, "too big", 2), shown...)...)
 	w.set(t, bundletest.ID("blk", 1), object{"state": "CLEARED"})
 	w.report(t, closure.Open, 0, append([]string{closure.Work + " " + wi(2) + ":"}, shown...)...)
@@ -237,6 +295,17 @@ func TestWorkWithoutATargetIsUntested(t *testing.T) {
 	w.report(t, closure.Open, 0, slices.Concat(rows(closure.Untested, "", 2), rows(closure.Dropped, "it was cancelled", 1), shown[1:])...)
 	w, shown = finished(t, without("wi1", "wi2"))
 	w.report(t, closure.Open, 0, append(rows(closure.Untested, "", 1, 2, 3, 4, 5)[:2], shown...)...)
+}
+
+// What only a plan holds that nobody released is never tested, so nothing is tested with it.
+func TestAnEnablerNeedsWorkOfTheReport(t *testing.T) {
+	w := planned(t)
+	pkg := w.newer(t, 2, bundletest.Set("wi2", "validation_targets", []any{}), func(d bundletest.Draft) { // 2 alone, which enables 1
+		d["rpk4"]["inputs"] = slices.DeleteFunc(d["rpk4"]["inputs"].([]any), func(one any) bool { return one == "@wi1" })
+	})
+	w.confirm(t, w.ask(t, Ask{pkg, execution, Budget{10, 900}, ""}))
+	w.state(t, "INTEGRATED", 2)
+	w.report(t, closure.Open, 0, append(rows(closure.Untested, "", 2), rows(closure.Merged, "", 2)...)...)
 }
 
 // Whatever can't be read makes the report fail. It never gets shorter, and so better.

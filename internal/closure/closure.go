@@ -135,10 +135,10 @@ func (r *report) items(initiative string, proposed []store.Proposal) (items, dro
 // work looks at each Work Item, and at the requirements of its baseline. It returns the repositories of each target that has to be
 // validated: of what is merged or still to be done.
 func (r *report) work(items, dropped []string) map[string][]string {
-	met, wanted, targets, gone, merged := map[string]bool{}, map[string]bool{}, map[string][]string{}, map[string]bool{}, []record{}
+	met, wanted, targets, listed, merged := map[string]bool{}, map[string]bool{}, map[string][]string{}, map[string]bool{}, []record{}
 	for _, id := range append(items, dropped...) {
 		rec := r.get(id)
-		if gone[id] = true; rec.State == "PROPOSED" && slices.Contains(dropped, id) { // nobody waits for its requirements either
+		if rec.State == "PROPOSED" && slices.Contains(dropped, id) { // nobody waits for its requirements either
 			r.add(Dropped, row(rec, "a later release doesn't have it"))
 			continue
 		}
@@ -147,7 +147,7 @@ func (r *report) work(items, dropped []string) map[string][]string {
 			r.add(Dropped, row(rec, "it was cancelled"))
 			continue
 		}
-		gone[id] = false
+		listed[id] = true
 		for _, t := range rec.Targets {
 			targets[t.ID] = append(targets[t.ID], rec.Repository.ID)
 		}
@@ -161,8 +161,8 @@ func (r *report) work(items, dropped []string) map[string][]string {
 			met[q.ID] = true
 		}
 	}
-	for _, rec := range merged { // work that enables other work is tested with that. That none is needed is said by a target that is NOT_REQUIRED
-		if len(rec.Targets) == 0 && !slices.ContainsFunc(rec.Enables, func(on query.Ref) bool { return !gone[on.ID] && len(r.get(on.ID).Targets) > 0 }) {
+	for _, rec := range merged { // work that enables other work of this report is tested with that. That none is needed is said by a target that is NOT_REQUIRED
+		if len(rec.Targets) == 0 && !slices.ContainsFunc(rec.Enables, func(on query.Ref) bool { return listed[on.ID] && len(r.get(on.ID).Targets) > 0 }) {
 			r.add(Untested, row(rec))
 		}
 	}
@@ -171,8 +171,8 @@ func (r *report) work(items, dropped []string) map[string][]string {
 			if met[m.ID] {
 				continue
 			}
-			met[m.ID] = true                                       // say it once
-			if q := r.get(m.ID); q.Applicability == "APPLICABLE" { // it may be a record of another kind
+			met[m.ID] = true                                                                      // say it once
+			if q := r.get(m.ID); q.Kind == "requirement" && q.Applicability != "NOT_APPLICABLE" { // one that nobody has decided on is open too
 				r.add(Requirements, row(q))
 			}
 		}

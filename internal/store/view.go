@@ -609,15 +609,17 @@ func (v *View) ReleaseOf(ctx context.Context, item string, at int64) (r Release,
 // Proposal is a Work Item that a Review Package proposes.
 type Proposal struct{ Package, Item string }
 
-// Proposed returns the Work Items that the packages of an Initiative propose, in the order in which the packages came.
+// Proposed returns the Work Items that the packages of an Initiative propose, in the order in which the packages came first. Of one
+// import, a package that a plan there was based on comes before the others. What a later revision says changes no order.
 func (v *View) Proposed(ctx context.Context, initiative string) (out []Proposal, err error) {
 	rows, err := v.db.QueryContext(ctx, `SELECT p.id, i.value ->> 'id' FROM review_package p JOIN record_revision r ON r.record_id = p.id AND r.revision = p.revision
 			JOIN record_revision f ON f.record_id = p.id AND f.revision = 1 JOIN record_content c ON c.digest = r.content
+			JOIN record_content g ON g.digest = f.content JOIN artifact_blob h ON h.digest = CAST(g.bytes AS TEXT) ->> '$.manifest.digest'
 			JOIN artifact_blob m ON m.digest = CAST(c.bytes AS TEXT) ->> '$.manifest.digest' JOIN json_each(CAST(c.bytes AS TEXT), '$.files') own
 			JOIN artifact_blob b ON b.digest = own.value ->> '$.artifact.digest' JOIN json_each(CAST(b.bytes AS TEXT), '$.inputs') i
 		WHERE CAST(m.bytes AS TEXT) ->> '$.scope.initiative' = ? AND own.value ->> '$.source.id' = CAST(c.bytes AS TEXT) ->> '$.source.id'
 			AND i.value ->> 'id' IN (SELECT id FROM work_item) ORDER BY f.application_sequence, NOT EXISTS (
-			SELECT 1 FROM json_each(CAST(m.bytes AS TEXT), '$.artifacts') n JOIN artifact_blob s ON s.digest = n.value ->> '$.sha256'
+			SELECT 1 FROM json_each(CAST(h.bytes AS TEXT), '$.artifacts') n JOIN artifact_blob s ON s.digest = n.value ->> '$.sha256'
 			WHERE CAST(s.bytes AS TEXT) ->> '$.source_package.id' = CAST(c.bytes AS TEXT) ->> '$.source.id'), p.id, i.key`, initiative)
 	if err != nil {
 		return nil, err
