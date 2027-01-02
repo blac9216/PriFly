@@ -55,7 +55,9 @@ func TestTheFormOfACorrection(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	read("the example", func(_, _ object) {}, nil)
+	for _, status := range []string{"FIXED", "DISPUTED", "OPEN"} {
+		read("the example, "+status, func(_, a object) { a["status"] = status }, nil)
+	}
 	for _, name := range []string{"corrects", "answers", "draft"} {
 		read("no "+name, func(c, _ object) { delete(c, name) }, results.WrongContents)
 	}
@@ -100,15 +102,18 @@ func TestAnswers(t *testing.T) {
 	}{
 		"all is answered": {func(_, _ object) {}, nil},
 		"left open":       {func(_, a object) { a["status"], a["checks"] = "OPEN", list{} }, nil},
-		"another commit":  {func(c, _ object) { c["corrects"] = other }, []string{"it corrects " + other + ", and " + given + " was given"}},
+		"another commit, and not every Finding": {func(c, _ object) { c["corrects"], c["answers"] = other, c["answers"].(list)[1:] },
+			[]string{"it corrects " + other + ", and " + given + " was given", "nothing is said of " + one}},
 		"another Finding": {func(_, a object) { a["finding"] = tid("fnd", 3) },
 			[]string{"it answers " + tid("fnd", 3) + " in revision 1, which was not given", "nothing is said of " + one}},
-		"another revision": {func(_, a object) { a["revision"] = 2 }, []string{"it answers " + one + " in revision 2, which was not given"}},
-		"one twice":        {func(c, a object) { c["answers"] = append(c["answers"].(list), a) }, []string{"it answers " + one + " twice"}},
-		"none":             {func(c, _ object) { c["answers"] = list{} }, []string{"nothing is said of " + one, "nothing is said of " + two}},
-		"empty words":      {func(_, a object) { a["how"] = "TODO" }, []string{"the answer to " + one + ` says nothing: "TODO"`}},
-		"FIXED, unshown":   {func(_, a object) { a["checks"] = list{} }, []string{"no check shows that " + one + " is fixed"}},
-		"an artifact":      {func(_, a object) { a["checks"] = list{"e1", "test-log"} }, []string{"the answer to " + one + ` names "test-log", which is no check`}},
+		"another revision":           {func(_, a object) { a["revision"] = 2 }, []string{"it answers " + one + " in revision 2, which was not given"}},
+		"one twice":                  {func(c, a object) { c["answers"] = append(c["answers"].(list), a) }, []string{"it answers " + one + " twice"}},
+		"none":                       {func(c, _ object) { c["answers"] = list{} }, []string{"nothing is said of " + one, "nothing is said of " + two}},
+		"empty words":                {func(_, a object) { a["how"] = "TODO" }, []string{"the answer to " + one + ` says nothing: "TODO"`}},
+		"DISPUTED, with empty words": {func(_, a object) { a["status"], a["how"] = "DISPUTED", "TODO" }, []string{"the answer to " + one + ` says nothing: "TODO"`}},
+		"OPEN, with empty words":     {func(_, a object) { a["status"], a["how"] = "OPEN", "TODO" }, []string{"the answer to " + one + ` says nothing: "TODO"`}},
+		"FIXED, unshown":             {func(_, a object) { a["checks"] = list{} }, []string{"no check shows that " + one + " is fixed"}},
+		"an artifact":                {func(_, a object) { a["checks"] = list{"e1", "test-log"} }, []string{"the answer to " + one + ` names "test-log", which is no check`}},
 		"a failed check, and what doesn't exist, in a DISPUTED one": {func(c, a object) {
 			c["checks"].(list)[0].(object)["exit_code"], a["status"], a["checks"] = 3, "DISPUTED", list{"e1", "e9"}
 		}, []string{"the answer to " + one + ` names check "e1", which ended with 3`, "the answer to " + one + ` names "e9", which is no check`}},

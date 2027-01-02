@@ -58,6 +58,7 @@ type Judge struct {
 	// it, it is nil: then a candidate is admitted without a word about its size.
 	Size func(ctx context.Context, v *store.View, attempt string) (string, error)
 	// Answers says what the contents of a result lack as an answer to what the attempt was given to correct (internal/correction).
+	// It has to be set.
 	Answers func(ctx context.Context, v *store.View, attempt string, contents json.RawMessage) ([]string, error)
 }
 
