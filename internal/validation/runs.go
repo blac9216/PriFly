@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/query"
@@ -26,17 +27,26 @@ func Types() map[string]publication.Type {
 	return map[string]publication.Type{RunType: {Needs: []string{RunType}}}
 }
 
-// The state of a target that waits for its validation, and the steps of a run that are saved here.
+// The states of a target that needs a validation, the steps of a run, and what it can say about a target.
 const (
-	Pending     = "PENDING_VALIDATION"
+	Pending   = "PENDING_VALIDATION"
+	Failed    = "VALIDATION_FAILED"
+	Validated = "VALIDATED"
+
 	Queued      = "QUEUED"
 	Running     = "RUNNING"
+	Completed   = "COMPLETED"
 	Interrupted = "INTERRUPTED"
+
+	Pass  = "PASSED"
+	Fail  = "FAILED"
+	Block = "BLOCKED" // it couldn't be judged
 )
 
 // A refusal is one of these, or the store's: ErrStep, ErrReference. Nothing is saved then.
 var (
 	ErrTarget = errors.New("the target can't be run")
+	ErrProof  = errors.New("the evidence doesn't show this")
 	ErrNone   = errors.New("there is no such record")
 )
 
@@ -119,6 +129,126 @@ func (b *Book) change(ctx context.Context, command, run, step, member string, va
 	})
 }
 
+// Result is what a run says about one of its targets. Only a failure needs Findings, by their IDs, and a pass can't have any.
+type Result struct {
+	Target   store.Ref   `json:"target"`
+	Outcome  string      `json:"outcome"`
+	Reason   string      `json:"reason,omitempty"`
+	Evidence []store.Ref `json:"evidence,omitempty"`
+	Findings []string    `json:"findings,omitempty"`
+}
+
+// Finish ends a running run with one result for each of its targets. Only a result for a target's current revision changes the
+// target: a pass validates it, and a failure gives it the Findings that block it. Every other result is only kept with the run.
+func (b *Book) Finish(ctx context.Context, command, run string, results []Result) error {
+	return b.submit(ctx, command, RunType, []any{Completed, run, results}, func(v *store.View) (w store.Write, err error) {
+		rec, err := record(ctx, v, run)
+		if err == nil && rec["step"] != Running {
+			err = fmt.Errorf("%s is %v: %w", run, rec["step"], store.ErrStep)
+		}
+		if err != nil {
+			return w, err
+		}
+		targets, said := rec["targets"].([]any), []any{}
+		if len(results) != len(targets) {
+			return w, fmt.Errorf("%d results for %d targets: %w", len(results), len(targets), ErrProof)
+		}
+		for _, target := range targets {
+			i := slices.IndexFunc(results, func(r Result) bool { return reflect.DeepEqual(plain(r.Target), target) })
+			if i < 0 {
+				return w, fmt.Errorf("no result for %v: %w", target, ErrProof)
+			}
+			r := results[i]
+			checked, err := shown(ctx, v, rec, r)
+			if err != nil {
+				return w, fmt.Errorf("%s: %w", r.Target.ID, err)
+			}
+			one, blockers := plain(r).(map[string]any), []any{}
+			for _, f := range r.Findings {
+				blockers = append(blockers, map[string]any{"kind": "finding", "id": f})
+			}
+			if len(blockers) > 0 {
+				one["findings"] = blockers
+			}
+			said = append(said, one)
+			t, err := record(ctx, v, r.Target.ID)
+			if err != nil {
+				return w, err
+			}
+			if r.Outcome == Block || t["revision"] != target.(map[string]any)["revision"] {
+				continue
+			}
+			if t["state"], t["evidence"] = Validated, one["evidence"]; r.Outcome == Fail {
+				t["state"], t["blockers"] = Failed, blockers
+			} else if i := slices.IndexFunc(t["scenarios"].([]any), func(s any) bool { return !checked[s.(string)] }); i >= 0 {
+				return w, fmt.Errorf("%s: %q was not checked: %w", r.Target.ID, t["scenarios"].([]any)[i], ErrProof)
+			}
+			save(&w, t)
+		}
+		rec["step"], rec["results"] = Completed, said
+		save(&w, rec)
+		return w, nil
+	})
+}
+
+// shown is what a result's evidence checked. All of it must be from this run's attempt, and about exactly this target revision and
+// the run's code and configuration, and a pass needs some for each repository. What any of it skipped was not checked.
+func shown(ctx context.Context, v *store.View, run map[string]any, r Result) (map[string]bool, error) {
+	set, seen := run["version_set"].([]any), map[int]bool{}
+	checked, skipped := map[string]bool{}, []string{}
+	for _, ref := range r.Evidence {
+		var e struct {
+			Revision int64
+			Origin   string
+			Subject  struct {
+				Repository, Commit, Tree any
+				Targets                  []store.Ref `json:"validation_targets"`
+			}
+			Producer struct {
+				Attempt any `json:"worker_attempt"`
+			}
+			Scope       struct{ Checks []string }
+			Execution   struct{ Skipped []struct{ Check string } }
+			Environment struct{ Configuration struct{ Digest any } }
+		}
+		if err := read(ctx, v, ref.ID, &e); err != nil {
+			return nil, err
+		}
+		s := e.Subject
+		code := map[string]any{"repository": s.Repository, "commit": s.Commit, "tree": s.Tree}
+		i := slices.IndexFunc(set, func(one any) bool { return reflect.DeepEqual(one, code) })
+		if i < 0 || e.Origin != "VALIDATION_RUN" || e.Revision != ref.Revision || !slices.Contains(s.Targets, r.Target) ||
+			!reflect.DeepEqual(e.Producer.Attempt, run["attempt"]) || e.Environment.Configuration.Digest != run["configuration"].(map[string]any)["digest"] {
+			return nil, fmt.Errorf("%s is about something else: %w", ref.ID, ErrProof)
+		}
+		seen[i] = true
+		for _, c := range e.Scope.Checks {
+			checked[c] = true
+		}
+		for _, c := range e.Execution.Skipped {
+			skipped = append(skipped, c.Check)
+		}
+	}
+	for _, c := range skipped {
+		delete(checked, c)
+	}
+	switch {
+	case r.Outcome == Pass && (len(seen) != len(set) || len(r.Findings) > 0):
+		return nil, fmt.Errorf("a pass with evidence for %d of %d repositories and %d Findings: %w", len(seen), len(set), len(r.Findings), ErrProof)
+	case r.Outcome == Fail && (len(r.Evidence) == 0 || len(r.Findings) == 0):
+		return nil, fmt.Errorf("a failure needs evidence and a Finding: %w", ErrProof)
+	}
+	for _, id := range r.Findings {
+		var f struct{ Blocks []store.Ref }
+		if err := read(ctx, v, id, &f); err != nil {
+			return nil, err
+		} else if !slices.Contains(f.Blocks, r.Target) {
+			return nil, fmt.Errorf("%s doesn't block this revision: %w", id, ErrProof)
+		}
+	}
+	return checked, nil
+}
+
 // submit runs one command, and is without an error only if what it saves is published. asked is all that its caller asked for.
 func (b *Book) submit(ctx context.Context, command, kind string, asked []any, decide publication.Decide) error {
 	raw, err := json.Marshal(asked)
@@ -134,20 +264,37 @@ func (b *Book) submit(ctx context.Context, command, kind string, asked []any, de
 
 // record is a record's current published revision, without its provenance.
 func record(ctx context.Context, v *store.View, id string) (rec map[string]any, err error) {
+	err = read(ctx, v, id, &rec)
+	delete(rec, "provenance")
+	return rec, err
+}
+
+// read decodes a record's current published revision, which has to be there.
+func read(ctx context.Context, v *store.View, id string, into any) error {
 	raw, found, err := v.Record(ctx, id)
 	if err == nil && !found {
 		err = ErrNone
 	}
 	if err == nil {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber() // the writer takes no floating point
-		err = d.Decode(&rec)
+		err = decode(raw, into)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", id, err)
+		return fmt.Errorf("%s: %w", id, err)
 	}
-	delete(rec, "provenance")
-	return rec, nil
+	return nil
+}
+
+func decode(raw []byte, into any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber() // the writer takes no floating point
+	return d.Decode(into)
+}
+
+// plain is v as it is in a decoded record.
+func plain(v any) (out any) {
+	raw, _ := json.Marshal(v)
+	_ = decode(raw, &out)
+	return out
 }
 
 // save adds the next revision of rec to a write.
