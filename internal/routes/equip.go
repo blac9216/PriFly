@@ -104,7 +104,7 @@ func (e *Equipper) Equip(ctx context.Context, attempt string, s correction.Step)
 	out.Still = func(ctx context.Context, v *store.View) error {
 		now, err := choose(v)
 		if err == nil && now.Route != c.Route {
-			err = fmt.Errorf("%s was free, and isn't any more: %w", c.Name, candidate.ErrBusy)
+			err = fmt.Errorf("%s was chosen, and by now it would be %s: %w", c.Name, now.Name, candidate.ErrBusy)
 		}
 		return err
 	}

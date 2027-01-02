@@ -63,6 +63,7 @@ type equipping struct {
 	*rig
 	Equipper
 	kept map[string][]byte
+	of   string // the attempt that the last packet was for
 }
 
 func equipper(t *testing.T, test bool) *equipping {
@@ -77,12 +78,22 @@ func equipper(t *testing.T, test bool) *equipping {
 	s.put(t, "claude-main", "sk-ant-oat01-stand_in-00")
 	s.put(t, "codex-main", auth(start.Add(24*time.Hour).Unix()))
 	r.Equipper = Equipper{Chooser: r.rig.Chooser, SignIns: s, Published: r.DB.Published, Formats: formats, Generation: 7, Lasting: 90 * time.Minute,
-		Assign: func(_ context.Context, _ *store.View, _ string, s correction.Step, c Choice) (packets.Assignment, error) {
+		Assign: func(_ context.Context, _ *store.View, attempt string, s correction.Step, c Choice) (packets.Assignment, error) {
+			r.of = attempt
 			return complete(formats, s.Job, c)
 		},
 		Prefix: "artifacts/"}
 	r.Equipper.Chooser.Lasts = s.Lasts
 	return r
+}
+
+func (r *equipping) equip(t *testing.T) correction.Equipment {
+	t.Helper()
+	with, err := r.Equip(ctx, tid("att", 1), correction.Step{Item: tid("wi", 1), Job: build})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return with
 }
 
 // admit saves attempt 1 as the start would, if it is still right.
@@ -111,19 +122,17 @@ func (r *equipping) admit(with correction.Equipment) error {
 
 func TestWhatAnAttemptIsStartedWith(t *testing.T) {
 	r := equipper(t, false)
-	with, err := r.Equip(ctx, tid("att", 1), correction.Step{Item: tid("wi", 1), Job: build})
-	if err != nil {
-		t.Fatal(err)
-	}
+	with := r.equip(t)
 	if err := r.admit(with); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"ContextRead", "ProjectRead", "RepositoryWrite", "CheckRun"}; with.Route.ID != r.rig.Table.ID("claude") || !reflect.DeepEqual(with.Grants, want) || with.Scope != "of assignment.scope" || len(with.Artifacts) != 3 {
 		t.Errorf("%+v", with)
 	}
-	if want := r.rig.Table.Name("claude"); len(with.Names) != 1 || with.Names[0] != want {
-		t.Errorf("%+v", with.Names)
+	if want := r.rig.Table.Name("claude"); len(with.Names) != 1 || with.Names[0] != want || r.of != tid("att", 1) {
+		t.Errorf("%+v for %s", with.Names, r.of)
 	}
+	stored := func(ref any) []byte { return r.kept[ref.(map[string]any)["digest"].(string)] }
 	for i, ref := range append([]any{with.Manifest}, with.Artifacts...) {
 		one := ref.(map[string]any)
 		digest := one["digest"].(string)
@@ -131,6 +140,7 @@ func TestWhatAnAttemptIsStartedWith(t *testing.T) {
 			t.Errorf("%v %.200s", one, b)
 		}
 	}
+	_, other := packets.Load(stored(with.Manifest), with.Manifest["digest"].(string), stored(with.Artifacts[0]))
 	var why struct {
 		Choice
 		Content struct {
@@ -138,21 +148,23 @@ func TestWhatAnAttemptIsStartedWith(t *testing.T) {
 			Under struct{ Overage string }
 		}
 	}
-	if err := json.Unmarshal(r.kept[with.Artifacts[1].(map[string]any)["digest"].(string)], &why); err != nil || why.Name != "claude" || why.Others["codex"] == "" || why.Content.Model != "claude-opus-5-6" || why.Content.Under.Overage != "off" {
-		t.Errorf("%+v %v", why, err)
+	if err := json.Unmarshal(stored(with.Artifacts[1]), &why); err != nil || other != nil || why.Name != "claude" || why.Others["codex"] == "" || why.Content.Model != "claude-opus-5-6" || why.Content.Under.Overage != "off" {
+		t.Errorf("%+v %v, and stored is something else: %v", why, err, other)
 	}
 }
 
 func TestTheAccountIsTakenMeanwhile(t *testing.T) {
 	r := equipper(t, false)
-	with, err := r.Equip(ctx, tid("att", 1), correction.Step{Item: tid("wi", 1), Job: build})
-	if err != nil {
-		t.Fatal(err)
-	}
+	with := r.equip(t)
 	r.change(tid("att", 2), "route", r.ref("claude"))
 	r.change(tid("att", 2), "state", "ADMITTED")
-	if err := r.admit(with); !errors.Is(err, candidate.ErrBusy) || !strings.Contains(err.Error(), "claude was free") {
+	if err := r.admit(with); !errors.Is(err, candidate.ErrBusy) || !strings.Contains(err.Error(), "claude was chosen, and by now it would be codex") {
 		t.Error(err)
+	}
+	with = r.equip(t)
+	r.change(tid("att", 2), "state", "TERMINATED")
+	if err := r.admit(with); !errors.Is(err, candidate.ErrBusy) || !strings.Contains(err.Error(), "codex was chosen, and by now it would be claude") {
+		t.Error("the preferred one is free again:", err)
 	}
 	r.change(tid("prj", 1), "allowed_routes", []any{})
 	if err := r.admit(with); !errors.Is(err, candidate.ErrNotYet) || !strings.Contains(err.Error(), "doesn't allow it") {
@@ -162,6 +174,11 @@ func TestTheAccountIsTakenMeanwhile(t *testing.T) {
 
 func TestTheSignInHasToLastAsLongAsTheAttempt(t *testing.T) {
 	r := equipper(t, false)
+	with := r.equip(t)
+	r.Equipper.Now = func() time.Time { return start.Add(time.Hour) }
+	if err := r.admit(with); !errors.Is(err, candidate.ErrBusy) {
+		t.Error("storing took an hour, and by now it ends before the attempt could:", err)
+	}
 	r.SignIns.put(t, "codex-main", auth(start.Add(time.Hour).Unix()))
 	r.Lasting = 3 * time.Hour // Claude Code's lasts 2
 	if _, err := r.Equip(ctx, tid("att", 1), correction.Step{Item: tid("wi", 1), Job: build}); !errors.Is(err, candidate.ErrNotYet) {
@@ -173,5 +190,19 @@ func TestATestSchemaStartsNobody(t *testing.T) {
 	r := equipper(t, true)
 	if with, err := r.Equip(ctx, tid("att", 1), correction.Step{Item: tid("wi", 1), Job: build}); err == nil || with.Bodies != nil {
 		t.Error(err, with)
+	}
+}
+
+func TestWithoutAWholePacketNobodyStarts(t *testing.T) {
+	r, away := equipper(t, false), errors.New("the state can't be read")
+	whole := r.Assign
+	for want, fail := range map[string]func(*packets.Assignment) error{"harness": func(a *packets.Assignment) error { a.Harness = nil; return nil }, away.Error(): func(*packets.Assignment) error { return away }} {
+		r.Assign = func(ctx context.Context, v *store.View, attempt string, s correction.Step, c Choice) (packets.Assignment, error) {
+			a, err := whole(ctx, v, attempt, s, c)
+			return a, errors.Join(err, fail(&a))
+		}
+		if with, err := r.Equip(ctx, tid("att", 1), correction.Step{Item: tid("wi", 1), Job: build}); err == nil || !strings.Contains(err.Error(), want) || with.Bodies != nil {
+			t.Error(want, err)
+		}
 	}
 }
