@@ -30,7 +30,15 @@ func (d *Door) looks(m *http.ServeMux) {
 		say(w, http.StatusOK, object{"ID": d.id, "Name": "prifly", "OSType": "linux", "SecurityOptions": []string{}})
 		return nil
 	})
-	for path, known := range map[string][]string{"/containers/json": {"filters", "all", "limit", "size"}, "/events": {"filters", "since", "until"}} {
+	d.on(m, "GET /images/{id}/json", func(w http.ResponseWriter, r *http.Request) error {
+		id := r.PathValue("id")
+		if !slices.Contains(d.Images, id) {
+			return answered{http.StatusNotFound, []byte(`{"message": "No such image: PriFly loaded none of this name for the attempt. Name one by its digest"}`)}
+		}
+		d.pass(w, r, "/images/"+id+"/json", nil)
+		return nil
+	}, "manifests", "platform")
+	for path, known := range map[string][]string{"/containers/json": {"filters", "all", "limit", "size"}, "/events": {"filters", "since", "until"}, "/networks": {"filters"}, "/volumes": {"filters"}} {
 		d.on(m, "GET "+path, func(w http.ResponseWriter, r *http.Request) error {
 			q, err := d.filtered(r)
 			if err == nil {
@@ -38,6 +46,17 @@ func (d *Door) looks(m *http.ServeMux) {
 			}
 			return err
 		}, known...)
+	}
+	for kind, known := range map[string][]string{"networks": {"verbose", "scope"}, "volumes": {"force"}} {
+		for _, method := range []string{"GET", "DELETE"} {
+			d.on(m, method+" /"+kind+"/{id}", func(w http.ResponseWriter, r *http.Request) error {
+				name, err := d.named(r.Context(), kind, r.PathValue("id"))
+				if err == nil {
+					d.pass(w, r, "/"+kind+"/"+name, r.URL.Query())
+				}
+				return err
+			}, known...)
+		}
 	}
 	for call, known := range map[string][]string{"GET json": {"size"}, "GET logs": {"follow", "stdout", "stderr", "since", "until", "timestamps", "tail", "details"}, "GET top": {"ps_args"}, "POST stop": {"signal", "t"}, "POST kill": {"signal"},
 		"POST wait": {"condition"}, "POST attach": {"detachKeys", "logs", "stream", "stdin", "stdout", "stderr"}, "POST resize": {"h", "w"}} {
@@ -117,16 +136,18 @@ func (d *Door) filtered(r *http.Request) (url.Values, error) {
 			filters[key] = slices.AppendSeq([]string{}, maps.Keys(names))
 		}
 	}
-	for key, names := range filters { // a container has the name that the Worker gave, and another attempt's isn't there
+	for key, names := range filters { // a thing has the name that the Worker gave, and another attempt's isn't there
 		for i, name := range names {
-			if slices.Contains([]string{"name", "network", "volume"}, key) {
-				return nil, refused{key, "a list can't be asked for by it"}
-			} else if slices.Contains([]string{"before", "since", "container"}, key) {
-				c, err := d.find(r.Context(), name)
-				if err != nil {
-					return nil, err
-				}
-				names[i] = c.Container
+			c, err := Container{Container: name}, error(nil)
+			if slices.Contains([]string{"before", "since", "container"}, key) {
+				c, err = d.find(r.Context(), name)
+			} else if key == "name" {
+				c.Container, err = d.like(r.Context(), r.URL.Path, name)
+			} else if key == "network" && name != "none" || key == "volume" && !strings.HasPrefix(name, "/") { // which is a place
+				c.Container, err = d.named(r.Context(), key+"s", name)
+			}
+			if names[i] = c.Container; err != nil {
+				return nil, err
 			}
 		}
 	}

@@ -258,9 +258,9 @@ func TestAClosedAttemptStartsNothing(t *testing.T) {
 		s.want(t, 3, "POST /containers"+call, image, 403, "is closed")
 	}
 	defer func(was time.Duration) { timeout = was }(timeout)
+	timeout, e.before = 5*time.Second, func(string) { r.db.Port.Fail.Store(new(context.CancelFunc(func() {}))) }
+	s.want(t, 4, "POST /containers/create?name=made", image, 500, "not published") // its ID isn't saved, and there was time
 	timeout = 200 * time.Millisecond
-	e.change(func() { e.before = func(string) { r.db.Port.Fail.Store(new(context.CancelFunc(func() {}))) } })
-	s.want(t, 4, "POST /containers/create?name=made", image, 500, "not published") // but nobody saved its ID
 	for _, call := range []string{"/web/start", "/web/restart", "/create?name=b"} {
 		s.want(t, 4, "POST /containers"+call, image, 500, "not published")
 	}
