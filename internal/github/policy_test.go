@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +33,7 @@ func answers() map[string]string {
 			{"type":"non_fast_forward","ruleset_source":"one/two","ruleset_id":6},{"type":"deletion","ruleset_source":"one/two","ruleset_id":6},{"type":"required_linear_history","ruleset_source":"one/two","ruleset_id":6}]`,
 		"/rulesets/5":                     `{"id":5,"current_user_can_bypass":"never"}`,
 		"/rulesets/6":                     `{"id":6,"current_user_can_bypass":"never"}`,
-		"/pulls/3":                        `{"number":3,"state":"open","draft":false,"user":{"login":"app[bot]"},"head":{"ref":"x","sha":"` + here + `","repo":{"full_name":"one/two"}},"base":{"ref":"main"}}`,
+		"/pulls/3":                        `{"number":3,"state":"open","merged":false,"draft":false,"user":{"login":"app[bot]"},"head":{"ref":"x","sha":"` + here + `","repo":{"full_name":"one/two"}},"base":{"ref":"main"}}`,
 		"/compare/" + main + "..." + here: `{"ahead_by":2,"behind_by":0}`,
 		"/commits/" + here + "/check-runs": `{"total_count":4,"check_runs":[` + fmt.Sprintf(run, 1, "docs", 15368) + "," + fmt.Sprintf(run, 2, "go", 15368) + "," +
 			strings.Replace(fmt.Sprintf(run, 3, "go", 666), "success", "failure", 1) + "," + strings.Replace(fmt.Sprintf(run, 4, "slow", 15368), "completed", "queued", 1) + `]}`,
@@ -47,6 +49,10 @@ func rules(t *testing.T) (*Repo, map[string]string, *sync.Mutex) {
 		mu.Lock()
 		defer mu.Unlock()
 		path := strings.TrimPrefix(q.URL.Path, "/repos/one/two")
+		if q.Method == http.MethodPut && path == pr+"/merge" {
+			put(all, w, q)
+			return
+		}
 		answer, ok := all[path]
 		if !ok || q.Method != http.MethodGet {
 			http.Error(w, "no", http.StatusNotFound)
@@ -74,6 +80,31 @@ func rules(t *testing.T) (*Repo, map[string]string, *sync.Mutex) {
 	t.Cleanup(s.Close)
 	return &Repo{API: s.URL, Name: "one/two", Login: "app[bot]", Token: func(context.Context) (string, error) { return "the token", nil },
 		AppID: 42, Installation: 9, Permissions: map[string]string{"contents": "write", "pull_requests": "write", "checks": "read"}, Reviewers: []string{"ann"}}, all, &mu
+}
+
+// put merges as all["PUT"] says: "" does it, "no reply" and "sent twice" too, "lost" and a status don't. all["then"] is
+// what can't be read from then on.
+func put(all map[string]string, w http.ResponseWriter, q *http.Request) {
+	b, _ := io.ReadAll(q.Body)
+	all["asked"] += string(b)
+	var ask struct {
+		Message string `json:"commit_message"`
+	}
+	json.Unmarshal(b, &ask)
+	status, err := strconv.Atoi(all["PUT"])
+	if err != nil && all["PUT"] != "lost" {
+		merged(all, ask.Message, app)
+	}
+	delete(all, all["then"])
+	switch {
+	case err == nil:
+		http.Error(w, "no", status)
+	case all["PUT"] == "sent twice":
+		http.Error(w, "it is merged", http.StatusMethodNotAllowed)
+	case all["PUT"] != "":
+		panic(http.ErrAbortHandler)
+	}
+	w.Write([]byte(`{"merged":true}`))
 }
 
 // change is one difference from the answers above.
