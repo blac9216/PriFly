@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -77,4 +78,32 @@ func (d *Deliveries) Deliver(ctx context.Context, a Accepted) (made github.Pull,
 	}
 	made.Head = a.Commit
 	return made, nil
+}
+
+// Shown is the pull request that shows a commit of a Work Item, and its branch, for a review.Reader. As long as another commit
+// is there, or one that is sent may be, it is a candidate.ErrNotYet.
+func (d *Deliveries) Shown(ctx context.Context, v *store.View, item, commit string) (number int64, branch string, err error) {
+	branch = gittransport.Branch(item)
+	had, err := providerops.History(ctx, v, gittransport.Scope(d.Remote, item))
+	pulls, err2 := providerops.History(ctx, v, d.Repo.PullScope(branch))
+	if err := errors.Join(err, err2); err != nil {
+		return 0, "", err
+	}
+	var holds struct{ Commit string }
+	for _, o := range had { // the last one first
+		if o.Step == providerops.Succeeded {
+			err = json.Unmarshal([]byte(o.Payload), &holds)
+		} else if o.Step == providerops.Failed || o.Step == providerops.Prepared {
+			continue
+		}
+		break
+	}
+	there := done(pulls, nil)
+	if err != nil {
+		return 0, "", err
+	} else if holds.Commit != commit || there == nil {
+		return 0, "", fmt.Errorf("no pull request of %s shows %s: %w", item, commit, candidate.ErrNotYet)
+	}
+	made, err := github.Made(*there)
+	return made.Number, branch, err
 }
