@@ -16,18 +16,11 @@ import (
 	"time"
 
 	"github.com/blac9216/PriFly/internal/candidate"
+	"github.com/blac9216/PriFly/internal/correction"
 	"github.com/blac9216/PriFly/internal/packets"
 	"github.com/blac9216/PriFly/internal/routes"
 	"github.com/blac9216/PriFly/internal/store"
 	"github.com/blac9216/PriFly/internal/workspaces"
-)
-
-// The jobs that can be assigned, by the names that planning bundles use.
-const (
-	newWork = "implementer.implementation/v1"
-	correct = "implementer.current-correction/v1"
-	rebase  = "rebaser.semantic-conflict-correction/v1"
-	review  = "reviewer.implementation/v1"
 )
 
 // filling is one packet. The first error stays.
@@ -107,10 +100,10 @@ func list[T any](rec map[string]any, field string, say func(T) string) string {
 
 // deliver says what each job hands in.
 var deliver = map[string]string{
-	newWork: "One commit in the workspace, on top of what you found there, and a result that names it, with its evidence and a complete PR Draft.",
-	correct: "One commit in the workspace on top of the current candidate, and a result that names it, answers each Finding, and has the evidence and the updated PR Draft.",
-	rebase:  "One merge commit in the workspace that joins the target commit to the candidate, and a result that names it, with the evidence and how each conflict was settled.",
-	review:  "A result with a verdict about the candidate, every answer that success_conditions asks for, and your Findings. Change nothing in the candidate.",
+	correction.Again:   "One commit in the workspace, on top of what you found there, and a result that names it, with its evidence and a complete PR Draft.",
+	correction.Correct: "One commit in the workspace on top of the current candidate, and a result that names it, answers each Finding, and has the evidence and the updated PR Draft.",
+	correction.Rebase:  "One merge commit in the workspace that joins the target commit to the candidate, and a result that names it, with the evidence and how each conflict was settled.",
+	correction.Review:  "A result with a verdict about the candidate, every answer that success_conditions asks for, and your Findings. Change nothing in the candidate.",
 }
 
 func (f *filling) assignment(item, baseline map[string]any, job string) {

@@ -28,6 +28,16 @@ func (p Profile) Digest() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Text is the checklist for whoever has to answer it.
+func (p Profile) Text() string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "# %s/%s\n", p.Name, p.Version)
+	for _, q := range p.Questions {
+		fmt.Fprintf(&out, "\n- %s: %s\n", q.ID, q.Text)
+	}
+	return out.String()
+}
+
 // ID is the record ID that stands for this version.
 func (p Profile) ID() string { return IDs[p.Name+"/"+p.Version] }
 

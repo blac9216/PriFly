@@ -32,3 +32,13 @@ func Checklists() (quality []Criterion, probes []Attack, versions []store.Ref, e
 	})
 	return quality, probes, versions, err
 }
+
+// Pages is every checklist version that a review answers, with its text.
+func Pages() ([]checklists.Profile, error) {
+	quality, err := checklists.Of(false, rubrics...)
+	if err != nil {
+		return nil, err
+	}
+	probes, err := checklists.Of(true, attacks...)
+	return append(quality, probes...), err
+}
