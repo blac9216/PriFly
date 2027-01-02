@@ -182,9 +182,8 @@ func TestWhatGoesOn(t *testing.T) {
 		c.Close()
 	}
 	for a = nil; a == nil; time.Sleep(timeout) { // until there is room again
-		_, _, a = ask("GET /_ping")
+		_, from, a = ask("POST /containers/web/attach?stream=1")
 	}
-	_, from, _ = ask("POST /containers/web/attach?stream=1")
 	d.shut()
 	if n, err := from.Read(make([]byte, 1)); n != 0 || err != io.EOF {
 		t.Error("the terminal is open after the end: ", n, err)
