@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -63,6 +64,10 @@ func TestCommandArgvRendersASCII(t *testing.T) {
 		name: "attention with the wrong arguments", // question.go, the usage guard
 		args: []string{"attention", nonASCIIArg},
 		want: `prifly: want attention not-clear, end, reword, allow or observe with its arguments (got [` + nonASCIIArgEscaped + "])\n\n" + usage,
+	}, {
+		name: "status with the wrong arguments", // status.go, the usage guard
+		args: []string{"status", "s", nonASCIIArg},
+		want: `prifly: want status with its socket (got ["s" ` + nonASCIIArgEscaped + "])\n\n" + usage,
 	}, {
 		name: "unknown command", // main.go, the dispatch fallthrough
 		args: []string{nonASCIIArg},
@@ -260,7 +265,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"quoteArgs", 6}, {"bundle.Quote", 42}} {
+	}{{"quoteArgs", 7}, {"bundle.Quote", 42}} {
 		if calls[c.name] != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d: give the new site a case in "+
 				"TestCommandArgvRendersASCII driving a printable non-ASCII character through it, rendering any "+
@@ -332,7 +337,7 @@ func TestCommandRendersASCII(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		want int
-	}{{"fmt.Fprintf", 38}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 7}} {
+	}{{"fmt.Fprintf", 39}, {"fmt.Fprint", 3}, {"fmt.Fprintln", 10}} {
 		counted[c.name] = true
 		if got := len(fmtSites[c.name]); got != c.want {
 			t.Errorf("%s call sites in cmd/prifly = %d, want %d (at %v): give the new site a case in "+
@@ -738,7 +743,7 @@ func TestCommandStreamsAreWrittenThroughFmt(t *testing.T) {
 	for _, c := range []struct {
 		why  string
 		want int
-	}{{"as an fmt call's first argument", 48}, {"at an io.Writer parameter of this package", 26}, {"read at an io.Reader parameter of this package", 2}} {
+	}{{"as an fmt call's first argument", 52}, {"at an io.Writer parameter of this package", 29}, {"read at an io.Reader parameter of this package", 2}} {
 		if admitted[c.why] != c.want {
 			t.Errorf("stream expressions admitted %s in cmd/prifly = %d, want %d: a new write of "+
 				"operator-visible text needs a case in TestCommandArgvRendersASCII driving a printable "+
@@ -849,4 +854,20 @@ func streamExpr(e ast.Expr, imports map[string]string, streams map[string]bool) 
 		}
 	}
 	return ""
+}
+
+func TestStatusShowsOnlyWhatCanBeShown(t *testing.T) {
+	const none = "3 prifly: there was no status in the answer: ask at the owner's socket\n"
+	for reply, want := range map[string]string{`{"text":"state: ACTIVE"}`: "0 state: ACTIVE\n", `{"text":"a\u001b[2J"}`: "3 prifly: what priflyd says can't be shown safely\n",
+		`{"error":"e"}`: "3 prifly: no outcome is known: \"e\"\nNothing is released by this, and asking again at the owner's socket does no harm.\n", `{"refused":"r","next":"n"}`: "1 prifly: refused: \"r\"\nWhat helps: \"n\"\n",
+		`{"disposition":"REJECTED","findings":["unknown operation"]}`: none, `{}`: none, `{"text":"\n"}`: none} { // the first is the other socket's
+		socket, got := answers(t, reply)
+		var out bytes.Buffer
+		if code := runStatus([]string{socket}, &out, &out); fmt.Sprint(code, " ", out.String()) != want {
+			t.Errorf("exit %d: %q", code, &out)
+		}
+		if r := <-got; r.Operation != "status" {
+			t.Errorf("%+v", r)
+		}
+	}
 }

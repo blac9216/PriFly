@@ -1,0 +1,54 @@
+// Package app puts PriFly's parts together.
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+// Settings are the program's, from its file. They hold no secret.
+type Settings struct {
+	Dir        string            `json:"dir"` // of the local state
+	Owner      string            `json:"owner_socket"`
+	Work       string            `json:"work_socket"`
+	User       uint32            `json:"owner_user"`
+	OwnerActor string            `json:"owner_actor"`
+	Actors     map[uint32]string `json:"actors"`
+	Storage    string            `json:"storage"` // its address
+}
+
+// needed are the names that have no default: without the owner's user, root would be the owner.
+var needed = []string{"dir", "owner_socket", "work_socket", "owner_user", "owner_actor", "storage"}
+
+// Read reads the settings. A name that it doesn't know is an error, so that a mistyped one isn't left out in silence,
+// and so is a missing one.
+func Read(file string) (s Settings, err error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return s, err
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&s); err != nil {
+		return s, fmt.Errorf("the settings: %w", err)
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return s, errors.New("the settings: more follows them")
+	}
+	var is map[string]json.RawMessage
+	_ = json.Unmarshal(b, &is) // it was read just now
+	for _, name := range needed {
+		if v := string(is[name]); v == "" || v == `""` || v == "null" {
+			return s, fmt.Errorf("the settings: %s is missing", name)
+		}
+	}
+	if !strings.HasPrefix(s.Storage, "https://") {
+		return s, errors.New("the settings: storage has to begin with https://")
+	}
+	return s, nil
+}

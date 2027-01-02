@@ -95,6 +95,8 @@
 #   asset, checks the same SHA-256, and runs internal/herdr's real-server tests, one of them through sudo.
 # - The attempt folders proof (#593) runs next: tests/workspaces/test-real.sh, as root through sudo, on folders that it
 #   makes below this runner's /. No network.
+# - The Worker engine proof (#804) runs after that: tests/workerdocker/test-real.sh starts the service in
+#   deploy/worker-engine/ on this runner's Docker, without a network, from an image of Docker Hub that is pinned by digest.
 # - The container client proof (#579) runs last in docker: tests/launcher/test-real.sh runs internal/launcher on
 #   this runner's Docker, and then the stack from its Compose file (#597). The launcher's image holds only
 #   a program built from this repository; the herdr image is built as in the proof before.
@@ -241,6 +243,8 @@ jobs:
         run: bash tests/herdr/test-real.sh
       - name: Attempt folders proof (real folders)
         run: bash tests/workspaces/test-real.sh
+      - name: Worker engine proof (real Docker)
+        run: bash tests/workerdocker/test-real.sh
       - name: Container client proof (real Docker)
         run: bash tests/launcher/test-real.sh
   go-suite:

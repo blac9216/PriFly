@@ -73,30 +73,35 @@ type Server struct {
 	Published *query.Snapshot
 	Wait      time.Duration // for the caller, and then for the outcome
 	Pilot     func(ctx context.Context, initiative string, fresh bool) (net.Conn, error)
+	Status    func(context.Context) Status
+	Refuse    func() string // is set while the program isn't active, and says why it refuses all but the status
 }
 
 // Serve answers each connection until the listener closes.
 func (s *Server) Serve(l net.Listener) error {
-	return launcher.Serve(l, func(conn net.Conn) {
-		var pilot net.Conn
-		reply, err := s.answer(conn, &pilot)
-		if errors.Is(err, publication.ErrConflict) {
-			reply = Reply{Refused: "this command ID was used for something else", Next: "use a new one"}
-		} else if why, next, is := admission.Refused(err); is {
-			reply = Reply{Refused: why, Next: next}
-		} else if errors.As(err, new(launcher.Final)) {
-			reply = Reply{Refused: err.Error(), Next: "ask for something else"}
-		} else if errors.As(err, new(*jsonschema.ValidationError)) || slices.ContainsFunc(refusals, func(one error) bool { return errors.Is(err, one) }) {
-			reply = Reply{Refused: err.Error(), Next: "look at the question as it is now"}
-		} else if err != nil {
-			reply = Reply{Error: err.Error()}
-		}
-		if err := launcher.Send(conn, s.Wait, reply); pilot != nil && err != nil {
-			pilot.Close()
-		} else if pilot != nil {
-			launcher.Join(conn, pilot)
-		}
-	})
+	return launcher.Serve(l, s.Answer)
+}
+
+// Answer answers one connection.
+func (s *Server) Answer(conn net.Conn) {
+	var pilot net.Conn
+	reply, err := s.answer(conn, &pilot)
+	if errors.Is(err, publication.ErrConflict) {
+		reply = Reply{Refused: "this command ID was used for something else", Next: "use a new one"}
+	} else if why, next, is := admission.Refused(err); is {
+		reply = Reply{Refused: why, Next: next}
+	} else if errors.As(err, new(launcher.Final)) {
+		reply = Reply{Refused: err.Error(), Next: "ask for something else"}
+	} else if errors.As(err, new(*jsonschema.ValidationError)) || slices.ContainsFunc(refusals, func(one error) bool { return errors.Is(err, one) }) {
+		reply = Reply{Refused: err.Error(), Next: "look at the question as it is now"}
+	} else if err != nil {
+		reply = Reply{Error: err.Error()}
+	}
+	if err := launcher.Send(conn, s.Wait, reply); pilot != nil && err != nil {
+		pilot.Close()
+	} else if pilot != nil {
+		launcher.Join(conn, pilot)
+	}
 }
 
 func (s *Server) answer(conn net.Conn, pilot *net.Conn) (out Reply, err error) {
@@ -109,6 +114,12 @@ func (s *Server) answer(conn net.Conn, pilot *net.Conn) (out Reply, err error) {
 	c := store.Command{ID: r.Command, Actor: s.Actor, Correlation: r.Command}
 	var a publication.Answer
 	switch {
+	case r.Operation == "status" && s.Status != nil:
+		return Reply{Text: s.Status(ctx).String()}, nil
+	case r.Operation == "factory.create" || r.Operation == "takeover.show" || r.Operation == "takeover.begin":
+		return Reply{Refused: "this PriFly can't do that yet", Next: "a newer one"}, nil
+	case s.Refuse != nil:
+		return Reply{Refused: s.Refuse(), Next: "\"prifly status\" says what helps"}, nil
 	case r.Operation == "release.list":
 		return out, s.Published.Read(func(v *store.View) error {
 			all, err := admission.Releases(ctx, v, r.Initiative)
