@@ -287,9 +287,13 @@ Every part names its author: the template with its version, the package's produc
 | `finding.group` | Puts several Findings of one project together, to be planned as one. Each names the others, and until they are planned they move together. |
 | `finding.plan` | Hands a Finding or a whole group over to planning, with the Planning Record that plans it. |
 | `finding.work` | Links a planned Finding to the Work Items that it takes. A later command can add another. |
+| `finding.fixed` | Closes a Finding once every linked Work Item is integrated, and Verification Evidence is named about each that isn't its Implementer's own. Whoever gives the command judges whether that shows the problem gone. |
+| `finding.duplicate` | Closes a Finding for another open one that stands for the same defect. That one then holds up all that the first did, and takes over its scopes, targets and violated requirements. Refused if it couldn't. |
 | `finding.reconsider` | Brings Findings back to triage, with the reason: held or planned ones, a whole group, or one whose work didn't settle it. The Finding's earlier revisions keep the decision before. |
 
 A `CURRENT_CORRECTION` goes back to its Implementer, so it is never held, grouped or planned. While a Reviewer has the Finding's Work Item, or its review isn't judged yet, nothing is decided about the Finding, unless it is a `FOLLOW_UP`. A Finding that names no Work Item belongs to the one that it is about.
+
+What an Implementer or Rebaser says about its own work counts only once a Review Result names it (`View.Stands`). Until then it holds up only what it names itself, may be triaged, and never stands for a Finding that counts. It isn't closed for one that its Reviewer won't be given either, before its Work Item is accepted.
 
 ## Initial execution profile bindings
 
