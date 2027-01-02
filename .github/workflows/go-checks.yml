@@ -4,7 +4,7 @@
 # Dispositions:
 # - Six jobs (#494, #743, #753). go-suite runs the Go suite and some qualification local proofs.
 #   At the same time q13-accept runs the longest group of the Q13 probe proof, q13-probe its
-#   other groups, publication the three early publication proofs, and docker the four proofs
+#   other groups, publication the three early publication proofs, and docker the six proofs
 #   that use an engine: together they are most of the work. go, the required check, waits for
 #   all five and passes only if each succeeded.
 #   GitHub reports a skipped job as a success, and a job whose needs: failed is skipped, so
@@ -97,9 +97,11 @@
 #   makes below this runner's /. No network.
 # - The Worker engine proof (#804) runs after that: tests/workerdocker/test-real.sh starts the service in
 #   deploy/worker-engine/ on this runner's Docker, without a network, from an image of Docker Hub that is pinned by digest.
-# - The container client proof (#579) runs last in docker: tests/launcher/test-real.sh runs internal/launcher on
+# - The container client proof (#579) runs next in docker: tests/launcher/test-real.sh runs internal/launcher on
 #   this runner's Docker, and then the stack from its Compose file (#597). The launcher's image holds only
 #   a program built from this repository; the herdr image is built as in the proof before.
+# - The Worker images proof (#694) runs last in docker: tests/worker/test-real.sh builds both images of deploy/worker and
+#   starts the real harnesses in them against the stand-in provider, with no network but loopback and no account.
 # - The migration immutability check (ADR-0020 §5 and §12) runs after go build. It fetches
 #   main's tip and the commits' history from origin (no files, no tags, no credentials: the
 #   repository is public and checkout keeps none) and fails if a migration main already has is
@@ -247,6 +249,8 @@ jobs:
         run: bash tests/workerdocker/test-real.sh
       - name: Container client proof (real Docker)
         run: bash tests/launcher/test-real.sh
+      - name: Worker images proof (real harnesses and lookup tools)
+        run: bash tests/worker/test-real.sh
   go-suite:
     runs-on: ubuntu-latest
     timeout-minutes: 45

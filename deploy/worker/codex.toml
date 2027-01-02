@@ -1,0 +1,10 @@
+# What Codex may use in a Worker's container, whatever other settings say. It is /etc/codex/requirements.toml in the image, and a
+# Worker can't change it. Allowing only PriFly's lookup tools also takes away the tools with which Codex starts more threads.
+[mcp_servers.code]
+identity = { command = "/usr/local/bin/prifly-worker" }
+
+[features]
+apps = false # those of the signed-in account
+goals = false
+image_generation = false
+plugins = false
