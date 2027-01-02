@@ -73,6 +73,9 @@ func TestTheRecord(t *testing.T) {
 		t.Errorf("%+v", first)
 	}
 	raw, _ := json.Marshal(first)
+	// What follows is about the commits and the files. One probe is enough for that, and far quicker.
+	defer func(whole []probes.Probe) { probes.Pack = whole }(probes.Pack)
+	probes.Pack = probes.Pack[1:2]
 	last := filepath.Join(t.TempDir(), "last.json")
 	// again hands in that record as one of the commit was, made with the probes of from, and runs with those of pack.
 	again := func(what, was, from, pack string, counts bool) {
