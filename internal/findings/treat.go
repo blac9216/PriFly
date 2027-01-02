@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -41,13 +42,15 @@ const (
 	GroupType = "finding.group"
 	PlanType  = "finding.plan"
 	WorkType  = "finding.work"
+	FixedType = "finding.fixed"
+	SameType  = "finding.duplicate"
 	BackType  = "finding.reconsider"
 )
 
 // Types are what the lane must know. Each needs all of them published, because it reads what the last one made of a Finding. also
 // are the types that save Findings elsewhere, change what they hold up, or start or judge a review.
 func Types(also ...string) map[string]publication.Type {
-	all := append([]string{HoldType, GroupType, PlanType, WorkType, BackType}, also...)
+	all := append([]string{HoldType, GroupType, PlanType, WorkType, FixedType, SameType, BackType}, also...)
 	types := map[string]publication.Type{}
 	for _, name := range all[:len(all)-len(also)] {
 		types[name] = publication.Type{Needs: all}
@@ -79,6 +82,7 @@ type Of struct {
 type finding struct {
 	object
 	id, treatment string
+	stands        bool // View.Stands
 }
 
 func read(ctx context.Context, v *store.View, of Of) (f finding, err error) {
@@ -90,7 +94,8 @@ func read(ctx context.Context, v *store.View, of Of) (f finding, err error) {
 	} else if number(rec["revision"]) != of.Revision {
 		return f, &refusal{"STALE_REVISION", fmt.Sprintf("%s is at revision %v, and not at %d", of.ID, rec["revision"], of.Revision), "read the Finding again, and decide anew"}
 	}
-	return finding{rec, of.ID, text(rec["treatment"])}, nil
+	stands, err := v.Stands(ctx, of.ID)
+	return finding{rec, of.ID, text(rec["treatment"]), stands}, err
 }
 
 // decide runs one command about some Findings, all or none of them. Each has to be in one of the treatments from, and do changes them.
@@ -144,16 +149,20 @@ func refused(c store.Command, err error) (store.Write, error) {
 		Events: []store.Event{{ID: newID("evt"), Type: c.Type + ".refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: c.ID, Revision: 1}}}}, nil
 }
 
-// free refuses to change a Finding while a Reviewer has it, who has to answer exactly the revision that was given. Whose it is
-// has to be what View.Open says: without a Work Item of its own, it belongs to the one that it is about.
+// whose is the Work Item that a Finding belongs to, as View.Open has it: without one of its own, the one that it is about.
+func whose(f object) object {
+	if item, is := f["work_item"].(object); is {
+		return item
+	}
+	return f["subject"].(object)
+}
+
+// free refuses to change a Finding while a Reviewer has it, who has to answer exactly the revision that was given.
 func free(ctx context.Context, v *store.View, f finding) error {
 	if f.object["proposal"] == followUp { // which no Reviewer is given
 		return nil
 	}
-	item, is := f.object["work_item"].(object)
-	if !is {
-		item = f.object["subject"].(object)
-	}
+	item := whose(f.object)
 	busy, err := v.Reviewing(ctx, text(item["id"]))
 	if err == nil && busy {
 		err = &refusal{"INVALID_CONTENT", fmt.Sprintf("%s is before a Reviewer of %v now", f.id, item["id"]), "wait until that review is judged"}
@@ -161,10 +170,14 @@ func free(ctx context.Context, v *store.View, f finding) error {
 	return err
 }
 
+// corrects says whether a Finding has to be corrected before its Work Item is accepted. What is only an Implementer's word on its
+// own work goes back to nobody until a Reviewer said that it is so, and may be triaged.
+func (f finding) corrects() bool { return f.object["proposal"] == correction && f.stands }
+
 // triaged refuses a correction of the current candidate: that goes back to its Implementer, and never waits here (PF-FND-02).
 func triaged(all []finding, what string) error {
 	for _, f := range all {
-		if f.object["proposal"] == correction {
+		if f.corrects() {
 			return invalid("%s has to be corrected before its Work Item is accepted, so it can't be %s", f.id, what)
 		}
 	}
@@ -267,6 +280,97 @@ func (t *Tracker) Work(ctx context.Context, c store.Command, of Of, items []stor
 	})
 }
 
+// Fixed settles a Finding whose work is done: every linked Work Item is integrated, and evidence names each, which somebody else
+// than its Implementer gathered. Whether that shows the problem gone is for whoever calls this to judge: only its form is checked.
+func (t *Tracker) Fixed(ctx context.Context, c store.Command, of Of, rationale string, evidence []string) (publication.Answer, error) {
+	return t.decide(ctx, c, FixedType, []any{rationale, evidence}, []Of{of}, []string{InWork}, func(v *store.View, all []finding) error {
+		f, files, about := all[0], []any{}, []string{}
+		left, err := unfinished(ctx, v, f.object)
+		if err != nil {
+			return err
+		} else if len(left) > 0 {
+			return invalid("%s isn't fixed: %s", f.id, strings.Join(left, "; "))
+		}
+		for _, id := range evidence {
+			rec, err := record(ctx, v, id)
+			if err != nil {
+				return err
+			} else if rec["kind"] != "verification_evidence" {
+				return invalid("there is no evidence %q", id)
+			}
+			if item, is := rec["subject"].(object)["work_item"].(object); is && rec["origin"] != "IMPLEMENTER" {
+				about = append(about, text(item["id"]))
+			}
+			files = union(files, rec["artifact"])
+		}
+		for _, l := range f.object["links"].([]any) {
+			if l := l.(object); l["kind"] == "work_item" && !slices.Contains(about, text(l["id"])) {
+				return invalid("no evidence is named for %s that somebody else than its Implementer gathered", l["id"])
+			}
+		}
+		return resolve(f, c.Actor, rationale, files)
+	})
+}
+
+// Duplicate closes a Finding because another one stands for the same defect. What the first one held up, the other one holds up
+// from the same save on, so nothing gets free by it (PF-FND-10).
+func (t *Tracker) Duplicate(ctx context.Context, c store.Command, of, survivor Of, rationale string) (publication.Answer, error) {
+	return t.decide(ctx, c, SameType, rationale, []Of{of, survivor}, []string{Awaiting, Held, Grouped, Planned, InWork}, func(v *store.View, all []finding) error {
+		first, other := all[0], all[1]
+		f, s := first.object, other.object
+		item := whose(f)
+		reviewed := whose(s)["id"] == item["id"] // by the same Reviewer
+		switch {
+		case first.treatment != Awaiting:
+			return invalid("%s is %s, and %q can't follow", first.id, first.treatment, SameType)
+		case project(s) != project(f):
+			return invalid("%s and %s are of different projects", first.id, other.id)
+		case first.stands && !other.stands:
+			return invalid("%s counts, and %s is only an Implementer's word on its own work", first.id, other.id)
+		case first.corrects() && !(other.corrects() && reviewed):
+			return invalid("%s has to be corrected with its Work Item, and %s doesn't", first.id, other.id)
+		case item["kind"] == "work_item" && f["proposal"] != followUp && (s["proposal"] == followUp || !reviewed || first.stands && slices.Contains(ids(s["links"]), text(item["id"]))):
+			rec, err := record(ctx, v, text(item["id"]))
+			if err != nil {
+				return err
+			} else if state := rec["state"]; state == "INTEGRATED" || state == "CANCELLED" {
+				break
+			} else if first.stands { // View.Unsettled
+				return invalid("%s keeps %s from being accepted, and %s wouldn't", first.id, item["id"], other.id)
+			} else if state != "ACCEPTED" && state != "MERGE_PENDING" {
+				return invalid("no Reviewer has judged %s yet, and none would be given %s for it", first.id, other.id)
+			}
+		}
+		for _, held := range holds(f, first.stands) {
+			if kind := held.(object)["kind"]; kind == "work_item" || kind == "validation_target" {
+				s["blocks"] = union(s["blocks"], held)
+			} else if id := held.(object)["id"]; s["proposal"] == followUp || s["subject"].(object)["id"] != id { // blocks names no other kind
+				return invalid("%s holds up %s, and %s wouldn't", first.id, id, other.id)
+			}
+		}
+		for _, name := range []string{"scopes", "violated", "validation_targets"} {
+			if more, _ := f[name].([]any); len(more) > 0 {
+				s[name] = union(s[name], more...)
+			}
+		}
+		f["duplicate_of"] = object{"kind": "finding", "id": other.id}
+		return resolve(first, c.Actor, rationale, nil)
+	})
+}
+
+// resolve closes a Finding, with who did it and why.
+func resolve(f finding, by, rationale string, evidence []any) error {
+	if strings.TrimSpace(rationale) == "" {
+		return invalid("closing a Finding needs a reason")
+	}
+	closure := object{"authority": object{"kind": "actor", "id": by}, "rationale": rationale}
+	if len(evidence) > 0 {
+		closure["evidence"] = evidence
+	}
+	f.object["treatment"], f.object["closure"] = Resolved, closure
+	return nil
+}
+
 // Reconsider brings Findings back to triage: held or planned ones, a whole group, or one that turned out not to be settled.
 // What was decided before stays in the revisions before this one.
 func (t *Tracker) Reconsider(ctx context.Context, c store.Command, of []Of, reason string) (publication.Answer, error) {
@@ -286,7 +390,8 @@ func (t *Tracker) Reconsider(ctx context.Context, c store.Command, of []Of, reas
 	})
 }
 
-// Why says what still keeps a Finding from being settled, and what it holds up until then. A settled one has nothing.
+// Why says what still keeps a Finding from being settled, and what it holds up until then. A settled one has nothing, and a
+// duplicate what the one that stands for it has.
 func Why(ctx context.Context, v *store.View, id string) (out []string, err error) {
 	f, err := record(ctx, v, id)
 	if err != nil {
@@ -296,6 +401,9 @@ func Why(ctx context.Context, v *store.View, id string) (out []string, err error
 	}
 	switch f["treatment"] {
 	case Resolved:
+		if other, is := f["duplicate_of"].(object); is {
+			return Why(ctx, v, text(other["id"]))
+		}
 		return nil, nil
 	case Awaiting:
 		out = []string{id + " waits for triage"}
@@ -308,25 +416,55 @@ func Why(ctx context.Context, v *store.View, id string) (out []string, err error
 	case Planned:
 		out = []string{id + " is planned, and no Work Item is linked"}
 	default:
-		for _, item := range ids(f["links"]) {
-			if rec, err := record(ctx, v, item); err != nil {
-				return nil, err
-			} else if rec["kind"] == "work_item" && rec["state"] != "INTEGRATED" {
-				out = append(out, fmt.Sprintf("%s is %s", item, rec["state"]))
-			}
-		}
-		if len(out) == 0 {
+		if out, err = unfinished(ctx, v, f); err != nil {
+			return nil, err
+		} else if len(out) == 0 {
 			out = []string{"the work for " + id + " is integrated, and nobody has shown yet that it is settled"}
 		}
 	}
-	held := ids(f["blocks"])
-	if about := text(f["subject"].(object)["id"]); f["proposal"] != followUp && !slices.Contains(held, about) {
-		held = append(held, about)
+	stands, err := v.Stands(ctx, id)
+	if err != nil {
+		return nil, err
+	} else if !stands && f["proposal"] != followUp {
+		out = append(out, id+" is only an Implementer's word on its own work, and no Reviewer has said that it is so")
 	}
-	for _, one := range held {
+	for _, one := range ids(holds(f, stands)) {
 		out = append(out, id+" holds up "+one)
 	}
 	return out, nil
+}
+
+// unfinished says which of a Finding's Work Items aren't integrated.
+func unfinished(ctx context.Context, v *store.View, f object) (out []string, err error) {
+	for _, item := range ids(f["links"]) {
+		if rec, err := record(ctx, v, item); err != nil {
+			return nil, err
+		} else if rec["kind"] == "work_item" && rec["state"] != "INTEGRATED" {
+			out = append(out, fmt.Sprintf("%s is %s", item, rec["state"]))
+		}
+	}
+	return out, nil
+}
+
+// holds are the records that an open Finding holds up, as View.Blocking has it: those that it names, and what it is about, unless
+// it only asks for something later or doesn't count.
+func holds(f object, stands bool) []any {
+	held, _ := f["blocks"].([]any)
+	if f["proposal"] == followUp || !stands || slices.Contains(ids(held), text(f["subject"].(object)["id"])) {
+		return held
+	}
+	return append(slices.Clone(held), f["subject"])
+}
+
+// union is a list with more in it, each once.
+func union(list any, more ...any) []any {
+	all, _ := list.([]any)
+	for _, one := range more {
+		if !slices.ContainsFunc(all, func(had any) bool { return reflect.DeepEqual(had, one) }) {
+			all = append(all, one)
+		}
+	}
+	return all
 }
 
 // record is a record's current revision, or nil if there is none.

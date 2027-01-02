@@ -206,8 +206,8 @@ func (v *View) Unasked(ctx context.Context, pkg, action string) (yes bool, err e
 }
 
 // Blocking returns the IDs, joined by spaces, of the unresolved Findings that block one of these records, or that are
-// about one and ask for more than a later improvement. A plan's records bring those that only they name: requirements,
-// constraints and implementation envelopes, and each Work Item's verification plan and dependencies.
+// about one, ask for more than a later improvement, and count (Stands). A plan's records bring those that only they name:
+// requirements, constraints and implementation envelopes, and each Work Item's verification plan and dependencies.
 func (v *View) Blocking(ctx context.Context, records []any) (ids string, err error) {
 	list, _ := json.Marshal(records)
 	return ids, v.db.QueryRowContext(ctx, `WITH given AS (SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.revision') AS revision FROM json_each(?)),
@@ -215,8 +215,18 @@ func (v *View) Blocking(ctx context.Context, records []any) (ids string, err err
 			UNION SELECT json_extract(t.value, '$.id') FROM given g JOIN record_revision r ON r.record_id = g.id AND r.revision = g.revision JOIN record_content c ON c.digest = r.content, json_tree(CAST(c.bytes AS TEXT)) t WHERE t.type = 'object' AND json_extract(t.value, '$.kind') IN ('requirement', 'constraint', 'implementation_envelope')
 			UNION SELECT id FROM verification_plan WHERE work_item_id IN (SELECT id FROM given) UNION SELECT id FROM work_item_dependency WHERE work_item_id IN (SELECT id FROM given))
 		SELECT coalesce(group_concat(f.id, ' '), '') FROM finding f JOIN record_revision r ON r.record_id = f.id AND r.revision = f.revision JOIN record_content c ON c.digest = r.content
-		WHERE f.treatment <> 'RESOLVED' AND (f.proposal <> 'FOLLOW_UP' AND f.subject_id IN these
+		WHERE f.treatment <> 'RESOLVED' AND (f.proposal <> 'FOLLOW_UP' AND f.subject_id IN these AND `+stands+`
 			OR EXISTS (SELECT 1 FROM json_each(CAST(c.bytes AS TEXT), '$.blocks') b WHERE json_extract(b.value, '$.id') IN these))`, string(list)).Scan(&ids)
+}
+
+// stands is the condition that a Finding f counts: no Implementer or Rebaser proposed it, whose Findings all belong to their own
+// Work Item, or a Reviewer has said that it is so. Until then it is only a word on one's own work, which a Reviewer has to judge.
+const stands = `(coalesce((SELECT json_extract(CAST(c.bytes AS TEXT), '$.producer.role') FROM record_revision r JOIN record_content c ON c.digest = r.content
+	WHERE r.record_id = f.id AND r.revision = f.revision), '') NOT IN ('IMPLEMENTER', 'REBASER') OR EXISTS (SELECT 1 FROM review_result_finding q WHERE q.finding_id = f.id))`
+
+// Stands says whether a Finding counts, or is only an Implementer's word on its own work.
+func (v *View) Stands(ctx context.Context, finding string) (is bool, err error) {
+	return is, v.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM finding f WHERE f.id = ? AND "+stands+")", finding).Scan(&is)
 }
 
 // Reviewing says whether a Reviewer of a Work Item works, or handed in a review of which nothing was saved yet.
