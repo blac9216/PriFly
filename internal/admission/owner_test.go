@@ -15,6 +15,7 @@ import (
 	"github.com/blac9216/PriFly/internal/admission"
 	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle/bundletest"
+	"github.com/blac9216/PriFly/internal/held"
 	"github.com/blac9216/PriFly/internal/owner"
 	"github.com/blac9216/PriFly/internal/publication"
 	"github.com/blac9216/PriFly/internal/store"
@@ -22,6 +23,13 @@ import (
 
 // holds allows only one item, at one revision, and only the owner.
 type holds struct{}
+
+func (holds) Cancel(_ context.Context, command string) (a publication.Answer, err error) {
+	if command != bundletest.ID("cmd", 7) {
+		return a, held.ErrNotWaiting
+	}
+	return publication.Answer{Disposition: publication.Released}, nil
+}
 
 func (holds) Allow(_ context.Context, c store.Command) (a publication.Answer, err error) {
 	if *c.Target != (store.Ref{Kind: "attention_item", ID: bundletest.ID("atn", 7), Revision: 3}) || c.Actor != bundletest.ID("act", 5) {

@@ -26,9 +26,13 @@ const condition = "held upload: "
 // again is the pause before a hold is told again that could not be saved.
 const again = 30 * time.Second
 
+// look is the pause between two looks for what a cancelled command came to.
+const look = 100 * time.Millisecond
+
 // Keeper is between the uploads and the owner. OnHold is for Uploads.
 type Keeper struct {
 	Uploads   *artifacts.Uploads
+	Waits     *artifacts.Waits // of Uploads
 	Desk      *attention.Desk
 	Published *query.Snapshot
 	Actor     string // PriFly's own, which the items are about
@@ -197,6 +201,44 @@ func (k *Keeper) Allow(ctx context.Context, c store.Command) (publication.Answer
 		return a.Answer, a.err
 	case <-ctx.Done():
 		return publication.Answer{Command: c.ID, Disposition: publication.Unresolved}, nil
+	}
+}
+
+// ErrNotWaiting refuses to cancel a command.
+var ErrNotWaiting = errors.New("no command with this ID waits for a file to be stored")
+
+// Cancel is the owner's decision that a command doesn't wait for its upload any longer. The answer is RELEASED once the
+// command's rejection is published, also when it is asked for again. Every other command goes on as it was.
+func (k *Keeper) Cancel(ctx context.Context, command string) (a publication.Answer, err error) {
+	for {
+		waits := k.Waits.Cancel(command) // before what is saved is read: its end may be saved in between
+		var r struct{ Rejected struct{ Reason string } }
+		err := k.Published.Read(func(v *store.View) error {
+			s, found, err := v.Result(context.WithoutCancel(ctx), command)
+			if err != nil || !found {
+				return err
+			}
+			a = publication.Answer{Command: command, Disposition: publication.Released, Sequence: v.Sequence()}
+			return json.Unmarshal(s.Result, &r)
+		})
+		if err != nil || r.Rejected.Reason == publication.Cancelled {
+			return a, err
+		} else if a.Command == "" && !waits { // its end may be saved, and wait to be published
+			s, _, err := k.Desk.Lane.Result(context.WithoutCancel(ctx), command)
+			if err != nil {
+				return publication.Answer{}, err
+			}
+			_ = json.Unmarshal(s.Result, &r) // nothing is saved of a command that nobody knows
+			waits = r.Rejected.Reason == publication.Cancelled
+		}
+		if a.Command != "" || !waits {
+			return publication.Answer{}, ErrNotWaiting
+		}
+		select {
+		case <-time.After(look):
+		case <-ctx.Done():
+			return publication.Answer{Command: command, Disposition: publication.Unresolved}, nil
+		}
 	}
 }
 

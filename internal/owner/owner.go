@@ -58,9 +58,10 @@ type Releases interface {
 	Show(ctx context.Context, action string) (admission.Asked, error)
 }
 
-// Held lets a held upload be tried again: a *held.Keeper.
+// Held lets a held upload be tried again, or a command stop waiting for one: a *held.Keeper.
 type Held interface {
 	Allow(context.Context, store.Command) (publication.Answer, error)
+	Cancel(ctx context.Context, command string) (publication.Answer, error)
 }
 
 // Server answers the owner.
@@ -148,6 +149,10 @@ func (s *Server) answer(conn net.Conn, pilot *net.Conn) (out Reply, err error) {
 			return out, err
 		}
 		a, out = confirmed.Answer, Reply{Release: confirmed.Release}
+	case r.Operation == "command.cancel": // the command is the one that waits
+		if a, err = s.Held.Cancel(ctx, r.Command); err != nil {
+			return out, err
+		}
 	default:
 		if a, err = s.say(ctx, c, r); err != nil {
 			return out, err

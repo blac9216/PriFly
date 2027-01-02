@@ -38,6 +38,7 @@ Commands:
                                         Put the parts on standard input, as JSON, in place of the same ones.
   attention allow <socket> <item> <revision>
                                         Have PriFly try a held upload again.
+  attention cancel <socket> <command>   End a command that waits for a file to be stored. It is refused for good.
   attention observe <socket>            Record the observation on standard input, as JSON.
   attention end <socket> <item> <revision> <why>
                                         End an observation.

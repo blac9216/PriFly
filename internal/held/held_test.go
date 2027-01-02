@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,11 +81,18 @@ func in(t *testing.T, test func(t *testing.T, w *world)) {
 		if err = errors.Join(err, unopened, db.Copy(ctx, filepath.Join(dir, "seed")), db.Close()); err != nil {
 			t.Fatal(err)
 		}
-		w := &world{db: attempttest.Open(t, dir, "seed", attention.Types()), status: map[string]int{}, objects: map[string][]byte{}, sends: map[string]int{}}
+		w := &world{db: attempttest.Open(t, dir, "seed", types()), status: map[string]int{}, objects: map[string][]byte{}, sends: map[string]int{}}
 		t.Cleanup(func() { w.stop() })
 		w.start(t)
 		test(t, w)
 	})
+}
+
+// types has a command that stores a file, and one that can't.
+func types() map[string]publication.Type {
+	types := attention.Types()
+	types["test.keep"], types["test.forget"] = publication.Type{}, publication.Type{ForgetsRejections: true}
+	return types
 }
 
 // start starts PriFly on what is saved and what is published.
@@ -93,6 +101,7 @@ func (w *world) start(t *testing.T) {
 	w.Keeper = &Keeper{Desk: &attention.Desk{Lane: w.db.Lane, Now: time.Now}, Published: w.db.Published, Actor: attempttest.ID("act", 9)}
 	w.Uploads = &artifacts.Uploads{Prefix: "a/", Grants: w, OnHold: w.OnHold, Named: func(context.Context, string) (bool, error) { return w.named, w.blind }}
 	w.waits = artifacts.Watch(w.Uploads)
+	w.Waits = w.waits
 	if _, _, holds := w.db.Lane.Pending(); holds {
 		if err := w.Resume(ctx); err != ErrPending {
 			t.Fatal(err)
@@ -118,7 +127,7 @@ func (w *world) restart(t *testing.T) {
 	t.Helper()
 	w.stop()
 	w.db.Store.Close()
-	w.db = attempttest.Open(t, w.db.Dir, "published", attention.Types())
+	w.db = attempttest.Open(t, w.db.Dir, "published", types())
 	w.start(t)
 }
 
@@ -472,6 +481,130 @@ func TestAClosedDatabase(t *testing.T) {
 		time.Sleep(25 * time.Second)
 		if got := w.items(t); len(got) != 2 {
 			t.Fatal("not both are told", got)
+		}
+	})
+}
+
+// The owner cancels one of two commands that wait for the same held file: only that one ends, for good.
+func TestAWaitingCommandIsCancelled(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		x := digest("x")
+		w.status[x] = 403
+		stored := func(ctx context.Context, n int, kind string) (publication.Answer, error) {
+			id := attempttest.ID("cmd", n)
+			return w.Desk.Lane.SubmitStored(ctx, store.Command{ID: id, Type: kind, TypeVersion: 1, RequestDigest: x, Actor: attempttest.ID("act", 1), Correlation: id}, map[string]publication.Body{x: {MediaType: "text/plain", Bytes: []byte("x")}},
+				artifacts.Of{Waits: w.waits, Command: id}, func(*store.View) (store.Write, error) {
+					return store.Write{Records: []map[string]any{{"digest": x, "size": 1, "media_type": "text/plain", "location": "r2:a/" + x, "requirement": "REQUIRED"}}}, nil
+				})
+		}
+		if _, err := stored(ctx, 100, "test.forget"); err == nil || !strings.Contains(err.Error(), "rejections aren't kept") || w.sends[x] != 0 {
+			t.Fatal("its rejection would be lost:", err, w.sends)
+		}
+		keep := func(ctx context.Context, n int) <-chan publication.Answer {
+			done := make(chan publication.Answer, 1)
+			go func() {
+				a, err := stored(ctx, n, "test.keep")
+				if err != nil {
+					t.Error(n, err)
+				}
+				done <- a
+			}()
+			synctest.Wait()
+			return done
+		}
+		one, two := keep(ctx, 101), keep(ctx, 102)
+		if len(w.waits.Waiting()) != 2 {
+			t.Fatal(w.waits.Waiting())
+		}
+		for _, id := range []string{attempttest.ID("cmd", 103), w.items(t)[0].ID} {
+			if _, err := w.Cancel(ctx, id); err != ErrNotWaiting {
+				t.Error(id, err)
+			}
+		}
+		w.db.Port.Fail.Store(&away)
+		asks := func(n int) string {
+			short, stop := context.WithTimeout(ctx, time.Second)
+			defer stop()
+			a, err := w.Cancel(short, attempttest.ID("cmd", n))
+			return fmt.Sprint(a.Disposition, err)
+		}
+		const open, never = "OUTCOME_UNRESOLVED<nil>", "no command with this ID waits for a file to be stored"
+		if got := []string{asks(101), asks(101), asks(101)}; !slices.Equal(got, []string{open, open, open}) || len(w.waits.Waiting()) != 1 {
+			t.Error("before its end is published:", got)
+		}
+		w.db.Port.Fail.Store(nil)
+		if err := w.Desk.Lane.Retry(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if a := <-one; a.Disposition != publication.Rejected || a.Rejection.Reason != "CANCELLED" || a.Rejection.Detail == "" || a.Rejection.NextAction == "" {
+			t.Errorf("%+v %+v", a, a.Rejection)
+		}
+		for range 2 { // whoever didn't hear the answer asks again
+			if a, err := w.Cancel(ctx, attempttest.ID("cmd", 101)); err != nil || a.Disposition != publication.Released || a.Sequence == 0 {
+				t.Error(a, err)
+			}
+		}
+		if a := <-keep(ctx, 101); a.Disposition != publication.Rejected {
+			t.Error("sent again:", a)
+		}
+		if now := w.waits.Waiting(); len(now) != 1 || now[0].Command != attempttest.ID("cmd", 102) || len(two) != 0 || len(w.items(t)) != 1 || w.sends[x] != 1 {
+			t.Error("the other command:", now, w.sends)
+		}
+		if a, err := w.Cancel(ctx, attempttest.ID("cmd", 102)); err != nil || a.Disposition != publication.Released || (<-two).Rejection.Reason != "CANCELLED" {
+			t.Error(a, err)
+		}
+		same := []<-chan publication.Answer{keep(ctx, 105), keep(ctx, 105)} // two callers sent it
+		if got := asks(105); got != "RELEASED<nil>" || (<-same[0]).Rejection == nil || (<-same[1]).Rejection == nil {
+			t.Error("not both end:", got)
+		}
+		w.db.Port.Fail.Store(&away)
+		short, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if a, err := w.Desk.Lane.Submit(short, store.Command{ID: attempttest.ID("cmd", 106), Type: "test.keep", TypeVersion: 1, RequestDigest: x, Actor: attempttest.ID("act", 1), Correlation: "test"}, func(*store.View) (store.Write, error) {
+			return store.Write{Rejected: &store.Rejection{Reason: "STALE_REVISION", Detail: "d", NextAction: "n"}, Events: []store.Event{{ID: attempttest.ID("evt", 106), Type: "test.refused", TypeVersion: 1, Subject: store.Ref{Kind: "command_result", ID: attempttest.ID("cmd", 106), Revision: 1}}}}, nil
+		}); err != nil || a.Disposition != publication.Unresolved || asks(106) != never {
+			t.Error("it is saved as rejected for another reason:", a, err, asks(106))
+		}
+		w.db.Port.Fail.Store(nil)
+		if err := w.Desk.Lane.Retry(ctx); err != nil || asks(106) != never {
+			t.Error("it is rejected for another reason:", err, asks(106))
+		}
+		// The end of one is saved, and that of the next has to wait behind it. Then the callers of both leave.
+		w.db.Port.Fail.Store(&away)
+		leaving, leave := context.WithCancel(ctx)
+		five, six := keep(leaving, 107), keep(leaving, 108)
+		if got := []string{asks(107), asks(108), asks(108)}; !slices.Equal(got, []string{open, open, open}) {
+			t.Error("on their way:", got)
+		}
+		asked := make(chan error, 1)
+		go func() { _, err := w.Cancel(ctx, attempttest.ID("cmd", 108)); asked <- err }()
+		leave()
+		if a, b := <-five, <-six; <-asked != ErrNotWaiting || a.Disposition != publication.Unresolved || b.Disposition != publication.Unresolved || asks(107) != open || asks(108) != never {
+			t.Error("the first is saved, and the second never will be:", a, b, asks(107), asks(108))
+		}
+		w.db.Port.Fail.Store(nil)
+		if err := w.Desk.Lane.Retry(ctx); err != nil || asks(107) != "RELEASED<nil>" {
+			t.Error(err, asks(107))
+		}
+		gone, end := context.WithCancel(ctx)
+		three := keep(gone, 104)
+		if end(); (<-three).Disposition != publication.Unresolved {
+			t.Error("a caller that has gone cancels nothing")
+		}
+		if a, err := w.allow(ctx, w.items(t)[0], 1); err != nil || a.Disposition != publication.Released {
+			t.Fatal(a, err)
+		}
+		if _, err := w.Cancel(ctx, attempttest.ID("cmd", 500+w.commands)); err != ErrNotWaiting {
+			t.Error("a command that is done:", err)
+		}
+		if err := w.db.Store.Close(); err != nil || asks(500) == never {
+			t.Error("what is saved can't be read:", err, asks(500))
+		}
+		if err := w.db.Published.Read((*store.View).Discard); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Cancel(ctx, attempttest.ID("cmd", 102)); err == nil || err == ErrNotWaiting {
+			t.Error("what can't be read:", err)
 		}
 	})
 }
