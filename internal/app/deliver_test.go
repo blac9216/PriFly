@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ type hub struct {
 	sent   int
 	got    providerops.Outcome
 	stale  error
+	during func() // what happens while it looks
 }
 
 func (h *hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Command, identity, item string, source store.Ref, tree string, k gittransport.Candidate) (string, error) {
@@ -42,7 +44,12 @@ func (h *hub) Send(context.Context, providerops.Obligation) providerops.Outcome 
 	h.sent++
 	return h.got
 }
-func (h *hub) Look(context.Context, providerops.Obligation) providerops.Outcome { return h.got }
+func (h *hub) Look(context.Context, providerops.Obligation) providerops.Outcome {
+	if h.during != nil {
+		h.during()
+	}
+	return h.got
+}
 
 type delivery struct {
 	*testing.T
@@ -57,7 +64,7 @@ func deliveries(t *testing.T) *delivery {
 	k := &delivery{T: t, h: h, begin: func() *Deliveries {
 		b := &providerops.Broker{Book: &providerops.Book{Lane: db.Lane, Published: db.Published, Generation: 7, Actor: attempttest.ID("act", 1)},
 			Profiles: map[providerops.ProfileID]providerops.Profile{gittransport.Branches: h}}
-		return &Deliveries{Broker: b, Hub: h, Remote: h.real.Remote, Identity: "app",
+		return &Deliveries{Broker: b, Hub: h, Remote: h.real.Remote, Identity: "app", Every: time.Millisecond, Log: func(s string) { t.Error(s) },
 			Later: func(_ context.Context, _ *store.View, a, b store.Ref) (bool, error) {
 				return a.ID > b.ID, nil
 			}}
@@ -101,9 +108,18 @@ func TestACandidateGetsItsBranch(t *testing.T) {
 	k.Deliveries = k.begin()
 	k.want("after a restart", a, ErrWaits, 1)
 	k.h.got = good
-	if err := k.Broker.Reconcile(t.Context()); err != nil {
-		t.Fatal(err)
+	ctx, stop := context.WithCancel(t.Context())
+	k.Every = time.Hour // the first look is at once
+	ended := make(chan bool)
+	go func() { k.Deliveries.Run(ctx); close(ended) }()
+	for open, late := []providerops.Obligation{{}}, time.Now().Add(20*time.Second); len(open) > 0 && time.Now().Before(late); time.Sleep(time.Millisecond) { // until Run has found it
+		var err error
+		if open, err = k.Broker.Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	stop()
+	<-ended
 	k.want("found", a, nil, 1)
 	k.want("a correction", b, nil, 2)
 	if got := strings.Join(k.h.before, " "); got != " "+a.Commit {
@@ -114,6 +130,31 @@ func TestACandidateGetsItsBranch(t *testing.T) {
 	other := accepted(1)
 	other.Item = attempttest.ID("wi", 2)
 	k.want("another Work Item", other, nil, 3)
+}
+
+// Run looks again after an interval, and goes on if a look fails.
+func TestItLooksAgain(t *testing.T) {
+	k := deliveries(t)
+	good := k.h.got
+	k.h.got = providerops.Outcome{Why: "no reply"}
+	k.want("no answer", accepted(1), ErrWaits, 1)
+	k.h.got = good
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	looks := 0
+	k.Broker.Generation = 6 // so what it finds can't be saved
+	k.Log = func(s string) {
+		if looks++; !strings.Contains(s, providerops.ErrGeneration.Error()) || looks == 2 {
+			stop()
+		}
+	}
+	k.Deliveries.Run(ctx)
+	if looks != 2 {
+		t.Error(looks)
+	}
+	ctx, k.h.during = context.WithCancel(t.Context())
+	k.Log = func(s string) { t.Error("the end is no failure:", s) }
+	k.Deliveries.Run(ctx)
 }
 
 func TestTwoAskAtOnce(t *testing.T) {
@@ -178,6 +219,10 @@ func TestACommitThatIsNotTaken(t *testing.T) {
 		if out, err := exec.Command("git", "init", "-q", "--bare", dir).CombinedOutput(); err != nil {
 			t.Fatal(err, string(out))
 		}
+	}
+	k.h.real.Scanner = tree + "/scan" // it finds nothing
+	if err := os.WriteFile(k.h.real.Scanner, []byte("#!/bin/sh\n/bin/cat >/dev/null; echo []\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	a, b := accepted(1), accepted(2)
 	a.Base, a.Tree = a.Commit, tree // it isn't there

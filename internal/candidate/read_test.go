@@ -49,7 +49,7 @@ func (r *rig) now(id string) (rec map[string]any) {
 
 func (r *rig) put(rec map[string]any) {
 	r.Helper()
-	_, err := r.Lane.Submit(ctx, r.command(), func(*store.View) (w store.Write, _ error) { Save(&w, rec); return w, nil })
+	_, err := r.Lane.Submit(ctx, r.command(), func(*store.View) (w store.Write, _ error) { Save(&w, rec); w.Proofs = w.Needs(); return w, nil })
 	r.ok(err)
 }
 

@@ -54,11 +54,29 @@ func (h *Hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Comman
 	if bad == nil || err != nil {
 		return id, errors.Join(bad, err)
 	}
-	why := NotChecked
-	if errors.Is(bad, ErrRefused) {
+	why, refusal := NotChecked, errors.Is(bad, ErrRefused)
+	if refusal {
 		why = NotTaken
 	}
+	if told, _ := Told(ctx, h.Text, bad.Error()); told != bad.Error() {
+		if bad = errors.New(told); refusal {
+			bad = refused("%s", told)
+		}
+	}
 	return "", errors.Join(bad, b.Withdraw(ctx, id, strings.ToValidUTF8(why+bad.Error(), "\ufffd")))
+}
+
+// Told is what may be saved and logged of a reason. It can name a file, whose name a Worker chose and nothing has read yet. text
+// is a Copy's Text. If that can't look, the error says why, and so does the answer.
+func Told(ctx context.Context, text func(context.Context, string) error, reason string) (string, error) {
+	err := text(ctx, reason)
+	if errors.Is(err, ErrRefused) {
+		return "the reason itself looks like a secret, such as a file's name", nil
+	} else if err != nil {
+		err = fmt.Errorf("nobody could look for secrets in the reason, so it isn't told: %w", err)
+		return err.Error(), err
+	}
+	return reason, nil
 }
 
 // what reads an obligation, and refuses one that is not for this repository.

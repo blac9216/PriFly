@@ -51,6 +51,11 @@ func TestATextThatWouldDoMore(t *testing.T) {
 			t.Errorf("%.50q: %v", fine, err)
 		}
 	}
+	d := draft()
+	d.Title = strings.Repeat("x", 201) // PreparePull would refuse it, after the branch is there
+	if _, _, err := d.Render(store.Ref{}, "c0de"); !errors.Is(err, ErrText) {
+		t.Error("a long title:", err)
+	}
 }
 
 // TestATextIsReadInTime would take most of a minute for each text if every piece of code were looked for in all of the rest.

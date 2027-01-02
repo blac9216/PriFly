@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/gittransport"
 	"github.com/blac9216/PriFly/internal/providerops"
@@ -44,7 +45,24 @@ type Deliveries struct {
 	Identity string // as whom it is sent
 	// Later says whether a is a later result than b. Of two results, one is always the later one.
 	Later func(ctx context.Context, v *store.View, a, b store.Ref) (bool, error)
-	one   sync.Mutex // one candidate at a time is delivered
+	Every time.Duration // how often it looks at what has no known outcome
+	Log   func(string)  // what goes wrong then
+	one   sync.Mutex    // one candidate at a time is delivered
+}
+
+// Run asks what became of all that may have been sent, at once and then at intervals, until ctx ends.
+func (d *Deliveries) Run(ctx context.Context) {
+	tick := time.NewTicker(d.Every)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if err := d.Broker.Reconcile(ctx); err != nil && ctx.Err() == nil {
+			d.Log(err.Error())
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
 }
 
 // Branch publishes a candidate as its Work Item's branch, and returns the obligation that did it. Whoever calls it again,
