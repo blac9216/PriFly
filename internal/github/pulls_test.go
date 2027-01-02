@@ -217,7 +217,7 @@ func TestWhatATextMayNotDo(t *testing.T) {
 	if _, err := k.r.PreparePull(ctx, k.b.Book, k.cmd(), "app", source, b, "SECRET", "x", "x"); err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Error("the base:", err)
 	}
-	for _, text := range [][2]string{{"x", "fine\nSECRET"}, {"SECRET", "x"}, {"x\xff", "x"}, {"x", "x\xff"}, {"", "x"}, {"a\nb", "x"}, {strings.Repeat("x", 201), "x"}} {
+	for _, text := range [][2]string{{"x", "fine\nSECRET"}, {"SECRET", "x"}, {"x", "Closes #3"}, {"Closes #3", "x"}, {"x\xff", "x"}, {"x", "x\xff"}, {"", "x"}, {"a\nb", "x"}, {strings.Repeat("x", 201), "x"}} {
 		if _, err := k.r.PreparePull(ctx, k.b.Book, k.cmd(), "app", source, b, "main", text[0], text[1]); err == nil || strings.Contains(err.Error(), "SECRET") {
 			t.Errorf("%.20q: %v", text, err)
 		}

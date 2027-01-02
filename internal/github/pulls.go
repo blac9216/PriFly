@@ -79,8 +79,16 @@ func (r *Repo) PreparePull(ctx context.Context, b *providerops.Book, cmd store.C
 	return r.prepare(ctx, b, cmd, strings.Join([]string{title, body, at.Branch, base}, "\n"), providerops.Operation{Profile: Pulls, Identity: identity, Conflict: r.PullScope(at.Branch), Source: source}, p)
 }
 
+// Fits says why a text can't be published.
+func (r *Repo) Fits(ctx context.Context, text string) error {
+	if err := plain(text); err != nil {
+		return err
+	}
+	return r.Scan(ctx, text)
+}
+
 func (r *Repo) prepare(ctx context.Context, b *providerops.Book, cmd store.Command, text string, o providerops.Operation, payload any) (string, error) {
-	if err := r.Scan(ctx, text); err != nil {
+	if err := r.Fits(ctx, text); err != nil {
 		return "", err
 	}
 	raw, err := json.Marshal(payload)

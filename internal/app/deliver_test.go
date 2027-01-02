@@ -27,7 +27,10 @@ type hub struct {
 	sent   int
 	got    providerops.Outcome
 	stale  error
-	during func() // what happens while it looks
+	during func()   // what happens while it looks
+	away   error    // why the target can't be read
+	read   []string // each branch that was read
+	pushed func(commit string)
 }
 
 func (h *hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Command, identity, item string, source store.Ref, tree string, k gittransport.Candidate) (string, error) {
@@ -36,12 +39,21 @@ func (h *hub) Publish(ctx context.Context, b *providerops.Book, cmd store.Comman
 		return h.real.Publish(ctx, b, cmd, identity, item, source, tree, k)
 	}
 	time.Sleep(10 * time.Millisecond) // so that others can come in between
-	payload, _ := json.Marshal(map[string]string{"commit": k.Commit})
+	payload, _ := json.Marshal(map[string]string{"branch": gittransport.Branch(item), "commit": k.Commit})
 	return b.Prepare(ctx, cmd, providerops.Operation{Profile: gittransport.Branches, Identity: identity, Target: h.real.Remote, Conflict: gittransport.Scope(h.real.Remote, item), Source: source, Payload: string(payload)})
 }
 func (h *hub) Allowed(context.Context, *store.View, providerops.Obligation) error { return h.stale }
-func (h *hub) Send(context.Context, providerops.Obligation) providerops.Outcome {
+func (h *hub) Refresh(_ context.Context, branch string) (string, error) {
+	h.read = append(h.read, branch)
+	return "", h.away
+}
+func (h *hub) Send(_ context.Context, o providerops.Obligation) providerops.Outcome {
 	h.sent++
+	if h.pushed != nil && h.got.Evidence == "it holds it" {
+		var p struct{ Commit string }
+		json.Unmarshal([]byte(o.Payload), &p)
+		h.pushed(p.Commit)
+	}
 	return h.got
 }
 func (h *hub) Look(context.Context, providerops.Obligation) providerops.Outcome {
@@ -55,13 +67,14 @@ type delivery struct {
 	*testing.T
 	*Deliveries
 	h     *hub
+	db    *attempttest.DB
 	begin func() *Deliveries // as after a restart
 }
 
 func deliveries(t *testing.T) *delivery {
 	db := attempttest.Admitted(t, providerops.Types())
 	h := &hub{real: gittransport.Hub{Copy: gittransport.Copy{Dir: t.TempDir() + "/copy"}, Remote: "https://example.com/one"}, got: providerops.Outcome{Done: true, Evidence: "it holds it"}}
-	k := &delivery{T: t, h: h, begin: func() *Deliveries {
+	k := &delivery{T: t, h: h, db: db, begin: func() *Deliveries {
 		b := &providerops.Broker{Book: &providerops.Book{Lane: db.Lane, Published: db.Published, Generation: 7, Actor: attempttest.ID("act", 1)},
 			Profiles: map[providerops.ProfileID]providerops.Profile{gittransport.Branches: h}}
 		return &Deliveries{Broker: b, Hub: h, Remote: h.real.Remote, Identity: "app", Every: time.Millisecond, Log: func(s string) { t.Error(s) },
@@ -89,13 +102,18 @@ func (k *delivery) want(what string, a Accepted, fails error, sent int) error {
 	return err
 }
 
+func (k *delivery) ok(err error) {
+	k.Helper()
+	if err != nil {
+		k.Fatal(err)
+	}
+}
+
 // prepared is what is there if the controller stops between saving a change and arming it.
 func (k *delivery) prepared(n int, a Accepted) {
 	k.Helper()
 	_, err := k.h.Publish(k.Context(), k.Broker.Book, store.Command{ID: attempttest.ID("cmd", n), Actor: k.Broker.Actor, Correlation: "x"}, "app", a.Item, a.Source, "", a.Candidate)
-	if err != nil {
-		k.Fatal(err)
-	}
+	k.ok(err)
 }
 
 func TestACandidateGetsItsBranch(t *testing.T) {
