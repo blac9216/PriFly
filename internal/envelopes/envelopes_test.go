@@ -97,7 +97,7 @@ func begin(t *testing.T) *rig {
 	r := &rig{T: t, DB: attempttest.Begin(t, map[string]publication.Type{"test.save": {}}), n: 100}
 	r.Exact = func(_ context.Context, _ *store.View, at store.Ref) ([]byte, bool, error) {
 		s, ok := r.plan[at.ID]
-		return []byte(s), ok, nil
+		return []byte(s), ok && at.Revision == 1, nil // the one that the Work Item names
 	}
 	r.plan = map[string]string{}
 	r.copy(tid("xen", 1), tid("xen", 2), nil)
@@ -157,6 +157,14 @@ func TestAWorkItemsLimits(t *testing.T) {
 	r.over(1, "COMPLETED", "09:00:00")
 	xen(3, 269)
 	r.want("it ended before it began: the clock was set back", r.afford(correction.Again), tid("wi", 1), "minutes", Spent{2, 180})
+	r = begin(t)
+	r.over(1, "COMPLETED", "15:00:00")
+	xen(3, 300+90+89)
+	r.want("it ran longer than it may", r.afford(correction.Again), tid("wi", 1), "minutes", Spent{2, 390})
+	r.plan[tid("xen", 1)] = `{"bounds": "PLANTED"}`
+	if err := r.afford(correction.Again); err == nil || errors.Is(err, candidate.ErrNotYet) {
+		t.Error("limits that can't be read allow nothing, and more of them wouldn't help:", err)
+	}
 	delete(r.plan, tid("xen", 1))
 	if err := r.afford(correction.Again); err == nil || errors.Is(err, candidate.ErrNotYet) || !strings.Contains(err.Error(), "nobody knows its limits") {
 		t.Error("limits that nobody knows allow nothing:", err)
@@ -167,9 +175,11 @@ func TestAnAttemptThatNeverRanTookNothing(t *testing.T) {
 	r := begin(t)
 	r.over(1, "CANCELLED", "")
 	r.plan[tid("xen", 1)] = `{"bounds": {"attempts": 1, "worker_minutes": 90, "attempt_minutes": 90}}`
-	r.want("one is still admitted", r.afford(correction.Again), tid("wi", 1), "attempts", Spent{1, 90})
+	r.want("the other one still runs", r.afford(correction.Again), tid("wi", 1), "attempts", Spent{1, 90})
 	r.over(13, "CANCELLED", "")
 	r.want("both were ended unclaimed", r.afford(correction.Again), "", "", Spent{})
+	r.copy(tid("att", 2), tid("att", 40), map[string]any{"state": "ADMITTED", "work_item": ref("work_item", tid("wi", 1))})
+	r.want("a new one counts before anybody claims it", r.afford(correction.Again), tid("wi", 1), "attempts", Spent{1, 90})
 }
 
 // A read that fails must not look like less that was spent, or like a limit.
