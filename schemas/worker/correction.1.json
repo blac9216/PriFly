@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_correction:1",
+ "description": "What the contents of a correcting Implementer's result have beside an Implementer's (implementer.1.json): the commit that was corrected, and an answer to each Finding that was given. An answer is a claim. Only a later review or its owner settles a Finding. Every number is a whole one of at most 64 bits.",
+ "type": "object", "additionalProperties": false,
+ "required": ["corrects", "answers"],
+ "properties": {
+  "corrects": {"description": "The commit of the candidate that was given to correct.", "$ref": "#/$defs/git_object"},
+  "answers": {"description": "One entry for each Finding that was given, in the revision that was given. FIXED names what was run to show it. DISPUTED says in how why it doesn't hold. OPEN says what is left.", "type": "array", "items": {
+   "type": "object", "additionalProperties": false, "required": ["finding", "revision", "status", "how", "checks"],
+   "properties": {"finding": {"type": "string", "pattern": "^fnd_[0-9a-f]{32}$"}, "revision": {"type": "integer", "minimum": 1}, "status": {"enum": ["FIXED", "DISPUTED", "OPEN"]}, "how": {"$ref": "#/$defs/text"},
+    "checks": {"description": "Local IDs of evidence that has an entry in checks.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/local"}}}
+  }}
+ },
+ "$defs": {
+  "git_object": {"description": "A Git object name: 40 hex digits (SHA-1) or 64 (SHA-256).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+  "local": {"description": "An ID that means something only inside this body. It has no underscore, so it can't be a record's ID.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+  "text": {"type": "string", "minLength": 1}
+ }
+}
