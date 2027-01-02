@@ -356,6 +356,17 @@ func TestAnInitiativeHasOneCap(t *testing.T) {
 	}
 }
 
+// A running release's budget may change though nobody knows the package's maker any more. The text says so, and why.
+func TestTheMakerIsNoLongerKnown(t *testing.T) {
+	r, pkg := ready(t)
+	first, d := r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{10, 900}, ""})), bundletest.Plan(t)
+	d["qev3"] = bundletest.Evaluation(t, "@rpk2", "another")
+	r.run(t, 3, d)
+	if a := r.ask(t, Ask{pkg, execution, Budget{3, 90}, first.Release}); !strings.Contains(a.Text, "\nMade by:         not known: \"its evaluations name different producers") {
+		t.Error(why(a.Answer), a.Text)
+	}
+}
+
 func TestWhatIsShownMayNotChangeMeanwhile(t *testing.T) {
 	r, pkg := ready(t)
 	a := r.ask(t, Ask{pkg, execution, Budget{10, 900}, ""})

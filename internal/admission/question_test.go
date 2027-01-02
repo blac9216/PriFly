@@ -440,7 +440,7 @@ func TestAPlanMayStateTheCapOfItsInitiative(t *testing.T) {
 		}
 		if err := r.Releaser.Published.Read(func(v *store.View) error {
 			ask, of, err := g.wanted(ctx, v)
-			if got := fmt.Sprint(ask.Budget, ", ", of); !strings.HasPrefix(got, want) || !strings.HasSuffix(got, small) || small == "" && strings.Contains(got, "fit") {
+			if got := fmt.Sprint(ask.Budget, ", ", of); !strings.HasPrefix(got, want) || !strings.HasSuffix(got, small) || small == "" && strings.Contains(got, "fit") || strings.Count(got, "It states the cap") != strings.Count(small, "It states the cap") {
 				t.Errorf("%s, want %s", got, want+small)
 			}
 			return err
@@ -458,6 +458,8 @@ func TestAPlanMayStateTheCapOfItsInitiative(t *testing.T) {
 	proposed(own+"its Initiative cap has no Worker minutes"+work, "", all, limit("Initiative cap", 1600, "minutes"))
 	proposed(own+"its Initiative cap has no attempts"+work, "", limit("initiative cap", 24, "attempts"), minutes)
 	proposed(own+"it states no Initiative cap"+work, "")
+	proposed("18 attempts and 1600 Worker minutes, "+capped, " It states the cap with 24 and with 18 attempts, and the later number is the one that counts."+small+"18 attempts and 1600 Worker minutes", all, minutes, limit("Initiative cap", 18, "attempts"))
+	proposed("24 attempts and 1600 Worker minutes, "+capped, " It states the cap with 1700 and with 1600 Worker minutes, and the later number is the one that counts", all, all, limit("Initiative cap", 1700, "Worker minutes"), minutes)
 	r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{10, 900}, ""}))
 	g, err := r.gate(ctx, r.also(t, 2, "rpk3", execution).Package)
 	if err != nil {

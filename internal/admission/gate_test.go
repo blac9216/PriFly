@@ -236,12 +236,14 @@ func TestAPackageThatIsntHeldWhole(t *testing.T) {
 	r, pkg := ready(t)
 	rec := r.published(t, pkg)
 	list, file := text(at(rec, "manifest", "digest")), text(at(rec["files"].([]any)[0], "artifact", "digest"))
-	for change, want := range map[string]string{
+	wants := map[string]string{
 		"DELETE FROM artifact_blob WHERE digest = '" + list + "'": `refused: the package can't be put together whole: Factory no longer holds "bundle.json", SHA-256 ` + list + "; Import a new package",
 		"DELETE FROM artifact_blob WHERE digest = '" + file + "'": `Factory no longer holds "ecr1", SHA-256 ` + file,
 		"ALTER TABLE artifact_blob RENAME TO gone":                "SQL", // a failed read refuses nothing for good
 		"ALTER TABLE finding RENAME TO gone":                      "SQL",
-	} {
+	}
+	try := func(change, want string, running bool) {
+		t.Helper()
 		at := filepath.Join(t.TempDir(), "copy")
 		copied := r.db.Copy(ctx, at)
 		db, err := sql.Open("sqlite", "file:"+at)
@@ -257,9 +259,16 @@ func TestAPackageThatIsntHeldWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Releaser.Published = r.rig.Published
-		if name, _, _ = strings.Cut(name, ","); missing && !strings.Contains(r.open(t, trouble("package_refused", pkg)).Parts["what_happened"].Facts, "no longer holds "+name) {
-			t.Error(want)
+		if name, _, _ = strings.Cut(name, ","); missing && strings.Contains(r.open(t, trouble("package_refused", pkg)).Parts["what_happened"].Facts, "no longer holds "+name) == running {
+			t.Error(want, running)
 		}
+	}
+	for change, want := range wants {
+		try(change, want, false)
+	}
+	r.confirm(t, r.ask(t, Ask{pkg, execution, Budget{10, 900}, ""}))
+	for _, lost := range []string{list, file} { // its work runs, so nobody is told that it can't be confirmed
+		try("DELETE FROM artifact_blob WHERE digest = '"+lost+"'", "no longer holds ", true)
 	}
 }
 

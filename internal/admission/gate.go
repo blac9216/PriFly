@@ -13,6 +13,7 @@ import (
 	"path"
 	"syscall"
 
+	"github.com/blac9216/PriFly/internal/attention"
 	"github.com/blac9216/PriFly/internal/bundle"
 	"github.com/blac9216/PriFly/internal/store"
 )
@@ -44,6 +45,11 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 				g.refusal, err = problem("the package can't be put together whole", fmt.Sprintf("Factory no longer holds %s, SHA-256 %s", bundle.Quote(name), digest), "Import a new package with this file, or restore Factory's database.", "package_refused"), nil
 			}
 		}
+		defer func() {
+			if err == nil && g.refusal != nil { // its files may not say it any more, and a release that runs has to be found
+				g.b.Initiative, err = initiativeOf(ctx, v, id)
+			}
+		}()
 		if body("bundle.json", text(at(g.rec, "manifest", "digest"))); err != nil || g.refusal != nil {
 			return err
 		}
@@ -90,6 +96,26 @@ func (r *Releaser) gate(ctx context.Context, id string) (g *gate, err error) {
 		g.failed = problem("the package can't be confirmed", "its question offers nothing that a confirmation chooses", bring, "package_refused")
 	}
 	return g, nil
+}
+
+// initiativeOf is that of a package which the owner was asked about, as each one was that is released. It is empty for another.
+func initiativeOf(ctx context.Context, v *store.View, pkg string) (string, error) {
+	for after := ""; ; {
+		items, err := v.List(ctx, "attention_item", "", after, 100)
+		if err != nil || len(items) == 0 {
+			return "", err
+		}
+		for _, b := range items {
+			var i attention.Item
+			if err := json.Unmarshal(b, &i); err != nil {
+				return "", err
+			}
+			if after = i.ID; i.Condition == question(pkg) && i.OwnerAction != nil {
+				action, err := current(ctx, v, i.OwnerAction.Action.ID)
+				return text(action["initiative"]), err
+			}
+		}
+	}
 }
 
 // check fails unless the package can still be relied on, as things are in v: nothing of it has changed, its maker is

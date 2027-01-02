@@ -33,6 +33,10 @@ var templates = map[string]fixed{
 	}, offered: []Option{
 		{Option: "Leave it held", Consequence: "The commands that need the file keep waiting while you look at the storage.", Reason: "Another try finds the same content until you have removed it.", Cost: "Nothing.", Undo: "Yes. You can allow it later."},
 		{Option: "Allow another try", Consequence: "PriFly tries again. If the other content is still there, it asks again.", Cost: "Up to 16 times the file's size in uploads.", Undo: "No, but nothing is overwritten."}}},
+	"saving_stopped": {version: 1, source: "FACTORY_CHECK", parts: map[string]string{
+		"background":     "PriFly saves each result in your storage before it counts.",
+		"what_happened":  "At {{.at}} saving stopped, and didn't go on by itself: {{.why}}",
+		"why_it_matters": "Nothing new was saved from then until this record. What was saved before is not affected."}},
 	"factory_check": {version: 1, source: "FACTORY_CHECK", parts: map[string]string{"what_happened": "PriFly's own checks found this: {{.found}}"}},
 	"worker_result": {version: 1, source: "WORKER_RESULT", parts: map[string]string{"what_happened": "A Worker's result reports this, in the Worker's own words: {{printf \"%q\" .words}}"}},
 	"work_stopped":  {version: 1, source: "WORKER_RESULT", parts: map[string]string{"what_happened": "This work has stopped. {{.reason}}\nWhat lets it go on: {{.clears}}"}},

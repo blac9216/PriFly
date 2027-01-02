@@ -96,8 +96,8 @@ func (k *Keeper) changed() chan struct{} {
 }
 
 // Run tells the owner of each hold, until ctx ends. What isn't saved by then is forgotten: after a restart the
-// upload starts anew, and is held again if it fails again.
-func (k *Keeper) Run(ctx context.Context) {
+// upload starts anew, and is held again if it fails again. onError hears why one can't be saved, for the log.
+func (k *Keeper) Run(ctx context.Context, onError func(error)) {
 	for {
 		k.mu.Lock()
 		holds, more := k.holds, k.changed()
@@ -105,7 +105,7 @@ func (k *Keeper) Run(ctx context.Context) {
 		k.mu.Unlock()
 		var failed []artifacts.Hold
 		for _, h := range holds {
-			if !k.tell(ctx, h) {
+			if !k.tell(ctx, h, onError) {
 				failed = append(failed, h)
 			}
 		}
@@ -126,7 +126,7 @@ func (k *Keeper) Run(ctx context.Context) {
 }
 
 // tell says whether the owner has heard of the hold.
-func (k *Keeper) tell(ctx context.Context, h artifacts.Hold) bool {
+func (k *Keeper) tell(ctx context.Context, h artifacts.Hold, onError func(error)) bool {
 	name, facts := "held_upload", map[string]string{"digest": h.Digest, "why": h.Why.Error(), "sends": fmt.Sprint(h.Sends)}
 	if errors.Is(h.Why, storage.ErrOtherBytes) {
 		name, facts["damage"] = "other_bytes", "No saved record names this file, so no saved evidence is damaged."
@@ -137,9 +137,12 @@ func (k *Keeper) tell(ctx context.Context, h artifacts.Hold) bool {
 		}
 	}
 	id := newID("cmd")
-	a, _ := k.Desk.Raise(ctx, store.Command{ID: id, Actor: k.Actor, Correlation: id}, name, facts, nil, attention.Problem{
+	a, err := k.Desk.Raise(ctx, store.Command{ID: id, Actor: k.Actor, Correlation: id}, name, facts, nil, attention.Problem{
 		Condition: condition + h.Digest, Scope: []attention.Ref{{Kind: "actor", ID: k.Actor}}, Urgency: "ACTION_REQUIRED",
 		NextAction: "Find out why, then allow another try or leave it held.", Answer: "NEEDED"})
+	if err != nil && ctx.Err() == nil {
+		onError(fmt.Errorf("the hold of %s can't be saved: %w", h.Digest, err))
+	}
 	return a.Disposition == publication.Released // after an error it has none
 }
 
