@@ -1,0 +1,40 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:prifly:schema:worker_validator:1",
+ "description": "contents of a Validator's result: what it saw of each scenario of each target that its run names. What the scenarios of a target say together is worked out from them, and not claimed here. evidence names a local ID of the body's evidence, and findings those of its proposed Findings. Every number is a whole one of at most 64 bits: write any other value as text, such as \"0.25\", or in a smaller unit.",
+ "type": "object", "additionalProperties": false,
+ "required": ["run", "versions", "platform", "services", "external_conditions", "scenarios", "checks"],
+ "properties": {
+  "run": {"type": "string", "pattern": "^vrn_[0-9a-f]{32}$"},
+  "versions": {"description": "The code that really ran, one for each repository.", "type": "array", "items": {
+   "type": "object", "additionalProperties": false, "required": ["repository", "commit", "tree"],
+   "properties": {"repository": {"type": "string", "pattern": "^repo_[0-9a-f]{32}$"}, "commit": {"$ref": "#/$defs/git_object"}, "tree": {"$ref": "#/$defs/git_object"}}
+  }},
+  "platform": {"description": "What it ran on, with versions.", "$ref": "#/$defs/text"},
+  "services": {"description": "Each service that took part, or what stood in for it.", "$ref": "#/$defs/texts"},
+  "external_conditions": {"description": "What outside PriFly may have changed the outcome.", "$ref": "#/$defs/texts"},
+  "scenarios": {"description": "One for each scenario of each target, with its name word for word. FAILED says that the product did something else than it should, and names the Findings that say what. BLOCKED says that this couldn't be found out, and nothing of the product.", "type": "array", "items": {
+   "type": "object", "additionalProperties": false, "required": ["target", "revision", "scenario", "result", "reason", "findings"],
+   "properties": {
+    "target": {"$ref": "#/$defs/target"}, "revision": {"$ref": "#/$defs/revision"}, "scenario": {"$ref": "#/$defs/text"}, "result": {"enum": ["PASSED", "FAILED", "BLOCKED"]}, "reason": {"$ref": "#/$defs/text"},
+    "workaround": {"description": "Whatever was done to get on that no operator is told to do. A scenario that needed it didn't pass.", "$ref": "#/$defs/text"},
+    "findings": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/local"}}}
+  }},
+  "checks": {"description": "What was run, each for one scenario. evidence is the local ID of its statement.", "type": "array", "items": {
+   "type": "object", "additionalProperties": false, "required": ["evidence", "target", "scenario", "command", "started_at", "ended_at", "exit_code", "expected_exit", "expected", "observed"],
+   "properties": {
+    "evidence": {"$ref": "#/$defs/local"}, "target": {"$ref": "#/$defs/target"}, "scenario": {"$ref": "#/$defs/text"}, "command": {"$ref": "#/$defs/text"}, "started_at": {"$ref": "#/$defs/timestamp"}, "ended_at": {"$ref": "#/$defs/timestamp"},
+    "exit_code": {"type": "integer"}, "expected_exit": {"description": "The exit code of a command that went as it should: 0, or another one where it has to fail.", "type": "integer"},
+    "expected": {"$ref": "#/$defs/text"}, "observed": {"$ref": "#/$defs/text"}}
+  }}
+ },
+ "$defs": {
+  "git_object": {"description": "A Git object name: 40 hex digits (SHA-1) or 64 (SHA-256).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+  "local": {"description": "An ID that means something only inside this body. It has no underscore, so it can't be a record's ID.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+  "revision": {"type": "integer", "minimum": 1},
+  "target": {"type": "string", "pattern": "^vt_[0-9a-f]{32}$"},
+  "text": {"type": "string", "minLength": 1},
+  "texts": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
+  "timestamp": {"description": "A UTC time, RFC 3339 with Z and up to nanoseconds.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$"}
+ }
+}
