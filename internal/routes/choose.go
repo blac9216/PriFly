@@ -37,15 +37,19 @@ func (t Table) Name(id string) store.Name {
 	return store.Name{Name: "route " + t.ID(id), Revision: 1, Digest: hex.EncodeToString(sum[:]), ID: t.ID(id)}
 }
 
-// Kept says that no Route has other content than the first attempt on it saved. ErrNotYet: the table has to be corrected.
+// Kept says that no Route has other content than the first attempt on it saved. ErrNotYet: the table has to be corrected, in all that it names.
 func (t Table) Kept(ctx context.Context, v *store.View) error {
+	var other []string
 	for _, id := range slices.Sorted(maps.Keys(t.Routes)) {
 		now := t.Name(id)
 		if was, _, err := v.Named(ctx, now.Name, now.Revision); err != nil {
 			return err
 		} else if was.ID != "" && was != now {
-			return fmt.Errorf("attempts ran on %s with other content, and other content needs another ID: %w", id, candidate.ErrNotYet)
+			other = append(other, id)
 		}
+	}
+	if len(other) > 0 {
+		return fmt.Errorf("attempts ran on %s with other content, and other content needs another ID: %w", strings.Join(other, ", "), candidate.ErrNotYet)
 	}
 	return nil
 }
