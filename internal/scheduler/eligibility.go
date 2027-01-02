@@ -167,30 +167,27 @@ func (l *look) findings() {
 		release := l.record(r.ID)
 		rests = append(rests, r.ID, id(release["package"]), id(release["planning_record"]))
 	}
-	for _, own := range append(l.owned("verification_plan", l.out.Item), l.owned("work_item_dependency", l.out.Item)...) {
-		rests = append(rests, id(own))
-	}
 	for _, t := range l.owned("validation_target", id(l.rec["project"])) {
 		if t["state"] == "VALIDATION_FAILED" {
 			l.failed = append(l.failed, id(t))
 		}
 	}
 	of := []any{}
-	for _, one := range slices.Concat(rests, l.failed) {
+	for _, one := range rests {
 		of = append(of, object{"id": one})
 	}
-	open, err := l.v.Blocking(l.ctx, of)
-	l.err = errors.Join(l.err, err)
-	others := []object{}
-	for _, one := range strings.Fields(open) {
-		if f := l.record(one); slices.Contains(ids(f["links"]), l.out.Item) {
-			l.out.repair, l.fixes = true, l.fixes || common(about(f), l.failed)
-		} else if common(about(f), rests) {
-			others = append(others, f)
+	open, err := l.v.Blocking(l.ctx, of) // it adds the item's verification plan and dependencies
+	own, wrong := l.v.Repairs(l.ctx, l.out.Item)
+	l.err = errors.Join(l.err, err, wrong)
+	settles := strings.Fields(own)
+	for _, one := range settles { // whatever it is about, also what the item doesn't rest on
+		if blocks := about(l.record(one)); len(blocks) > 0 {
+			l.out.repair, l.fixes = true, l.fixes || common(blocks, l.failed)
 		}
 	}
-	for _, f := range others {
-		if !l.out.repair || slices.Contains(about(f), l.out.Item) || !common(about(f), l.failed) && !linked(f, "work_item") {
+	for _, one := range strings.Fields(open) {
+		f := l.record(one)
+		if !slices.Contains(settles, one) && (!l.out.repair || slices.Contains(about(f), l.out.Item) || !common(about(f), l.failed) && !linked(f, "work_item")) {
 			l.wait(Finding, text(f["claim"]), id(f))
 		}
 	}

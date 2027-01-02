@@ -275,6 +275,10 @@ func TestMergedIsNeitherQualifiedNorValidated(t *testing.T) {
 	w.on(t, "target validated", vt+" is PENDING_VALIDATION", nil)
 	w.validated(t, vt)
 	w.on(t, "target validated", "", nil)
+	w.another(t, 2)
+	w.set(t, wi(2), object{"validation_targets": []any{named("validation_target", vt), named("validation_target", bundletest.ID("vt", 2))}})
+	w.on(t, "target validated", bundletest.ID("vt", 2)+" is PENDING_VALIDATION", nil)
+	w.set(t, wi(2), object{"validation_targets": []any{named("validation_target", vt)}})
 	w.set(t, wi(2), object{"state": "ACCEPTED"})
 	w.on(t, "target validated", "it is ACCEPTED", nil)
 	w.on(t, "target validated", "", object{"prerequisite": exact(store.Ref{Kind: "validation_target", ID: vt, Revision: 1})})
@@ -299,6 +303,18 @@ func (w *work) owned(t *testing.T, kind, by string) (out []object) {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// another saves a copy of the plan's Validation Target.
+func (w *work) another(t *testing.T, n int) {
+	t.Helper()
+	target := w.published(t, bundletest.ID("vt", 1))
+	target["id"], target["revision"], target["state"] = bundletest.ID("vt", n), json.Number("1"), "PENDING_VALIDATION"
+	maps.DeleteFunc(target, func(member string, _ any) bool {
+		return slices.Contains([]string{"provenance", "basis", "policy"}, member)
+	})
+	w.n++
+	w.write(t, w.n, target)
 }
 
 func (w *work) validated(t *testing.T, vt string) {
@@ -326,25 +342,62 @@ func TestAnOpenFindingHoldsWhatItIsAbout(t *testing.T) {
 	release := w.look(t, wi(2)).Plan[0]
 	graph := w.published(t, release.ID)["planning_record"].(object)
 	envelope := store.Ref{Kind: "implementation_envelope", ID: text(w.published(t, wi(2))["implementation_envelope"].(object)["id"]), Revision: 1}
-	for i, about := range []store.Ref{{Kind: "work_item", ID: wi(2), Revision: 1}, base, release, w.look(t, wi(2)).Plan[1], envelope, {Kind: "review_package", ID: w.pkg, Revision: 1}, {Kind: "planning_record", ID: text(graph["id"]), Revision: 1}} {
-		f := w.finding(t, w.pkg, 70+i, about)
-		id := text(f["id"])
-		f["proposal"], f["treatment"] = "PLANNING_CHANGE", "AWAITING_TRIAGE"
-		delete(f, "work_item")
-		w.n++
-		w.write(t, w.n, f)
-		w.waits(t, 2, "finding: "+text(f["claim"]))
+	abouts := []store.Ref{{Kind: "work_item", ID: wi(2), Revision: 1}, base, release, w.look(t, wi(2)).Plan[1], envelope, {Kind: "review_package", ID: w.pkg, Revision: 1}, {Kind: "planning_record", ID: text(graph["id"]), Revision: 1}}
+	for _, own := range []string{"requirements", "constraints"} {
+		one := w.published(t, wi(2))[own].([]any)[0].(object)
+		abouts = append(abouts, store.Ref{Kind: text(one["kind"]), ID: text(one["id"]), Revision: 1})
+	}
+	for i, about := range abouts {
+		w.found(t, 70+i, about, nil)
+		id := bundletest.ID("fnd", 70+i)
+		w.waits(t, 2, "finding: "+text(w.published(t, id)["claim"]))
 		if i == 0 {
 			w.waits(t, 4)
 		}
 		w.set(t, id, object{"proposal": "FOLLOW_UP"})
 		w.waits(t, 2)
 	}
-	d := w.finding(t, w.pkg, 79, store.Ref{Kind: "work_item_dependency", ID: text(w.owned(t, "work_item_dependency", wi(1))[0]["id"]), Revision: 1})
-	delete(d, "work_item")
-	w.n++
-	w.write(t, w.n, d)
+	w.found(t, 79, store.Ref{Kind: "work_item_dependency", ID: text(w.owned(t, "work_item_dependency", wi(1))[0]["id"]), Revision: 1}, nil)
 	w.waits(t, 1, "finding: ", "dependency: ")
+}
+
+// repair links a Finding to the Work Item whose work is to settle it.
+func repair(n int) object {
+	return object{"proposal": "PLANNING_CHANGE", "treatment": "WORK_IN_PROGRESS", "links": []any{exact(store.Ref{Kind: "work_item", ID: wi(n), Revision: 1})}}
+}
+
+// found saves an open Finding that asks for a change of the plan.
+func (w *work) found(t *testing.T, n int, about store.Ref, more object) {
+	t.Helper()
+	f := w.finding(t, w.pkg, n, about)
+	f["proposal"], f["treatment"] = "PLANNING_CHANGE", "AWAITING_TRIAGE"
+	delete(f, "work_item")
+	maps.Copy(f, more)
+	w.n++
+	w.write(t, w.n, f)
+}
+
+// A repair is one also if it doesn't rest on what it repairs.
+func TestARepairOfOtherWorkIsNoLessOne(t *testing.T) {
+	w := released(t)
+	base := store.Ref{Kind: "delivery_baseline", ID: text(w.published(t, wi(2))["delivery_baseline"].(object)["id"]), Revision: 1}
+	w.found(t, 80, base, repair(5))
+	w.waits(t, 4, "finding: ")
+	w.found(t, 81, store.Ref{Kind: "work_item", ID: wi(3), Revision: 1}, repair(4))
+	w.waits(t, 4)
+	w.waits(t, 5)
+	w.waits(t, 3, "finding: ", "finding: ")
+	w.found(t, 82, store.Ref{Kind: "work_item", ID: wi(4), Revision: 1}, repair(4))
+	w.waits(t, 4) // or nobody could ever settle it
+	w.set(t, bundletest.ID("fnd", 82), object{"treatment": "RESOLVED", "closure": object{"authority": named("actor", command(1).Actor), "rationale": "r", "evidence": []any{w.published(t, w.pkg)["manifest"]}}})
+	w.set(t, bundletest.ID("fnd", 81), object{"proposal": "FOLLOW_UP"}) // a later improvement, which blocks nothing, makes nobody a repair
+	w.waits(t, 4, "finding: ")
+	w.set(t, bundletest.ID("fnd", 81), object{"proposal": "PLANNING_CHANGE"})
+	w.waits(t, 4)
+	blocks := repair(3)
+	blocks["blocks"] = []any{exact(store.Ref{Kind: "work_item", ID: wi(4), Revision: 1})}
+	w.found(t, 83, store.Ref{Kind: "work_item", ID: wi(3), Revision: 1}, blocks)
+	w.waits(t, 4, "finding: ") // about 3, but it names 4 as blocked
 }
 
 func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
@@ -355,11 +408,7 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	target := w.published(t, vt)
-	target["id"], target["revision"] = bundletest.ID("vt", 2), json.Number("1")
-	delete(target, "provenance")
-	w.n++
-	w.write(t, w.n, target)
+	w.another(t, 2)
 	names := func(n, target int) {
 		w.set(t, wi(n), object{"validation_targets": []any{named("validation_target", bundletest.ID("vt", target))}})
 	}
@@ -368,19 +417,8 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	w.set(t, wi(4), object{"validation_targets": []any{}})
 	names(5, 1)
 	target1, base := store.Ref{Kind: "validation_target", ID: vt, Revision: 1}, store.Ref{Kind: "delivery_baseline", ID: text(w.published(t, wi(3))["delivery_baseline"].(object)["id"]), Revision: 1}
-	repair := func(n int) object {
-		return object{"proposal": "PLANNING_CHANGE", "treatment": "WORK_IN_PROGRESS", "links": []any{exact(store.Ref{Kind: "work_item", ID: wi(n), Revision: 1})}}
-	}
-	found := func(n int, about store.Ref, more object) {
-		f := w.finding(t, w.pkg, n, about)
-		f["proposal"], f["treatment"] = "PLANNING_CHANGE", "AWAITING_TRIAGE"
-		delete(f, "work_item")
-		maps.Copy(f, more)
-		w.n++
-		w.write(t, w.n, f)
-	}
-	found(80, target1, repair(5))
-	found(84, base, object{"proposal": "FOLLOW_UP", "blocks": []any{exact(target1)}}) // it says nothing of work that doesn't name the target
+	w.found(t, 80, target1, repair(5))
+	w.found(t, 84, base, object{"proposal": "FOLLOW_UP", "blocks": []any{exact(target1)}}) // it says nothing of work that doesn't name the target
 	w.set(t, vt, object{"state": "VALIDATION_FAILED", "blockers": []any{named("finding", bundletest.ID("fnd", 80))},
 		"version_set": []any{object{"repository": named("repository", bundletest.ID("repo", 1)), "commit": head, "tree": head}}})
 	w.waits(t, 2, "finding: ", "finding: ", "validation: this work adds to it")
@@ -395,6 +433,10 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	w.set(t, wi(1), object{"state": "READY"})
 	w.set(t, wi(2), object{"state": "INTEGRATED"})
 	w.waits(t, 1, "validation: "+vt+" failed, and this work is built on "+wi(2))
+	on := text(w.owned(t, "work_item_dependency", wi(1))[0]["id"])
+	w.set(t, on, object{"condition": "target validated"})
+	w.waits(t, 1, "dependency: target validated has to be met by "+wi(2)+": "+vt+" is VALIDATION_FAILED", "validation: ")
+	w.set(t, on, object{"condition": "PR integrated"})
 	names(4, 2)
 	depend(90, 1, 4)
 	w.set(t, wi(1), object{"state": "INTEGRATED"})
@@ -403,7 +445,7 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	w.waits(t, 5) // but the repair goes on
 	// A second Finding on the target, without a repair yet, and then with one that doesn't name the target.
 	names(3, 2)
-	found(81, target1, nil)
+	w.found(t, 81, target1, nil)
 	w.waits(t, 5)
 	w.set(t, bundletest.ID("fnd", 81), repair(3))
 	w.waits(t, 3)
@@ -411,13 +453,13 @@ func TestAFailedTargetHoldsWhatItMayConcern(t *testing.T) {
 	w.set(t, wi(5), object{"state": "INTEGRATED"}) // its Finding is still open
 	w.waits(t, 3)
 	// Nor do repairs wait for each other's Findings on anything else that they rest on.
-	found(82, base, object{"links": w.finding(t, w.pkg, 82, base)["scopes"]}) // a plan, and no work yet
+	w.found(t, 82, base, object{"links": w.finding(t, w.pkg, 82, base)["scopes"]}) // a plan, and no work yet
 	w.waits(t, 3, "finding: ")
 	w.waits(t, 4, "finding: ", "validation: ")
 	w.set(t, bundletest.ID("fnd", 82), repair(4))
 	w.waits(t, 3)
 	w.waits(t, 4, "validation: ") // it repairs, but not the target
-	found(83, store.Ref{Kind: "work_item", ID: wi(3), Revision: 1}, repair(4))
+	w.found(t, 83, store.Ref{Kind: "work_item", ID: wi(3), Revision: 1}, repair(4))
 	w.waits(t, 3, "finding: ")
 }
 
@@ -465,6 +507,8 @@ func (e *ending) Err() error {
 // Wherever the store fails, that is an error, and never an item that waits for something else or for nothing.
 func TestTheStoreFails(t *testing.T) {
 	w := released(t)
+	w.found(t, 80, store.Ref{Kind: "work_item", ID: wi(1), Revision: 1}, nil)
+	w.found(t, 81, store.Ref{Kind: "work_item", ID: wi(3), Revision: 1}, repair(1))
 	whole, failed := w.look(t, wi(1)), 0
 	for n := int64(0); ; n++ {
 		e := &ending{Context: ctx}
