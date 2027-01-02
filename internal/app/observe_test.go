@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/attempts"
 	"github.com/blac9216/PriFly/internal/attempts/attempttest"
@@ -49,8 +51,16 @@ func TestObserve(t *testing.T) {
 	r.heard(att(3), attempts.Message{Kind: attempts.Progress, Body: json.RawMessage("3")}) // its socket is closed by now
 	until(t, "its pane is saved", func() bool { return r.see(t, 1).Pane != "" && !r.see(t, 1).Started.IsZero() })
 	r.Change(func() { r.Shows = "a k&y" })
-	if o := r.see(t, 1); o.State != "RUNNING" || o.Container != "running" || o.Pane != "running" || o.Shows != "a ***" || !o.Cut || strings.TrimSpace(string(o.Progress)) != "1" ||
-		o.Told.IsZero() || o.Saving != "***.txt of "+att(1) || o.Item == "" || o.Attempt != att(1) || o.Result+o.Waits+o.Cancelled != "" {
+	r.Attempts.mu.Lock()
+	early := r.last[att(1)]
+	if early.at.IsZero() {
+		t.Error("nobody knows when it came")
+	}
+	early.at = early.at.Add(-time.Hour)
+	r.last[att(1)] = early
+	r.Attempts.mu.Unlock()
+	if o := r.see(t, 1); o.State != "RUNNING" || o.Step != "SEEN_RUNNING" || o.Container != "running" || o.Pane != "running" || o.Shows != "a ***" || !o.Cut || strings.TrimSpace(string(o.Progress)) != "1" ||
+		!o.Told.Equal(early.at) || o.Saving != "***.txt of "+att(1) || o.Item == "" || o.Attempt != att(1) || o.Result+o.Waits+o.Cancelled != "" {
 		t.Errorf("%+v", o)
 	}
 	if o := r.see(t, 2); o.Progress != nil || len(r.last) != 1 {
@@ -62,8 +72,14 @@ func TestObserve(t *testing.T) {
 	}
 	r.heard(att(1), attempts.Message{Kind: attempts.Progress, Body: json.RawMessage(`{"a":"x","b":"\u006b\u0026y"}`)})
 	var said string
-	if o := r.see(t, 1); json.Unmarshal(o.Progress, &said) != nil || said != "{\n \"a\": \"x\",\n \"b\": \"***\"\n}\n" {
+	if o := r.see(t, 1); json.Unmarshal(o.Progress, &said) != nil || said != "a: x\nb: ***\n" {
 		t.Errorf("a secret in its progress: %s", o.Progress)
+	}
+	for what, body := range map[string]string{"a number": `12345678901234567890`, "no secret": `{"a":[1,{"b":"x\ny"}]}`} {
+		r.heard(att(1), attempts.Message{Kind: attempts.Progress, Body: json.RawMessage(body)})
+		if o := r.see(t, 1); string(o.Progress) != body {
+			t.Errorf("%s: %s", what, o.Progress)
+		}
 	}
 	r.Hide = func(context.Context, string) (string, error) { return "a k&y", errors.New("no scanner") }
 	if o := r.see(t, 1); o.Shows != "[no scanner]" || string(o.Progress) != `"[no scanner]"` || o.Saving != "[no scanner]" {
@@ -77,6 +93,34 @@ func TestObserve(t *testing.T) {
 	r.Change(func() { r.Refuse = "look" })
 	if o := r.see(t, 1); !strings.HasPrefix(o.Pane, "unknown: ") || o.Shows != "" || o.Container != "running" {
 		t.Errorf("%+v", o)
+	}
+}
+
+// A scan finds a secret by what stands before it, so it reads a progress without any escape. However deep a progress is, what is
+// scanned and shown stays in proportion to it.
+func TestAProgressIsScannedAsItIsMeant(t *testing.T) {
+	r := two(t)
+	until(t, "its socket is open", func() bool { r.Attempts.mu.Lock(); defer r.Attempts.mu.Unlock(); return r.sockets[att(1)] != nil })
+	key, read := regexp.MustCompile(`\bk&y|= "k.y"`), 0
+	r.Hide = func(_ context.Context, s string) (string, error) {
+		read = len(s)
+		return key.ReplaceAllString(s, "***"), nil
+	}
+	see := func(said any) string {
+		body, _ := json.Marshal(said)
+		r.heard(att(1), attempts.Message{Kind: attempts.Progress, Body: body})
+		return string(r.see(t, 1).Progress)
+	}
+	for _, text := range []string{"x\nk&y", "x\tk&y", `p = "k.y"`, "x\u2028k&y", "x\ak&y"} {
+		for where, said := range map[string]any{"a value": text, "a name": map[string]any{text: 1}, "deeper": map[string]any{"a": []any{1, map[string]any{"b": text}}}} {
+			if got := see(said); !strings.Contains(got, "***") || strings.Contains(got, "y\"") || strings.Contains(got, `\u0026`) {
+				t.Errorf("%q as %s: %s", text, where, got)
+			}
+		}
+	}
+	deep := strings.Repeat("[", 9000) + strings.Repeat("1,", 20_000) + "1" + strings.Repeat("]", 9000)
+	if got := see(json.RawMessage(deep)); got != deep || read == 0 || read > len(deep) {
+		t.Errorf("%d bytes became %d for the scan, and %d to show", len(deep), read, len(got))
 	}
 }
 
@@ -103,7 +147,7 @@ func TestWhatIsSeenIsNoEnd(t *testing.T) {
 
 func TestTheOwnerCancels(t *testing.T) {
 	r := two(t)
-	r.Hide = func(_ context.Context, s string) (string, error) { return s, nil }
+	r.Hide = func(_ context.Context, s string) (string, error) { return "scanned: " + s, nil }
 	r.Change(func() { r.Refuse = "remove" })
 	c := store.Command{ID: attempttest.ID("cmd", 77), Actor: attempttest.ID("act", 2), Correlation: "x"}
 	first, err := r.Keeper.Cancel(ctx, c, att(1), "not needed")
@@ -128,7 +172,7 @@ func TestTheOwnerCancels(t *testing.T) {
 	if _, err := r.Keeper.Cancel(ctx, c, att(1), "not needed"); !errors.Is(err, saved.ErrClosed) {
 		t.Error("cancelled twice:", err)
 	}
-	until(t, "it says why its end isn't proved", func() bool { return r.see(t, 1).Waits != "" })
+	until(t, "it says why its end isn't proved", func() bool { return strings.HasPrefix(r.see(t, 1).Waits, "scanned: ") })
 	if o := r.see(t, 1); o.State != "DRAINING" || o.Cancelled != "not needed" || o.Result != "" {
 		t.Errorf("%+v", o)
 	}
