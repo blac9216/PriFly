@@ -1496,10 +1496,11 @@ publication|Publication runner proof:publication job table (position 5)|Publicat
 publication|Publication runner proof:publication job table (position 5)|Publication evaluator proof|Early publication evaluator proof|bash tests/qualification/early_publication/test-fixture.sh
 publication|Publication runner proof:publication job table (position 5)|Publication runner proof|Early publication runner local proof|bash tests/qualification/early_publication/test-publication.sh
 q13-accept|Q13 probe proof, group accept:Q13 accept job table (position 3)|Q13 probe proof, group accept|Q13 probe local proof, group accept|ONLY=accept bash tests/qualification/early_publication/test-probe.sh
-docker|Container client proof:Docker job table (position 7)|Q12 launcher proof|Q12 launcher local proof|bash tests/qualification/early_harness/test-launcher.sh
-docker|Container client proof:Docker job table (position 7)|HerdR client proof|HerdR client proof|bash tests/herdr/test-real.sh
-docker|Container client proof:Docker job table (position 7)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
-docker|Container client proof:Docker job table (position 7)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
+docker|Container client proof:Docker job table (position 8)|Q12 launcher proof|Q12 launcher local proof|bash tests/qualification/early_harness/test-launcher.sh
+docker|Container client proof:Docker job table (position 8)|HerdR client proof|HerdR client proof|bash tests/herdr/test-real.sh
+docker|Container client proof:Docker job table (position 8)|Attempt folders proof|Attempt folders proof|bash tests/workspaces/test-real.sh
+docker|Container client proof:Docker job table (position 8)|Worker engine proof|Worker engine proof|bash tests/workerdocker/test-real.sh
+docker|Container client proof:Docker job table (position 8)|Container client proof|Container client proof|bash tests/launcher/test-real.sh
 PROOFS
 for job in q13-accept publication docker; do
   reset_fixture

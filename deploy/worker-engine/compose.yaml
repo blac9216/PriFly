@@ -1,0 +1,25 @@
+# The Workers' own container engine (PRD 13.6). It is never the engine that runs PriFly, and only PriFly's controller
+# reaches it. It starts with the stack: docker compose -f deploy/runtime/compose.yaml -f deploy/worker-engine/compose.yaml up -d
+# Nothing in it is worth keeping: without its two volumes it starts as another engine, and has nothing of the first one.
+name: prifly
+services:
+  worker-engine:
+    image: docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
+    # An engine in a container needs this, so a Worker that broke out of its own container there would have the host. That
+    # is why the controller passes on only a few calls, with settings of its own (internal/workerdocker/policy.go).
+    privileged: true
+    network_mode: none # no port, no download: PriFly brings the images
+    restart: always
+    # The image's dind lets the engine limit containers under control groups of version 2. The group is the controller's.
+    entrypoint: [dind, dockerd, --host=unix:///run/worker-engine/s, --group=10003, --bridge=none, --exec-root=/run/docker, --pidfile=/run/docker.pid]
+    tmpfs: [/run] # after a kill, what an earlier start left there would keep it from starting
+    cpus: 2
+    mem_limit: 4g
+    memswap_limit: 4g
+    pids_limit: 2048
+    volumes: # the folders for attempts, at the paths that they have on the host, and nothing else of it
+      - worker-engine:/run/worker-engine
+      - worker-docker:/var/lib/docker
+      - {type: bind, source: "${PRIFLY_HOME:?}/work", target: "${PRIFLY_HOME}/work", bind: {create_host_path: false}}
+      - {type: bind, source: "${PRIFLY_HOME}/view", target: "${PRIFLY_HOME}/view", bind: {create_host_path: false}}
+volumes: {worker-engine: {}, worker-docker: {}} # the first is shared with the controller, for the engine's socket

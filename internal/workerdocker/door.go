@@ -3,6 +3,9 @@
 package workerdocker
 
 import (
+	"cmp"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +13,14 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/blac9216/PriFly/internal/launcher"
 )
@@ -77,7 +85,7 @@ func (o own) Accept() (net.Conn, error) {
 
 // serve answers the attempt's user on l until shut.
 func (d *Door) serve(l net.Listener) {
-	d.server = &http.Server{Handler: d.handler(), ErrorLog: log.New(io.Discard, "", 0)}
+	d.server = &http.Server{Handler: d.handler(), MaxHeaderBytes: 16 << 10, ReadHeaderTimeout: timeout, ErrorLog: log.New(io.Discard, "", 0)}
 	go d.server.Serve(own{l, d.User, make(chan struct{}, atOnce)})
 }
 
@@ -90,6 +98,16 @@ func (d *Door) shut() {
 	d.server.Close()
 }
 
+// alone runs f, which makes or starts a container, unless the attempt is over.
+func (d *Door) alone(f func() error) error {
+	d.making.Lock()
+	defer d.making.Unlock()
+	if d.closed.Load() {
+		return ErrClosed
+	}
+	return f()
+}
+
 var version = regexp.MustCompile(`^/v1\.[0-9]{1,3}(/.*)$`)
 
 func say(w http.ResponseWriter, status int, v any) {
@@ -100,30 +118,153 @@ func say(w http.ResponseWriter, status int, v any) {
 
 // fail answers with err, as the engine would.
 func fail(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	if errors.As(err, new(refused)) {
+	status, text := http.StatusInternalServerError, err.Error()
+	var a answered
+	switch {
+	case errors.As(err, &a):
+		var said struct{ Message string }
+		json.Unmarshal(a.body, &said)
+		status, text = a.status, said.Message
+	case errors.As(err, new(refused)), errors.Is(err, ErrClosed):
 		status = http.StatusForbidden
+	case errors.Is(err, ErrName), errors.Is(err, ErrMost):
+		status = http.StatusConflict
 	}
-	say(w, status, object{"message": err.Error()})
+	say(w, status, object{"message": text})
 }
 
 // handler knows the calls that a Worker may make, each with or without the version of the API in front.
 func (d *Door) handler() http.Handler {
 	m := http.NewServeMux()
-	on := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
+	// known are the settings that its address may have. It goes on when the client leaves: what was cut off, nobody knows.
+	on := func(pattern string, f func(http.ResponseWriter, *http.Request) error, known ...string) {
 		m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if err := f(w, r); err != nil {
+			ctx, end := context.WithTimeout(context.WithoutCancel(r.Context()), 2*timeout)
+			defer end()
+			if err := knows(r, known); err != nil {
+				fail(w, err)
+			} else if err = f(w, r.WithContext(ctx)); err != nil {
 				fail(w, err)
 			}
 		})
 	}
-	on("/", func(_ http.ResponseWriter, r *http.Request) error {
-		return refused{fmt.Sprintf("%s %.100s", r.Method, r.URL.Path), "it isn't among the calls that a Worker may make"}
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fail(w, refused{fmt.Sprintf("%s %.100s", r.Method, r.URL.Path), "it isn't among the calls that a Worker may make"})
 	})
+	on("POST /containers/create", d.make, "name")
+	container := func(pattern string, f func(r *http.Request, c Container) error, known ...string) {
+		on(pattern, func(w http.ResponseWriter, r *http.Request) error {
+			c, err := d.find(r.Context(), r.PathValue("id"))
+			if err == nil {
+				err = f(r, c)
+			}
+			if err == nil {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return err
+		}, known...)
+	}
+	container("POST /containers/{id}/start", func(r *http.Request, c Container) error { return d.start(r, c, "/start", nil) })
+	container("POST /containers/{id}/restart", func(r *http.Request, c Container) error { return d.start(r, c, "/restart", r.URL.Query()) }, "t")
+	container("DELETE /containers/{id}", d.remove, "force", "v")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout)) // for the rest of the request
 		if part := version.FindStringSubmatch(r.URL.Path); part != nil {
-			r.URL.Path, r.URL.RawPath = part[1], ""
+			r.URL.Path, r.URL.RawPath = part[1], strings.TrimPrefix(r.URL.RawPath, strings.TrimSuffix(r.URL.Path, part[1]))
 		}
 		m.ServeHTTP(w, r)
 	})
+}
+
+// knows refuses a request with another setting in its address than these.
+func knows(r *http.Request, known []string) error {
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+		return refused{"the address", "not all that is chosen in it can be read"}
+	}
+	for key, v := range r.URL.Query() {
+		if len(v) > 1 || !slices.Contains(known, key) && v[0] != "" {
+			return refused{fmt.Sprintf("%.80q", key), "it can't be chosen, or not twice"}
+		}
+		if n, err := strconv.ParseUint(v[0], 10, 64); key == "t" && (err != nil || n > grace) {
+			return refused{"t", fmt.Sprintf("no more than %d seconds can be chosen", grace)}
+		}
+	}
+	return nil
+}
+
+// find is the attempt's container of this name, or with an ID that begins so.
+func (d *Door) find(ctx context.Context, what string) (Container, error) {
+	all, err := d.keep.Live(ctx)
+	if err != nil {
+		return Container{}, err
+	}
+	for _, c := range all {
+		if c.Attempt.ID == d.Attempt && c.Container != "" && (c.Name == what || len(what) >= 12 && strings.HasPrefix(c.Container, what)) {
+			return c, nil
+		}
+	}
+	return Container{}, answered{http.StatusNotFound, []byte(`{"message": "No such container"}`)}
+}
+
+// make has a container made: armed, asked for once, and saved with its ID. After a lost answer it stays armed.
+func (d *Door) make(w http.ResponseWriter, r *http.Request) error {
+	name := cmp.Or(r.URL.Query().Get("name"), newID("c"))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		return refused{"the request", "it is longer than 64 KiB, or didn't come whole"}
+	}
+	settings, err := d.create(name, body)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	return d.alone(func() error {
+		c, err := d.keep.Create(ctx, d.Attempt, d.id, name, fmt.Sprintf("%x", sha256.Sum256(settings)))
+		if err != nil {
+			return err
+		}
+		var got struct{ ID string }
+		err = d.engine.call(ctx, "POST", "/containers/create", url.Values{"name": {d.prefix() + name}}, settings, &got)
+		if a := (answered{}); errors.As(err, &a) && a.status < 500 {
+			return errors.Join(err, d.retire(ctx, c, d.prefix()+name))
+		} else if err != nil {
+			return err
+		}
+		if _, err = d.keep.Step(ctx, c, "CREATE_OBSERVED", got.ID); err == nil {
+			say(w, http.StatusCreated, object{"Id": got.ID, "Warnings": []string{}})
+		}
+		return err
+	})
+}
+
+// start has it started. Each start is armed anew.
+func (d *Door) start(r *http.Request, c Container, action string, query url.Values) error {
+	return d.alone(func() error {
+		if _, err := d.keep.Step(r.Context(), c, "START_ARMED", ""); err != nil {
+			return err
+		}
+		return d.engine.call(r.Context(), "POST", "/containers/"+c.Container+action, query, nil, nil)
+	})
+}
+
+// remove takes the container away, and with it the volumes that only its image named.
+func (d *Door) remove(r *http.Request, c Container) error {
+	force, _ := strconv.ParseBool(r.URL.Query().Get("force"))
+	err := d.engine.call(r.Context(), "DELETE", "/containers/"+c.Container, url.Values{"v": {"1"}, "force": {fmt.Sprint(force)}}, nil, nil)
+	if err != nil && !gone(err) {
+		return err
+	}
+	return d.retire(r.Context(), c, c.Container)
+}
+
+// retire saves that c is gone, once the engine says that it has nothing of this name or ID.
+func (d *Door) retire(ctx context.Context, c Container, what string) error {
+	err := d.engine.call(ctx, "GET", "/containers/"+what+"/json", nil, nil, nil)
+	if err == nil {
+		return fmt.Errorf("the container %q is still there", c.Name)
+	} else if !gone(err) {
+		return err
+	}
+	_, err = d.keep.Step(ctx, c, "RETIRED", "")
+	return err
 }

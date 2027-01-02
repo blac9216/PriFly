@@ -47,7 +47,7 @@ func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	call := r.Method + " " + path
 	var before func(string)
 	if e.change(func() { before = e.before }); before != nil {
-		before(call)
+		before(call + "?" + r.URL.RawQuery)
 	}
 	e.Lock()
 	defer e.Unlock()
